@@ -1,0 +1,9 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell($env:PATH = \"C:\\\\Users\\\\PC_4238\\\\Desktop\\\\node-v24.18.0-win-x64;\" + $env:PATH; npm ls -g --depth=0 2>&1; node -e \"try{require.resolve\\('playwright'\\);console.log\\('found'\\)}catch\\(e\\){console.log\\('not found'\\)}\")",
+      "PowerShell($env:PATH = \"C:\\\\Users\\\\PC_4238\\\\Desktop\\\\node-v24.18.0-win-x64;\" + $env:PATH; $scratch = \"C:\\\\Users\\\\PC_4238\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\c--Users-PC-4238-Desktop-yedek-kodlar-sim-lasyon\\\\4b97ec8b-278a-4326-9944-d5e5fb44a985\\\\scratchpad\"; New-Item -ItemType Directory -Force -Path \"$scratch\\\\pw-test\" | Out-Null; cd \"$scratch\\\\pw-test\"; npm init -y 2>&1 | Out-Null; npm install playwright-core --no-save 2>&1 | Select-Object -Last 30)",
+      "PowerShell($env:PATH = \"C:\\\\Users\\\\PC_4238\\\\Desktop\\\\node-v24.18.0-win-x64;\" + $env:PATH; cd \"C:\\\\Users\\\\PC_4238\\\\Desktop\\\\yedek kodlar\\\\simülasyon\"; npm run dev 2>&1)"
+    ]
+  }
+}

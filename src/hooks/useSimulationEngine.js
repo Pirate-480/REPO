@@ -1,0 +1,195 @@
+// hooks/useSimulationEngine.js
+// Simülasyonun tek sahibi: uçak filosunu bir ref'te tutar, 33ms'de bir tick atar,
+// ve React state'i ZORLAMADAN abone olan taraflara (subscribe/notify) haber verir.
+// Böylece "simülasyon ne sıklıkla ilerler" ile "React ne sıklıkla render eder"
+// birbirinden ayrılır — 300 uçakta her tick'te tüm ağacı yeniden render etmek yerine
+// sadece isteyen taraf (AircraftLayer = 30fps, UI paneller = ~5Hz) abone olur.
+
+import { useCallback, useEffect, useMemo, useRef } from "react";
+import { generateInitialAircraftData, getFormationOffsets } from "../services/TelemetryData.js";
+import { randomWind, geoDist } from "../services/RouteOptimizer.js";
+import { stepSimulation, computeRtbTarget, TICK_MS } from "../engine/simulationEngine.js";
+import { buildAvoidingRoute } from "../engine/geometry.js";
+
+const ALERT_COOLDOWN_MS = 8000;
+const ALERT_LOG_MAX      = 50;
+const BLACKBOX_RECORD_MAX = 5000;
+const MISSION_HISTORY_MAX = 20;
+
+function makeBlackbox() {
+  return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
+}
+
+export function useSimulationEngine(initialCount) {
+  const acRef         = useRef(generateInitialAircraftData(initialCount));
+  const listenersRef  = useRef(new Set());
+  const blackboxRef   = useRef(makeBlackbox());
+  const alertLogRef    = useRef([]);
+  const cooldownsRef  = useRef({});
+  const weatherRef    = useRef(randomWind());
+  const missionsRef   = useRef([]);
+  const missionIdRef  = useRef(0);
+  const zonesRef      = useRef([]);
+  const zoneIdRef     = useRef(0);
+
+  // event: opsiyonel — örn. { arrivedIds } — ilgilenmeyen abone yok sayar
+  const notify = useCallback((event) => {
+    listenersRef.current.forEach(fn => fn(event));
+  }, []);
+
+  const subscribe = useCallback((fn) => {
+    listenersRef.current.add(fn);
+    return () => listenersRef.current.delete(fn);
+  }, []);
+
+  const safeAlert = useCallback((key, msg, type) => {
+    const now = Date.now();
+    if (cooldownsRef.current[key] && now - cooldownsRef.current[key] < ALERT_COOLDOWN_MS) return;
+    cooldownsRef.current[key] = now;
+    const entry = { msg, type, time: new Date().toLocaleTimeString("tr-TR") };
+    blackboxRef.current.alerts.push(entry);
+    alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
+  }, []);
+
+  const onBlackboxSample = useCallback((id, name, sample) => {
+    if (!blackboxRef.current.aircraftStats[id])
+      blackboxRef.current.aircraftStats[id] = { name, speedSum: 0, ticks: 0, rtbCount: 0, finalBattery: sample.bat };
+    const st = blackboxRef.current.aircraftStats[id];
+    st.speedSum += sample.spd; st.ticks++;
+    if (sample.rtbJustTriggered) st.rtbCount++;
+    st.finalBattery = sample.bat;
+
+    const records = blackboxRef.current.records;
+    records.push(sample);
+    if (records.length > BLACKBOX_RECORD_MAX) records.splice(0, records.length - BLACKBOX_RECORD_MAX);
+  }, []);
+
+  // ── Ana tick döngüsü ─────────────────────────────────────────
+  useEffect(() => {
+    const tick = () => {
+      const { aircraftList, arrivedIds } = stepSimulation(acRef.current, weatherRef.current, {
+        onAlert: safeAlert,
+        onBlackboxSample,
+      }, zonesRef.current);
+      acRef.current = aircraftList;
+
+      // Görev varış takibi — bu tick'te varan uçaklar hangi göreve aitse işaretle
+      if (arrivedIds.length && missionsRef.current.some(m => m.status === "ACTIVE")) {
+        const arrivedSet = new Set(arrivedIds);
+        missionsRef.current = missionsRef.current.map(m => {
+          if (m.status !== "ACTIVE") return m;
+          const newlyArrived = m.aircraftIds.filter(id => arrivedSet.has(id) && !m.arrivedIds.has(id));
+          if (!newlyArrived.length) return m;
+          const nextArrived = new Set(m.arrivedIds);
+          newlyArrived.forEach(id => nextArrived.add(id));
+          const status = nextArrived.size >= m.aircraftIds.length ? "DONE" : "ACTIVE";
+          return { ...m, arrivedIds: nextArrived, status };
+        });
+      }
+
+      notify({ arrivedIds });
+    };
+    const id = setInterval(tick, TICK_MS);
+    return () => clearInterval(id);
+  }, [safeAlert, onBlackboxSample, notify]);
+
+  // ── Rüzgar — 60sn'de bir ──────────────────────────────────────
+  useEffect(() => {
+    const t = setInterval(() => { weatherRef.current = randomWind(); }, 60000);
+    return () => clearInterval(t);
+  }, []);
+
+  // Ortak dispatch mantığı — tek hedef (points=[latlng]) ve çok noktalı serbest
+  // rota (points=[wp1,wp2,...]) aynı yolu izler: her uçak için formasyon ofseti
+  // uygulanır, sonra rota yasak bölgelere karşı kontrol edilip gerekirse
+  // etrafından dolanacak şekilde genişletilir (buildAvoidingRoute).
+  const dispatchRoute = useCallback((points, selectedIds, formationMode, missionTarget) => {
+    const selected = acRef.current.filter(ac => selectedIds.has(ac.id));
+    if (selected.length === 0) return;
+    const offsets = getFormationOffsets(selected.length, formationMode);
+    const initialDist = new Map();
+    let maxTotalWaypoints = 1;
+
+    acRef.current = acRef.current.map(ac => {
+      if (!selectedIds.has(ac.id)) return ac;
+      const idx = selected.findIndex(s => s.id === ac.id);
+      const [dLat, dLng] = offsets[idx] ?? [0, 0];
+      const offsetPoints = points.map(([lat, lng]) => [lat + dLat, lng + dLng]);
+      const route = buildAvoidingRoute(ac.currentCoords, offsetPoints, zonesRef.current);
+
+      initialDist.set(ac.id, geoDist(ac.currentCoords, route[0]));
+      maxTotalWaypoints = Math.max(maxTotalWaypoints, route.length);
+
+      return {
+        ...ac, targetCoords: route[0], waypoints: route.slice(1),
+        moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
+      };
+    });
+
+    missionIdRef.current += 1;
+    missionsRef.current = [
+      ...missionsRef.current,
+      {
+        id: missionIdRef.current,
+        target: missionTarget,
+        aircraftIds: selected.map(s => s.id),
+        initialDist,
+        totalWaypoints: maxTotalWaypoints,
+        arrivedIds: new Set(),
+        status: "ACTIVE",
+        createdAt: Date.now(),
+      },
+    ].slice(-MISSION_HISTORY_MAX);
+
+    notify();
+  }, [notify]);
+
+  const sendToTarget = useCallback((latlng, selectedIds, formationMode) => {
+    dispatchRoute([latlng], selectedIds, formationMode, latlng);
+  }, [dispatchRoute]);
+
+  // Serbest çizimle oluşturulan çok noktalı rota — waypoints: [[lat,lng], ...]
+  const sendRoute = useCallback((waypoints, selectedIds, formationMode) => {
+    if (!waypoints || waypoints.length === 0) return;
+    dispatchRoute(waypoints, selectedIds, formationMode, waypoints[waypoints.length - 1]);
+  }, [dispatchRoute]);
+
+  const addZone = useCallback((points) => {
+    if (!points || points.length < 3) return;
+    zoneIdRef.current += 1;
+    zonesRef.current = [...zonesRef.current, { id: zoneIdRef.current, points, createdAt: Date.now() }];
+    notify();
+  }, [notify]);
+
+  const removeZone = useCallback((id) => {
+    zonesRef.current = zonesRef.current.filter(z => z.id !== id);
+    notify();
+  }, [notify]);
+
+  const sendRTB = useCallback((selectedIds) => {
+    acRef.current = acRef.current.map(ac => {
+      if (!selectedIds.has(ac.id)) return ac;
+      return { ...ac, rtb: true, moving: true, targetCoords: computeRtbTarget(ac.id, ac.origin) };
+    });
+    notify();
+  }, [notify]);
+
+  const resetFleet = useCallback((count) => {
+    acRef.current = generateInitialAircraftData(count);
+    blackboxRef.current = makeBlackbox();
+    alertLogRef.current = [];
+    cooldownsRef.current = {};
+    missionsRef.current = [];
+    missionIdRef.current = 0;
+    notify();
+  }, [notify]);
+
+  // Sabit kimlikli dönüş — acRef/subscribe/blackboxRef/alertLogRef/missionsRef/
+  // zonesRef refs, geri kalanı useCallback ile zaten stabil. Bu memo olmadan
+  // AircraftLayer/useThrottledSnapshot her ~200ms'lik throttled render'da
+  // gereksiz yere abonelikten çıkıp yeniden abone olurdu.
+  return useMemo(() => ({
+    acRef, subscribe, blackboxRef, alertLogRef, missionsRef, zonesRef,
+    sendToTarget, sendRoute, sendRTB, resetFleet, addZone, removeZone,
+  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, addZone, removeZone]);
+}
