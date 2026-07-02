@@ -20,7 +20,11 @@ function makeBlackbox() {
   return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
 }
 
-export function useSimulationEngine(initialCount) {
+// drawingsRef: DrawingStore'un senkron ref'i (bkz. hooks/useDrawingStore.js) —
+// motor buradan SADECE type==="zone" olan çizimleri okur (geofence/kaçınma
+// kontrolü için). Bölge oluşturma/silme artık motorun değil, DrawingStore'un
+// sorumluluğu — motor yalnızca tüketici.
+export function useSimulationEngine(initialCount, drawingsRef) {
   const acRef         = useRef(generateInitialAircraftData(initialCount));
   const listenersRef  = useRef(new Set());
   const blackboxRef   = useRef(makeBlackbox());
@@ -29,8 +33,11 @@ export function useSimulationEngine(initialCount) {
   const weatherRef    = useRef(randomWind());
   const missionsRef   = useRef([]);
   const missionIdRef  = useRef(0);
-  const zonesRef      = useRef([]);
-  const zoneIdRef     = useRef(0);
+
+  const getZones = useCallback(
+    () => (drawingsRef?.current ?? []).filter(d => d.type === "zone"),
+    [drawingsRef]
+  );
 
   // event: opsiyonel — örn. { arrivedIds } — ilgilenmeyen abone yok sayar
   const notify = useCallback((event) => {
@@ -70,7 +77,7 @@ export function useSimulationEngine(initialCount) {
       const { aircraftList, arrivedIds } = stepSimulation(acRef.current, weatherRef.current, {
         onAlert: safeAlert,
         onBlackboxSample,
-      }, zonesRef.current);
+      }, getZones());
       acRef.current = aircraftList;
 
       // Görev varış takibi — bu tick'te varan uçaklar hangi göreve aitse işaretle
@@ -91,7 +98,7 @@ export function useSimulationEngine(initialCount) {
     };
     const id = setInterval(tick, TICK_MS);
     return () => clearInterval(id);
-  }, [safeAlert, onBlackboxSample, notify]);
+  }, [safeAlert, onBlackboxSample, notify, getZones]);
 
   // ── Rüzgar — 60sn'de bir ──────────────────────────────────────
   useEffect(() => {
@@ -109,13 +116,15 @@ export function useSimulationEngine(initialCount) {
     const offsets = getFormationOffsets(selected.length, formationMode);
     const initialDist = new Map();
     let maxTotalWaypoints = 1;
+    // Tek nokta (orta tık/hedefe gönder) → HEDEFE_GIT, çok noktalı çizilmiş rota → ROTA_TAKIP
+    const task = points.length > 1 ? "ROTA_TAKIP" : "HEDEFE_GIT";
 
     acRef.current = acRef.current.map(ac => {
       if (!selectedIds.has(ac.id)) return ac;
       const idx = selected.findIndex(s => s.id === ac.id);
       const [dLat, dLng] = offsets[idx] ?? [0, 0];
       const offsetPoints = points.map(([lat, lng]) => [lat + dLat, lng + dLng]);
-      const route = buildAvoidingRoute(ac.currentCoords, offsetPoints, zonesRef.current);
+      const route = buildAvoidingRoute(ac.currentCoords, offsetPoints, getZones());
 
       initialDist.set(ac.id, geoDist(ac.currentCoords, route[0]));
       maxTotalWaypoints = Math.max(maxTotalWaypoints, route.length);
@@ -123,6 +132,7 @@ export function useSimulationEngine(initialCount) {
       return {
         ...ac, targetCoords: route[0], waypoints: route.slice(1),
         moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
+        currentTask: task,
       };
     });
 
@@ -142,7 +152,7 @@ export function useSimulationEngine(initialCount) {
     ].slice(-MISSION_HISTORY_MAX);
 
     notify();
-  }, [notify]);
+  }, [notify, getZones]);
 
   const sendToTarget = useCallback((latlng, selectedIds, formationMode) => {
     dispatchRoute([latlng], selectedIds, formationMode, latlng);
@@ -154,22 +164,10 @@ export function useSimulationEngine(initialCount) {
     dispatchRoute(waypoints, selectedIds, formationMode, waypoints[waypoints.length - 1]);
   }, [dispatchRoute]);
 
-  const addZone = useCallback((points) => {
-    if (!points || points.length < 3) return;
-    zoneIdRef.current += 1;
-    zonesRef.current = [...zonesRef.current, { id: zoneIdRef.current, points, createdAt: Date.now() }];
-    notify();
-  }, [notify]);
-
-  const removeZone = useCallback((id) => {
-    zonesRef.current = zonesRef.current.filter(z => z.id !== id);
-    notify();
-  }, [notify]);
-
   const sendRTB = useCallback((selectedIds) => {
     acRef.current = acRef.current.map(ac => {
       if (!selectedIds.has(ac.id)) return ac;
-      return { ...ac, rtb: true, moving: true, targetCoords: computeRtbTarget(ac.id, ac.origin) };
+      return { ...ac, rtb: true, moving: true, currentTask: "PISTE_DON", targetCoords: computeRtbTarget(ac.id, ac.origin) };
     });
     notify();
   }, [notify]);
@@ -184,12 +182,12 @@ export function useSimulationEngine(initialCount) {
     notify();
   }, [notify]);
 
-  // Sabit kimlikli dönüş — acRef/subscribe/blackboxRef/alertLogRef/missionsRef/
-  // zonesRef refs, geri kalanı useCallback ile zaten stabil. Bu memo olmadan
+  // Sabit kimlikli dönüş — acRef/subscribe/blackboxRef/alertLogRef/missionsRef
+  // refs, geri kalanı useCallback ile zaten stabil. Bu memo olmadan
   // AircraftLayer/useThrottledSnapshot her ~200ms'lik throttled render'da
   // gereksiz yere abonelikten çıkıp yeniden abone olurdu.
   return useMemo(() => ({
-    acRef, subscribe, blackboxRef, alertLogRef, missionsRef, zonesRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, addZone, removeZone,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, addZone, removeZone]);
+    acRef, subscribe, blackboxRef, alertLogRef, missionsRef,
+    sendToTarget, sendRoute, sendRTB, resetFleet,
+  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet]);
 }

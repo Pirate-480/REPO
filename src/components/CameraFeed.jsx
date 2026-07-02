@@ -24,7 +24,7 @@ function satelliteTileUrl(lat, lng) {
   return `https://mt1.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}`;
 }
 
-export default function CameraFeed({ displayData }) {
+export default function CameraFeed({ displayData, big = false, onSwap = () => {} }) {
   // Sadece uçuştaki (moving=true) uçaklar kamerada görünür
   const aircraft = (displayData || []).filter(ac => ac.moving);
 
@@ -41,6 +41,13 @@ export default function CameraFeed({ displayData }) {
 
   // Görüntülenen uçak değişince hata durumunu sıfırla
   useEffect(() => { setImgError(false); }, [currentIdx]);
+
+  // Kamera "büyük" durumdayken gösterilecek uçuşan uçak kalmazsa (bu bileşen
+  // null render eder) harita "mini" durumda takılı kalmasın — otomatik geri swap.
+  useEffect(() => {
+    if (big && aircraft.length === 0) onSwap();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [big, aircraft.length]);
 
   const goNext = useCallback(() => {
     setCurrentIdx(i => (i + 1) % aircraft.length);
@@ -104,6 +111,8 @@ export default function CameraFeed({ displayData }) {
   }
 
   // ── Container stili ───────────────────────────────────────
+  // "big" (haritayla yer değiştirmiş) modda konumlandırma CSS sınıfında
+  // (.camera-feed--big, sidebar/command-bar'ı hesaba katar) — inline style boş bırakılır.
   const wrapStyle = isFullscreen ? {
     position:       "fixed",
     inset:          0,
@@ -112,6 +121,8 @@ export default function CameraFeed({ displayData }) {
     display:        "flex",
     alignItems:     "center",
     justifyContent: "center",
+  } : big ? {
+    background: "#040d06",
   } : {
     position:     "fixed",
     bottom:       50,
@@ -129,6 +140,10 @@ export default function CameraFeed({ displayData }) {
     width:       "min(92vw, 1280px)",
     aspectRatio: "16/9",
     background:  "#000",
+  } : big ? {
+    position: "relative",
+    width:    "100%",
+    height:   "100%",
   } : {
     position: "relative",
     width:    "100%",
@@ -137,6 +152,7 @@ export default function CameraFeed({ displayData }) {
 
   return (
     <div
+      className={big && !isFullscreen ? "camera-feed--big" : ""}
       style={wrapStyle}
       onContextMenu={handleContextMenu}
       onDoubleClick={handleDblClick}
@@ -219,6 +235,12 @@ export default function CameraFeed({ displayData }) {
           <CamBtn title="Önceki" onClick={e => { e.stopPropagation(); goPrev(); }}>◀</CamBtn>
           <CamBtn title="Sonraki" onClick={e => { e.stopPropagation(); goNext(); }}>▶</CamBtn>
           <CamBtn
+            title={big ? "Haritayla yer değiştir" : "Haritayla yer değiştir (büyüt)"}
+            onClick={e => { e.stopPropagation(); onSwap(); }}
+          >
+            ⇄
+          </CamBtn>
+          <CamBtn
             title={isFullscreen ? "Küçült (ESC)" : "Tam ekran"}
             onClick={e => { e.stopPropagation(); setIsFullscreen(f => !f); }}
           >
@@ -226,7 +248,7 @@ export default function CameraFeed({ displayData }) {
           </CamBtn>
           <CamBtn
             title="Kamerayı kapat"
-            onClick={e => { e.stopPropagation(); setIsFullscreen(false); setVisible(false); }}
+            onClick={e => { e.stopPropagation(); setIsFullscreen(false); setVisible(false); if (big) onSwap(); }}
           >
             ✕
           </CamBtn>

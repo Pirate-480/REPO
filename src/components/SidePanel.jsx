@@ -1,6 +1,14 @@
 // components/SidePanel.jsx
 import { useState, useEffect } from "react";
 import UnitDetailsPanel from "./UnitDetailsPanel.jsx";
+import { measurementLabel } from "./MeasureLayer.jsx";
+import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
+
+const MEASURE_MODES = [
+  { id:"LINEAR", label:"Doğrusal", icon:"📏" },
+  { id:"AREA",   label:"Alan",     icon:"📐" },
+  { id:"CIRCLE", label:"Daire",    icon:"⭕" },
+];
 
 const TABS = [
   { key:"SURU",      label:"SÜRÜ" },
@@ -20,10 +28,23 @@ export default function SidePanel({
   onToggleCollapse = () => {},
   zones = [],
   onRemoveZone = () => {},
+  onSaveDrawings = () => {},
+  onLoadDrawings = () => {},
   zoneDrawActive = false,
   onToggleZoneDraw = () => {},
   routeDrawActive = false,
   onToggleRouteDraw = () => {},
+  targets = [],
+  onRemoveTarget = () => {},
+  targetDrawActive = false,
+  onToggleTargetDraw = () => {},
+  measurements = [],
+  onRemoveMeasurement = () => {},
+  measureMode = "LINEAR",
+  measureActive = false,
+  onToggleMeasure = () => {},
+  expanderOpen = false,
+  onToggleExpander = () => {},
 }) {
   const [tab, setTab] = useState("SURU");
 
@@ -75,9 +96,12 @@ export default function SidePanel({
             <button className="quick-select-btn" onClick={handleSelectAlarm}>Alarmlıları Seç</button>
             <button className="quick-select-btn" onClick={handleSelectLowBat}>Düşük Bataryalıları Seç</button>
             <button className="quick-select-btn" onClick={onOpenReport} title="Kara Kutu Raporu">⬛ Kara Kutu</button>
+            <button className={`quick-select-btn ${expanderOpen ? "active" : ""}`} onClick={onToggleExpander} title="Zaman Çizelgesi">
+              🕒 Zaman Çizelgesi
+            </button>
           </div>
 
-          {/* ── Bölge / Rota Araçları ──────────────────── */}
+          {/* ── Bölge / Rota / Hedef Araçları ──────────────────── */}
           <div className="quick-select-row">
             <button
               className={`quick-select-btn ${zoneDrawActive ? "active" : ""}`}
@@ -93,6 +117,36 @@ export default function SidePanel({
             >
               {routeDrawActive ? "✕ Rota Çizimini İptal Et" : "✎ Özel Rota Çiz"}
             </button>
+            <button
+              className={`quick-select-btn ${targetDrawActive ? "active" : ""}`}
+              onClick={onToggleTargetDraw}
+            >
+              {targetDrawActive ? "✕ Hedef Eklemeyi Bitir" : "🎯 Hedef"}
+            </button>
+          </div>
+
+          {/* ── Cetvel (ölçüm) Araçları ─────────────────── */}
+          <div className="quick-select-row">
+            {MEASURE_MODES.map(mm => (
+              <button
+                key={mm.id}
+                className={`quick-select-btn ${measureActive && measureMode === mm.id ? "active" : ""}`}
+                onClick={() => onToggleMeasure(mm.id)}
+                title={`Cetvel — ${mm.label}`}
+              >
+                {mm.icon} {mm.label}
+              </button>
+            ))}
+          </div>
+
+          {/* ── Çizimleri Kaydet / Yükle ─────────────────── */}
+          <div className="quick-select-row">
+            <button className="quick-select-btn" onClick={onSaveDrawings} title="Tüm çizimleri (bölge/rota/hedef) JSON olarak indir">
+              💾 Çizimleri Kaydet
+            </button>
+            <button className="quick-select-btn" onClick={onLoadDrawings} title="Kaydedilmiş bir çizim dosyası yükle">
+              📂 Çizimleri Yükle
+            </button>
           </div>
 
           {/* ── Yasak Bölgeler ───────────────────────────── */}
@@ -101,9 +155,41 @@ export default function SidePanel({
               <div className="mission-list__title">Yasak Bölgeler</div>
               {zones.map(z => (
                 <div key={z.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
-                  <span className="mission-item__name">BÖLGE-{z.id}</span>
-                  <span className="mission-item__count">{z.points.length} nokta</span>
+                  <span className="mission-item__name">{z.id.replace("zone-", "BÖLGE-")}</span>
+                  <span className="mission-item__count">{z.coordinates.length} nokta</span>
                   <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={() => onRemoveZone(z.id)}>Sil</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* ── Hedefler ──────────────────────────────────── */}
+          {targets.length > 0 && (
+            <div className="mission-list" style={{ flex:"0 0 auto", maxHeight:140 }}>
+              <div className="mission-list__title">Hedefler</div>
+              {targets.map(t => {
+                const level = TARGET_IMPORTANCE_LEVELS.find(l => l.id === t.properties.importance);
+                return (
+                  <div key={t.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:6 }}>
+                    <span className="color-swatch" style={{ background:t.properties.color }}/>
+                    <span className="mission-item__name" style={{ flex:1 }}>{t.properties.name || t.id}</span>
+                    <span className="mission-item__count">{level?.label ?? "—"}</span>
+                    <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={() => onRemoveTarget(t.id)}>Sil</button>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+
+          {/* ── Ölçümler ──────────────────────────────────── */}
+          {measurements.length > 0 && (
+            <div className="mission-list" style={{ flex:"0 0 auto", maxHeight:140 }}>
+              <div className="mission-list__title">Ölçümler</div>
+              {measurements.map(m => (
+                <div key={m.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+                  <span className="mission-item__name">{m.id.replace("measurement-", "ÖLÇÜM-")}</span>
+                  <span className="mission-item__count">{measurementLabel(m)}</span>
+                  <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={() => onRemoveMeasurement(m.id)}>Sil</button>
                 </div>
               ))}
             </div>

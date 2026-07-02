@@ -1,7 +1,7 @@
 // components/ZoneDrawLayer.jsx
 // Yasak bölge (çokgen) çizimi ve render'ı. "DRAW_ZONE" modundayken haritaya
 // sırayla tıklanan noktaları biriktirir, ilk noktaya yakın tıklanınca veya
-// çift tıklanınca çokgeni kapatıp addZone'u çağırır. Mevcut bölgeler her zaman
+// çift tıklanınca çokgeni kapatıp onFinish'i (MapWindow → drawingStore.add) çağırır. Mevcut bölgeler her zaman
 // (mod ne olursa olsun) kırmızı taralı çokgen olarak render edilir.
 
 import { useEffect, useRef, useState } from "react";
@@ -78,7 +78,7 @@ export default function ZoneDrawLayer({ zones, active, onFinish, onCancel }) {
       {zones.map(z => (
         <Polygon
           key={z.id}
-          positions={z.points}
+          positions={z.coordinates}
           pathOptions={{
             color: "#ff3b55", weight: 2, dashArray: "6 4",
             fillColor: "#ff3b55", fillOpacity: 0.15,

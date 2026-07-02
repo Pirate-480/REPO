@@ -37,6 +37,34 @@ export const FORMATION_MODES = [
   { id:"DENSE", label:"Yoğun",    icon:"⬡" },
 ];
 
+// 4.Hafta görev tipleri — HA'ların anlık görev tanımı (currentTask) ve
+// gelecekte komutlanacak görev kuyruğu (taskQueue) bu kümeden değer alır.
+export const TASK_TYPES = [
+  { id:"TAKSI",         label:"Taksi" },
+  { id:"KALKIS",        label:"Kalkış" },
+  { id:"TIRMAN",        label:"Tırman" },
+  { id:"ROTA_TAKIP",    label:"Rota Takip" },
+  { id:"SURUYE_KATIL",  label:"Sürüye Katıl" },
+  { id:"SURUDEN_AYRIL", label:"Sürüden Ayrıl" },
+  { id:"NOKTAYA_GIT",   label:"Noktaya Git" },
+  { id:"HEDEFE_GIT",    label:"Hedefe Git" },
+  { id:"HEMEN_DAL",     label:"Hemen Dal" },
+  { id:"PISTE_DON",     label:"Piste Dön" },
+];
+export const IDLE_TASK = "BEKLEMEDE";
+
+// Varsayılan sürü büyüklüğü — 1.Hafta'daki "5'li örnek uçuş" isterine göre
+// filo bu boyuttaki gruplara bölünüp her gruba bir swarmId atanır.
+export const DEFAULT_SWARM_SIZE = 5;
+
+// "Hedef" aracı — üç önem seviyesi, her biri varsayılan bir renkle gelir
+// (kullanıcı Hedef Detayları ekranından bu rengi değiştirebilir).
+export const TARGET_IMPORTANCE_LEVELS = [
+  { id:"AZ_ONEMLI", label:"Az Önemli", color:"#7fa8c9" },
+  { id:"ONEMLI",    label:"Önemli",    color:"#f5a623" },
+  { id:"KRITIK",    label:"Kritik",    color:"#ff3b55" },
+];
+
 // Formasyon ofset dizisi → [lat, lng] çiftleri
 export function getFormationOffsets(count, mode, spacing = 0.0009) {
   return Array.from({ length: count }, (_, i) => {
@@ -93,6 +121,10 @@ export function generateInitialAircraftData(count = 16) {
   const secondCount = count - firstCount;
   const firstGrid = makeGridCoords(firstCount);
   const secondGrid = makeGridCoords(secondCount);
+  // Sürü numaralandırması üs sınırını AŞMAZ — swarmId'ler global indekse göre
+  // hesaplanırsa 5'lik bir sürü iki farklı üsten (ATATÜRK/ADANA) uçak
+  // içerebilirdi, bu da operasyonel olarak anlamsız olurdu.
+  const swarmsInFirstHalf = Math.ceil(firstCount / DEFAULT_SWARM_SIZE);
   return Array.from({ length: count }, (_, i) => {
     const name = makeAircraftName(i);
     const isAdana = i >= firstCount;
@@ -100,15 +132,21 @@ export function generateInitialAircraftData(count = 16) {
     const baseCoords = isAdana ? ADANA_COORDS : ATATURK_COORDS;
     const lat = baseCoords[0] + row * GRID_OFFSET;
     const lng = baseCoords[1] + col * GRID_OFFSET;
+    const swarmId = isAdana
+      ? swarmsInFirstHalf + Math.floor((i - firstCount) / DEFAULT_SWARM_SIZE) + 1
+      : Math.floor(i / DEFAULT_SWARM_SIZE) + 1;
     return {
       origin:         isAdana ? "ADANA" : "ATATÜRK",
       id:             i + 1,
+      swarmId,
       name,
       currentCoords:  [lat, lng],
       targetCoords:   [lat, lng],
       waypoints:      [], // hedeften sonra sırayla gidilecek ek noktalar (rota/kaçınma)
       speed:          Math.round(120 + Math.random() * 80),
       altitude:       Math.round(1500 + Math.random() * 3500),
+      pitch:          Math.round((Math.random() - 0.5) * 6),
+      roll:           Math.round((Math.random() - 0.5) * 10),
       battery:        Math.round(80 + Math.random() * 20),
       heading:        Math.round(Math.random() * 360),
       signalStrength: Math.round(55 + Math.random() * 45),
@@ -118,6 +156,8 @@ export function generateInitialAircraftData(count = 16) {
       geofenceAlert:  false,
       collisionAlert: false,
       trail:          [[lat, lng]],
+      currentTask:    IDLE_TASK,
+      taskQueue:      [],
     };
   });
 }

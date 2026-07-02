@@ -1,0 +1,16 @@
+// engine/swarmColors.js
+// Sürü rengi statik bir listeye değil, swarmId'den türeyen bir fonksiyona bağlı —
+// kaç sürü olursa olsun (5 de olsa 50 de) çakışmayan, deterministik bir renk üretir.
+// Altın açı (137.508°) ile HSL hue'yu dağıtmak, ardışık swarmId'lerin (1,2,3...)
+// birbirine yakın/karışık tonlara düşmesini engeller.
+
+const GOLDEN_ANGLE = 137.508;
+const colorCache = new Map();
+
+export function getSwarmColor(swarmId) {
+  if (colorCache.has(swarmId)) return colorCache.get(swarmId);
+  const hue = (swarmId * GOLDEN_ANGLE) % 360;
+  const color = `hsl(${hue.toFixed(1)}, 68%, 56%)`;
+  colorCache.set(swarmId, color);
+  return color;
+}

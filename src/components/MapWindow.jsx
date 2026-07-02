@@ -13,6 +13,7 @@ import { TARGET_ICON } from "../engine/iconCache.js";
 import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
+import { useDrawingStore } from "../hooks/useDrawingStore.js";
 
 import FormationBar   from "./FormationBar.jsx";
 import SidePanel      from "./SidePanel.jsx";
@@ -22,6 +23,12 @@ import AircraftLayer  from "./AircraftLayer.jsx";
 import MapLasso       from "./MapLasso.jsx";
 import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
+import TargetLayer    from "./TargetLayer.jsx";
+import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
+import MeasureLayer   from "./MeasureLayer.jsx";
+import SwarmSummary   from "./SwarmSummary.jsx";
+import ExpanderPanel  from "./ExpanderPanel.jsx";
+import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 
 // ── Leaflet ikon fix ──────────────────────────────────────────
 delete L.Icon.Default.prototype._getIconUrl;
@@ -41,7 +48,7 @@ const GEOFENCE_RECT_ADANA = [
   [GEOFENCE_BOUNDS_ADANA.south, GEOFENCE_BOUNDS_ADANA.east],
 ];
 
-const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300];
+const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
 
 function MouseCoordTracker({ onMove }) {
   const map = useMap();
@@ -53,11 +60,26 @@ function MouseCoordTracker({ onMove }) {
   return null;
 }
 
+// Kamera/harita yer değiştirince map-container'ın boyutu CSS ile aniden değişir —
+// Leaflet bunu kendiliğinden fark etmez, invalidateSize() ile tetiklenmesi gerekir.
+function MapResizeOnViewChange({ mainView }) {
+  const map = useMap();
+  useEffect(() => {
+    const t = setTimeout(() => map.invalidateSize(), 50);
+    return () => clearTimeout(t);
+  }, [map, mainView]);
+  return null;
+}
+
 export default function MapWindow() {
   const [aircraftCount, setAircraftCount] = useState(25);
-  const engine    = useSimulationEngine(aircraftCount);
+  const drawingStore = useDrawingStore();
+  const engine    = useSimulationEngine(aircraftCount, drawingStore.drawingsRef);
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
+  const zones        = drawingStore.drawings.filter(d => d.type === "zone");
+  const targets       = drawingStore.drawings.filter(d => d.type === "target");
+  const measurements  = drawingStore.drawings.filter(d => d.type === "measurement");
 
   const [targetCoord, setTargetCoord] = useState(null);
   const [mouseCoord,  setMouseCoord]  = useState(null);
@@ -67,12 +89,18 @@ export default function MapWindow() {
   const [blackboxLog, setBlackboxLog] = useState(null);
   const [gcsClass,    setGcsClass]    = useState("");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
-  const [interactionMode,  setInteractionMode]  = useState("NORMAL"); // NORMAL | DRAW_ZONE | DRAW_ROUTE
+  // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
+  const [mainView, setMainView] = useState("MAP");
+  // NORMAL | DRAW_ZONE | DRAW_ROUTE | DRAW_TARGET | DRAW_MEASURE
+  const [interactionMode,  setInteractionMode]  = useState("NORMAL");
+  const [measureMode, setMeasureMode] = useState("LINEAR"); // LINEAR | AREA | CIRCLE
+  const [editingTargetId, setEditingTargetId] = useState(null);
+  const [expanderOpen, setExpanderOpen] = useState(false);
 
   const formationRef = useRef("FREE");
   formationRef.current = formation;
 
-  // ── Sağ tık hedef gönderme ────────────────────────────────
+  // ── Orta tık hedef gönderme ────────────────────────────────
   const onTargetRef = useRef(null);
   onTargetRef.current = ([lat, lng]) => {
     if (selection.selectedRef.current.size === 0) return;
@@ -116,7 +144,7 @@ export default function MapWindow() {
   // ── Yasak bölge çizimi ────────────────────────────────────
   const toggleZoneDraw = () => setInteractionMode(m => m === "DRAW_ZONE" ? "NORMAL" : "DRAW_ZONE");
   const handleZoneFinish = (points) => {
-    engine.addZone(points);
+    if (points && points.length >= 3) drawingStore.add("zone", points, { color: "#ff3b55" });
     setInteractionMode("NORMAL");
   };
   const handleZoneCancel = () => setInteractionMode("NORMAL");
@@ -131,6 +159,35 @@ export default function MapWindow() {
     setInteractionMode("NORMAL");
   };
   const handleRouteCancel = () => setInteractionMode("NORMAL");
+
+  // ── Hedef aracı ─────────────────────────────────────────
+  const toggleTargetDraw = () => setInteractionMode(m => m === "DRAW_TARGET" ? "NORMAL" : "DRAW_TARGET");
+  const handleTargetMapClick = (latlng) => {
+    const preset = TARGET_IMPORTANCE_LEVELS[0];
+    const id = drawingStore.add("target", latlng, { name: "", color: preset.color, importance: preset.id });
+    setInteractionMode("NORMAL");
+    setEditingTargetId(id);
+  };
+  const handleTargetCancel = () => setInteractionMode("NORMAL");
+  const handleSelectTarget = (id) => setEditingTargetId(id);
+  const handleTargetSave = (id, patch) => drawingStore.update(id, patch);
+  const handleTargetDelete = (id) => drawingStore.remove(id);
+  const editingTarget = editingTargetId ? drawingStore.drawings.find(d => d.id === editingTargetId) ?? null : null;
+
+  // ── Cetvel (ölçüm) aracı ──────────────────────────────────
+  const toggleMeasureDraw = (mode) => {
+    if (interactionMode === "DRAW_MEASURE" && measureMode === mode) {
+      setInteractionMode("NORMAL");
+    } else {
+      setMeasureMode(mode);
+      setInteractionMode("DRAW_MEASURE");
+    }
+  };
+  const handleMeasureFinish = (kind, coordinates, properties) => {
+    drawingStore.add("measurement", coordinates, { kind, ...properties });
+    setInteractionMode("NORMAL");
+  };
+  const handleMeasureCancel = () => setInteractionMode("NORMAL");
 
   const handleAircraftCountChange = (count) => {
     setAircraftCount(count);
@@ -175,6 +232,27 @@ export default function MapWindow() {
     a.click();
   };
 
+  // ── Çizimleri (bölge/rota/hedef/ölçüm) dışa/içe aktarma ────
+  const drawingFileInputRef = useRef(null);
+  const handleSaveDrawings = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([drawingStore.toJSON()], { type: "application/json" }));
+    a.download = `gcs-cizimler-${Date.now()}.json`;
+    a.click();
+  };
+  const triggerLoadDrawings = () => drawingFileInputRef.current?.click();
+  const handleLoadDrawingsFile = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // aynı dosya tekrar seçilebilsin
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try { drawingStore.loadJSON(reader.result); }
+      catch (err) { console.error("Çizim dosyası yüklenemedi:", err); }
+    };
+    reader.readAsText(file);
+  };
+
   return (
     <div className={`gcs-root ${selCount > 0 ? "has-command-bar" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${gcsClass}`}>
 
@@ -202,15 +280,28 @@ export default function MapWindow() {
         onAircraftCountChange={handleAircraftCountChange}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => !c)}
-        zones={engine.zonesRef.current}
-        onRemoveZone={engine.removeZone}
+        zones={zones}
+        onRemoveZone={drawingStore.remove}
+        onSaveDrawings={handleSaveDrawings}
+        onLoadDrawings={triggerLoadDrawings}
         zoneDrawActive={interactionMode === "DRAW_ZONE"}
         onToggleZoneDraw={toggleZoneDraw}
         routeDrawActive={interactionMode === "DRAW_ROUTE"}
         onToggleRouteDraw={toggleRouteDraw}
+        targets={targets}
+        onRemoveTarget={handleTargetDelete}
+        targetDrawActive={interactionMode === "DRAW_TARGET"}
+        onToggleTargetDraw={toggleTargetDraw}
+        measurements={measurements}
+        onRemoveMeasurement={drawingStore.remove}
+        measureMode={measureMode}
+        measureActive={interactionMode === "DRAW_MEASURE"}
+        onToggleMeasure={toggleMeasureDraw}
+        expanderOpen={expanderOpen}
+        onToggleExpander={() => setExpanderOpen(o => !o)}
       />
 
-      <div className="map-container">
+      <div className={`map-container ${mainView === "CAMERA" ? "map-container--mini" : ""}`}>
         <MapContainer
           center={ATATURK_COORDS} zoom={13}
           dragging={false}
@@ -242,9 +333,10 @@ export default function MapWindow() {
             active={interactionMode === "NORMAL"}
           />
           <MouseCoordTracker onMove={setMouseCoord}/>
+          <MapResizeOnViewChange mainView={mainView}/>
 
           <ZoneDrawLayer
-            zones={engine.zonesRef.current}
+            zones={zones}
             active={interactionMode === "DRAW_ZONE"}
             onFinish={handleZoneFinish}
             onCancel={handleZoneCancel}
@@ -255,12 +347,29 @@ export default function MapWindow() {
             onCancel={handleRouteCancel}
           />
 
+          <TargetLayer
+            targets={targets}
+            active={interactionMode === "DRAW_TARGET"}
+            onMapClick={handleTargetMapClick}
+            onCancel={handleTargetCancel}
+            onSelectTarget={handleSelectTarget}
+          />
+          <MeasureLayer
+            measurements={measurements}
+            active={interactionMode === "DRAW_MEASURE"}
+            mode={measureMode}
+            onFinish={handleMeasureFinish}
+            onCancel={handleMeasureCancel}
+          />
+
           <AircraftLayer engine={engine} selection={selection} aircraftCount={aircraftCount}/>
 
           {targetCoord && movingCount>0 && (
             <Marker position={targetCoord} icon={TARGET_ICON} zIndexOffset={-50}/>
           )}
         </MapContainer>
+
+        <SwarmSummary acs={acs}/>
       </div>
 
       <div className="bottom-bar">
@@ -280,10 +389,31 @@ export default function MapWindow() {
           {interactionMode === "DRAW_ZONE"
             ? "BÖLGE ÇİZİMİ: Nokta eklemek için tıkla · İlk noktaya tıkla veya çift tıkla ile kapat · ESC: İptal"
             : interactionMode === "DRAW_ROUTE"
-            ? "ROTA ÇİZİMİ: Fareyi basılı tutup sürükle · Bırakınca sürü rotayı takip eder · ESC: İptal"
-            : "SOL TIK: Seç │ SOL BASILI + HOVER: Sürüye Ekle │ SAĞ TIK: Hedef │ SAĞ SÜR: Pan"}
+            ? "ROTA ÇİZİMİ: Waypoint eklemek için tıkla · Çift tıkla ile bitir · ESC: İptal"
+            : interactionMode === "DRAW_TARGET"
+            ? "HEDEF EKLE: Haritada bir noktaya tıkla · ESC: İptal"
+            : interactionMode === "DRAW_MEASURE"
+            ? measureMode === "CIRCLE"
+              ? "CETVEL (DAİRE): Merkeze, sonra kenara tıkla · ESC: İptal"
+              : measureMode === "AREA"
+              ? "CETVEL (ALAN): Nokta eklemek için tıkla · İlk noktaya tıkla veya çift tıkla ile kapat · ESC: İptal"
+              : "CETVEL (DOĞRUSAL): Nokta eklemek için tıkla · Çift tıkla ile bitir · ESC: İptal"
+            : "SOL TIK: Seç │ SOL BASILI + HOVER: Sürüye Ekle │ ORTA TIK: Hedefe Gönder │ SAĞ SÜR: Pan"}
         </div>
       </div>
+
+      {expanderOpen && (
+        <ExpanderPanel acs={acs} onClose={() => setExpanderOpen(false)}/>
+      )}
+
+      {editingTarget && (
+        <TargetDetailsPanel
+          target={editingTarget}
+          onSave={handleTargetSave}
+          onDelete={handleTargetDelete}
+          onClose={() => setEditingTargetId(null)}
+        />
+      )}
 
       {showReport && (
         <BlackboxReport
@@ -293,7 +423,16 @@ export default function MapWindow() {
         />
       )}
 
-      <CameraFeed displayData={acs}/>
+      <CameraFeed
+        displayData={acs}
+        big={mainView === "CAMERA"}
+        onSwap={() => setMainView(v => v === "CAMERA" ? "MAP" : "CAMERA")}
+      />
+
+      <input
+        type="file" accept=".json,application/json" ref={drawingFileInputRef}
+        style={{ display:"none" }} onChange={handleLoadDrawingsFile}
+      />
     </div>
   );
 }

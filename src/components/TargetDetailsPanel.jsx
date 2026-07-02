@@ -1,0 +1,102 @@
+// components/TargetDetailsPanel.jsx
+// "Hedef Detayları" ekranı — hedefin adı, rengi, konumu (WGS84) ve önem
+// seviyesini görüntüler/düzenler. Ekler bölümündeki istere göre: Adı, Rengi,
+// Konumu, Önem seviyesi, Silme, Kaydetme.
+
+import { useState, useEffect } from "react";
+import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
+
+export default function TargetDetailsPanel({ target, onSave, onDelete, onClose }) {
+  const [name, setName] = useState(target.properties.name || "");
+  const [color, setColor] = useState(target.properties.color);
+  const [importance, setImportance] = useState(target.properties.importance);
+
+  // Farklı bir hedef seçildiğinde formu onunla senkronla
+  useEffect(() => {
+    setName(target.properties.name || "");
+    setColor(target.properties.color);
+    setImportance(target.properties.importance);
+  }, [target.id]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const handleImportanceChange = (id) => {
+    setImportance(id);
+    const preset = TARGET_IMPORTANCE_LEVELS.find(l => l.id === id);
+    if (preset) setColor(preset.color);
+  };
+
+  const handleSave = () => {
+    onSave(target.id, { properties: { name, color, importance } });
+    onClose();
+  };
+
+  const handleDelete = () => {
+    onDelete(target.id);
+    onClose();
+  };
+
+  const [lat, lng] = target.coordinates;
+
+  return (
+    <div className="modal-overlay" onClick={onClose}>
+      <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
+        <div className="modal-header">
+          <span className="modal-title">🎯 HEDEF DETAYLARI</span>
+          <button className="modal-close" onClick={onClose}>KAPAT</button>
+        </div>
+
+        <div style={{ padding: 16 }}>
+          <FormRow label="Adı">
+            <input
+              value={name} onChange={e => setName(e.target.value)}
+              style={inputStyle} placeholder="Hedef adı"
+            />
+          </FormRow>
+
+          <FormRow label="Rengi">
+            <input
+              type="color" value={color} onChange={e => setColor(e.target.value)}
+              style={{ ...inputStyle, padding: 2, height: 30, width: 60 }}
+            />
+          </FormRow>
+
+          <FormRow label="Önem Seviyesi">
+            <select value={importance} onChange={e => handleImportanceChange(e.target.value)} style={inputStyle}>
+              {TARGET_IMPORTANCE_LEVELS.map(l => (
+                <option key={l.id} value={l.id} style={{ background:"#080b10" }}>{l.label}</option>
+              ))}
+            </select>
+          </FormRow>
+
+          <FormRow label="Konumu (WGS84)">
+            <div style={{ fontFamily:"var(--font-mono)", fontSize:11.5, color:"var(--c-text)" }}>
+              {lat.toFixed(6)}, {lng.toFixed(6)}
+            </div>
+          </FormRow>
+        </div>
+
+        <div className="modal-footer">
+          <button className="btn" onClick={handleSave}>Kaydet</button>
+          <button className="btn danger" onClick={handleDelete}>Sil</button>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FormRow({ label, children }) {
+  return (
+    <div style={{ marginBottom: 12 }}>
+      <div style={{
+        fontSize: 9, fontWeight: 700, letterSpacing: ".1em", color: "var(--c-muted)",
+        textTransform: "uppercase", marginBottom: 5,
+      }}>{label}</div>
+      {children}
+    </div>
+  );
+}
+
+const inputStyle = {
+  width: "100%", background: "rgba(0,15,40,0.8)", border: "1px solid var(--c-border)",
+  borderRadius: 4, color: "var(--c-text)", fontSize: 12, fontFamily: "var(--font-ui)",
+  padding: "6px 8px",
+};

@@ -11,6 +11,7 @@ import {
   RTB_BATTERY_THRESHOLD,
   LOW_SIGNAL_THRESHOLD,
   COLLISION_DIST_DEG,
+  IDLE_TASK,
 } from "../services/TelemetryData.js";
 
 export const TICK_MS    = 33;
@@ -39,13 +40,15 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
   const spd = Math.max(60, Math.min(350,
     ac.speed + (Math.random() - 0.5) * 5 + (wind.speed / 100) * (Math.random() - 0.5) * 6));
   const alt = Math.max(300, Math.min(15000, ac.altitude + (Math.random() - 0.5) * 30));
+  const pitch = Math.max(-25, Math.min(25, (ac.pitch || 0) + (Math.random() - 0.5) * 2));
+  const roll  = Math.max(-45, Math.min(45, (ac.roll  || 0) + (Math.random() - 0.5) * 3));
   const bat = Math.max(0, ac.battery - BATTERY_DRAIN_PER_TICK);
   const sig = Math.max(0, Math.min(100, ac.signalStrength + (Math.random() - 0.5) * 3));
 
-  let { rtb, moving, targetCoords } = ac;
+  let { rtb, moving, targetCoords, currentTask } = ac;
   let waypoints = ac.waypoints || [];
   if (!rtb && bat < RTB_BATTERY_THRESHOLD) {
-    rtb = true; moving = true;
+    rtb = true; moving = true; currentTask = "PISTE_DON";
     targetCoords = computeRtbTarget(ac.id, ac.origin);
     waypoints = []; // düşük batarya — kalan rota iptal, direkt üsse
     onAlert(`RTB:${ac.id}`, `DÜŞÜK BATARYA — ${ac.name}`, "warning");
@@ -64,6 +67,7 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
       } else {
         moving = false; if (rtb) rtb = false;
         arrived = true;
+        currentTask = IDLE_TASK;
       }
     } else {
       currentCoords = result.coords;
@@ -78,7 +82,7 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
     onAlert(`SIG:${ac.id}`, `LİNK KESİNTİSİ — ${ac.name}`, "danger");
 
   // Kaçınma hesaplaması bir şekilde yetersiz kalırsa görünür bir güvenlik ağı
-  if (zones && zones.length && zones.some(z => pointInPolygon(currentCoords, z.points)))
+  if (zones && zones.length && zones.some(z => pointInPolygon(currentCoords, z.coordinates)))
     onAlert(`ZONE:${ac.id}`, `YASAK BÖLGE İHLALİ — ${ac.name}`, "danger");
 
   const trail = [...(ac.trail || []), currentCoords].slice(-TRAIL_MAX);
@@ -96,9 +100,10 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
   const aircraft = {
     ...ac, currentCoords, targetCoords, waypoints, heading,
     speed: Math.round(spd), altitude: Math.round(alt),
+    pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
     battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
     moving, rtb, geofenceAlert: geoOut, collisionAlert: false,
-    trail,
+    trail, currentTask,
   };
 
   return { aircraft, arrived };

@@ -9,18 +9,21 @@ import { useEffect, useRef } from "react";
 import { useMap } from "react-leaflet";
 import L from "leaflet";
 import { getCachedIcon } from "../engine/iconCache.js";
+import { getSwarmColor } from "../engine/swarmColors.js";
 
+// Alarm/RTB/seçim yokken iz rengi sürünün rengini yansıtır — 1.Hafta'daki
+// "sürülerin farklı renklendirilmesi" isteri burada karşılanıyor.
 function colorForState(ac) {
   if (ac.geofenceAlert || ac.collisionAlert) return "#ff3b55";
   if (ac.rtb) return "#f5a623";
-  return "#2d3748";
+  return getSwarmColor(ac.swarmId);
 }
 
 function colorForStateSelected(ac, isSelected) {
   if (ac.geofenceAlert || ac.collisionAlert) return "#ff3b55";
   if (ac.rtb) return "#f5a623";
   if (isSelected) return "#00c2ff";
-  return "#2d3748";
+  return getSwarmColor(ac.swarmId);
 }
 
 export default function AircraftLayer({ engine, selection, aircraftCount }) {

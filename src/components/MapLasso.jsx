@@ -1,5 +1,7 @@
 // components/MapLasso.jsx
-// Sağ tık: pan veya kısa tık hedef belirleme
+// Sağ tık: SADECE pan — özel bir işlevle (hedef gönderme, context menu vb.)
+// asla ele geçirilmez.
+// Orta tık: seçili HA varken tıklanan noktaya hedefe gönderme komutu.
 // Sol tık boş alan: seçimi temizle
 // Sol tık marker: useSelection.toggleAircraft → Marker.eventHandlers (AircraftLayer)
 // Sol basılı + üzerinden geç: sürüye ekle (hover multi-select)
@@ -7,7 +9,6 @@
 import { useEffect } from "react";
 import { useMap }    from "react-leaflet";
 
-const PAN_THRESHOLD = 5; // px
 const HOVER_HIT_PX   = 20; // marker'a en yakın piksel eşiği
 
 export default function MapLasso({ onTargetRef, onClearRef, onHoverSelectRef, acRef, setGcsClass, active = true }) {
@@ -16,7 +17,7 @@ export default function MapLasso({ onTargetRef, onClearRef, onHoverSelectRef, ac
   useEffect(() => {
     if (!active) return; // Bölge/rota çizim modundayken normal fare davranışı devre dışı
     const container = map.getContainer();
-    const s = { mode:"idle", sx:0, sy:0, panAnchor:null };
+    const s = { mode:"idle", panAnchor:null };
     let leftHeld = false; // sol tuş basılı mı — hover seçim modu
 
     // ── Sağ tık tarayıcı menüsünü engelle ─────────────────
@@ -59,11 +60,17 @@ export default function MapLasso({ onTargetRef, onClearRef, onHoverSelectRef, ac
       }
 
       if (e.button === 2) {
-        s.sx = e.clientX; s.sy = e.clientY;
-        s.mode = "pan-wait";
+        // Sağ tık = doğrudan pan başlat. Başka hiçbir işlev sağ tıkı ele geçirmez.
+        s.mode = "pan";
         const r = container.getBoundingClientRect();
         s.panAnchor = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
         setGcsClass("pan-active");
+        e.preventDefault();
+      }
+
+      if (e.button === 1) {
+        // Orta tık — tarayıcının otomatik kaydırma imlecini engelle (PDF: "Middle click…
+        // hedef/yer işareti/rota noktasına tıklandığında HA oraya yönelir")
         e.preventDefault();
       }
     };
@@ -77,12 +84,7 @@ export default function MapLasso({ onTargetRef, onClearRef, onHoverSelectRef, ac
         if (id !== null) onHoverSelectRef.current(id);
       }
 
-      if (s.mode === "pan-wait") {
-        if (Math.abs(e.clientX - s.sx) > PAN_THRESHOLD ||
-            Math.abs(e.clientY - s.sy) > PAN_THRESHOLD) {
-          s.mode = "pan";
-        }
-      } else if (s.mode === "pan") {
+      if (s.mode === "pan") {
         const r   = container.getBoundingClientRect();
         const cur = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
         const c   = map.getCenter();
@@ -99,12 +101,15 @@ export default function MapLasso({ onTargetRef, onClearRef, onHoverSelectRef, ac
     // ── MOUSEUP ───────────────────────────────────────────
     const onUp = e => {
       if (e.button === 0) leftHeld = false;
-      if (e.button !== 2) return;
-      const mode = s.mode;
-      s.mode = "idle";
-      setGcsClass("");
-      if (mode === "pan-wait") {
-        // Kısa sağ tık → hedefe gönder
+
+      if (e.button === 2) {
+        s.mode = "idle";
+        setGcsClass("");
+        return;
+      }
+
+      if (e.button === 1) {
+        // Orta tık kalkışı → tıklanan noktaya hedefe gönder
         const r  = container.getBoundingClientRect();
         const ll = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
         onTargetRef.current([ll.lat, ll.lng]);

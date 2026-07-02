@@ -2,6 +2,49 @@
 // Yasak bölge (çokgen) geometrisi ve serbest çizim rota sadeleştirmesi —
 // React/Leaflet'ten bağımsız saf fonksiyonlar. Koordinatlar [lat, lng] çiftleri.
 
+const EARTH_RADIUS_M = 6371000;
+function toRad(d) { return (d * Math.PI) / 180; }
+
+// Haversine — iki [lat,lng] noktası arası gerçek dünya mesafesi (metre).
+// Cetvel ölçümleri için — geoDist'in derece-Öklid mesafesinden farklı olarak
+// gerçek metre birimi döndürür.
+export function haversineMeters(a, b) {
+  const dLat = toRad(b[0] - a[0]);
+  const dLng = toRad(b[1] - a[1]);
+  const la1 = toRad(a[0]), la2 = toRad(b[0]);
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLng / 2) ** 2;
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
+// Ardışık noktalar arası haversine toplamı (çizgisel ölçüm — metre).
+export function polylineLengthMeters(points) {
+  let total = 0;
+  for (let i = 1; i < points.length; i++) total += haversineMeters(points[i - 1], points[i]);
+  return total;
+}
+
+// Çokgen alanı (m²) — enlem/boylamı yerel bir düzleme (metre) izdüşürüp shoelace
+// formülüyle hesaplar. Bölgesel ölçekte (birkaç km) yeterli hassasiyette.
+export function polygonAreaM2(points) {
+  if (points.length < 3) return 0;
+  const lat0 = toRad(points[0][0]);
+  const mPerDegLat = 111320;
+  const mPerDegLng = 111320 * Math.cos(lat0);
+  const xy = points.map(([lat, lng]) => [lng * mPerDegLng, lat * mPerDegLat]);
+  let sum = 0;
+  for (let i = 0; i < xy.length; i++) {
+    const [x1, y1] = xy[i];
+    const [x2, y2] = xy[(i + 1) % xy.length];
+    sum += x1 * y2 - x2 * y1;
+  }
+  return Math.abs(sum) / 2;
+}
+
+// Dairesel ölçüm alanı (m²) — merkez [lat,lng] ve yarıçap (metre).
+export function circleAreaM2(radiusMeters) {
+  return Math.PI * radiusMeters * radiusMeters;
+}
+
 // Ray-casting: nokta çokgenin içinde mi?
 export function pointInPolygon(point, polygon) {
   const [px, py] = point;
@@ -42,34 +85,6 @@ function dist(a, b) {
   return Math.sqrt(dl * dl + dn * dn);
 }
 
-// Nokta - doğru parçası dik mesafesi (Douglas-Peucker için)
-function perpendicularDist(point, lineStart, lineEnd) {
-  const [x, y] = point, [x1, y1] = lineStart, [x2, y2] = lineEnd;
-  const dx = x2 - x1, dy = y2 - y1;
-  const lenSq = dx * dx + dy * dy;
-  if (lenSq === 0) return dist(point, lineStart);
-  const t = ((x - x1) * dx + (y - y1) * dy) / lenSq;
-  const tc = Math.max(0, Math.min(1, t));
-  return dist(point, [x1 + tc * dx, y1 + tc * dy]);
-}
-
-// Douglas-Peucker — serbest çizimden gelen yoğun nokta dizisini sadeleştirir
-export function simplifyPath(points, epsilon) {
-  if (points.length < 3) return points;
-  let maxDist = 0, idx = 0;
-  const [first, last] = [points[0], points[points.length - 1]];
-  for (let i = 1; i < points.length - 1; i++) {
-    const d = perpendicularDist(points[i], first, last);
-    if (d > maxDist) { maxDist = d; idx = i; }
-  }
-  if (maxDist > epsilon) {
-    const left  = simplifyPath(points.slice(0, idx + 1), epsilon);
-    const right = simplifyPath(points.slice(idx), epsilon);
-    return [...left.slice(0, -1), ...right];
-  }
-  return [first, last];
-}
-
 // Çokgenin bounding box köşelerinden start→köşe→end toplamı en kısa olanı,
 // küçük bir güvenlik payıyla dışa ofsetlenmiş biçimde döndürür.
 export function computeDetourWaypoint(start, end, polygon) {
@@ -105,10 +120,10 @@ export function computeDetourWaypoint(start, end, polygon) {
 export function routeAroundZones(start, end, zones, maxDetours = 2) {
   if (!zones || zones.length === 0 || maxDetours <= 0) return [end];
 
-  const blocking = zones.find(z => segmentIntersectsPolygon(start, end, z.points));
+  const blocking = zones.find(z => segmentIntersectsPolygon(start, end, z.coordinates));
   if (!blocking) return [end];
 
-  const detour = computeDetourWaypoint(start, end, blocking.points);
+  const detour = computeDetourWaypoint(start, end, blocking.coordinates);
   const toDetour   = routeAroundZones(start, detour, zones, maxDetours - 1); // her zaman `detour` ile biter
   const fromDetour = routeAroundZones(detour, end, zones, maxDetours - 1);   // her zaman `end` ile biter
   return [...toDetour.slice(0, -1), detour, ...fromDetour];

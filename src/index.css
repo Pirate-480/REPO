@@ -30,7 +30,18 @@ html, body, #root {
 .gcs-root.sidebar-collapsed { --sidebar-w: 44px; }
 
 /* ── Harita ── */
-.map-container { position: absolute; inset: 0; }
+.map-container { position: absolute; inset: 0; transition: none; }
+/* Kamera/Harita ekran değiştirme — kamera büyütüldüğünde harita küçük bir köşe
+   kutusuna küçülür (kamera normalde nerede duruyorsa aynı yere). */
+.map-container--mini {
+  inset: auto; bottom: 50px; right: 10px; width: 300px; height: 169px;
+  border-radius: 7px; overflow: hidden; z-index: 900;
+  border: 1px solid rgba(0,194,255,0.35); box-shadow: 0 4px 18px rgba(0,0,0,0.5);
+}
+.map-container--mini .leaflet-container { height: 100% !important; }
+/* Kamera büyütülünce ana harita alanını kaplar — side-panel(800)/command-bar(820)
+   altında kalacak z-index ile, o ikisi her zaman üstte görünür/tıklanabilir kalır. */
+.camera-feed--big { position: fixed; inset: 0; left: var(--sidebar-w); z-index: 750; transition: left .22s ease; }
 .leaflet-container { width: 100% !important; height: 100vh !important; background: #080b10 !important; }
 .leaflet-grab { cursor: default !important; }
 .leaflet-dragging .leaflet-grab { cursor: default !important; }
@@ -198,6 +209,34 @@ html, body, #root {
 .weather-hud__label { color:var(--c-muted); }
 .weather-hud__val   { font-family:var(--font-mono); font-weight:700; color:var(--c-text); }
 .weather-hud__val.warn { color:var(--c-warning); }
+
+/* ── Renk göstergesi (nokta) — sürü/hedef listelerinde ortak kullanılır ── */
+.color-swatch { width:9px; height:9px; border-radius:50%; flex-shrink:0; display:inline-block; }
+
+/* ── Sürü Özeti ── */
+.swarm-summary { position:absolute; top:10px; right:10px; background:var(--c-panel); border:1px solid var(--c-border); border-radius:8px; backdrop-filter:var(--blur); z-index:820; min-width:170px; max-width:220px; }
+.swarm-summary__header { display:flex; align-items:center; justify-content:space-between; padding:8px 12px; font-size:9px; font-weight:700; letter-spacing:.12em; color:var(--c-muted); text-transform:uppercase; cursor:pointer; }
+.swarm-summary__list { max-height:220px; overflow-y:auto; padding:0 10px 8px; }
+.swarm-summary__row { display:flex; align-items:center; gap:6px; padding:3px 0; font-size:11px; }
+.swarm-summary__name { font-family:var(--font-mono); font-weight:700; color:var(--c-text); flex:1; }
+.swarm-summary__count { color:var(--c-muted); font-family:var(--font-mono); font-size:10px; }
+.swarm-summary__bat { font-family:var(--font-mono); font-weight:700; color:var(--c-success); font-size:10px; min-width:30px; text-align:right; }
+.swarm-summary__bat.warn { color:var(--c-warning); }
+.swarm-summary__alert { color:var(--c-danger); font-size:10px; font-weight:700; }
+
+/* ── Expander / Zaman Çizelgesi ── */
+.expander-panel { position:absolute; left:var(--sidebar-w); right:0; bottom:36px; height:260px; background:var(--c-panel); border-top:1px solid var(--c-border); backdrop-filter:var(--blur); z-index:850; display:flex; flex-direction:column; transition:left .22s ease; }
+.expander-panel__header { display:flex; align-items:center; justify-content:space-between; padding:10px 16px; border-bottom:1px solid var(--c-border); flex-shrink:0; }
+.expander-panel__hint { padding:6px 16px; font-size:10px; color:var(--c-muted); border-bottom:1px solid var(--c-border); flex-shrink:0; }
+.expander-panel__body { flex:1; overflow-y:auto; padding:8px 16px; }
+.expander-swarm { margin-bottom:6px; border:1px solid var(--c-border); border-radius:6px; overflow:hidden; }
+.expander-swarm__header { display:flex; align-items:center; gap:8px; padding:6px 10px; cursor:pointer; font-size:11px; font-weight:700; background:rgba(0,15,40,.4); }
+.expander-swarm__count { margin-left:auto; color:var(--c-muted); font-size:10px; font-family:var(--font-mono); }
+.expander-swarm__body { padding:4px 10px 8px; }
+.expander-row { display:flex; justify-content:space-between; padding:3px 0; font-size:10.5px; font-family:var(--font-mono); border-bottom:1px solid rgba(30,60,100,.2); }
+.expander-row:last-child { border-bottom:none; }
+.expander-row__name { color:var(--c-text); font-weight:700; }
+.expander-row__task { color:var(--c-accent); }
 
 /* ── Alt Çubuk ── */
 .bottom-bar { position:absolute; bottom:0; left:var(--sidebar-w); right:0; height:36px; background:rgba(8,11,16,.92); border-top:1px solid var(--c-border); backdrop-filter:var(--blur); z-index:800; display:flex; align-items:center; padding:0 14px; gap:18px; transition:left .22s ease; }

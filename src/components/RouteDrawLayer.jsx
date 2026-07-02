@@ -1,89 +1,76 @@
 // components/RouteDrawLayer.jsx
-// Serbest çizim rota — "DRAW_ROUTE" modundayken sol tuş basılı tutulup
-// sürüklenirken haritada bir çizgi biriktirir; bırakılınca Douglas-Peucker ile
-// sadeleştirip (ve gerekirse ek olarak alt örnekleyip) onFinish(waypoints) çağırır.
+// Özel rota çizimi — "DRAW_ROUTE" modundayken haritaya sırayla tıklanan
+// noktalar birer waypoint olarak biriktirilir (ZoneDrawLayer/MeasureLayer ile
+// aynı tıkla-ekle deseni). Çift tıklayınca (en az 2 nokta varken) onFinish
+// (waypoints) çağrılır — HA'lar bu noktaları sırayla takip eder.
 
 import { useEffect, useRef, useState } from "react";
-import { useMap, Polyline } from "react-leaflet";
-import { simplifyPath } from "../engine/geometry.js";
+import { useMap, Polyline, CircleMarker } from "react-leaflet";
 
-const SIMPLIFY_EPSILON = 0.0004;
-const MAX_WAYPOINTS    = 15;
-
-function downsample(points, max) {
-  if (points.length <= max) return points;
-  const step = (points.length - 1) / (max - 1);
-  return Array.from({ length: max }, (_, i) => points[Math.round(i * step)]);
-}
+const ROUTE_COLOR = "#00c2ff";
 
 export default function RouteDrawLayer({ active, onFinish, onCancel }) {
   const map = useMap();
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
 
-  // onFinish/onCancel MapWindow'da her render'da yeniden oluşturulan (memoize
-  // edilmemiş) fonksiyonlar — bunları doğrudan efekt bağımlılığına koymak,
-  // ~200ms'lik throttled render döngüsünde dinleyicilerin sürekli sökülüp
-  // yeniden takılmasına (ve tam da bu yüzden bir sürükleme ortasında kaybolmasına)
-  // yol açardı. Bunun yerine ref'te tutulup .current üzerinden okunuyor.
+  // onFinish/onCancel MapWindow'da her render'da yeniden oluşturulan
+  // (memoize edilmemiş) fonksiyonlar — ref üzerinden okunur (bkz. ZoneDrawLayer).
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
   const onCancelRef = useRef(onCancel);
   onCancelRef.current = onCancel;
 
+  // Mod her açıldığında temiz başla
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
   }, [active]);
 
   useEffect(() => {
     if (!active) return;
-    const container = map.getContainer();
-    let drawing = false;
 
-    const toLatLng = (e) => {
-      const r = container.getBoundingClientRect();
-      const ll = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
-      return [ll.lat, ll.lng];
-    };
-
-    const onDown = (e) => {
-      if (e.button !== 0 || !container.contains(e.target)) return;
-      drawing = true;
-      pointsRef.current = [toLatLng(e)];
-      setPoints(pointsRef.current);
-    };
-    const onMove = (e) => {
-      if (!drawing) return;
-      pointsRef.current = [...pointsRef.current, toLatLng(e)];
-      setPoints(pointsRef.current);
-    };
     // onFinish, başka bir bileşenin (MapWindow) state'ini güncelliyor — bu yüzden
     // doğrudan olay işleyicisinde çağrılır, ASLA bir setState updater'ının içinde değil.
-    const onUp = () => {
-      if (!drawing) return;
-      drawing = false;
+    const finish = () => {
       const finished = pointsRef.current;
       pointsRef.current = [];
       setPoints([]);
-      if (finished.length >= 2) {
-        const simplified = simplifyPath(finished, SIMPLIFY_EPSILON);
-        onFinishRef.current(downsample(simplified, MAX_WAYPOINTS));
-      }
+      if (finished.length >= 2) onFinishRef.current(finished);
     };
+
+    const onClick = (e) => {
+      const next = [...pointsRef.current, [e.latlng.lat, e.latlng.lng]];
+      pointsRef.current = next;
+      setPoints(next);
+    };
+
+    const onDblClick = (e) => {
+      e.originalEvent?.preventDefault?.();
+      if (pointsRef.current.length >= 2) finish();
+    };
+
     const onKey = (e) => { if (e.key === "Escape") onCancelRef.current(); };
 
-    document.addEventListener("mousedown", onDown, true);
-    window.addEventListener("mousemove", onMove);
-    window.addEventListener("mouseup", onUp);
+    map.on("click", onClick);
+    map.on("dblclick", onDblClick);
     window.addEventListener("keydown", onKey);
     return () => {
-      document.removeEventListener("mousedown", onDown, true);
-      window.removeEventListener("mousemove", onMove);
-      window.removeEventListener("mouseup", onUp);
+      map.off("click", onClick);
+      map.off("dblclick", onDblClick);
       window.removeEventListener("keydown", onKey);
     };
   }, [active, map]);
 
-  if (!active || points.length < 2) return null;
-  return <Polyline positions={points} pathOptions={{ color: "#00c2ff", weight: 3, opacity: 0.85 }}/>;
+  if (!active || points.length === 0) return null;
+  return (
+    <>
+      {points.length > 1 && (
+        <Polyline positions={points} pathOptions={{ color: ROUTE_COLOR, weight: 3, opacity: 0.85 }}/>
+      )}
+      {points.map((p, i) => (
+        <CircleMarker key={i} center={p} radius={i === 0 ? 6 : 4}
+          pathOptions={{ color: ROUTE_COLOR, fillColor: ROUTE_COLOR, fillOpacity: 1 }}/>
+      ))}
+    </>
+  );
 }

@@ -59,7 +59,7 @@ export default function FormationBar({
         <button className="cmd-btn ghost" onClick={onClear}>✕ Temizle</button>
       </div>
 
-      <div className="command-bar__hint">SAĞ TIK → Hedefe Gönder</div>
+      <div className="command-bar__hint">ORTA TIK → Hedefe Gönder</div>
     </div>
   );
 }
