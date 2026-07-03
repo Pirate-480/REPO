@@ -109,7 +109,7 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
   return { aircraft, arrived };
 }
 
-function markCollisions(list, pairs, onAlert) {
+export function markCollisions(list, pairs, onAlert) {
   const alarmed = new Set();
   pairs.forEach(([idA, idB]) => { alarmed.add(idA); alarmed.add(idB); });
   const next = list.map(ac => alarmed.has(ac.id) ? { ...ac, collisionAlert: true } : ac);

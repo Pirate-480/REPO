@@ -3,15 +3,20 @@
 // noktalar birer waypoint olarak biriktirilir (ZoneDrawLayer/MeasureLayer ile
 // aynı tıkla-ekle deseni). Çift tıklayınca (en az 2 nokta varken) onFinish
 // (waypoints) çağrılır — HA'lar bu noktaları sırayla takip eder.
+//
+// Kalıcı (kaydedilmiş) rotalar da bu bileşen tarafından render edilir — id'ler
+// "route-" önekiyle etiketlenir, MapLasso bu öneki tıklama yönlendirmesinde
+// tanır (RouteDetailsPanel'i açmak için).
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
+import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const ROUTE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 
-export default function RouteDrawLayer({ viewer, active, onFinish, onCancel }) {
+export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]);
 
@@ -60,5 +65,26 @@ export default function RouteDrawLayer({ viewer, active, onFinish, onCancel }) {
     return () => entities.forEach(e => viewer.entities.remove(e));
   }, [viewer, active, points]);
 
-  return null;
+  // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir
+  useEffect(() => {
+    if (!viewer) return;
+    const entities = routes.map(r => viewer.entities.add({
+      id: `route-${r.id}`,
+      polyline: {
+        positions: r.coordinates.map(p => latLngToCartesian(p)),
+        width: 3,
+        material: ROUTE_COLOR.withAlpha(0.6),
+      },
+    }));
+    return () => entities.forEach(e => viewer.entities.remove(e));
+  }, [viewer, routes]);
+
+  const labelItems = routes.map(r => ({
+    id: r.id,
+    anchor: r.coordinates[0],
+    label: r.properties.name || "Rota",
+    className: "cesium-target-label",
+  }));
+
+  return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }

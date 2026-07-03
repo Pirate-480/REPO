@@ -168,6 +168,31 @@ html, body, #root {
 .quick-select-btn:disabled { opacity:.4; cursor:not-allowed; }
 .quick-select-btn:disabled:hover { background:rgba(0,194,255,.1); border-color:rgba(0,194,255,.4); box-shadow:none; }
 
+/* ── Temel Araç Seti (Seç/Cetvel/Hedef/Çiz/Expander) — dikey ikon rayı ── */
+.tool-icon-row { display:flex; flex-direction:column; gap:6px; padding:10px 8px 4px; }
+.tool-icon-btn {
+  width:34px; height:34px; flex-shrink:0; display:flex; align-items:center; justify-content:center;
+  padding:0; border-radius:5px; border:1px solid rgba(0,194,255,.5); background:rgba(0,194,255,.16);
+  font-size:16px; line-height:1; cursor:pointer; transition:all .15s;
+}
+.tool-icon-btn:hover { background:rgba(0,194,255,.3); border-color:var(--c-accent); box-shadow:0 0 8px rgba(0,194,255,.3); }
+.tool-icon-btn.active { background:var(--c-danger); border-color:var(--c-danger); }
+.tool-icon-btn:disabled { opacity:.4; cursor:not-allowed; }
+.tool-icon-btn:disabled:hover { background:rgba(0,194,255,.1); border-color:rgba(0,194,255,.4); box-shadow:none; }
+.tool-flyout-row { display:flex; flex-direction:row; flex-wrap:wrap; gap:6px; padding:2px 8px 10px 8px; }
+.tool-flyout-row .tool-icon-btn { width:30px; height:30px; font-size:14px; opacity:.94; }
+.tool-flyout-row .tool-icon-btn--labeled { width:100%; height:auto; padding:8px 10px; }
+
+/* Panel genişletilmişken: ikon + PARLAK, görünür metin (tooltip'e güvenmeden
+   okunabilir) — sadece daraltılmış (44px) rayda saf ikon kalınır. */
+.tool-icon-btn--labeled {
+  width:100%; height:auto; justify-content:flex-start; gap:10px; padding:9px 12px;
+}
+.tool-icon-btn__label {
+  font-size:12.5px; font-weight:800; color:#eafcff; letter-spacing:.02em; white-space:nowrap;
+}
+.tool-icon-btn--labeled.active .tool-icon-btn__label { color:#fff; }
+
 .count-selector { padding:10px 10px 14px; margin:8px 10px 0; background:rgba(255,140,225,0.05); border:1px solid rgba(255,140,225,0.18); border-radius:10px; }
 .count-selector__label { font-size:10px; font-weight:700; color:var(--c-text); letter-spacing:.04em; margin-bottom:8px; }
 .count-selector__buttons { display:flex; flex-wrap:wrap; gap:6px; }

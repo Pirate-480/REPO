@@ -7,7 +7,13 @@
 const GOLDEN_ANGLE = 137.508;
 const colorCache = new Map();
 
+// Hiçbir sürüye atanmamış (swarmId=null/undefined) uçaklar için sabit nötr
+// renk — null aritmetikte 0'a düşüp yanlışlıkla hue=0 (kırmızı) üretmesin diye
+// ayrı ele alınır.
+const NEUTRAL_COLOR = "#9aa7b5";
+
 export function getSwarmColor(swarmId) {
+  if (swarmId == null) return NEUTRAL_COLOR;
   if (colorCache.has(swarmId)) return colorCache.get(swarmId);
   const hue = (swarmId * GOLDEN_ANGLE) % 360;
   const color = `hsl(${hue.toFixed(1)}, 68%, 56%)`;

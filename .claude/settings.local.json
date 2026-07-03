@@ -11,7 +11,9 @@
       "Bash(curl -s https://registry.npmjs.org/vite-plugin-cesium-engine)",
       "PowerShell(npx playwright --version 2>&1)",
       "PowerShell(npx playwright install chromium 2>&1)",
-      "PowerShell(npx --yes playwright install chromium --with-deps 2>&1)"
+      "PowerShell(npx --yes playwright install chromium --with-deps 2>&1)",
+      "Skill(run)",
+      "Skill(run:*)"
     ]
   }
 }

@@ -8,11 +8,13 @@
 const ICON_SIZE = 34;
 const CENTER = ICON_SIZE / 2;
 
+// "idle" beyaz tabanla çizilir — AircraftLayer bunu billboard.color ile sürü
+// rengine boyar (çarpımsal tint). Gri bir tabanı tonlamak donuk/kirli bir
+// sonuç verirdi; beyaz taban tint'i temiz/doygun tutar.
 const STATE_COLORS = {
-  idle:     { fill: "#556070", ring: "rgba(255,255,255,0.07)", dashed: false, ringWidth: 1 },
+  idle:     { fill: "#ffffff", ring: "rgba(255,255,255,0.35)", dashed: false, ringWidth: 1 },
   selected: { fill: "#00c2ff", ring: "rgba(0,194,255,0.55)",   dashed: false, ringWidth: 1.8 },
   rtb:      { fill: "#f5a623", ring: "rgba(245,166,35,0.45)",  dashed: true,  ringWidth: 1.8 },
-  alarm:    { fill: "#ff3b55", ring: "rgba(255,59,85,0.55)",   dashed: false, ringWidth: 1.8 },
 };
 
 function drawAircraftIcon(ctx, color) {
@@ -66,11 +68,12 @@ const AIRCRAFT_ICONS = {
   idle:     buildAircraftCanvas("idle"),
   selected: buildAircraftCanvas("selected"),
   rtb:      buildAircraftCanvas("rtb"),
-  alarm:    buildAircraftCanvas("alarm"),
 };
 
-export function getAircraftStateKey(selected, rtb, geoAlert, collision) {
-  if (geoAlert || collision) return "alarm";
+// Not: alarm (geofence/çarpışma) durumu artık uçağın rengini/ikonunu
+// KIRMIZIYA çevirmiyor — bu sinyal Alarm sekmesi/istatistik kartından takip
+// edilir, harita üzerindeki uçak ikonu sadece seçim/RTB durumunu gösterir.
+export function getAircraftStateKey(selected, rtb) {
   if (rtb) return "rtb";
   if (selected) return "selected";
   return "idle";

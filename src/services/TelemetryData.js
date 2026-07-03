@@ -99,7 +99,7 @@ export function getFormationOffsets(count, mode, spacing = 0.0009) {
 
 const GRID_OFFSET = 0.0010;
 
-function makeAircraftName(index) {
+export function makeAircraftName(index) {
   const num = String(index + 1).padStart(3, '0');
   return `SÜRÜ-${num}`;
 }
@@ -116,15 +116,16 @@ function makeGridCoords(count) {
   });
 }
 
+// Not: swarmId başlangıçta HERKES için null (nötr) — sürüler önceden
+// belirlenmiş sabit gruplar değil, kullanıcının "Sürü Oluştur" eylemiyle
+// dinamik olarak oluşturduğu/dağıttığı gruplardır (bkz. useSimulationEngine.js
+// #formSwarm/#disbandSwarm). Renk ataması da buna bağlı: nötr uçaklar tek bir
+// sabit renkte, bir sürüye atanan uçaklar o sürünün kendine özgü renginde.
 export function generateInitialAircraftData(count = 16) {
   const firstCount = Math.ceil(count / 2);
   const secondCount = count - firstCount;
   const firstGrid = makeGridCoords(firstCount);
   const secondGrid = makeGridCoords(secondCount);
-  // Sürü numaralandırması üs sınırını AŞMAZ — swarmId'ler global indekse göre
-  // hesaplanırsa 5'lik bir sürü iki farklı üsten (ATATÜRK/ADANA) uçak
-  // içerebilirdi, bu da operasyonel olarak anlamsız olurdu.
-  const swarmsInFirstHalf = Math.ceil(firstCount / DEFAULT_SWARM_SIZE);
   return Array.from({ length: count }, (_, i) => {
     const name = makeAircraftName(i);
     const isAdana = i >= firstCount;
@@ -132,13 +133,10 @@ export function generateInitialAircraftData(count = 16) {
     const baseCoords = isAdana ? ADANA_COORDS : ATATURK_COORDS;
     const lat = baseCoords[0] + row * GRID_OFFSET;
     const lng = baseCoords[1] + col * GRID_OFFSET;
-    const swarmId = isAdana
-      ? swarmsInFirstHalf + Math.floor((i - firstCount) / DEFAULT_SWARM_SIZE) + 1
-      : Math.floor(i / DEFAULT_SWARM_SIZE) + 1;
     return {
       origin:         isAdana ? "ADANA" : "ATATÜRK",
       id:             i + 1,
-      swarmId,
+      swarmId:        null,
       name,
       currentCoords:  [lat, lng],
       targetCoords:   [lat, lng],

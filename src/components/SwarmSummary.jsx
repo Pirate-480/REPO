@@ -12,6 +12,7 @@ export default function SwarmSummary({ acs }) {
   const swarms = useMemo(() => {
     const map = new Map();
     for (const ac of acs) {
+      if (ac.swarmId == null) continue; // nötr (henüz bir sürüye atanmamış) uçaklar listelenmez
       if (!map.has(ac.swarmId)) map.set(ac.swarmId, { swarmId: ac.swarmId, count: 0, batSum: 0, alertCount: 0 });
       const s = map.get(ac.swarmId);
       s.count += 1;

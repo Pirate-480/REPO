@@ -5,7 +5,7 @@
 // birbirinden ayrılır — 300 uçakta her tick'te tüm ağacı yeniden render etmek yerine
 // sadece isteyen taraf (AircraftLayer = 30fps, UI paneller = ~5Hz) abone olur.
 
-import { useCallback, useEffect, useMemo, useRef } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { generateInitialAircraftData, getFormationOffsets } from "../services/TelemetryData.js";
 import { randomWind, geoDist } from "../services/RouteOptimizer.js";
 import { stepSimulation, computeRtbTarget, TICK_MS } from "../engine/simulationEngine.js";
@@ -24,7 +24,7 @@ function makeBlackbox() {
 // motor buradan SADECE type==="zone" olan çizimleri okur (geofence/kaçınma
 // kontrolü için). Bölge oluşturma/silme artık motorun değil, DrawingStore'un
 // sorumluluğu — motor yalnızca tüketici.
-export function useSimulationEngine(initialCount, drawingsRef) {
+export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   const acRef         = useRef(generateInitialAircraftData(initialCount));
   const listenersRef  = useRef(new Set());
   const blackboxRef   = useRef(makeBlackbox());
@@ -33,6 +33,11 @@ export function useSimulationEngine(initialCount, drawingsRef) {
   const weatherRef    = useRef(randomWind());
   const missionsRef   = useRef([]);
   const missionIdRef  = useRef(0);
+  const swarmIdCounterRef = useRef(0); // "Sürü Oluştur" ile atanan sıradaki sürü numarası
+  // AircraftLayer'ın billboard koleksiyonunu ne zaman yeniden kuracağını bilmesi
+  // için filo kompozisyonu değiştiğinde (resetFleet) artan sayaç — WS motoruyla
+  // ortak bir sözleşme (bkz. useTelemetrySocket.js'in fleetVersion'ı).
+  const [fleetVersion, setFleetVersion] = useState(0);
 
   const getZones = useCallback(
     () => (drawingsRef?.current ?? []).filter(d => d.type === "zone"),
@@ -72,7 +77,10 @@ export function useSimulationEngine(initialCount, drawingsRef) {
   }, []);
 
   // ── Ana tick döngüsü ─────────────────────────────────────────
+  // active=false (örn. veri kaynağı WS'e çevrildiğinde) iken setInterval hiç
+  // kurulmaz — pasif motor CPU/zamanlayıcı maliyeti üretmez.
   useEffect(() => {
+    if (!active) return;
     const tick = () => {
       const { aircraftList, arrivedIds } = stepSimulation(acRef.current, weatherRef.current, {
         onAlert: safeAlert,
@@ -98,7 +106,7 @@ export function useSimulationEngine(initialCount, drawingsRef) {
     };
     const id = setInterval(tick, TICK_MS);
     return () => clearInterval(id);
-  }, [safeAlert, onBlackboxSample, notify, getZones]);
+  }, [active, safeAlert, onBlackboxSample, notify, getZones]);
 
   // ── Rüzgar — 60sn'de bir ──────────────────────────────────────
   useEffect(() => {
@@ -119,6 +127,15 @@ export function useSimulationEngine(initialCount, drawingsRef) {
     // Tek nokta (orta tık/hedefe gönder) → HEDEFE_GIT, çok noktalı çizilmiş rota → ROTA_TAKIP
     const task = points.length > 1 ? "ROTA_TAKIP" : "HEDEFE_GIT";
 
+    // Seçilip birlikte uçan HA'lar tanım gereği bir sürüdür — ayrı bir "Sürü
+    // Oluştur" eylemine gerek yok: 2+ uçak birlikte gönderildiğinde o anki
+    // sürü olarak renklendirilir (bkz. engine/swarmColors.js).
+    let dispatchSwarmId = null;
+    if (selected.length > 1) {
+      swarmIdCounterRef.current += 1;
+      dispatchSwarmId = swarmIdCounterRef.current;
+    }
+
     acRef.current = acRef.current.map(ac => {
       if (!selectedIds.has(ac.id)) return ac;
       const idx = selected.findIndex(s => s.id === ac.id);
@@ -133,6 +150,7 @@ export function useSimulationEngine(initialCount, drawingsRef) {
         ...ac, targetCoords: route[0], waypoints: route.slice(1),
         moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
         currentTask: task,
+        swarmId: dispatchSwarmId ?? ac.swarmId,
       };
     });
 
@@ -179,6 +197,17 @@ export function useSimulationEngine(initialCount, drawingsRef) {
     cooldownsRef.current = {};
     missionsRef.current = [];
     missionIdRef.current = 0;
+    swarmIdCounterRef.current = 0;
+    setFleetVersion(v => v + 1);
+    notify();
+  }, [notify]);
+
+  // Seçili uçakları (hangi sürüde olurlarsa olsunlar) tekrar nötr yapar. Sürü
+  // OLUŞTURMA için ayrı bir eylem yok — 2+ HA birlikte gönderildiğinde
+  // dispatchRoute onları otomatik olarak sürü sayar (bkz. yukarısı).
+  const disbandSwarm = useCallback((selectedIds) => {
+    if (!selectedIds || selectedIds.size === 0) return;
+    acRef.current = acRef.current.map(ac => selectedIds.has(ac.id) ? { ...ac, swarmId: null } : ac);
     notify();
   }, [notify]);
 
@@ -188,6 +217,6 @@ export function useSimulationEngine(initialCount, drawingsRef) {
   // gereksiz yere abonelikten çıkıp yeniden abone olurdu.
   return useMemo(() => ({
     acRef, subscribe, blackboxRef, alertLogRef, missionsRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet]);
+    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, fleetVersion,
+  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, fleetVersion]);
 }

@@ -2,8 +2,13 @@
 // Sol tık:           normal seçim (tek/çoklu) VE çizim araçları (Zone/Route/
 //                     Target/Measure kendi handler'larını kurar) — bu bileşen
 //                     sadece "Seç" (NORMAL) modundayken sol tıkı yönetir.
-// Sağ tık:            aktif harita aracını iptal eder, "Seç" moduna döner.
-//                     Modan bağımsız HER ZAMAN aktif (çizim sırasında da çalışmalı).
+//                     Sol basılı + üzerinde gezdirme = hover ile çoklu seçime
+//                     EKLEME (bkz. aşağıdaki HOVER-SELECT bloğu) — dikdörtgen/
+//                     dairesel bir sürükleme şekli YOK, kullanıcı tercihiyle.
+// Sağ tık:            entity-aware: bir hedef/ölçüm üzerindeyse ilgili detay/
+//                     silme menüsünü açar, aksi halde aktif harita aracını
+//                     iptal edip "Seç" moduna döner. Moddan bağımsız HER ZAMAN
+//                     aktif (çizim sırasında da çalışmalı).
 // Orta tık (tek):     seçili HA varken tıklanan noktaya hedefe gönder.
 // Orta çift tık:      tıklanan noktada bir eylem menüsü açar (Noktaya Git /
 //                     Hedef / Yer İşareti / Alan / İptal).
@@ -15,22 +20,36 @@
 // mod) prop'una bağlı ikinci bir efekt/handler'da kalır — ikisi de kendi
 // ScreenSpaceEventHandler örneğini kurar, aynı canvas üzerinde bağımsız
 // çalışırlar, çakışmazlar.
+//
+// classifyEntityId: zone/route/measurement/target prefix'li entity id'lerini
+// tek bir yerden sınıflandırır — hem RIGHT_CLICK hem LEFT_UP bunu kullanır,
+// böylece "bu entity ne anlama geliyor" mantığı iki yerde ayrışmaz.
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, worldToWindowPx } from "../engine/cesiumInteraction.js";
 
 const HOVER_HIT_PX      = 20;  // uçağa en yakın piksel eşiği (hover multi-select)
-const DRAG_THRESHOLD_PX = 4;   // orta tık: bu kadar hareket ederse tık değil pan sayılır
-const DOUBLE_CLICK_MS   = 350; // orta tık: iki tıklama arası bu sürenin altındaysa çift tık
-const DOUBLE_CLICK_PX   = 12;  // ikinci tıklamanın ilkine piksel yakınlık eşiği
+const DRAG_THRESHOLD_PX  = 4;   // orta tık: bu kadar hareket ederse tık değil pan sayılır
+const DOUBLE_CLICK_MS    = 350; // orta tık: iki tıklama arası bu sürenin altındaysa çift tık
+const DOUBLE_CLICK_PX    = 12;  // ikinci tıklamanın ilkine piksel yakınlık eşiği
+
+function classifyEntityId(id) {
+  if (typeof id !== "string") return null;
+  if (id.startsWith("target-"))      return { kind: "target",      rawId: id.slice("target-".length) };
+  if (id.startsWith("zone-"))        return { kind: "zone",        rawId: id.slice("zone-".length) };
+  if (id.startsWith("route-"))       return { kind: "route",       rawId: id.slice("route-".length) };
+  if (id.startsWith("measurement-")) return { kind: "measurement", rawId: id.slice("measurement-".length) };
+  return null;
+}
 
 export default function MapLasso({
-  viewer, onTargetRef, onClearRef, onHoverSelectRef, onAircraftClickRef, onSelectTargetRef,
+  viewer, onTargetRef, onHoverSelectRef, onAircraftClickRef, onSelectTargetRef,
+  onSelectZoneRef, onSelectRouteRef, onMeasurementContextRef,
   onCancelToolRef, onOpenContextMenuRef,
   acRef, setGcsClass, active = true,
 }) {
-  // ── Sağ tık (iptal) + Orta tık (hedefe gönder/menü/pan) — moddan bağımsız, her zaman kurulu ──
+  // ── Sağ tık (entity-aware: hedef/ölçüm menüsü veya iptal) + Orta tık (hedefe gönder/menü/pan) — moddan bağımsız, her zaman kurulu ──
   useEffect(() => {
     if (!viewer) return;
     const canvas = viewer.scene.canvas;
@@ -45,8 +64,12 @@ export default function MapLasso({
     let singleClickTimer = null;
     let lastClick = null; // { pos:{x,y}, time }
 
-    handler.setInputAction(() => {
-      onCancelToolRef.current();
+    handler.setInputAction((e) => {
+      const picked = viewer.scene.pick(e.position);
+      const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
+      if (hit?.kind === "target") { onSelectTargetRef.current(hit.rawId); return; }
+      if (hit?.kind === "measurement") { onMeasurementContextRef.current(hit.rawId, e.position); return; }
+      onCancelToolRef.current(); // zone/route/uçak/boş alan/tanınmayan — DEĞİŞMEDİ
     }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
 
     handler.setInputAction((e) => {
@@ -112,7 +135,7 @@ export default function MapLasso({
     };
   }, [viewer, setGcsClass]); // ref'ler bağımlılık gerektirmez
 
-  // ── Sol tık — SADECE "Seç" modundayken (NORMAL) aktif: seçim/temizleme/hover ──
+  // ── Sol tık — SADECE "Seç" modundayken (NORMAL) aktif: tekli seçim / hover ile çoklu ekleme / temizleme ──
   useEffect(() => {
     if (!viewer || !active) return;
     const canvas = viewer.scene.canvas;
@@ -145,18 +168,17 @@ export default function MapLasso({
       leftDown = false;
       if (dragged) return; // sürükleme zaten hover-select ile işlendi
 
+      // Not: sol tık artık boş alana/tanınmayan bir öğeye tıklanınca seçimi
+      // TEMİZLEMİYOR — seçimi iptal etmenin tek yolu sağ tık (bkz. yukarıdaki
+      // RIGHT_CLICK handler'ı, onCancelToolRef zaten seçimi de temizliyor).
       const picked = viewer.scene.pick(e.position);
       if (picked && picked.id instanceof Cesium.Entity) {
-        const entityId = picked.id.id;
-        if (typeof entityId === "string" && entityId.startsWith("target-")) {
-          onSelectTargetRef.current(entityId.slice("target-".length));
-        } else {
-          onClearRef.current(); // bölge/geofence poligonu — boş alan gibi davran
-        }
+        const hit = classifyEntityId(picked.id.id);
+        if (hit?.kind === "target")      onSelectTargetRef.current(hit.rawId);
+        else if (hit?.kind === "zone")   onSelectZoneRef.current(hit.rawId);
+        else if (hit?.kind === "route")  onSelectRouteRef.current(hit.rawId);
       } else if (picked && picked.id !== undefined) {
         onAircraftClickRef.current(picked.id); // billboard.id = uçağın kendi id'si
-      } else {
-        onClearRef.current();
       }
     }, Cesium.ScreenSpaceEventType.LEFT_UP);
 

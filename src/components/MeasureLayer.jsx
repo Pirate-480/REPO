@@ -7,7 +7,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2 } from "../engine/geometry.js";
+import { haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2, centroid } from "../engine/geometry.js";
+import { formatDistanceMeters, formatAreaM2 } from "../engine/formatters.js";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian } from "../engine/cesiumInteraction.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -15,25 +16,13 @@ import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 const CLOSE_HIT_PX = 16;
 const MEASURE_COLOR = Cesium.Color.fromCssColorString("#00e676");
 
-function formatDistance(m) {
-  return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(0)} m`;
-}
-function formatArea(m2) {
-  return m2 >= 1e6 ? `${(m2 / 1e6).toFixed(2)} km²` : `${m2.toFixed(0)} m²`;
-}
-
 // SidePanel'deki ölçüm listesi de aynı etiketi kullanır — tek kaynak.
 export function measurementLabel(m) {
-  if (m.properties.kind === "AREA") return formatArea(polygonAreaM2(m.coordinates));
+  if (m.properties.kind === "AREA") return formatAreaM2(polygonAreaM2(m.coordinates));
   if (m.properties.kind === "CIRCLE") {
-    return `r=${formatDistance(m.properties.radiusMeters)} · ${formatArea(circleAreaM2(m.properties.radiusMeters))}`;
+    return `r=${formatDistanceMeters(m.properties.radiusMeters)} · ${formatAreaM2(circleAreaM2(m.properties.radiusMeters))}`;
   }
-  return formatDistance(polylineLengthMeters(m.coordinates));
-}
-
-function centroid(points) {
-  const n = points.length;
-  return [points.reduce((s, p) => s + p[0], 0) / n, points.reduce((s, p) => s + p[1], 0) / n];
+  return formatDistanceMeters(polylineLengthMeters(m.coordinates));
 }
 
 function anchorFor(m) {
@@ -135,8 +124,10 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
 
 function addMeasurementEntity(viewer, m) {
   const { kind } = m.properties;
+  const id = `measurement-${m.id}`;
   if (kind === "AREA") {
     return viewer.entities.add({
+      id,
       polygon: {
         hierarchy: m.coordinates.map(p => latLngToCartesian(p)),
         height: 0,
@@ -148,6 +139,7 @@ function addMeasurementEntity(viewer, m) {
   }
   if (kind === "CIRCLE") {
     return viewer.entities.add({
+      id,
       position: latLngToCartesian(m.coordinates[0]),
       ellipse: {
         semiMajorAxis: m.properties.radiusMeters,
@@ -160,6 +152,7 @@ function addMeasurementEntity(viewer, m) {
     });
   }
   return viewer.entities.add({
+    id,
     polyline: {
       positions: m.coordinates.map(p => latLngToCartesian(p)),
       width: 2.5,

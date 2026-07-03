@@ -45,6 +45,13 @@ export function circleAreaM2(radiusMeters) {
   return Math.PI * radiusMeters * radiusMeters;
 }
 
+// Noktaların aritmetik ortalaması — etiket/ikon çapa noktası için yeterli
+// (küçük bölgesel ölçekte gerçek "centroid" ile pratik fark yaratmaz).
+export function centroid(points) {
+  const n = points.length;
+  return [points.reduce((s, p) => s + p[0], 0) / n, points.reduce((s, p) => s + p[1], 0) / n];
+}
+
 // Bir merkez noktadan verilen açıda (derece, kuzeyden saat yönünde) ve
 // mesafede (metre) hedef nokta — küresel "destination point" formülü.
 export function destinationPoint([lat, lng], bearingDeg, distanceMeters) {

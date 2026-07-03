@@ -17,6 +17,7 @@ export default function ExpanderPanel({ acs, onClose }) {
 
   const bySwarm = new Map();
   for (const ac of acs) {
+    if (ac.swarmId == null) continue; // nötr (henüz bir sürüye atanmamış) uçaklar listelenmez
     if (!bySwarm.has(ac.swarmId)) bySwarm.set(ac.swarmId, []);
     bySwarm.get(ac.swarmId).push(ac);
   }

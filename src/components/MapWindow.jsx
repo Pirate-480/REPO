@@ -16,6 +16,7 @@ import { getTargetIconCanvas } from "../engine/iconCache.js";
 import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
 import { circlePolygon } from "../engine/geometry.js";
 import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
+import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
@@ -30,7 +31,10 @@ import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
+import RouteDetailsPanel from "./RouteDetailsPanel.jsx";
+import ZoneDetailsPanel from "./ZoneDetailsPanel.jsx";
 import MeasureLayer   from "./MeasureLayer.jsx";
+import MeasurementDeleteMenu from "./MeasurementDeleteMenu.jsx";
 import MarkerLayer    from "./MarkerLayer.jsx";
 import ContextActionMenu from "./ContextActionMenu.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
@@ -66,11 +70,19 @@ function addGeofenceEntities(viewer, b) {
 
 export default function MapWindow() {
   const [aircraftCount, setAircraftCount] = useState(25);
+  // SIM: yerel simülasyon motoru (Math.random() tabanlı) | WS: canlı WebSocket telemetrisi.
+  // Her iki hook da her zaman instantiate edilir (React hook'ları koşullu çağrılamaz);
+  // pasif olan `active=false` ile tick/bağlantı maliyetini sıfırlar (bkz. useSimulationEngine
+  // ve useTelemetrySocket'in `active` parametresi).
+  const [dataSource, setDataSource] = useState("SIM"); // "SIM" | "WS"
   const drawingStore = useDrawingStore();
-  const engine    = useSimulationEngine(aircraftCount, drawingStore.drawingsRef);
+  const simEngine = useSimulationEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "SIM");
+  const wsEngine  = useTelemetrySocket(aircraftCount, dataSource === "WS");
+  const engine    = dataSource === "SIM" ? simEngine : wsEngine;
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
   const zones        = drawingStore.drawings.filter(d => d.type === "zone");
+  const routes        = drawingStore.drawings.filter(d => d.type === "route");
   const targets       = drawingStore.drawings.filter(d => d.type === "target");
   const measurements  = drawingStore.drawings.filter(d => d.type === "measurement");
   const markers        = drawingStore.drawings.filter(d => d.type === "marker");
@@ -89,9 +101,13 @@ export default function MapWindow() {
   const [interactionMode,  setInteractionMode]  = useState("NORMAL");
   const [measureMode, setMeasureMode] = useState("LINEAR"); // LINEAR | AREA | CIRCLE
   const [editingTargetId, setEditingTargetId] = useState(null);
+  const [editingZoneId, setEditingZoneId] = useState(null);
+  const [editingRouteId, setEditingRouteId] = useState(null);
   const [expanderOpen, setExpanderOpen] = useState(false);
   // Orta çift-tık eylem menüsü — {x, y, latlng} | null
   const [contextMenu, setContextMenu] = useState(null);
+  // Ölçüm sağ-tık silme menüsü — {id, x, y} | null
+  const [measureContextMenu, setMeasureContextMenu] = useState(null);
 
   const formationRef = useRef("FREE");
   formationRef.current = formation;
@@ -193,9 +209,6 @@ export default function MapWindow() {
     selection.clearSelection();
   };
 
-  const onClearRef = useRef(selection.clearSelection);
-  onClearRef.current = selection.clearSelection;
-
   const onHoverSelectRef = useRef(selection.toggleAircraft);
   onHoverSelectRef.current = (id) => {
     if (selection.selectedRef.current.has(id)) return; // zaten seçili → atla
@@ -210,9 +223,31 @@ export default function MapWindow() {
   const onSelectTargetRef = useRef(null);
   onSelectTargetRef.current = (id) => setEditingTargetId(id);
 
-  // ── Sağ tık: aktif harita aracını iptal et, "Seç" moduna dön ─
+  const onSelectZoneRef = useRef(null);
+  onSelectZoneRef.current = (id) => setEditingZoneId(id);
+
+  const onSelectRouteRef = useRef(null);
+  onSelectRouteRef.current = (id) => setEditingRouteId(id);
+
+  const onMeasurementContextRef = useRef(null);
+  onMeasurementContextRef.current = (id, screenPos) =>
+    setMeasureContextMenu({ id, x: screenPos.x, y: screenPos.y });
+
+  // ── Sağ tık: aktif harita aracını iptal et, seçili HA'ları temizle, "Seç"
+  // moduna dön — sadece interactionMode'u değil, seçimi de temizlemezsek,
+  // zaten NORMAL moddayken (araç açık değilken) yapılan sağ tık hiçbir
+  // görünür etki yaratmaz ve kullanıcıya "çalışmıyor" gibi görünür.
   const onCancelToolRef = useRef(null);
-  onCancelToolRef.current = () => setInteractionMode("NORMAL");
+  onCancelToolRef.current = () => {
+    setInteractionMode("NORMAL");
+    selection.clearSelection();
+  };
+
+  // ── SidePanel'deki "Seç" araç ikonu: aynı iptal davranışı ─
+  const handleActivateSelectTool = () => {
+    setInteractionMode("NORMAL");
+    selection.clearSelection();
+  };
 
   // ── Orta çift tık: tıklanan noktada eylem menüsü aç ──────────
   const onOpenContextMenuRef = useRef(null);
@@ -241,17 +276,34 @@ export default function MapWindow() {
     selection.clearSelection();
   };
 
+  const handleDisbandSwarm = () => {
+    if (selection.selectedRef.current.size === 0) return;
+    engine.disbandSwarm(selection.selectedRef.current);
+    selection.clearSelection();
+  };
+
   // ── Yasak bölge çizimi ────────────────────────────────────
   const toggleZoneDraw = () => setInteractionMode(m => m === "DRAW_ZONE" ? "NORMAL" : "DRAW_ZONE");
   const handleZoneFinish = (points) => {
-    if (points && points.length >= 3) drawingStore.add("zone", points, { color: "#ff3b55" });
+    if (points && points.length >= 3) {
+      drawingStore.add("zone", points, { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
+    }
     setInteractionMode("NORMAL");
   };
   const handleZoneCancel = () => setInteractionMode("NORMAL");
+  const handleZoneSave = (id, patch) => drawingStore.update(id, patch);
+  const handleZoneDelete = (id) => drawingStore.remove(id);
+  const editingZone = editingZoneId ? drawingStore.drawings.find(d => d.id === editingZoneId) ?? null : null;
 
   // ── Serbest çizim rota ────────────────────────────────────
   const toggleRouteDraw = () => setInteractionMode(m => m === "DRAW_ROUTE" ? "NORMAL" : "DRAW_ROUTE");
   const handleRouteFinish = (waypoints) => {
+    // Kalıcılık ve filoya gönderim birbirinden bağımsız: seçim boşken çizilen
+    // bir rota da kaydedilir (daha sonra atanmak üzere), atanan rotanın
+    // tersine çevrilmesi o an uçan uçaklara yeniden komut GÖNDERMEZ.
+    if (waypoints && waypoints.length >= 2) {
+      drawingStore.add("route", waypoints, { name: "", altitudesM: waypoints.map(() => 0) });
+    }
     if (selection.selectedRef.current.size > 0) {
       engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
       selection.clearSelection();
@@ -259,12 +311,15 @@ export default function MapWindow() {
     setInteractionMode("NORMAL");
   };
   const handleRouteCancel = () => setInteractionMode("NORMAL");
+  const handleRouteSave = (id, patch) => drawingStore.update(id, patch);
+  const handleRouteDelete = (id) => drawingStore.remove(id);
+  const editingRoute = editingRouteId ? drawingStore.drawings.find(d => d.id === editingRouteId) ?? null : null;
 
   // ── Hedef aracı ─────────────────────────────────────────
   const toggleTargetDraw = () => setInteractionMode(m => m === "DRAW_TARGET" ? "NORMAL" : "DRAW_TARGET");
   const handleTargetMapClick = (latlng) => {
     const preset = TARGET_IMPORTANCE_LEVELS[0];
-    const id = drawingStore.add("target", latlng, { name: "", color: preset.color, importance: preset.id });
+    const id = drawingStore.add("target", latlng, { name: "", color: preset.color, importance: preset.id, altitude: 0 });
     setInteractionMode("NORMAL");
     setEditingTargetId(id);
   };
@@ -299,7 +354,7 @@ export default function MapWindow() {
   const handleContextCreateTarget = () => {
     if (!contextMenu) return;
     const preset = TARGET_IMPORTANCE_LEVELS[0];
-    const id = drawingStore.add("target", contextMenu.latlng, { name: "", color: preset.color, importance: preset.id });
+    const id = drawingStore.add("target", contextMenu.latlng, { name: "", color: preset.color, importance: preset.id, altitude: 0 });
     setEditingTargetId(id);
   };
   const handleContextCreateMarker = (label) => {
@@ -308,7 +363,7 @@ export default function MapWindow() {
   };
   const handleContextCreateZone = (radiusMeters) => {
     if (!contextMenu) return;
-    drawingStore.add("zone", circlePolygon(contextMenu.latlng, radiusMeters), { color: "#ff3b55" });
+    drawingStore.add("zone", circlePolygon(contextMenu.latlng, radiusMeters), { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
   };
 
   const handleAircraftCountChange = (count) => {
@@ -318,6 +373,17 @@ export default function MapWindow() {
     setTargetCoord(null);
     setShowReport(false);
     handleFormationChange("FREE");
+  };
+
+  const handleDataSourceChange = (next) => {
+    if (next === dataSource) return;
+    setDataSource(next);
+    selection.clearSelection();
+    setTargetCoord(null);
+    setShowReport(false);
+    handleFormationChange("FREE");
+    // simEngine/wsEngine kendi `active` geçişiyle zaten sıfırlanır (WS bağlanır,
+    // SIM'in interval'i durur) — burada ayrıca resetFleet çağırmaya gerek yok.
   };
 
   useEffect(() => {
@@ -405,6 +471,7 @@ export default function MapWindow() {
         onFormationChange={handleFormationChange}
         onRTB={handleRTB}
         onClear={selection.clearSelection}
+        onDisbandSwarm={handleDisbandSwarm}
       />
 
       <SidePanel
@@ -420,14 +487,22 @@ export default function MapWindow() {
         aircraftCount={aircraftCount}
         aircraftCountOptions={AIRCRAFT_COUNT_OPTIONS}
         onAircraftCountChange={handleAircraftCountChange}
+        dataSource={dataSource}
+        onDataSourceChange={handleDataSourceChange}
+        wsStatus={wsEngine.wsStatus}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => !c)}
         zones={zones}
         onRemoveZone={drawingStore.remove}
+        onEditZone={setEditingZoneId}
         onSaveDrawings={handleSaveDrawings}
         onLoadDrawings={triggerLoadDrawings}
         zoneDrawActive={interactionMode === "DRAW_ZONE"}
         onToggleZoneDraw={toggleZoneDraw}
+        onActivateSelectTool={handleActivateSelectTool}
+        routes={routes}
+        onRemoveRoute={drawingStore.remove}
+        onEditRoute={setEditingRouteId}
         routeDrawActive={interactionMode === "DRAW_ROUTE"}
         onToggleRouteDraw={toggleRouteDraw}
         targets={targets}
@@ -453,10 +528,12 @@ export default function MapWindow() {
             <MapLasso
               viewer={viewer}
               onTargetRef={onTargetRef}
-              onClearRef={onClearRef}
               onHoverSelectRef={onHoverSelectRef}
               onAircraftClickRef={onAircraftClickRef}
               onSelectTargetRef={onSelectTargetRef}
+              onSelectZoneRef={onSelectZoneRef}
+              onSelectRouteRef={onSelectRouteRef}
+              onMeasurementContextRef={onMeasurementContextRef}
               onCancelToolRef={onCancelToolRef}
               onOpenContextMenuRef={onOpenContextMenuRef}
               acRef={engine.acRef}
@@ -473,6 +550,7 @@ export default function MapWindow() {
             />
             <RouteDrawLayer
               viewer={viewer}
+              routes={routes}
               active={interactionMode === "DRAW_ROUTE"}
               onFinish={handleRouteFinish}
               onCancel={handleRouteCancel}
@@ -512,6 +590,15 @@ export default function MapWindow() {
           />
         )}
 
+        {measureContextMenu && (
+          <MeasurementDeleteMenu
+            x={measureContextMenu.x}
+            y={measureContextMenu.y}
+            onDelete={() => { drawingStore.remove(measureContextMenu.id); setMeasureContextMenu(null); }}
+            onClose={() => setMeasureContextMenu(null)}
+          />
+        )}
+
         <SwarmSummary acs={acs}/>
       </div>
 
@@ -541,8 +628,9 @@ export default function MapWindow() {
               : measureMode === "AREA"
               ? "CETVEL (ALAN): Nokta eklemek için tıkla · İlk noktaya tıkla veya çift tıkla ile kapat · ESC: İptal"
               : "CETVEL (DOĞRUSAL): Nokta eklemek için tıkla · Çift tıkla ile bitir · ESC: İptal"
-            : "SOL TIK: Seç │ SOL BASILI + HOVER: Sürüye Ekle │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ ORTA BASILI: Kaydır │ SAĞ TIK: Aracı İptal Et"}
+            : "SOL TIK: Seç │ SOL BASILI + HOVER: Sürüye Ekle │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ ORTA BASILI: Kaydır │ SAĞ TIK: Seçimi/Aracı İptal Et"}
         </div>
+        
       </div>
 
       {expanderOpen && (
@@ -555,6 +643,24 @@ export default function MapWindow() {
           onSave={handleTargetSave}
           onDelete={handleTargetDelete}
           onClose={() => setEditingTargetId(null)}
+        />
+      )}
+
+      {editingRoute && (
+        <RouteDetailsPanel
+          route={editingRoute}
+          onSave={handleRouteSave}
+          onDelete={handleRouteDelete}
+          onClose={() => setEditingRouteId(null)}
+        />
+      )}
+
+      {editingZone && (
+        <ZoneDetailsPanel
+          zone={editingZone}
+          onSave={handleZoneSave}
+          onDelete={handleZoneDelete}
+          onClose={() => setEditingZoneId(null)}
         />
       )}
 

@@ -5,17 +5,20 @@
 
 import { useState, useEffect } from "react";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
+import { orthometricAltitudeM } from "../engine/egm96Placeholder.js";
 
 export default function TargetDetailsPanel({ target, onSave, onDelete, onClose }) {
   const [name, setName] = useState(target.properties.name || "");
   const [color, setColor] = useState(target.properties.color);
   const [importance, setImportance] = useState(target.properties.importance);
+  const [altitude, setAltitude] = useState(target.properties.altitude ?? 0);
 
   // Farklı bir hedef seçildiğinde formu onunla senkronla
   useEffect(() => {
     setName(target.properties.name || "");
     setColor(target.properties.color);
     setImportance(target.properties.importance);
+    setAltitude(target.properties.altitude ?? 0);
   }, [target.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const handleImportanceChange = (id) => {
@@ -25,7 +28,7 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose }
   };
 
   const handleSave = () => {
-    onSave(target.id, { properties: { name, color, importance } });
+    onSave(target.id, { properties: { name, color, importance, altitude: parseFloat(altitude) || 0 } });
     onClose();
   };
 
@@ -71,6 +74,20 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose }
             <div style={{ fontFamily:"var(--font-mono)", fontSize:11.5, color:"var(--c-text)" }}>
               {lat.toFixed(6)}, {lng.toFixed(6)}
             </div>
+          </FormRow>
+
+          <FormRow label="İrtifa (WGS84 Elipsoidal, m)">
+            <input
+              type="number" value={altitude} onChange={e => setAltitude(e.target.value)}
+              style={inputStyle}
+            />
+          </FormRow>
+
+          <FormRow label="Yaklaşık Ortometrik İrtifa (EGM96, kaba)">
+            <div style={{ fontFamily:"var(--font-mono)", fontSize:11.5, color:"var(--c-text)" }}>
+              {orthometricAltitudeM(parseFloat(altitude) || 0, lat).toFixed(1)} m
+            </div>
+            <div style={{ fontSize:9, opacity:.6, marginTop:3 }}>*Gerçek jeoit verisi değil, yaklaşık gösterim.</div>
           </FormRow>
         </div>
 
