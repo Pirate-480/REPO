@@ -147,31 +147,39 @@ export function computeDetourWaypoint(start, end, polygon) {
 }
 
 // start→end bacağını tüm bölgelere karşı kontrol eder, kesişme varsa etrafından
-// dolanacak ara nokta(lar) ekler. Dönüş: [ ...detourWaypoints, end ]
+// dolanacak ara nokta(lar) ekler. Dönüş: [ ...detourWaypoints, end ] BAŞARILI ise,
+// maxDetours sınırına rağmen hâlâ bir bölgeyi kesen bir rota bulunamazsa `null`.
 // ÖNEMLİ: hem start→detour hem detour→end bacaklarını AYRI AYRI tekrar kontrol
 // eder — sadece ikincisini kontrol etmek, uçağın kaçınma noktasına GİDERKEN
 // bölgenin kenarından geçebilmesine yol açan bir açık kapı bırakıyordu.
 export function routeAroundZones(start, end, zones, maxDetours = 2) {
-  if (!zones || zones.length === 0 || maxDetours <= 0) return [end];
+  if (!zones || zones.length === 0) return [end];
 
   const blocking = zones.find(z => segmentIntersectsPolygon(start, end, z.coordinates));
   if (!blocking) return [end];
+  if (maxDetours <= 0) return null; // kaçınma bütçesi tükendi — geçerli bir rota kurulamadı
 
   const detour = computeDetourWaypoint(start, end, blocking.coordinates);
-  const toDetour   = routeAroundZones(start, detour, zones, maxDetours - 1); // her zaman `detour` ile biter
-  const fromDetour = routeAroundZones(detour, end, zones, maxDetours - 1);   // her zaman `end` ile biter
+  const toDetour = routeAroundZones(start, detour, zones, maxDetours - 1); // her zaman `detour` ile biter
+  if (!toDetour) return null;
+  const fromDetour = routeAroundZones(detour, end, zones, maxDetours - 1); // her zaman `end` ile biter
+  if (!fromDetour) return null;
   return [...toDetour.slice(0, -1), detour, ...fromDetour];
 }
 
 // Tek hedefli ([end]) veya çok noktalı ([wp1,wp2,...]) bir rotanın HER bacağını
 // yasak bölgelere karşı kontrol edip gerekli kaçınma noktalarıyla genişletir.
-// Dönüş: düz bir waypoint listesi (varsa detour noktaları dahil, orijinal
-// noktaların hepsi sırayla içinde).
+// Dönüş: başarılıysa düz bir waypoint listesi (varsa detour noktaları dahil,
+// orijinal noktaların hepsi sırayla içinde); herhangi bir bacak için geçerli bir
+// kaçınma rotası bulunamazsa `null` (çağıran taraf bunu "rota planlanamadı"
+// olarak ele almalı — sessizce bölgeyi kesen bir rota asla döndürülmez).
 export function buildAvoidingRoute(start, points, zones) {
   const result = [];
   let from = start;
   for (const to of points) {
-    result.push(...routeAroundZones(from, to, zones));
+    const leg = routeAroundZones(from, to, zones);
+    if (!leg) return null;
+    result.push(...leg);
     from = to;
   }
   return result;

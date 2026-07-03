@@ -15,7 +15,7 @@ function toPoints(route) {
   return route.coordinates.map((c, i) => ({ lat: c[0], lng: c[1], altitude: alts[i] ?? 0 }));
 }
 
-export default function RouteDetailsPanel({ route, onSave, onDelete, onClose }) {
+export default function RouteDetailsPanel({ route, onSave, onDelete, onClose, selCount = 0, onSendToSelection = () => {} }) {
   const [name, setName] = useState(route.properties.name || "");
   const [points, setPoints] = useState(() => toPoints(route));
 
@@ -36,6 +36,16 @@ export default function RouteDetailsPanel({ route, onSave, onDelete, onClose }) 
       properties: { name, altitudesM: points.map(p => p.altitude) },
     });
     onClose();
+  };
+
+  // Seçili İHA'ları BU ANKİ (varsa ters çevrilmiş/elle düzenlenmiş) waypoint
+  // sırasıyla rotaya gönderir — Kaydet sadece kalıcılığı sağlıyordu, uçan
+  // filoya hiçbir komut basmıyordu (bkz. dosya başı yorumu). Kaydetmeyi de
+  // otomatik yapar ki gönderilen rota ile listede görünen rota tutarlı kalsın.
+  const handleSendToSelection = () => {
+    if (selCount === 0) return;
+    handleSave();
+    onSendToSelection(points.map(p => [p.lat, p.lng]));
   };
 
   const handleDelete = () => {
@@ -92,6 +102,16 @@ export default function RouteDetailsPanel({ route, onSave, onDelete, onClose }) 
 
           <button className="btn" style={{ width:"100%" }} onClick={handleReverse}>
             ↕ Ters Çevir (1-2-3 → 3-2-1)
+          </button>
+
+          <button
+            className="btn"
+            style={{ width:"100%", marginTop:8, background:"rgba(0,230,118,.12)", borderColor:"rgba(0,230,118,.4)", color:"var(--c-success)" }}
+            onClick={handleSendToSelection}
+            disabled={selCount === 0}
+            title={selCount === 0 ? "Önce haritadan uçak/sürü seçin" : `${selCount} seçili İHA'yı bu rotaya gönder`}
+          >
+            🛫 Seçili İHA'ları Bu Rotaya Gönder{selCount > 0 ? ` (${selCount})` : ""}
           </button>
         </div>
 

@@ -10,7 +10,7 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
-import { worldToWindowPx } from "../engine/cesiumInteraction.js";
+import { worldToWindowPx, aircraftDisplayHeight } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
 
 // İz her tick'te (33ms) değil, ~200ms'de bir güncellenir — bir iz çizgisinin
@@ -24,8 +24,13 @@ const TRAIL_UPDATE_EVERY_N_TICKS = 6;
 // Throttle edilir (~6/sn @33ms tick) — worldToWindowPx her uçak için matris
 // dönüşümü gerektirir, her karede koşulsuz çağırmak gereksiz maliyet olurdu.
 const CLUSTER_UPDATE_EVERY_N_TICKS = 5;
-const CLUSTER_CELL_PX = 42;
-const CLUSTER_MIN_COUNT = 3; // 1-2'lik gruplar normal billboard olarak kalır
+// Hücre boyutu billboard genişliğine (34px) yakın tutulur — daha büyük bir
+// hücre, ikonlar ekranda birbirine henüz DEĞMEDEN kümelemeyi tetikliyordu
+// ("kümeleme çok erken oluyor" şikayeti). CLUSTER_MIN_COUNT de 3'ten 4'e
+// çıkarıldı — 3 uçaklık küçük gruplar artık kümeye düşmeden kendi
+// ikonlarıyla görünür kalır, kümeleme sadece gerçekten kalabalık noktalarda devreye girer.
+const CLUSTER_CELL_PX = 34;
+const CLUSTER_MIN_COUNT = 4; // 1-3'lük gruplar normal billboard olarak kalır
 const CLUSTER_BADGE_OFFSET = new Cesium.Cartesian2(14, -14); // ikonun sağ-üst köşesi
 // Bir uçak, kümeden art arda kaç yeniden-hesaplamada (~166ms aralıklarla)
 // çıkmış görünürse GERÇEKTEN kümeden ayrılmış sayılır — ızgara hücre sınırında
@@ -35,15 +40,13 @@ const CLUSTER_EXIT_HYSTERESIS = 2;
 // Küme rozeti/ikonu tek bir sabit "küme rengi" kullanır — içindeki uçaklar
 // farklı sürülerden gelip farklı iz renklerine sahip olabildiği için (ekran-
 // uzayı kümeleme sürüden bağımsız), karışık renkler yerine tutarlı tek renk.
-const CLUSTER_COLOR = Cesium.Color.fromCssColorString("#7d8ea3");
+const CLUSTER_COLOR = Cesium.Color.fromCssColorString("#000000");
 
-// ac.altitude gerçek metre değeridir (300-15000) — 6km menzilden izlenen bu
-// eğik kamerada ham değer uçakları çerçevenin çok üstüne fırlatır (irtifa,
-// filonun birkaç yüz metrelik yatay yayılımına kıyasla orantısız büyük).
-// Göreli irtifa farkını yine de görünür kılmak için ölçeklenerek kullanılır —
-// simülasyon verisini değil sadece görüntülemeyi etkiler.
-const ALTITUDE_DISPLAY_SCALE = 0.05;
-function displayHeight(ac) { return ac.altitude * ALTITUDE_DISPLAY_SCALE; }
+// Görüntülenen (ölçeklenmiş) irtifa artık engine/cesiumInteraction.js'te tek
+// kaynak (aircraftDisplayHeight) — MapLasso.jsx'in hit-test'i de AYNI
+// fonksiyonu kullanır, böylece "billboard nerede görünüyor" ile "hit-test
+// neresini kontrol ediyor" birbirinden asla sapmaz.
+const displayHeight = aircraftDisplayHeight;
 
 // Not: geofence/çarpışma alarmı artık uçağı/izini kırmızıya boyamıyor —
 // bu durum Alarm sekmesi/istatistik kartından takip edilir.
@@ -58,8 +61,11 @@ function colorForStateSelected(ac, isSelected) {
   return Cesium.Color.fromCssColorString(getSwarmColor(ac.swarmId));
 }
 
+// trail bazen (WS bağlantısı henüz ilk kareyi tamamlamamışken/geç gelen
+// telemetri) boş ya da undefined gelebilir — savunmacı kontrol olmadan
+// .map çağrısı tüm katmanı çökertip haritayı beyaz ekrana düşürürdü.
 function trailPositions(trail, height) {
-  return trail.map(p => Cesium.Cartesian3.fromDegrees(p[1], p[0], height));
+  return (trail || []).map(p => Cesium.Cartesian3.fromDegrees(p[1], p[0], height));
 }
 
 export default function AircraftLayer({ viewer, engine, selection, aircraftCount }) {
@@ -92,6 +98,9 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
     clusterMissStreakRef.current = new Map();
 
     engine.acRef.current.forEach(ac => {
+      // Geç/eksik telemetri karesi — konumsuz bir uçak için billboard/iz
+      // kurmaya çalışmak Cesium'u (ve dolayısıyla tüm haritayı) çökertir.
+      if (!ac || !ac.currentCoords) return;
       const line = polylines.add({
         positions: trailPositions(ac.trail, displayHeight(ac)),
         width: 1.2,
@@ -146,7 +155,8 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
       if (doCluster && clusterBillboardsRef.current && clusterBadgesRef.current) {
         const projected = [];
         for (const ac of engine.acRef.current) {
-          const p = worldToWindowPx(viewer, ac.currentCoords);
+          if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
+          const p = worldToWindowPx(viewer, ac.currentCoords, displayHeight(ac));
           if (p) projected.push({ id: ac.id, x: p.x, y: p.y, ac });
         }
         const groups = groupByScreenGrid(projected, CLUSTER_CELL_PX);
@@ -203,6 +213,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
       const lastClustered = lastClusteredIdsRef.current;
 
       for (const ac of engine.acRef.current) {
+        if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
         const billboard = billboardByIdRef.current.get(ac.id);
         if (!billboard) continue;
 

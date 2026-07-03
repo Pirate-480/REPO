@@ -3,8 +3,10 @@
 // karosunu (Esri World Imagery, XYZ tile — API anahtarı gerektirmez) çeker.
 // Önceki sürümdeki alakasız stok video klipleri yerine artık gerçek konum.
 import { useState, useEffect, useRef, useCallback } from "react";
+import { satelliteTileUrl } from "../services/config.js";
 
 const SAT_ZOOM = 17; // yakın plan İHA kamerası hissi
+const MAX_TILE_RETRIES = 2; // toplam 3 deneme (ilk + 2 retry) — sonra canvas fallback'e düş
 
 // Standart "slippy map" enlem/boylam → karo (x,y,z) dönüşümü
 function latLngToTile(lat, lng, zoom) {
@@ -17,30 +19,45 @@ function latLngToTile(lat, lng, zoom) {
   return { x, y, z: zoom };
 }
 
-// Ana haritada da kullanılan aynı uydu karo kaynağı (GOOGLE_SAT, MapWindow.jsx) —
+// Ana haritada da kullanılan aynı uydu karo kaynağı (bkz. services/config.js) —
 // tutarlılık ve güvenilirlik için aynı sağlayıcı tekrar kullanılıyor.
-function satelliteTileUrl(lat, lng) {
+function tileUrlForCoords(lat, lng) {
   const { x, y, z } = latLngToTile(lat, lng, SAT_ZOOM);
-  return `https://mt1.google.com/vt/lyrs=s&x=${x}&y=${y}&z=${z}`;
+  return satelliteTileUrl(x, y, z);
 }
 
 export default function CameraFeed({ displayData, big = false, onSwap = () => {} }) {
-  // Sadece uçuştaki (moving=true) uçaklar kamerada görünür
-  const aircraft = (displayData || []).filter(ac => ac.moving);
+  // Sadece uçuştaki (moving=true), konumu olan uçaklar kamerada görünür —
+  // geç/eksik telemetri karesinde ac veya ac.currentCoords olmadan devam etmek
+  // aşağıdaki tileUrlForCoords/HudOverlay'i çökertip haritayı beyaz ekrana düşürürdü.
+  const aircraft = (displayData || []).filter(ac => ac?.moving && ac?.currentCoords);
 
   const [visible,      setVisible]      = useState(true);
   const [currentIdx,   setCurrentIdx]   = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [imgError,     setImgError]     = useState(false);
+  const [retryCount,   setRetryCount]   = useState(0);
 
   // Uçak listesi değişince index sınırı aş
   const safeIdx = aircraft.length > 0 ? currentIdx % aircraft.length : 0;
   const ac      = aircraft[safeIdx] ?? aircraft[0];
-  const imgUrl  = ac ? satelliteTileUrl(ac.currentCoords[0], ac.currentCoords[1]) : null;
+  const imgUrl  = ac ? tileUrlForCoords(ac.currentCoords[0], ac.currentCoords[1]) : null;
+  // Retry denemelerinde tarayıcının aynı URL'i önbellekten sessizce
+  // "başarılı" göstermesini önlemek için gerçek bir yeniden istek zorlanır.
+  const displayUrl = retryCount > 0 && imgUrl ? `${imgUrl}&retry=${retryCount}` : imgUrl;
 
-  // Görüntülenen uçak değişince hata durumunu sıfırla
-  useEffect(() => { setImgError(false); }, [currentIdx]);
+  // Görüntülenen karo değişince (uçak değişimi veya hareketle tile sınırı
+  // aşımı) hata/retry durumunu sıfırla
+  useEffect(() => { setImgError(false); setRetryCount(0); }, [imgUrl]);
+
+  const handleImgError = useCallback(() => {
+    setRetryCount(c => {
+      if (c < MAX_TILE_RETRIES) return c + 1;
+      setImgError(true);
+      return c;
+    });
+  }, []);
 
   // Kamera "büyük" durumdayken gösterilecek uçuşan uçak kalmazsa (bu bileşen
   // null render eder) harita "mini" durumda takılı kalmasın — otomatik geri swap.
@@ -162,10 +179,9 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
         {/* ── Uydu Görüntüsü / Fallback ────────────────────── */}
         {!imgError ? (
           <img
-            key={imgUrl}
-            src={imgUrl}
+            src={displayUrl}
             alt="Uydu görüntüsü"
-            onError={() => setImgError(true)}
+            onError={handleImgError}
             style={{
               width:      "100%",
               height:     "100%",

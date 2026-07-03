@@ -48,6 +48,9 @@ html, body, #root {
    (baseLayerPicker, geocoder, vb.) kapalı olduğundan Leaflet sürümündeki
    pane z-index merdiveni ve zoom-kontrol ofseti gereksiz — silindi, taşınmadı. */
 .cesium-mount { position: absolute; inset: 0; }
+/* Orta-tık VEYA (Seç kapalıyken) sol-tık sürüklemesiyle pan sırasında imleç
+   geri bildirimi (bkz. MapLasso.jsx setGcsClass("pan-active")). */
+.gcs-root.pan-active .cesium-mount { cursor: grabbing; }
 .cesium-viewer, .cesium-widget, .cesium-widget canvas { width: 100% !important; height: 100% !important; background: #080b10; }
 .cesium-viewer-bottom { display: none; } /* Cesium ion attribution şeridi — Leaflet sürümünde de attributionControl={false} idi */
 
@@ -57,6 +60,10 @@ html, body, #root {
 .cesium-label { position: absolute; white-space: nowrap; font-size: 10.5px; font-family: var(--font-mono); font-weight: 700; text-shadow: 0 1px 3px rgba(0,0,0,.9); color: var(--c-text); }
 .cesium-target-label { transform: translate(10px, -50%); }
 .cesium-measure-label { transform: translate(-50%, -50%); color: var(--c-success); }
+/* Henüz kaydedilmemiş, imleçle birlikte hareket eden canlı ölçüm — bitmiş
+   ölçüm etiketlerinden ayırt edilsin diye imlecin yanına ofsetlenir ve
+   soluk/italik gösterilir. */
+.cesium-measure-label--live { transform: translate(14px, 14px); opacity: .85; font-style: italic; }
 .cesium-marker-label { transform: translate(9px, -50%); color: var(--c-success); }
 
 /* ── Orta çift-tık eylem menüsü ── */
@@ -322,3 +329,23 @@ html, body, #root {
 .btn:hover { background:rgba(0,194,255,.18); border-color:var(--c-accent); }
 .btn.danger { color:var(--c-danger); background:rgba(255,59,85,.08); border-color:rgba(255,59,85,.35); }
 .btn.danger:hover { background:rgba(255,59,85,.18); }
+.btn:disabled { opacity:.4; cursor:not-allowed; pointer-events:none; }
+
+/* ── Bounding-box seçim dikdörtgeni (MapLasso — sol basılı sürükle) ── */
+.selection-box {
+  position:absolute; z-index:800; pointer-events:none;
+  border:1.5px dashed var(--c-accent);
+  background:rgba(0,194,255,.12);
+}
+
+/* ── Hata Toast'ı (örn. çizim dosyası yüklenemedi) ── */
+.error-toast {
+  position:fixed; top:16px; left:50%; transform:translateX(-50%);
+  z-index:2500; display:flex; align-items:center; gap:10px;
+  background:rgba(8,14,30,.97); border:1px solid var(--c-danger); border-radius:8px;
+  padding:10px 14px; max-width:min(90vw,480px);
+  font-size:12px; color:var(--c-text); box-shadow:0 4px 18px rgba(0,0,0,.4);
+}
+.error-toast__msg { flex:1; }
+.error-toast__close { background:none; border:1px solid var(--c-border); color:var(--c-muted); border-radius:4px; padding:2px 8px; cursor:pointer; font-size:11px; }
+.error-toast__close:hover { border-color:var(--c-danger); color:var(--c-danger); }

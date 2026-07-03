@@ -136,6 +136,12 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       dispatchSwarmId = swarmIdCounterRef.current;
     }
 
+    // Bölge engeli nedeniyle rota kurulamayan uçaklar dispatch dışı bırakılır —
+    // buildAvoidingRoute null dönerse o uçak eski görevinde/durumunda kalır ve
+    // kullanıcı aşağıda tek bir uyarıyla bilgilendirilir (bkz. routeAroundZones).
+    const dispatchedIds = [];
+    const blockedNames = [];
+
     acRef.current = acRef.current.map(ac => {
       if (!selectedIds.has(ac.id)) return ac;
       const idx = selected.findIndex(s => s.id === ac.id);
@@ -143,8 +149,14 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       const offsetPoints = points.map(([lat, lng]) => [lat + dLat, lng + dLng]);
       const route = buildAvoidingRoute(ac.currentCoords, offsetPoints, getZones());
 
+      if (!route) {
+        blockedNames.push(ac.name);
+        return ac;
+      }
+
       initialDist.set(ac.id, geoDist(ac.currentCoords, route[0]));
       maxTotalWaypoints = Math.max(maxTotalWaypoints, route.length);
+      dispatchedIds.push(ac.id);
 
       return {
         ...ac, targetCoords: route[0], waypoints: route.slice(1),
@@ -154,13 +166,22 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       };
     });
 
+    if (blockedNames.length) {
+      safeAlert(
+        `ROUTE_BLOCKED:${blockedNames.join(",")}`,
+        `ROTA PLANLANAMADI — bölge engeli: ${blockedNames.join(", ")}`,
+        "warning"
+      );
+    }
+    if (dispatchedIds.length === 0) return; // hiçbir uçak için görev oluşturulamadı
+
     missionIdRef.current += 1;
     missionsRef.current = [
       ...missionsRef.current,
       {
         id: missionIdRef.current,
         target: missionTarget,
-        aircraftIds: selected.map(s => s.id),
+        aircraftIds: dispatchedIds,
         initialDist,
         totalWaypoints: maxTotalWaypoints,
         arrivedIds: new Set(),
@@ -170,7 +191,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     ].slice(-MISSION_HISTORY_MAX);
 
     notify();
-  }, [notify, getZones]);
+  }, [notify, getZones, safeAlert]);
 
   const sendToTarget = useCallback((latlng, selectedIds, formationMode) => {
     dispatchRoute([latlng], selectedIds, formationMode, latlng);

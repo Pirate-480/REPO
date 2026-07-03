@@ -49,7 +49,8 @@ export default function SidePanel({
   onLoadDrawings = () => {},
   zoneDrawActive = false,
   onToggleZoneDraw = () => {},
-  onActivateSelectTool = () => {},
+  selectToolActive = false,
+  onToggleSelectTool = () => {},
   routes = [],
   onRemoveRoute = () => {},
   onEditRoute = () => {},
@@ -81,14 +82,12 @@ export default function SidePanel({
   const handleSelectAlarm = () => onSelectMany(acs.filter(a => a.geofenceAlert || a.collisionAlert).map(a => a.id));
   const handleSelectLowBat = () => onSelectMany(acs.filter(a => a.battery < 20).map(a => a.id));
 
-  const selectToolActive = !zoneDrawActive && !routeDrawActive && !targetDrawActive && !measureActive;
-
   // Daraltılmışken (collapsed) bir araç ikonuna basmak paneli de otomatik
   // genişletir — flyout/panel içeriği gerçek genişlik/okunur metin gerektirir,
   // 44px'lik dar rayda sıkışıp görünmez/okunmaz hale gelmemeli.
   const expandIfCollapsed = () => { if (collapsed) onToggleCollapse(); };
 
-  const handleSelectToolClick = () => { setOpenFlyout(null); onActivateSelectTool(); };
+  const handleSelectToolClick = () => { setOpenFlyout(null); onToggleSelectTool(); };
   const handleCetvelMainClick = () => { expandIfCollapsed(); setOpenFlyout(f => f === "CETVEL" ? null : "CETVEL"); };
   const handleCizMainClick    = () => { expandIfCollapsed(); setOpenFlyout(f => f === "CIZ" ? null : "CIZ"); };
   const handleHedefClick      = () => { setOpenFlyout(null); onToggleTargetDraw(); };
@@ -151,8 +150,7 @@ export default function SidePanel({
           <button
             className={btnCls(routeDrawActive ? "active" : "")}
             onClick={handleRouteSubClick}
-            disabled={!routeDrawActive && selCount === 0}
-            title={selCount === 0 ? "Önce uçak/sürü seçin" : "Özel Rota Çiz"}
+            title={selCount === 0 ? "Rota çiz (seçim yokken de kaydedilir, sonra atanabilir)" : "Özel Rota Çiz"}
           >
             ✎<Label>Özel Rota</Label>
           </button>

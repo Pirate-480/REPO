@@ -9,8 +9,12 @@ const colorCache = new Map();
 
 // Hiçbir sürüye atanmamış (swarmId=null/undefined) uçaklar için sabit nötr
 // renk — null aritmetikte 0'a düşüp yanlışlıkla hue=0 (kırmızı) üretmesin diye
-// ayrı ele alınır.
-const NEUTRAL_COLOR = "#9aa7b5";
+// ayrı ele alınır. Koyu zemin (#080b10) üzerinde eski gri (#9aa7b5) neredeyse
+// seçilemiyordu ("fark edilemiyor" şikayeti) — canlı, doygun bir mor/menekşe
+// tercih edildi: mevcut semantik renklerin (seçili=cyan, RTB=turuncu,
+// tehlike=kırmızı, başarı=yeşil) hiçbirine yakın değil, bu yüzden nötr
+// durumla aktif bir sürü/uyarı karıştırılmaz, ama artık kolayca göze çarpar.
+const NEUTRAL_COLOR = "#b46bff";
 
 export function getSwarmColor(swarmId) {
   if (swarmId == null) return NEUTRAL_COLOR;

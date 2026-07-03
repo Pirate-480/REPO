@@ -37,8 +37,8 @@ export const FORMATION_MODES = [
   { id:"DENSE", label:"Yoğun",    icon:"⬡" },
 ];
 
-// 4.Hafta görev tipleri — HA'ların anlık görev tanımı (currentTask) ve
-// gelecekte komutlanacak görev kuyruğu (taskQueue) bu kümeden değer alır.
+// 4.Hafta görev tipleri — HA'ların anlık görev tanımı (currentTask) bu
+// kümeden değer alır.
 export const TASK_TYPES = [
   { id:"TAKSI",         label:"Taksi" },
   { id:"KALKIS",        label:"Kalkış" },
@@ -155,7 +155,6 @@ export function generateInitialAircraftData(count = 16) {
       collisionAlert: false,
       trail:          [[lat, lng]],
       currentTask:    IDLE_TASK,
-      taskQueue:      [],
     };
   });
 }

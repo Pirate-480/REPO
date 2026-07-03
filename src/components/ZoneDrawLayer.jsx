@@ -62,11 +62,14 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
         polygon: {
           hierarchy: z.coordinates.map(p => latLngToCartesian(p)),
           height: 0,
+          // Taktiksel yarı-saydam dolgu — TAM EKRAN kaplayan koyu/siyah bir
+          // overlay değil, bölgenin kendi rengiyle düşük alfalı bir dolgu
+          // (0.2 sabit alfa, taralı modda da ortalama benzer yoğunluk).
           material: z.properties.hatch
             ? Cesium.Material.fromType("Stripe", {
-                evenColor: color.withAlpha(0.35), oddColor: color.withAlpha(0.05), repeat: 12,
+                evenColor: color.withAlpha(0.3), oddColor: color.withAlpha(0.1), repeat: 12,
               })
-            : color.withAlpha(0.15),
+            : color.withAlpha(0.2),
           outline: true,
           outlineColor: color,
         },

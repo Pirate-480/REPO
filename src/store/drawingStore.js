@@ -9,6 +9,19 @@
 // toJSON/loadJSON sayesinde aynı obje hem panelden düzenlenebilir hem de
 // dışa/içe aktarılabilir (Kaydet/Yükle isterleri).
 
+const VALID_TYPES = new Set(["zone", "route", "target", "measurement", "marker"]);
+
+// Yüklenen bir kaydın { id, type, coordinates } şemasına uyup uymadığını kontrol
+// eder — bozuk/elle düzenlenmiş bir dosyanın diğer kodun her yerinde varsaydığı
+// alanları (bkz. dosya başındaki şema yorumu) sessizce eksik bırakmasını önler.
+function isValidDrawing(d) {
+  if (!d || typeof d !== "object") return false;
+  if (typeof d.id !== "string" && typeof d.id !== "number") return false;
+  if (!VALID_TYPES.has(d.type)) return false;
+  if (!Array.isArray(d.coordinates) || d.coordinates.length === 0) return false;
+  return true;
+}
+
 function computeStartCounter(drawings) {
   return drawings.reduce((max, d) => {
     const n = parseInt(String(d.id).split("-").pop(), 10);
@@ -55,9 +68,23 @@ export function createDrawingStore(initial = []) {
 
   const toJSON = () => JSON.stringify(drawings, null, 2);
 
+  // Bozuk JSON veya beklenmeyen şema durumunda anlaşılır bir Error fırlatır —
+  // JSON.parse'ın kendi hatası (senkron SyntaxError) ve şema uyuşmazlığı burada
+  // tek bir yerde yakalanıp kullanıcıya gösterilebilir bir Türkçe mesaja çevrilir
+  // (bkz. çağıran taraf: MapWindow.jsx'in handleLoadDrawingsFile'ı).
   const loadJSON = (json) => {
-    const parsed = typeof json === "string" ? JSON.parse(json) : json;
-    if (!Array.isArray(parsed)) throw new Error("DrawingStore.loadJSON: dizi bekleniyor");
+    let parsed;
+    try {
+      parsed = typeof json === "string" ? JSON.parse(json) : json;
+    } catch {
+      throw new Error("Dosya geçerli bir JSON değil — bozuk veya eksik olabilir.");
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error("Geçersiz çizim dosyası: en üst seviyede bir dizi bekleniyor.");
+    }
+    if (!parsed.every(isValidDrawing)) {
+      throw new Error("Geçersiz çizim dosyası: bir veya daha fazla kayıtta id/type/coordinates alanları eksik veya hatalı.");
+    }
     drawings = parsed;
     counter = computeStartCounter(drawings);
     notify();

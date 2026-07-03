@@ -44,11 +44,11 @@ export function mergeFrame(previousById, wireRows, lastSeenAt, now = Date.now())
         pitch: 0, roll: 0, battery: 100, signalStrength: 100,
         moving: true, rtb: false, geofenceAlert: false, collisionAlert: false,
         trail: [currentCoords],
-        currentTask: IDLE_TASK, taskQueue: [], selected: false,
+        currentTask: IDLE_TASK, selected: false,
       });
     } else {
       nextById.set(id, {
-        ...prev, // origin, name, selected, taskQueue, placeholder alanlar aynen taşınır
+        ...prev, // origin, name, selected, placeholder alanlar aynen taşınır
         swarmId, currentCoords, heading, speed, altitude: alt,
         targetCoords: currentCoords, // WS modunda bağımsız bir hedef kavramı yok
         trail: [...prev.trail, currentCoords].slice(-TRAIL_MAX),

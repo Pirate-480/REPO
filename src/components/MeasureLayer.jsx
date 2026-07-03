@@ -32,6 +32,11 @@ function anchorFor(m) {
 export default function MeasureLayer({ viewer, measurements, active, mode, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]);
+  // Fare imlecinin ANLIK konumu — henüz tıklanmamış "canlı" son nokta. Bu
+  // olmadan metre/m² hesabı sadece tıklanmış noktalar arasında yapılıyordu;
+  // kullanıcı çizerken (son tıktan imlece kadar) hiçbir mesafe/alan
+  // gösterilmiyordu ("doğru çizerken metre hesabı yapılmıyor" şikayeti).
+  const [hoverPoint, setHoverPoint] = useState(null);
 
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
@@ -39,7 +44,19 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
   // Mod her açıldığında/değiştiğinde temiz başla
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
+    setHoverPoint(null);
   }, [active, mode]);
+
+  // ── Canlı imleç takibi — sadece hesap/önizleme için, tıklanana kadar
+  // pointsRef'e YAZILMAZ (finish() hâlâ yalnızca gerçek tıklamaları kullanır) ──
+  useEffect(() => {
+    if (!viewer || !active) return;
+    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    handler.setInputAction((e) => {
+      setHoverPoint(pickGroundLatLng(viewer, e.endPosition));
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    return () => handler.destroy();
+  }, [viewer, active]);
 
   const finish = (finalPoints) => {
     pointsRef.current = [];
@@ -88,15 +105,17 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
     return () => entities.forEach(e => viewer.entities.remove(e));
   }, [viewer, measurements]);
 
-  // Devam eden çizim önizlemesi
+  // Devam eden çizim önizlemesi — çizgi/çokgen son tıklanan noktadan İMLECE
+  // kadar uzatılır (rubber-band), sadece placed noktalar arasında değil.
   useEffect(() => {
-    if (!viewer || !active || points.length === 0) return;
+    if (!viewer || !active || (points.length === 0 && !hoverPoint)) return;
     const entities = [];
     if (mode !== "CIRCLE") {
-      if (points.length > 1) {
+      const linePoints = hoverPoint ? [...points, hoverPoint] : points;
+      if (linePoints.length > 1) {
         entities.push(viewer.entities.add({
           polyline: {
-            positions: points.map(p => latLngToCartesian(p)),
+            positions: linePoints.map(p => latLngToCartesian(p)),
             width: 2,
             material: new Cesium.PolylineDashMaterialProperty({ color: MEASURE_COLOR, dashLength: 8 }),
           },
@@ -106,20 +125,59 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
         position: latLngToCartesian(p),
         point: { pixelSize: i === 0 ? 10 : 7, color: MEASURE_COLOR },
       })));
-    } else if (points.length === 1) {
-      entities.push(viewer.entities.add({
-        position: latLngToCartesian(points[0]),
-        point: { pixelSize: 10, color: MEASURE_COLOR },
-      }));
+    } else {
+      if (points.length === 1) {
+        entities.push(viewer.entities.add({
+          position: latLngToCartesian(points[0]),
+          point: { pixelSize: 10, color: MEASURE_COLOR },
+        }));
+        if (hoverPoint) {
+          const radius = haversineMeters(points[0], hoverPoint);
+          entities.push(viewer.entities.add({
+            position: latLngToCartesian(points[0]),
+            ellipse: {
+              semiMajorAxis: radius, semiMinorAxis: radius, height: 0,
+              material: MEASURE_COLOR.withAlpha(0.08),
+              outline: true, outlineColor: MEASURE_COLOR,
+            },
+          }));
+        }
+      }
     }
     return () => entities.forEach(e => viewer.entities.remove(e));
-  }, [viewer, active, mode, points]);
+  }, [viewer, active, mode, points, hoverPoint]);
 
   const labelItems = measurements.map(m => ({
     id: m.id, anchor: anchorFor(m), label: measurementLabel(m), className: "cesium-measure-label",
   }));
 
-  return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
+  // Canlı (henüz kaydedilmemiş) ölçüm etiketi — imleç son noktaya bağlı
+  // olarak mesafe/alan/yarıçapı ANLIK gösterir.
+  const liveLabelItems = [];
+  if (active && hoverPoint) {
+    if (mode === "CIRCLE" && points.length === 1) {
+      const radius = haversineMeters(points[0], hoverPoint);
+      liveLabelItems.push({
+        id: "live-measure", anchor: hoverPoint,
+        label: `r=${formatDistanceMeters(radius)}`,
+        className: "cesium-measure-label cesium-measure-label--live",
+      });
+    } else if (mode === "AREA" && points.length >= 2) {
+      liveLabelItems.push({
+        id: "live-measure", anchor: hoverPoint,
+        label: formatAreaM2(polygonAreaM2([...points, hoverPoint])),
+        className: "cesium-measure-label cesium-measure-label--live",
+      });
+    } else if (mode === "LINEAR" && points.length >= 1) {
+      liveLabelItems.push({
+        id: "live-measure", anchor: hoverPoint,
+        label: formatDistanceMeters(polylineLengthMeters([...points, hoverPoint])),
+        className: "cesium-measure-label cesium-measure-label--live",
+      });
+    }
+  }
+
+  return <CesiumLabelOverlay viewer={viewer} items={[...labelItems, ...liveLabelItems]} />;
 }
 
 function addMeasurementEntity(viewer, m) {
@@ -151,12 +209,20 @@ function addMeasurementEntity(viewer, m) {
       },
     });
   }
+  // Doğrusal ölçüm bitince "neon glow" ile parlar (PolylineGlowMaterial) —
+  // devam eden çizim önizlemesindeki sade kesikli çizgiden görsel olarak
+  // ayrışsın diye; toplam mesafe zaten labelItems/measurementLabel üzerinden
+  // çizginin ortasına (centroid — 2 noktalık doğruda tam orta) sabit etiket olarak basılıyor.
   return viewer.entities.add({
     id,
     polyline: {
       positions: m.coordinates.map(p => latLngToCartesian(p)),
-      width: 2.5,
-      material: MEASURE_COLOR,
+      width: 6,
+      material: new Cesium.PolylineGlowMaterialProperty({
+        glowPower: 0.25,
+        taperPower: 1,
+        color: MEASURE_COLOR,
+      }),
     },
   });
 }

@@ -12,14 +12,15 @@ import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 
 import { ATATURK_COORDS, GEOFENCE_BOUNDS, GEOFENCE_BOUNDS_ADANA } from "../services/TelemetryData.js";
+import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 import { getTargetIconCanvas } from "../engine/iconCache.js";
-import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
-import { circlePolygon } from "../engine/geometry.js";
+import { latLngToCartesian } from "../engine/cesiumInteraction.js";
 import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
 import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
+import { useMapInteractions } from "../hooks/useMapInteractions.js";
 
 import FormationBar   from "./FormationBar.jsx";
 import SidePanel      from "./SidePanel.jsx";
@@ -34,14 +35,11 @@ import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
 import RouteDetailsPanel from "./RouteDetailsPanel.jsx";
 import ZoneDetailsPanel from "./ZoneDetailsPanel.jsx";
 import MeasureLayer   from "./MeasureLayer.jsx";
-import MeasurementDeleteMenu from "./MeasurementDeleteMenu.jsx";
 import MarkerLayer    from "./MarkerLayer.jsx";
-import ContextActionMenu from "./ContextActionMenu.jsx";
+import MapCommandPanel from "./MapCommandPanel.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
-
-const GOOGLE_SAT = "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}";
 
 const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
 
@@ -88,7 +86,6 @@ export default function MapWindow() {
   const markers        = drawingStore.drawings.filter(d => d.type === "marker");
 
   const [targetCoord, setTargetCoord] = useState(null);
-  const [mouseCoord,  setMouseCoord]  = useState(null);
   const [clock,       setClock]       = useState(new Date());
   const [formation,   setFormation]   = useState("FREE");
   const [showReport,  setShowReport]  = useState(false);
@@ -104,10 +101,6 @@ export default function MapWindow() {
   const [editingZoneId, setEditingZoneId] = useState(null);
   const [editingRouteId, setEditingRouteId] = useState(null);
   const [expanderOpen, setExpanderOpen] = useState(false);
-  // Orta çift-tık eylem menüsü — {x, y, latlng} | null
-  const [contextMenu, setContextMenu] = useState(null);
-  // Ölçüm sağ-tık silme menüsü — {id, x, y} | null
-  const [measureContextMenu, setMeasureContextMenu] = useState(null);
 
   const formationRef = useRef("FREE");
   formationRef.current = formation;
@@ -129,7 +122,7 @@ export default function MapWindow() {
     });
 
     v.imageryLayers.addImageryProvider(
-      new Cesium.UrlTemplateImageryProvider({ url: GOOGLE_SAT, maximumLevel: 20 })
+      new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 })
     );
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
@@ -189,84 +182,27 @@ export default function MapWindow() {
     return () => ro.disconnect();
   }, [viewer]);
 
-  // ── Fare imleci altındaki koordinat — alt bilgi çubuğunda gösterilir ────
-  useEffect(() => {
-    if (!viewer) return;
-    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-    handler.setInputAction((e) => {
-      const ll = pickGroundLatLng(viewer, e.endPosition);
-      if (ll) setMouseCoord(ll);
-    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    return () => handler.destroy();
-  }, [viewer]);
+  // ── Harita etkileşim ref'leri (MapLasso) + orta çift-tık/ölçüm menüsü state'i —
+  // bkz. hooks/useMapInteractions.js
+  const {
+    mouseCoord,
+    onTargetRef, onBoxSelectRef, onAircraftClickRef,
+    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef,
+    contextMenu, setContextMenu,
+    measureContextMenu, setMeasureContextMenu,
+  } = useMapInteractions({
+    viewer, engine, selection, formationRef,
+    setInteractionMode, setEditingTargetId, setEditingZoneId, setEditingRouteId,
+    setTargetCoord,
+  });
 
-  // ── Orta tık hedef gönderme ────────────────────────────────
-  const onTargetRef = useRef(null);
-  onTargetRef.current = ([lat, lng]) => {
-    if (selection.selectedRef.current.size === 0) return;
-    engine.sendToTarget([lat, lng], selection.selectedRef.current, formationRef.current);
-    setTargetCoord([lat, lng]);
-    selection.clearSelection();
-  };
-
-  const onHoverSelectRef = useRef(selection.toggleAircraft);
-  onHoverSelectRef.current = (id) => {
-    if (selection.selectedRef.current.has(id)) return; // zaten seçili → atla
-    const next = new Set(selection.selectedRef.current);
-    next.add(id);
-    selection.applySelection(next);
-  };
-
-  const onAircraftClickRef = useRef(selection.toggleAircraft);
-  onAircraftClickRef.current = (id) => selection.toggleAircraft(id);
-
-  const onSelectTargetRef = useRef(null);
-  onSelectTargetRef.current = (id) => setEditingTargetId(id);
-
-  const onSelectZoneRef = useRef(null);
-  onSelectZoneRef.current = (id) => setEditingZoneId(id);
-
-  const onSelectRouteRef = useRef(null);
-  onSelectRouteRef.current = (id) => setEditingRouteId(id);
-
-  const onMeasurementContextRef = useRef(null);
-  onMeasurementContextRef.current = (id, screenPos) =>
-    setMeasureContextMenu({ id, x: screenPos.x, y: screenPos.y });
-
-  // ── Sağ tık: aktif harita aracını iptal et, seçili HA'ları temizle, "Seç"
-  // moduna dön — sadece interactionMode'u değil, seçimi de temizlemezsek,
-  // zaten NORMAL moddayken (araç açık değilken) yapılan sağ tık hiçbir
-  // görünür etki yaratmaz ve kullanıcıya "çalışmıyor" gibi görünür.
-  const onCancelToolRef = useRef(null);
-  onCancelToolRef.current = () => {
-    setInteractionMode("NORMAL");
-    selection.clearSelection();
-  };
-
-  // ── SidePanel'deki "Seç" araç ikonu: aynı iptal davranışı ─
-  const handleActivateSelectTool = () => {
-    setInteractionMode("NORMAL");
-    selection.clearSelection();
-  };
-
-  // ── Orta çift tık: tıklanan noktada eylem menüsü aç ──────────
-  const onOpenContextMenuRef = useRef(null);
-  onOpenContextMenuRef.current = (screenPos, latlng) => {
-    setContextMenu({ x: screenPos.x, y: screenPos.y, latlng });
-  };
-
-  // ── Hedefe varan uçakların seçimini otomatik temizle ─────
-  useEffect(() => {
-    return engine.subscribe((event) => {
-      if (!event?.arrivedIds?.length) return;
-      const current = selection.selectedRef.current;
-      if (current.size === 0) return;
-      const next = new Set(current);
-      let changed = false;
-      event.arrivedIds.forEach(id => { if (next.delete(id)) changed = true; });
-      if (changed) selection.applySelection(next);
-    });
-  }, [engine, selection]);
+  // ── SidePanel'deki "Seç" araç ikonu — gerçek bir AÇIK/KAPALI araç: "Seç"
+  // kapalıyken sol tık haritayı kaydırır (pan), yalnızca bu buton basılıyken
+  // sol tıkla seçim/bounding-box aktif olur (bkz. MapLasso.jsx mode prop'u).
+  // Diğer çizim araçlarıyla (toggleZoneDraw vb.) AYNI toggle deseni — mevcut
+  // seçimi silmez, sadece haritanın hangi sol-tık davranışını kullanacağını değiştirir.
+  const toggleSelectTool = () => setInteractionMode(m => m === "SELECT" ? "NORMAL" : "SELECT");
 
   const handleFormationChange = (mode) => setFormation(mode);
 
@@ -312,6 +248,16 @@ export default function MapWindow() {
   };
   const handleRouteCancel = () => setInteractionMode("NORMAL");
   const handleRouteSave = (id, patch) => drawingStore.update(id, patch);
+  // Kayıtlı/düzenlenen bir rotayı (RouteDetailsPanel — ters çevrilmiş veya
+  // waypoint'leri elle değiştirilmiş hâliyle) seçili İHA'lara GÖNDERİR.
+  // Kaydetme (drawingStore.update) sadece kalıcılığı sağlıyordu, uçan
+  // filoya hiçbir komut basmıyordu — bu, "seçtiğim uçaklar o rotada
+  // gidebilmeli" isteğini karşılayan eksik parçaydı.
+  const handleRouteSendToSelection = (waypoints) => {
+    if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 2) return;
+    engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
+    selection.clearSelection();
+  };
   const handleRouteDelete = (id) => drawingStore.remove(id);
   const editingRoute = editingRouteId ? drawingStore.drawings.find(d => d.id === editingRouteId) ?? null : null;
 
@@ -345,26 +291,6 @@ export default function MapWindow() {
 
   // ── Yer işaretleri ────────────────────────────────────────
   const handleRemoveMarker = (id) => drawingStore.remove(id);
-
-  // ── Orta çift-tık eylem menüsü komutları ─────────────────
-  const handleContextGoToPoint = () => {
-    if (!contextMenu) return;
-    onTargetRef.current(contextMenu.latlng);
-  };
-  const handleContextCreateTarget = () => {
-    if (!contextMenu) return;
-    const preset = TARGET_IMPORTANCE_LEVELS[0];
-    const id = drawingStore.add("target", contextMenu.latlng, { name: "", color: preset.color, importance: preset.id, altitude: 0 });
-    setEditingTargetId(id);
-  };
-  const handleContextCreateMarker = (label) => {
-    if (!contextMenu) return;
-    drawingStore.add("marker", contextMenu.latlng, { label: label || "İşaret" });
-  };
-  const handleContextCreateZone = (radiusMeters) => {
-    if (!contextMenu) return;
-    drawingStore.add("zone", circlePolygon(contextMenu.latlng, radiusMeters), { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
-  };
 
   const handleAircraftCountChange = (count) => {
     setAircraftCount(count);
@@ -412,9 +338,17 @@ export default function MapWindow() {
 
   const downloadJSON = () => {
     if (!blackboxLog) return;
+    // Dosyanın ne zaman ve kaç uçağa ait veri içerdiği, dosyayı tek başına
+    // (uygulama dışında) inceleyen biri için de açık olsun diye bir header
+    // ekleniyor — asıl kayıtlar (records/alerts) değişmeden korunuyor.
+    const exportPayload = {
+      exportedAt: new Date().toISOString(),
+      aircraftCount: blackboxLog.aircraftSummary.length,
+      ...blackboxLog,
+    };
     const a = document.createElement("a");
     a.href = URL.createObjectURL(
-      new Blob([JSON.stringify(blackboxLog, null, 2)], { type: "application/json" })
+      new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" })
     );
     a.download = `gcs-blackbox-${Date.now()}.json`;
     a.click();
@@ -422,6 +356,7 @@ export default function MapWindow() {
 
   // ── Çizimleri (bölge/rota/hedef/ölçüm) dışa/içe aktarma ────
   const drawingFileInputRef = useRef(null);
+  const [drawingLoadError, setDrawingLoadError] = useState(null);
   const handleSaveDrawings = () => {
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([drawingStore.toJSON()], { type: "application/json" }));
@@ -436,8 +371,12 @@ export default function MapWindow() {
     const reader = new FileReader();
     reader.onload = () => {
       try { drawingStore.loadJSON(reader.result); }
-      catch (err) { console.error("Çizim dosyası yüklenemedi:", err); }
+      catch (err) {
+        console.error("Çizim dosyası yüklenemedi:", err);
+        setDrawingLoadError(err.message || "Çizim dosyası yüklenemedi.");
+      }
     };
+    reader.onerror = () => setDrawingLoadError("Dosya okunamadı.");
     reader.readAsText(file);
   };
 
@@ -499,7 +438,8 @@ export default function MapWindow() {
         onLoadDrawings={triggerLoadDrawings}
         zoneDrawActive={interactionMode === "DRAW_ZONE"}
         onToggleZoneDraw={toggleZoneDraw}
-        onActivateSelectTool={handleActivateSelectTool}
+        selectToolActive={interactionMode === "SELECT"}
+        onToggleSelectTool={toggleSelectTool}
         routes={routes}
         onRemoveRoute={drawingStore.remove}
         onEditRoute={setEditingRouteId}
@@ -528,7 +468,7 @@ export default function MapWindow() {
             <MapLasso
               viewer={viewer}
               onTargetRef={onTargetRef}
-              onHoverSelectRef={onHoverSelectRef}
+              onBoxSelectRef={onBoxSelectRef}
               onAircraftClickRef={onAircraftClickRef}
               onSelectTargetRef={onSelectTargetRef}
               onSelectZoneRef={onSelectZoneRef}
@@ -537,8 +477,12 @@ export default function MapWindow() {
               onCancelToolRef={onCancelToolRef}
               onOpenContextMenuRef={onOpenContextMenuRef}
               acRef={engine.acRef}
+              selectedRef={selection.selectedRef}
+              targets={targets}
+              zones={zones}
+              routes={routes}
               setGcsClass={setGcsClass}
-              active={interactionMode === "NORMAL"}
+              mode={interactionMode}
             />
 
             <ZoneDrawLayer
@@ -577,27 +521,17 @@ export default function MapWindow() {
           </>
         )}
 
-        {contextMenu && (
-          <ContextActionMenu
-            x={contextMenu.x}
-            y={contextMenu.y}
-            hasSelection={selCount > 0}
-            onGoToPoint={handleContextGoToPoint}
-            onCreateTarget={handleContextCreateTarget}
-            onCreateMarker={handleContextCreateMarker}
-            onCreateZone={handleContextCreateZone}
-            onClose={() => setContextMenu(null)}
-          />
-        )}
-
-        {measureContextMenu && (
-          <MeasurementDeleteMenu
-            x={measureContextMenu.x}
-            y={measureContextMenu.y}
-            onDelete={() => { drawingStore.remove(measureContextMenu.id); setMeasureContextMenu(null); }}
-            onClose={() => setMeasureContextMenu(null)}
-          />
-        )}
+        <MapCommandPanel
+          contextMenu={contextMenu}
+          onCloseContextMenu={() => setContextMenu(null)}
+          onGoToPoint={(latlng) => onTargetRef.current(latlng)}
+          measureContextMenu={measureContextMenu}
+          onCloseMeasureContextMenu={() => setMeasureContextMenu(null)}
+          onDeleteMeasurement={drawingStore.remove}
+          hasSelection={selCount > 0}
+          drawingStore={drawingStore}
+          onEditTarget={setEditingTargetId}
+        />
 
         <SwarmSummary acs={acs}/>
       </div>
@@ -628,7 +562,9 @@ export default function MapWindow() {
               : measureMode === "AREA"
               ? "CETVEL (ALAN): Nokta eklemek için tıkla · İlk noktaya tıkla veya çift tıkla ile kapat · ESC: İptal"
               : "CETVEL (DOĞRUSAL): Nokta eklemek için tıkla · Çift tıkla ile bitir · ESC: İptal"
-            : "SOL TIK: Seç │ SOL BASILI + HOVER: Sürüye Ekle │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ ORTA BASILI: Kaydır │ SAĞ TIK: Seçimi/Aracı İptal Et"}
+            : interactionMode === "SELECT"
+            ? "SOL TIK: Seç │ SOL BASILI + SÜRÜKLE: Kutu İçindekileri Ekle │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ SAĞ TIK: Seçimi/Aracı İptal Et"
+            : "SOL BASILI + SÜRÜKLE: Haritayı Kaydır │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ SEÇMEK İÇİN: \"Seç\" aracını aç"}
         </div>
         
       </div>
@@ -652,6 +588,8 @@ export default function MapWindow() {
           onSave={handleRouteSave}
           onDelete={handleRouteDelete}
           onClose={() => setEditingRouteId(null)}
+          selCount={selCount}
+          onSendToSelection={handleRouteSendToSelection}
         />
       )}
 
@@ -682,6 +620,13 @@ export default function MapWindow() {
         type="file" accept=".json,application/json" ref={drawingFileInputRef}
         style={{ display:"none" }} onChange={handleLoadDrawingsFile}
       />
+
+      {drawingLoadError && (
+        <div className="error-toast">
+          <span className="error-toast__msg">⚠ {drawingLoadError}</span>
+          <button className="error-toast__close" onClick={() => setDrawingLoadError(null)}>KAPAT</button>
+        </div>
+      )}
     </div>
   );
 }
