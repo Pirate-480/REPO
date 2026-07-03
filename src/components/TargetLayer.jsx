@@ -1,54 +1,56 @@
 // components/TargetLayer.jsx
 // "Hedef" aracı — DRAW_TARGET modundayken haritaya tıklanan noktaya yeni bir
 // hedef ekler (MapWindow → drawingStore.add). Mevcut hedefler her zaman (mod ne
-// olursa olsun) önem seviyesine göre renklendirilmiş işaretçi olarak render
-// edilir; üzerine tıklanınca detay paneli açılır (MapWindow → onSelectTarget).
+// olursa olsun) önem seviyesine göre renklendirilmiş nokta olarak render edilir;
+// üzerine tıklama seçimi MapLasso'nun ortak scene.pick() yönlendirmesinden
+// gelir (bkz. MapLasso.jsx — tek <canvas>'ta ayrı DOM node'ları olmadığından
+// tüm tıklama yönlendirmesi tek yerde toplanmalı).
+//
+// Not: Leaflet sürümünde etiketler sadece hover'da görünen <Tooltip>'ti;
+// Cesium entity'lerinde yerleşik bir hover-tooltip karşılığı olmadığından
+// (ekran-uzayı pick + DOM senkronizasyonu ek karmaşıklık getirir) burada
+// kalıcı (her zaman görünen) etiketlere basitleştirildi — MeasureLayer'daki
+// permanent tooltip'lerle aynı CesiumLabelOverlay mekanizması kullanılıyor.
 
-import { useEffect, useRef } from "react";
-import { useMap, CircleMarker, Tooltip } from "react-leaflet";
+import { useEffect } from "react";
+import * as Cesium from "cesium";
+import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
+import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
-export default function TargetLayer({ targets, active, onMapClick, onCancel, onSelectTarget }) {
-  const map = useMap();
+export default function TargetLayer({ viewer, targets, active, onMapClick, onCancel }) {
+  useScreenSpaceClickHandler(viewer, active, {
+    onClick: (e) => {
+      const ll = pickGroundLatLng(viewer, e.position);
+      if (ll) onMapClick(ll);
+    },
+    onCancel,
+  });
 
-  // onMapClick/onCancel MapWindow'da her render'da yeniden oluşturulan
-  // (memoize edilmemiş) fonksiyonlar — MapWindow ~200ms'lik throttled render'da
-  // sürekli değiştiği için doğrudan efekt bağımlılığına konulmaz, ref üzerinden
-  // okunur (bkz. ZoneDrawLayer).
-  const onMapClickRef = useRef(onMapClick);
-  onMapClickRef.current = onMapClick;
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
-
+  // Kalıcı hedef noktaları — id'ler "target-" önekiyle etiketlenir, MapLasso
+  // bu öneki tıklama yönlendirmesinde tanır.
   useEffect(() => {
-    if (!active) return;
-    const onClick = (e) => onMapClickRef.current([e.latlng.lat, e.latlng.lng]);
-    const onKey = (e) => { if (e.key === "Escape") onCancelRef.current?.(); };
-    map.on("click", onClick);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      map.off("click", onClick);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [active, map]);
+    if (!viewer) return;
+    const entities = targets.map(t => viewer.entities.add({
+      id: `target-${t.id}`,
+      position: latLngToCartesian(t.coordinates),
+      point: {
+        pixelSize: 14,
+        color: Cesium.Color.fromCssColorString(t.properties.color).withAlpha(0.55),
+        outlineColor: Cesium.Color.fromCssColorString(t.properties.color),
+        outlineWidth: 2,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+    }));
+    return () => entities.forEach(e => viewer.entities.remove(e));
+  }, [viewer, targets]);
 
-  return (
-    <>
-      {targets.map(t => (
-        <CircleMarker
-          key={t.id}
-          center={t.coordinates}
-          radius={9}
-          pathOptions={{
-            color: t.properties.color, weight: 2,
-            fillColor: t.properties.color, fillOpacity: 0.55,
-          }}
-          eventHandlers={{ click: () => onSelectTarget(t.id) }}
-        >
-          <Tooltip direction="top" offset={[0, -8]} opacity={0.9}>
-            {t.properties.name || "Hedef"}
-          </Tooltip>
-        </CircleMarker>
-      ))}
-    </>
-  );
+  const labelItems = targets.map(t => ({
+    id: t.id,
+    anchor: t.coordinates,
+    label: t.properties.name || "Hedef",
+    className: "cesium-target-label",
+  }));
+
+  return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }

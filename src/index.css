@@ -38,19 +38,52 @@ html, body, #root {
   border-radius: 7px; overflow: hidden; z-index: 900;
   border: 1px solid rgba(0,194,255,0.35); box-shadow: 0 4px 18px rgba(0,0,0,0.5);
 }
-.map-container--mini .leaflet-container { height: 100% !important; }
 /* Kamera büyütülünce ana harita alanını kaplar — side-panel(800)/command-bar(820)
    altında kalacak z-index ile, o ikisi her zaman üstte görünür/tıklanabilir kalır. */
 .camera-feed--big { position: fixed; inset: 0; left: var(--sidebar-w); z-index: 750; transition: left .22s ease; }
-.leaflet-container { width: 100% !important; height: 100vh !important; background: #080b10 !important; }
-.leaflet-grab { cursor: default !important; }
-.leaflet-dragging .leaflet-grab { cursor: default !important; }
-.leaflet-pane         { z-index: 400; }
-.leaflet-tile-pane    { z-index: 200; }
-.leaflet-marker-pane  { z-index: 600; }
-.leaflet-popup-pane   { z-index: 700; }
-.leaflet-control      { z-index: 800; }
-.leaflet-left .leaflet-control { margin-left: calc(var(--sidebar-w) + 10px) !important; transition: margin-left .22s ease; }
+
+/* Cesium viewer kapsayıcısı — .map-container'ı tam kaplar (mini-PIP ve
+   komut-çubuğu boyut değişimlerinde ResizeObserver → viewer.resize() ile
+   senkronize edilir, bkz. MapWindow.jsx). Varsayılan Cesium widget'ları
+   (baseLayerPicker, geocoder, vb.) kapalı olduğundan Leaflet sürümündeki
+   pane z-index merdiveni ve zoom-kontrol ofseti gereksiz — silindi, taşınmadı. */
+.cesium-mount { position: absolute; inset: 0; }
+.cesium-viewer, .cesium-widget, .cesium-widget canvas { width: 100% !important; height: 100% !important; background: #080b10; }
+.cesium-viewer-bottom { display: none; } /* Cesium ion attribution şeridi — Leaflet sürümünde de attributionControl={false} idi */
+
+/* Cesium entity'lerine kalıcı DOM etiketi — scene.postRender'a senkronize
+   (bkz. CesiumLabelOverlay.jsx). */
+.cesium-label-layer { position: absolute; inset: 0; overflow: hidden; pointer-events: none; z-index: 5; }
+.cesium-label { position: absolute; white-space: nowrap; font-size: 10.5px; font-family: var(--font-mono); font-weight: 700; text-shadow: 0 1px 3px rgba(0,0,0,.9); color: var(--c-text); }
+.cesium-target-label { transform: translate(10px, -50%); }
+.cesium-measure-label { transform: translate(-50%, -50%); color: var(--c-success); }
+.cesium-marker-label { transform: translate(9px, -50%); color: var(--c-success); }
+
+/* ── Orta çift-tık eylem menüsü ── */
+.context-menu {
+  position: absolute; z-index: 1000; min-width: 190px;
+  background: var(--c-panel); border: 1px solid var(--c-border); border-radius: 8px;
+  backdrop-filter: var(--blur); box-shadow: 0 8px 24px rgba(0,0,0,.5);
+  padding: 6px; display: flex; flex-direction: column; gap: 2px;
+  font-family: var(--font-ui); transform: translate(-8px, -8px);
+}
+.context-menu__item {
+  text-align: left; padding: 8px 10px; border-radius: 5px; border: none;
+  background: transparent; color: var(--c-text); font-size: 12px; font-weight: 600;
+  cursor: pointer; transition: background .12s;
+}
+.context-menu__item:hover:not(:disabled) { background: rgba(0,194,255,.14); }
+.context-menu__item:disabled { color: var(--c-muted); cursor: not-allowed; opacity: .6; }
+.context-menu__item--cancel { color: var(--c-danger); }
+.context-menu__item--cancel:hover { background: rgba(255,59,85,.14); }
+.context-menu__form { display: flex; flex-direction: column; gap: 8px; padding: 6px; }
+.context-menu__input {
+  width: 100%; background: rgba(0,15,40,0.8); border: 1px solid var(--c-border);
+  border-radius: 4px; color: var(--c-text); font-size: 12px;
+  font-family: var(--font-ui); padding: 6px 8px;
+}
+.context-menu__form-actions { display: flex; gap: 6px; }
+.context-menu__form-actions .btn { flex: 1; }
 
 /* ── Komut çubuğu ── */
 .command-bar {
@@ -66,7 +99,6 @@ html, body, #root {
   to   { transform: translateY(0);     opacity: 1; }
 }
 .has-command-bar .map-container { top: 52px; }
-.has-command-bar .leaflet-container { height: calc(100vh - 52px) !important; }
 
 .command-bar__info { display:flex; align-items:center; gap:8px; min-width:200px; flex-shrink:0; padding-right:14px; border-right:1px solid var(--c-border); }
 .command-bar__swatch { width:8px; height:8px; border-radius:50%; flex-shrink:0; }

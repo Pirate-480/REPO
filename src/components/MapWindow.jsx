@@ -1,15 +1,20 @@
-// components/MapWindow.jsx — GCS v4.0
+// components/MapWindow.jsx — GCS v4.0 (Cesium 2.5D)
 // İnce orkestratör: simülasyon motoru (useSimulationEngine), seçim (useSelection)
 // ve UI panellerini besleyen throttled snapshot (useThrottledSnapshot) hook'larını
 // birleştirir. Tick döngüsü, çarpışma tespiti, marker render'ı ve fare yönetimi
-// artık kendi modüllerinde (engine/, hooks/, AircraftLayer, MapLasso) yaşıyor.
+// kendi modüllerinde (engine/, hooks/, AircraftLayer, MapLasso) yaşıyor.
+//
+// Harita motoru CesiumJS — tilted 2.5D görünüm için düz (flat ellipsoid)
+// zemin üzerinde eğik kamera kullanılıyor (bkz. MapLasso.jsx'teki özel
+// sağ-tık pan / sol-tık seçim mantığı, react-leaflet'ten CesiumJS'e taşındı).
 import { useState, useRef, useEffect } from "react";
-import { MapContainer, TileLayer, Marker, Rectangle, useMap } from "react-leaflet";
-import L from "leaflet";
-import "leaflet/dist/leaflet.css";
+import * as Cesium from "cesium";
+import "cesium/Build/Cesium/Widgets/widgets.css";
 
 import { ATATURK_COORDS, GEOFENCE_BOUNDS, GEOFENCE_BOUNDS_ADANA } from "../services/TelemetryData.js";
-import { TARGET_ICON } from "../engine/iconCache.js";
+import { getTargetIconCanvas } from "../engine/iconCache.js";
+import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { circlePolygon } from "../engine/geometry.js";
 import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
@@ -26,49 +31,37 @@ import RouteDrawLayer from "./RouteDrawLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
 import MeasureLayer   from "./MeasureLayer.jsx";
+import MarkerLayer    from "./MarkerLayer.jsx";
+import ContextActionMenu from "./ContextActionMenu.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 
-// ── Leaflet ikon fix ──────────────────────────────────────────
-delete L.Icon.Default.prototype._getIconUrl;
-L.Icon.Default.mergeOptions({
-  iconRetinaUrl: "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon-2x.png",
-  iconUrl:       "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-icon.png",
-  shadowUrl:     "https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/images/marker-shadow.png",
-});
-
 const GOOGLE_SAT = "https://mt1.google.com/vt/lyrs=s&x={x}&y={y}&z={z}";
-const GEOFENCE_RECT = [
-  [GEOFENCE_BOUNDS.north, GEOFENCE_BOUNDS.west],
-  [GEOFENCE_BOUNDS.south, GEOFENCE_BOUNDS.east],
-];
-const GEOFENCE_RECT_ADANA = [
-  [GEOFENCE_BOUNDS_ADANA.north, GEOFENCE_BOUNDS_ADANA.west],
-  [GEOFENCE_BOUNDS_ADANA.south, GEOFENCE_BOUNDS_ADANA.east],
-];
 
 const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
 
-function MouseCoordTracker({ onMove }) {
-  const map = useMap();
-  useEffect(() => {
-    const h = e => onMove([e.latlng.lat, e.latlng.lng]);
-    map.on("mousemove", h);
-    return () => map.off("mousemove", h);
-  }, [map, onMove]);
-  return null;
-}
-
-// Kamera/harita yer değiştirince map-container'ın boyutu CSS ile aniden değişir —
-// Leaflet bunu kendiliğinden fark etmez, invalidateSize() ile tetiklenmesi gerekir.
-function MapResizeOnViewChange({ mainView }) {
-  const map = useMap();
-  useEffect(() => {
-    const t = setTimeout(() => map.invalidateSize(), 50);
-    return () => clearTimeout(t);
-  }, [map, mainView]);
-  return null;
+function addGeofenceEntities(viewer, b) {
+  const color = Cesium.Color.fromCssColorString("#ff3b55");
+  const fill = viewer.entities.add({
+    rectangle: {
+      coordinates: Cesium.Rectangle.fromDegrees(b.west, b.south, b.east, b.north),
+      height: 0,
+      material: color.withAlpha(0.03),
+    },
+  });
+  const outline = viewer.entities.add({
+    polyline: {
+      positions: [
+        latLngToCartesian([b.south, b.west]), latLngToCartesian([b.south, b.east]),
+        latLngToCartesian([b.north, b.east]), latLngToCartesian([b.north, b.west]),
+        latLngToCartesian([b.south, b.west]),
+      ],
+      width: 1.5,
+      material: new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(0.5), dashLength: 12 }),
+    },
+  });
+  return [fill, outline];
 }
 
 export default function MapWindow() {
@@ -80,6 +73,7 @@ export default function MapWindow() {
   const zones        = drawingStore.drawings.filter(d => d.type === "zone");
   const targets       = drawingStore.drawings.filter(d => d.type === "target");
   const measurements  = drawingStore.drawings.filter(d => d.type === "measurement");
+  const markers        = drawingStore.drawings.filter(d => d.type === "marker");
 
   const [targetCoord, setTargetCoord] = useState(null);
   const [mouseCoord,  setMouseCoord]  = useState(null);
@@ -96,9 +90,99 @@ export default function MapWindow() {
   const [measureMode, setMeasureMode] = useState("LINEAR"); // LINEAR | AREA | CIRCLE
   const [editingTargetId, setEditingTargetId] = useState(null);
   const [expanderOpen, setExpanderOpen] = useState(false);
+  // Orta çift-tık eylem menüsü — {x, y, latlng} | null
+  const [contextMenu, setContextMenu] = useState(null);
 
   const formationRef = useRef("FREE");
   formationRef.current = formation;
+
+  // ── Cesium viewer kurulumu — mount'ta bir kere ────────────
+  const mapDivRef = useRef(null);
+  const [viewer, setViewer] = useState(null);
+
+  useEffect(() => {
+    Cesium.Ion.defaultAccessToken = import.meta.env.VITE_CESIUM_ION_TOKEN;
+
+    const v = new Cesium.Viewer(mapDivRef.current, {
+      baseLayer: false,
+      terrainProvider: new Cesium.EllipsoidTerrainProvider(), // düz zemin — her tilt açısında güvenilir pick/pan
+      requestRenderMode: false, // uçaklar sürekli hareket ediyor, sahne asla idle değil
+      animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
+      homeButton: false, sceneModePicker: false, navigationHelpButton: false,
+      fullscreenButton: false, infoBox: false, selectionIndicator: false,
+    });
+
+    v.imageryLayers.addImageryProvider(
+      new Cesium.UrlTemplateImageryProvider({ url: GOOGLE_SAT, maximumLevel: 20 })
+    );
+
+    v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
+    v.scene.skyAtmosphere.show = false;
+    v.scene.fog.enabled = false;
+    v.cesiumWidget.creditContainer.style.display = "none"; // orijinal Leaflet sürümünde de attributionControl={false} idi
+
+    // Kamera her zaman NORMAL/DRAW modundan bağımsız aynı davranmalı — bu
+    // yüzden sol/sağ/orta tık bağlamaları burada, bir kere ve kalıcı olarak
+    // devre dışı bırakılıyor (MapLasso kendi ScreenSpaceEventHandler'ını
+    // sadece NORMAL modda kurar, ama varsayılan kamera kontrolcüsü aksi halde
+    // her zaman aktif kalır ve sol-sürükle-döndür ile çakışırdı).
+    const ctrl = v.scene.screenSpaceCameraController;
+    ctrl.enableRotate = false;
+    ctrl.enableTilt = false;
+    ctrl.enableTranslate = false;
+    ctrl.enableLook = false;
+    ctrl.zoomEventTypes = [Cesium.CameraEventType.WHEEL, Cesium.CameraEventType.PINCH];
+
+    // Çizim araçlarının kendi çift-tık-ile-bitir mantığıyla çakışmasın diye
+    // Cesium'un varsayılan "çift tıkla → entity'ye zoom" davranışı kapatılır.
+    v.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+
+    // camera.setView({destination, orientation}) places the EYE at that exact
+    // lng/lat/height and THEN tilts — with a -45° pitch that puts the ground
+    // point directly below the eye (where ATATURK_COORDS/the aircraft are)
+    // far outside the frustum's vertical FOV, off the bottom of the screen.
+    // lookAt is the correct primitive for "keep this point centered while
+    // orbiting at a given heading/pitch/range" — it derives the eye position
+    // FROM the target instead, so ATATURK_COORDS stays framed in view.
+    v.camera.lookAt(
+      Cesium.Cartesian3.fromDegrees(ATATURK_COORDS[1], ATATURK_COORDS[0], 0),
+      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), 6000)
+    );
+
+    const geofenceEntities = [
+      ...addGeofenceEntities(v, GEOFENCE_BOUNDS),
+      ...addGeofenceEntities(v, GEOFENCE_BOUNDS_ADANA),
+    ];
+
+    setViewer(v);
+
+    return () => {
+      geofenceEntities.forEach(e => v.entities.remove(e));
+      v.destroy();
+      setViewer(null);
+    };
+  }, []);
+
+  // ── Kapsayıcı boyutu CSS ile değişince (mini-PIP, komut çubuğu açılışı)
+  // Cesium bunu kendiliğinden fark etmez — Leaflet'teki invalidateSize()'ın
+  // karşılığı olarak ResizeObserver + viewer.resize().
+  useEffect(() => {
+    if (!viewer || !mapDivRef.current) return;
+    const ro = new ResizeObserver(() => viewer.resize());
+    ro.observe(mapDivRef.current);
+    return () => ro.disconnect();
+  }, [viewer]);
+
+  // ── Fare imleci altındaki koordinat — alt bilgi çubuğunda gösterilir ────
+  useEffect(() => {
+    if (!viewer) return;
+    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    handler.setInputAction((e) => {
+      const ll = pickGroundLatLng(viewer, e.endPosition);
+      if (ll) setMouseCoord(ll);
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    return () => handler.destroy();
+  }, [viewer]);
 
   // ── Orta tık hedef gönderme ────────────────────────────────
   const onTargetRef = useRef(null);
@@ -118,6 +202,22 @@ export default function MapWindow() {
     const next = new Set(selection.selectedRef.current);
     next.add(id);
     selection.applySelection(next);
+  };
+
+  const onAircraftClickRef = useRef(selection.toggleAircraft);
+  onAircraftClickRef.current = (id) => selection.toggleAircraft(id);
+
+  const onSelectTargetRef = useRef(null);
+  onSelectTargetRef.current = (id) => setEditingTargetId(id);
+
+  // ── Sağ tık: aktif harita aracını iptal et, "Seç" moduna dön ─
+  const onCancelToolRef = useRef(null);
+  onCancelToolRef.current = () => setInteractionMode("NORMAL");
+
+  // ── Orta çift tık: tıklanan noktada eylem menüsü aç ──────────
+  const onOpenContextMenuRef = useRef(null);
+  onOpenContextMenuRef.current = (screenPos, latlng) => {
+    setContextMenu({ x: screenPos.x, y: screenPos.y, latlng });
   };
 
   // ── Hedefe varan uçakların seçimini otomatik temizle ─────
@@ -169,7 +269,6 @@ export default function MapWindow() {
     setEditingTargetId(id);
   };
   const handleTargetCancel = () => setInteractionMode("NORMAL");
-  const handleSelectTarget = (id) => setEditingTargetId(id);
   const handleTargetSave = (id, patch) => drawingStore.update(id, patch);
   const handleTargetDelete = (id) => drawingStore.remove(id);
   const editingTarget = editingTargetId ? drawingStore.drawings.find(d => d.id === editingTargetId) ?? null : null;
@@ -188,6 +287,29 @@ export default function MapWindow() {
     setInteractionMode("NORMAL");
   };
   const handleMeasureCancel = () => setInteractionMode("NORMAL");
+
+  // ── Yer işaretleri ────────────────────────────────────────
+  const handleRemoveMarker = (id) => drawingStore.remove(id);
+
+  // ── Orta çift-tık eylem menüsü komutları ─────────────────
+  const handleContextGoToPoint = () => {
+    if (!contextMenu) return;
+    onTargetRef.current(contextMenu.latlng);
+  };
+  const handleContextCreateTarget = () => {
+    if (!contextMenu) return;
+    const preset = TARGET_IMPORTANCE_LEVELS[0];
+    const id = drawingStore.add("target", contextMenu.latlng, { name: "", color: preset.color, importance: preset.id });
+    setEditingTargetId(id);
+  };
+  const handleContextCreateMarker = (label) => {
+    if (!contextMenu) return;
+    drawingStore.add("marker", contextMenu.latlng, { label: label || "İşaret" });
+  };
+  const handleContextCreateZone = (radiusMeters) => {
+    if (!contextMenu) return;
+    drawingStore.add("zone", circlePolygon(contextMenu.latlng, radiusMeters), { color: "#ff3b55" });
+  };
 
   const handleAircraftCountChange = (count) => {
     setAircraftCount(count);
@@ -253,6 +375,26 @@ export default function MapWindow() {
     reader.readAsText(file);
   };
 
+  // ── Hedefe gönderim "ping" işaretçisi ─────────────────────
+  const targetEntityRef = useRef(null);
+  useEffect(() => {
+    if (!viewer) return;
+    if (targetEntityRef.current) {
+      viewer.entities.remove(targetEntityRef.current);
+      targetEntityRef.current = null;
+    }
+    if (targetCoord && movingCount > 0) {
+      targetEntityRef.current = viewer.entities.add({
+        position: latLngToCartesian(targetCoord),
+        billboard: {
+          image: getTargetIconCanvas(),
+          width: 32, height: 32,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+      });
+    }
+  }, [viewer, targetCoord, movingCount]);
+
   return (
     <div className={`gcs-root ${selCount > 0 ? "has-command-bar" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${gcsClass}`}>
 
@@ -297,77 +439,78 @@ export default function MapWindow() {
         measureMode={measureMode}
         measureActive={interactionMode === "DRAW_MEASURE"}
         onToggleMeasure={toggleMeasureDraw}
+        markers={markers}
+        onRemoveMarker={handleRemoveMarker}
         expanderOpen={expanderOpen}
         onToggleExpander={() => setExpanderOpen(o => !o)}
       />
 
       <div className={`map-container ${mainView === "CAMERA" ? "map-container--mini" : ""}`}>
-        <MapContainer
-          center={ATATURK_COORDS} zoom={13}
-          dragging={false}
-          scrollWheelZoom={true}
-          doubleClickZoom={false}
-          attributionControl={false}
-          zoomControl={true}
-          style={{ width:"100%", height:"100vh" }}
-        >
-          <TileLayer url={GOOGLE_SAT} maxZoom={21} maxNativeZoom={20}/>
+        <div ref={mapDivRef} className="cesium-mount"/>
 
-          <Rectangle
-            bounds={GEOFENCE_RECT}
-            pathOptions={{ color:"#ff3b55", weight:1.5, dashArray:"6 4",
-              fillColor:"#ff3b55", fillOpacity:0.03, opacity:0.5 }}
-          />
-          <Rectangle
-            bounds={GEOFENCE_RECT_ADANA}
-            pathOptions={{ color:"#ff3b55", weight:1.5, dashArray:"6 4",
-              fillColor:"#ff3b55", fillOpacity:0.03, opacity:0.5 }}
-          />
+        {viewer && (
+          <>
+            <MapLasso
+              viewer={viewer}
+              onTargetRef={onTargetRef}
+              onClearRef={onClearRef}
+              onHoverSelectRef={onHoverSelectRef}
+              onAircraftClickRef={onAircraftClickRef}
+              onSelectTargetRef={onSelectTargetRef}
+              onCancelToolRef={onCancelToolRef}
+              onOpenContextMenuRef={onOpenContextMenuRef}
+              acRef={engine.acRef}
+              setGcsClass={setGcsClass}
+              active={interactionMode === "NORMAL"}
+            />
 
-          <MapLasso
-            onTargetRef={onTargetRef}
-            onClearRef={onClearRef}
-            onHoverSelectRef={onHoverSelectRef}
-            acRef={engine.acRef}
-            setGcsClass={setGcsClass}
-            active={interactionMode === "NORMAL"}
-          />
-          <MouseCoordTracker onMove={setMouseCoord}/>
-          <MapResizeOnViewChange mainView={mainView}/>
+            <ZoneDrawLayer
+              viewer={viewer}
+              zones={zones}
+              active={interactionMode === "DRAW_ZONE"}
+              onFinish={handleZoneFinish}
+              onCancel={handleZoneCancel}
+            />
+            <RouteDrawLayer
+              viewer={viewer}
+              active={interactionMode === "DRAW_ROUTE"}
+              onFinish={handleRouteFinish}
+              onCancel={handleRouteCancel}
+            />
+            <TargetLayer
+              viewer={viewer}
+              targets={targets}
+              active={interactionMode === "DRAW_TARGET"}
+              onMapClick={handleTargetMapClick}
+              onCancel={handleTargetCancel}
+            />
+            <MeasureLayer
+              viewer={viewer}
+              measurements={measurements}
+              active={interactionMode === "DRAW_MEASURE"}
+              mode={measureMode}
+              onFinish={handleMeasureFinish}
+              onCancel={handleMeasureCancel}
+            />
 
-          <ZoneDrawLayer
-            zones={zones}
-            active={interactionMode === "DRAW_ZONE"}
-            onFinish={handleZoneFinish}
-            onCancel={handleZoneCancel}
-          />
-          <RouteDrawLayer
-            active={interactionMode === "DRAW_ROUTE"}
-            onFinish={handleRouteFinish}
-            onCancel={handleRouteCancel}
-          />
+            <MarkerLayer viewer={viewer} markers={markers}/>
 
-          <TargetLayer
-            targets={targets}
-            active={interactionMode === "DRAW_TARGET"}
-            onMapClick={handleTargetMapClick}
-            onCancel={handleTargetCancel}
-            onSelectTarget={handleSelectTarget}
-          />
-          <MeasureLayer
-            measurements={measurements}
-            active={interactionMode === "DRAW_MEASURE"}
-            mode={measureMode}
-            onFinish={handleMeasureFinish}
-            onCancel={handleMeasureCancel}
-          />
+            <AircraftLayer viewer={viewer} engine={engine} selection={selection} aircraftCount={aircraftCount}/>
+          </>
+        )}
 
-          <AircraftLayer engine={engine} selection={selection} aircraftCount={aircraftCount}/>
-
-          {targetCoord && movingCount>0 && (
-            <Marker position={targetCoord} icon={TARGET_ICON} zIndexOffset={-50}/>
-          )}
-        </MapContainer>
+        {contextMenu && (
+          <ContextActionMenu
+            x={contextMenu.x}
+            y={contextMenu.y}
+            hasSelection={selCount > 0}
+            onGoToPoint={handleContextGoToPoint}
+            onCreateTarget={handleContextCreateTarget}
+            onCreateMarker={handleContextCreateMarker}
+            onCreateZone={handleContextCreateZone}
+            onClose={() => setContextMenu(null)}
+          />
+        )}
 
         <SwarmSummary acs={acs}/>
       </div>
@@ -398,7 +541,7 @@ export default function MapWindow() {
               : measureMode === "AREA"
               ? "CETVEL (ALAN): Nokta eklemek için tıkla · İlk noktaya tıkla veya çift tıkla ile kapat · ESC: İptal"
               : "CETVEL (DOĞRUSAL): Nokta eklemek için tıkla · Çift tıkla ile bitir · ESC: İptal"
-            : "SOL TIK: Seç │ SOL BASILI + HOVER: Sürüye Ekle │ ORTA TIK: Hedefe Gönder │ SAĞ SÜR: Pan"}
+            : "SOL TIK: Seç │ SOL BASILI + HOVER: Sürüye Ekle │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ ORTA BASILI: Kaydır │ SAĞ TIK: Aracı İptal Et"}
         </div>
       </div>
 

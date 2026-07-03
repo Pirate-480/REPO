@@ -8,7 +8,10 @@
       "PowerShell(Get-Command npm -ErrorAction SilentlyContinue)",
       "PowerShell(Get-ChildItem -Path \"C:\\\\Program Files\\\\nodejs\",\"C:\\\\Program Files \\(x86\\)\\\\nodejs\",\"$env:APPDATA\\\\npm\",\"$env:LOCALAPPDATA\\\\Programs\" -Filter \"node.exe\" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 5 FullName)",
       "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" https://registry.npmjs.org/vite-plugin-cesium-engine)",
-      "Bash(curl -s https://registry.npmjs.org/vite-plugin-cesium-engine)"
+      "Bash(curl -s https://registry.npmjs.org/vite-plugin-cesium-engine)",
+      "PowerShell(npx playwright --version 2>&1)",
+      "PowerShell(npx playwright install chromium 2>&1)",
+      "PowerShell(npx --yes playwright install chromium --with-deps 2>&1)"
     ]
   }
 }

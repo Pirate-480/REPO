@@ -1,84 +1,128 @@
 // components/AircraftLayer.jsx
-// Uçak marker + iz (trail) katmanı — TAMAMEN imperatif Leaflet API'si ile.
-// React hiçbir zaman N tane <Marker>/<Polyline> reconcile etmez; bu bileşen
-// null render eder, markerları bir kere kurar ve her tick'te doğrudan
-// marker.setLatLng()/setIcon() ile günceller. 300 uçak x 30fps'te React
-// reconciliation'ı devre dışı bırakan asıl performans değişikliği burada.
+// Uçak billboard + iz (trail) katmanı — TAMAMEN imperatif Cesium API'si ile.
+// React hiçbir zaman N tane <Entity> reconcile etmez; bu bileşen null render
+// eder, bir BillboardCollection/PolylineCollection kurar ve her tick'te
+// doğrudan billboard.position/rotation günceller. 500 uçak x 30fps'te
+// React reconciliation'ı devre dışı bırakan asıl performans değişikliği
+// burada (Leaflet sürümündeki aynı tasarımın Cesium karşılığı).
 
 import { useEffect, useRef } from "react";
-import { useMap } from "react-leaflet";
-import L from "leaflet";
-import { getCachedIcon } from "../engine/iconCache.js";
+import * as Cesium from "cesium";
+import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 
-// Alarm/RTB/seçim yokken iz rengi sürünün rengini yansıtır — 1.Hafta'daki
-// "sürülerin farklı renklendirilmesi" isteri burada karşılanıyor.
+// İz her tick'te (33ms) değil, ~200ms'de bir güncellenir — bir iz çizgisinin
+// göze çarpır şekilde her karede değişmesi gerekmiyor, 500 uçak x 110 nokta
+// için gereksiz maliyet.
+const TRAIL_UPDATE_EVERY_N_TICKS = 6;
+
+// ac.altitude gerçek metre değeridir (300-15000) — 6km menzilden izlenen bu
+// eğik kamerada ham değer uçakları çerçevenin çok üstüne fırlatır (irtifa,
+// filonun birkaç yüz metrelik yatay yayılımına kıyasla orantısız büyük).
+// Göreli irtifa farkını yine de görünür kılmak için ölçeklenerek kullanılır —
+// simülasyon verisini değil sadece görüntülemeyi etkiler.
+const ALTITUDE_DISPLAY_SCALE = 0.05;
+function displayHeight(ac) { return ac.altitude * ALTITUDE_DISPLAY_SCALE; }
+
 function colorForState(ac) {
-  if (ac.geofenceAlert || ac.collisionAlert) return "#ff3b55";
-  if (ac.rtb) return "#f5a623";
-  return getSwarmColor(ac.swarmId);
+  if (ac.geofenceAlert || ac.collisionAlert) return Cesium.Color.fromCssColorString("#ff3b55");
+  if (ac.rtb) return Cesium.Color.fromCssColorString("#f5a623");
+  return Cesium.Color.fromCssColorString(getSwarmColor(ac.swarmId));
 }
 
 function colorForStateSelected(ac, isSelected) {
-  if (ac.geofenceAlert || ac.collisionAlert) return "#ff3b55";
-  if (ac.rtb) return "#f5a623";
-  if (isSelected) return "#00c2ff";
-  return getSwarmColor(ac.swarmId);
+  if (ac.geofenceAlert || ac.collisionAlert) return Cesium.Color.fromCssColorString("#ff3b55");
+  if (ac.rtb) return Cesium.Color.fromCssColorString("#f5a623");
+  if (isSelected) return Cesium.Color.fromCssColorString("#00c2ff");
+  return Cesium.Color.fromCssColorString(getSwarmColor(ac.swarmId));
 }
 
-export default function AircraftLayer({ engine, selection, aircraftCount }) {
-  const map = useMap();
-  const markersRef    = useRef(new Map()); // id -> L.Marker
-  const polylinesRef  = useRef(new Map()); // id -> L.Polyline
-  const groupRef      = useRef(null);
+function trailPositions(trail, height) {
+  return trail.map(p => Cesium.Cartesian3.fromDegrees(p[1], p[0], height));
+}
 
-  // ── Marker/polyline kurulumu — SADECE filo değiştiğinde (uçak sayısı/reset) ──
+export default function AircraftLayer({ viewer, engine, selection, aircraftCount }) {
+  const billboardByIdRef = useRef(new Map());
+  const polylineByIdRef  = useRef(new Map());
+  const stateKeyByIdRef  = useRef(new Map());
+
+  // ── Billboard/polyline kurulumu — SADECE filo değiştiğinde (uçak sayısı/reset) ──
   useEffect(() => {
-    const group = L.layerGroup().addTo(map);
-    groupRef.current = group;
-    markersRef.current.clear();
-    polylinesRef.current.clear();
+    if (!viewer) return;
+
+    const billboards = new Cesium.BillboardCollection({ scene: viewer.scene });
+    const polylines = new Cesium.PolylineCollection();
+    viewer.scene.primitives.add(billboards);
+    viewer.scene.primitives.add(polylines);
+    billboardByIdRef.current.clear();
+    polylineByIdRef.current.clear();
+    stateKeyByIdRef.current.clear();
 
     engine.acRef.current.forEach(ac => {
-      const line = L.polyline(ac.trail, {
-        color: colorForState(ac), weight: 1.2, opacity: 0.3, dashArray: "3 5",
-      }).addTo(group);
-      polylinesRef.current.set(ac.id, line);
-
-      const marker = L.marker(ac.currentCoords, {
-        icon: getCachedIcon(ac.heading, false, ac.rtb, ac.geofenceAlert, ac.collisionAlert),
-      }).addTo(group);
-      marker.on("mousedown", (e) => {
-        if (e.originalEvent.button === 0) {
-          e.originalEvent.stopPropagation();
-          selection.toggleAircraft(ac.id);
-        }
+      const line = polylines.add({
+        positions: trailPositions(ac.trail, displayHeight(ac)),
+        width: 1.2,
+        material: Cesium.Material.fromType(Cesium.Material.PolylineDashType, {
+          color: colorForState(ac).withAlpha(0.3),
+          dashLength: 8,
+        }),
       });
-      markersRef.current.set(ac.id, marker);
+      polylineByIdRef.current.set(ac.id, line);
+
+      const billboard = billboards.add({
+        position: Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac)),
+        width: 34, height: 34,
+        rotation: Cesium.Math.toRadians(-ac.heading),
+        alignedAxis: Cesium.Cartesian3.ZERO, // ekran-uzayı rotasyon (kuzey/heading tabanlı, dünya ekseni değil)
+        disableDepthTestDistance: Number.POSITIVE_INFINITY, // zemin/bölge poligonlarının arkasında kaybolmasın
+        id: ac.id,
+      });
+      const key = "idle";
+      billboard.setImage(`aircraft-${key}`, AIRCRAFT_ICON_CANVASES[key]);
+      stateKeyByIdRef.current.set(ac.id, key);
+      billboardByIdRef.current.set(ac.id, billboard);
     });
 
-    return () => group.remove();
+    return () => {
+      viewer.scene.primitives.remove(billboards);
+      viewer.scene.primitives.remove(polylines);
+    };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [map, engine, aircraftCount]);
+  }, [viewer, engine, aircraftCount]);
 
   // ── Her tick'te imperatif güncelleme — motora doğrudan abone, throttle YOK ──
   useEffect(() => {
+    if (!viewer) return;
+    let frame = 0;
+
     const applyFrame = () => {
+      frame++;
+      const updateTrail = frame % TRAIL_UPDATE_EVERY_N_TICKS === 0;
       const selected = selection.selectedRef.current;
+
       for (const ac of engine.acRef.current) {
-        const marker = markersRef.current.get(ac.id);
-        if (!marker) continue;
+        const billboard = billboardByIdRef.current.get(ac.id);
+        if (!billboard) continue;
 
-        marker.setLatLng(ac.currentCoords);
+        billboard.position = Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac));
+        billboard.rotation = Cesium.Math.toRadians(-ac.heading);
+
         const isSel = selected.has(ac.id);
-        const nextIcon = getCachedIcon(ac.heading, isSel, ac.rtb, ac.geofenceAlert, ac.collisionAlert);
-        if (marker.options.icon !== nextIcon) marker.setIcon(nextIcon);
-        marker.setZIndexOffset(isSel ? 200 : 0);
+        const key = getAircraftStateKey(isSel, ac.rtb, ac.geofenceAlert, ac.collisionAlert);
+        if (stateKeyByIdRef.current.get(ac.id) !== key) {
+          billboard.setImage(`aircraft-${key}`, AIRCRAFT_ICON_CANVASES[key]);
+          stateKeyByIdRef.current.set(ac.id, key);
+        }
+        billboard.scale = key === "alarm"
+          ? 1 + 0.15 * Math.sin(performance.now() / 300) // eski SMIL "spin ring" yerine dikkat çeken nabız
+          : (isSel ? 1.15 : 1);
 
-        const line = polylinesRef.current.get(ac.id);
-        if (line) {
-          line.setLatLngs(ac.trail);
-          line.setStyle({ color: colorForStateSelected(ac, isSel) });
+        if (updateTrail) {
+          const line = polylineByIdRef.current.get(ac.id);
+          if (line) {
+            line.positions = trailPositions(ac.trail, displayHeight(ac));
+            line.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.3);
+          }
         }
       }
     };
@@ -86,7 +130,7 @@ export default function AircraftLayer({ engine, selection, aircraftCount }) {
     const unsub = engine.subscribe(applyFrame);
     applyFrame();
     return unsub;
-  }, [engine, selection]);
+  }, [viewer, engine, selection]);
 
   return null;
 }

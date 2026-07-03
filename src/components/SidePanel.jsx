@@ -43,6 +43,8 @@ export default function SidePanel({
   measureMode = "LINEAR",
   measureActive = false,
   onToggleMeasure = () => {},
+  markers = [],
+  onRemoveMarker = () => {},
   expanderOpen = false,
   onToggleExpander = () => {},
 }) {
@@ -190,6 +192,19 @@ export default function SidePanel({
                   <span className="mission-item__name">{m.id.replace("measurement-", "ÖLÇÜM-")}</span>
                   <span className="mission-item__count">{measurementLabel(m)}</span>
                   <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={() => onRemoveMeasurement(m.id)}>Sil</button>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {/* ── Yer İşaretleri ────────────────────────────── */}
+          {markers.length > 0 && (
+            <div className="mission-list" style={{ flex:"0 0 auto", maxHeight:140 }}>
+              <div className="mission-list__title">Yer İşaretleri</div>
+              {markers.map(mk => (
+                <div key={mk.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
+                  <span className="mission-item__name">{mk.properties.label || mk.id.replace("marker-", "İŞARET-")}</span>
+                  <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={() => onRemoveMarker(mk.id)}>Sil</button>
                 </div>
               ))}
             </div>

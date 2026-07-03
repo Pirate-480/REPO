@@ -1,136 +1,167 @@
-// components/MapLasso.jsx
-// Sağ tık: SADECE pan — özel bir işlevle (hedef gönderme, context menu vb.)
-// asla ele geçirilmez.
-// Orta tık: seçili HA varken tıklanan noktaya hedefe gönderme komutu.
-// Sol tık boş alan: seçimi temizle
-// Sol tık marker: useSelection.toggleAircraft → Marker.eventHandlers (AircraftLayer)
-// Sol basılı + üzerinden geç: sürüye ekle (hover multi-select)
+// components/MapLasso.jsx — kullanıcı tercihlerine göre fare şeması:
+// Sol tık:           normal seçim (tek/çoklu) VE çizim araçları (Zone/Route/
+//                     Target/Measure kendi handler'larını kurar) — bu bileşen
+//                     sadece "Seç" (NORMAL) modundayken sol tıkı yönetir.
+// Sağ tık:            aktif harita aracını iptal eder, "Seç" moduna döner.
+//                     Modan bağımsız HER ZAMAN aktif (çizim sırasında da çalışmalı).
+// Orta tık (tek):     seçili HA varken tıklanan noktaya hedefe gönder.
+// Orta çift tık:      tıklanan noktada bir eylem menüsü açar (Noktaya Git /
+//                     Hedef / Yer İşareti / Alan / İptal).
+// Orta basılı+sürükle: harita kaydırma (pan) — eski sağ-tık pan'ın yerini aldı.
+// Tekerlek:           zoom in/out (Cesium varsayılanı, MapWindow'da yapılandırıldı).
+//
+// Sağ/orta tık davranışı moddan bağımsız olduğundan AYRI bir efekt/handler'da
+// (her zaman kurulu) yaşar; sol tık seçim/hover mantığı ise "active" (NORMAL
+// mod) prop'una bağlı ikinci bir efekt/handler'da kalır — ikisi de kendi
+// ScreenSpaceEventHandler örneğini kurar, aynı canvas üzerinde bağımsız
+// çalışırlar, çakışmazlar.
 
-import { useEffect } from "react";
-import { useMap }    from "react-leaflet";
+import { useEffect, useRef } from "react";
+import * as Cesium from "cesium";
+import { pickGroundLatLng, worldToWindowPx } from "../engine/cesiumInteraction.js";
 
-const HOVER_HIT_PX   = 20; // marker'a en yakın piksel eşiği
+const HOVER_HIT_PX      = 20;  // uçağa en yakın piksel eşiği (hover multi-select)
+const DRAG_THRESHOLD_PX = 4;   // orta tık: bu kadar hareket ederse tık değil pan sayılır
+const DOUBLE_CLICK_MS   = 350; // orta tık: iki tıklama arası bu sürenin altındaysa çift tık
+const DOUBLE_CLICK_PX   = 12;  // ikinci tıklamanın ilkine piksel yakınlık eşiği
 
-export default function MapLasso({ onTargetRef, onClearRef, onHoverSelectRef, acRef, setGcsClass, active = true }) {
-  const map = useMap();
-
+export default function MapLasso({
+  viewer, onTargetRef, onClearRef, onHoverSelectRef, onAircraftClickRef, onSelectTargetRef,
+  onCancelToolRef, onOpenContextMenuRef,
+  acRef, setGcsClass, active = true,
+}) {
+  // ── Sağ tık (iptal) + Orta tık (hedefe gönder/menü/pan) — moddan bağımsız, her zaman kurulu ──
   useEffect(() => {
-    if (!active) return; // Bölge/rota çizim modundayken normal fare davranışı devre dışı
-    const container = map.getContainer();
-    const s = { mode:"idle", panAnchor:null };
-    let leftHeld = false; // sol tuş basılı mı — hover seçim modu
+    if (!viewer) return;
+    const canvas = viewer.scene.canvas;
+    const handler = new Cesium.ScreenSpaceEventHandler(canvas);
 
-    // ── Sağ tık tarayıcı menüsünü engelle ─────────────────
-    const noCtx = e => { if (container.contains(e.target)) e.preventDefault(); };
-    document.addEventListener("contextmenu", noCtx, true);
+    const noCtx = e => e.preventDefault();
+    canvas.addEventListener("contextmenu", noCtx);
+    const noMiddleAutoScroll = e => { if (e.button === 1) e.preventDefault(); };
+    canvas.addEventListener("mousedown", noMiddleAutoScroll);
+
+    const pan = { down: null, anchor: null, dragging: false };
+    let singleClickTimer = null;
+    let lastClick = null; // { pos:{x,y}, time }
+
+    handler.setInputAction(() => {
+      onCancelToolRef.current();
+    }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
+
+    handler.setInputAction((e) => {
+      pan.down = { x: e.position.x, y: e.position.y };
+      pan.anchor = pickGroundLatLng(viewer, e.position);
+      pan.dragging = false;
+    }, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
+
+    handler.setInputAction((e) => {
+      if (!pan.down) return;
+      const d = Math.hypot(e.endPosition.x - pan.down.x, e.endPosition.y - pan.down.y);
+      if (!pan.dragging && d < DRAG_THRESHOLD_PX) return; // küçük titreşimler pan başlatmasın
+      if (!pan.dragging) { pan.dragging = true; setGcsClass("pan-active"); }
+
+      const cur = pickGroundLatLng(viewer, e.endPosition);
+      // pickEllipsoid ufuk/gökyüzüne bakarken null döner — o karede hem
+      // delta uygulamayı hem anchor güncellemeyi atla (aksi halde bir sonraki
+      // başarılı pick, bayat bir anchor'a karşı sahte bir sıçrama hesaplar).
+      if (cur && pan.anchor) {
+        const from = Cesium.Cartesian3.fromDegrees(pan.anchor[1], pan.anchor[0]);
+        const to   = Cesium.Cartesian3.fromDegrees(cur[1], cur[0]);
+        const delta = Cesium.Cartesian3.subtract(from, to, new Cesium.Cartesian3());
+        viewer.camera.position = Cesium.Cartesian3.add(viewer.camera.position, delta, new Cesium.Cartesian3());
+      }
+      if (cur) pan.anchor = cur; // her harekette anchor'ı sıfırla — birikim/kayma önleme
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+    handler.setInputAction((e) => {
+      const wasDragging = pan.dragging;
+      pan.down = null; pan.anchor = null; pan.dragging = false;
+      setGcsClass("");
+      if (wasDragging) return; // sürüklemeydi (pan) — tık semantiği tetiklenmez
+
+      const pos = { x: e.position.x, y: e.position.y };
+      const now = performance.now();
+
+      // Önceki orta tıkla yeterince yakın zamanda + yeterince yakın konumda mı? → çift tık.
+      if (lastClick && now - lastClick.time < DOUBLE_CLICK_MS &&
+          Math.hypot(pos.x - lastClick.pos.x, pos.y - lastClick.pos.y) < DOUBLE_CLICK_PX) {
+        clearTimeout(singleClickTimer);
+        singleClickTimer = null;
+        lastClick = null;
+        const ll = pickGroundLatLng(viewer, pos);
+        if (ll) onOpenContextMenuRef.current(pos, ll);
+        return;
+      }
+
+      // Tek tık adayı — DOUBLE_CLICK_MS içinde ikinci bir tık gelmezse "hedefe gönder" olarak uygula.
+      lastClick = { pos, time: now };
+      singleClickTimer = setTimeout(() => {
+        singleClickTimer = null;
+        const ll = pickGroundLatLng(viewer, pos);
+        if (ll) onTargetRef.current(ll); // onTargetRef zaten seçim boşsa no-op
+      }, DOUBLE_CLICK_MS);
+    }, Cesium.ScreenSpaceEventType.MIDDLE_UP);
+
+    return () => {
+      handler.destroy();
+      canvas.removeEventListener("contextmenu", noCtx);
+      canvas.removeEventListener("mousedown", noMiddleAutoScroll);
+      if (singleClickTimer) clearTimeout(singleClickTimer);
+      setGcsClass("");
+    };
+  }, [viewer, setGcsClass]); // ref'ler bağımlılık gerektirmez
+
+  // ── Sol tık — SADECE "Seç" modundayken (NORMAL) aktif: seçim/temizleme/hover ──
+  useEffect(() => {
+    if (!viewer || !active) return;
+    const canvas = viewer.scene.canvas;
+    const handler = new Cesium.ScreenSpaceEventHandler(canvas);
+    let leftDown = false;
+    let dragged = false;
 
     // Piksel noktasına en yakın uçağı bul (hover multi-select hit-test)
-    const findAcAt = (cx, cy) => {
-      const r  = container.getBoundingClientRect();
-      const px = cx - r.left;
-      const py = cy - r.top;
+    const findAcAt = (screenPos) => {
       let best = null, bestD = Infinity;
       acRef.current.forEach(ac => {
-        const mp = map.latLngToContainerPoint([ac.currentCoords[0], ac.currentCoords[1]]);
-        const d  = Math.hypot(mp.x - px, mp.y - py);
+        const p = worldToWindowPx(viewer, ac.currentCoords);
+        if (!p) return;
+        const d = Math.hypot(p.x - screenPos.x, p.y - screenPos.y);
         if (d < HOVER_HIT_PX && d < bestD) { bestD = d; best = ac.id; }
       });
       return best;
     };
 
-    // ── MOUSEDOWN ─────────────────────────────────────────
-    const onDown = e => {
-      if (!container.contains(e.target)) return;
+    handler.setInputAction(() => { leftDown = true; dragged = false; }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
 
-      if (e.button === 0) {
-        leftHeld = true;
+    handler.setInputAction((e) => {
+      if (!leftDown) return;
+      dragged = true;
+      const id = findAcAt(e.endPosition);
+      if (id !== null) onHoverSelectRef.current(id);
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
-        // Sol tık — marker mı, boş alan mı?
-        // Marker'lar .leaflet-marker-icon sınıfına sahip
-        // Marker mousedown → markerClickedRef zaten set edildi (Marker.eventHandlers)
-        // Burada sadece boş alan tıklamasını yakala — 10ms gecikme ile flag kontrolü
-        const target = e.target;
-        const isEmptyMap =
-          target.classList.contains("leaflet-container") ||
-          target.classList.contains("leaflet-tile") ||
-          target.tagName === "CANVAS";
-        if (isEmptyMap) {
-          setTimeout(() => onClearRef.current(), 10);
+    handler.setInputAction((e) => {
+      leftDown = false;
+      if (dragged) return; // sürükleme zaten hover-select ile işlendi
+
+      const picked = viewer.scene.pick(e.position);
+      if (picked && picked.id instanceof Cesium.Entity) {
+        const entityId = picked.id.id;
+        if (typeof entityId === "string" && entityId.startsWith("target-")) {
+          onSelectTargetRef.current(entityId.slice("target-".length));
+        } else {
+          onClearRef.current(); // bölge/geofence poligonu — boş alan gibi davran
         }
+      } else if (picked && picked.id !== undefined) {
+        onAircraftClickRef.current(picked.id); // billboard.id = uçağın kendi id'si
+      } else {
+        onClearRef.current();
       }
+    }, Cesium.ScreenSpaceEventType.LEFT_UP);
 
-      if (e.button === 2) {
-        // Sağ tık = doğrudan pan başlat. Başka hiçbir işlev sağ tıkı ele geçirmez.
-        s.mode = "pan";
-        const r = container.getBoundingClientRect();
-        s.panAnchor = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
-        setGcsClass("pan-active");
-        e.preventDefault();
-      }
-
-      if (e.button === 1) {
-        // Orta tık — tarayıcının otomatik kaydırma imlecini engelle (PDF: "Middle click…
-        // hedef/yer işareti/rota noktasına tıklandığında HA oraya yönelir")
-        e.preventDefault();
-      }
-    };
-
-    // ── MOUSEMOVE ─────────────────────────────────────────
-    const onMove = e => {
-      // Sol basılıyken fare harita üzerinde hareket edince
-      // altındaki uçağı seçime ekle
-      if (leftHeld && container.contains(document.elementFromPoint(e.clientX, e.clientY))) {
-        const id = findAcAt(e.clientX, e.clientY);
-        if (id !== null) onHoverSelectRef.current(id);
-      }
-
-      if (s.mode === "pan") {
-        const r   = container.getBoundingClientRect();
-        const cur = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
-        const c   = map.getCenter();
-        map.panTo(
-          [c.lat - (cur.lat - s.panAnchor.lat),
-           c.lng - (cur.lng - s.panAnchor.lng)],
-          { animate: false }
-        );
-        // Anchor sıfırla — birikim önleme
-        s.panAnchor = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
-      }
-    };
-
-    // ── MOUSEUP ───────────────────────────────────────────
-    const onUp = e => {
-      if (e.button === 0) leftHeld = false;
-
-      if (e.button === 2) {
-        s.mode = "idle";
-        setGcsClass("");
-        return;
-      }
-
-      if (e.button === 1) {
-        // Orta tık kalkışı → tıklanan noktaya hedefe gönder
-        const r  = container.getBoundingClientRect();
-        const ll = map.containerPointToLatLng([e.clientX - r.left, e.clientY - r.top]);
-        onTargetRef.current([ll.lat, ll.lng]);
-      }
-    };
-
-    const onLeave = () => { s.mode = "idle"; leftHeld = false; setGcsClass(""); };
-
-    document.addEventListener("mousedown", onDown, true);
-    window.addEventListener("mousemove",   onMove);
-    window.addEventListener("mouseup",     onUp);
-    window.addEventListener("mouseleave",  onLeave);
-
-    return () => {
-      document.removeEventListener("contextmenu", noCtx,  true);
-      document.removeEventListener("mousedown",   onDown, true);
-      window.removeEventListener("mousemove",  onMove);
-      window.removeEventListener("mouseup",    onUp);
-      window.removeEventListener("mouseleave", onLeave);
-    };
-  }, [map, setGcsClass, active]); // ref'ler bağımlılık gerektirmez
+    return () => handler.destroy();
+  }, [viewer, active]); // ref'ler bağımlılık gerektirmez
 
   return null;
 }

@@ -5,72 +5,60 @@
 // (waypoints) çağrılır — HA'lar bu noktaları sırayla takip eder.
 
 import { useEffect, useRef, useState } from "react";
-import { useMap, Polyline, CircleMarker } from "react-leaflet";
+import * as Cesium from "cesium";
+import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 
-const ROUTE_COLOR = "#00c2ff";
+const ROUTE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 
-export default function RouteDrawLayer({ active, onFinish, onCancel }) {
-  const map = useMap();
+export default function RouteDrawLayer({ viewer, active, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
-  const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
+  const pointsRef = useRef([]);
 
-  // onFinish/onCancel MapWindow'da her render'da yeniden oluşturulan
-  // (memoize edilmemiş) fonksiyonlar — ref üzerinden okunur (bkz. ZoneDrawLayer).
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
 
-  // Mod her açıldığında temiz başla
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
   }, [active]);
 
-  useEffect(() => {
-    if (!active) return;
+  const finish = () => {
+    const finished = pointsRef.current;
+    pointsRef.current = [];
+    setPoints([]);
+    if (finished.length >= 2) onFinishRef.current(finished);
+  };
 
-    // onFinish, başka bir bileşenin (MapWindow) state'ini güncelliyor — bu yüzden
-    // doğrudan olay işleyicisinde çağrılır, ASLA bir setState updater'ının içinde değil.
-    const finish = () => {
-      const finished = pointsRef.current;
-      pointsRef.current = [];
-      setPoints([]);
-      if (finished.length >= 2) onFinishRef.current(finished);
-    };
-
-    const onClick = (e) => {
-      const next = [...pointsRef.current, [e.latlng.lat, e.latlng.lng]];
+  useScreenSpaceClickHandler(viewer, active, {
+    onClick: (e) => {
+      const ll = pickGroundLatLng(viewer, e.position);
+      if (!ll) return;
+      const next = [...pointsRef.current, ll];
       pointsRef.current = next;
       setPoints(next);
-    };
+    },
+    onDoubleClick: () => { if (pointsRef.current.length >= 2) finish(); },
+    onCancel,
+  });
 
-    const onDblClick = (e) => {
-      e.originalEvent?.preventDefault?.();
-      if (pointsRef.current.length >= 2) finish();
-    };
+  useEffect(() => {
+    if (!viewer || !active || points.length === 0) return;
+    const entities = [];
+    if (points.length > 1) {
+      entities.push(viewer.entities.add({
+        polyline: {
+          positions: points.map(p => latLngToCartesian(p)),
+          width: 3,
+          material: ROUTE_COLOR.withAlpha(0.85),
+        },
+      }));
+    }
+    points.forEach((p, i) => entities.push(viewer.entities.add({
+      position: latLngToCartesian(p),
+      point: { pixelSize: i === 0 ? 10 : 7, color: ROUTE_COLOR },
+    })));
+    return () => entities.forEach(e => viewer.entities.remove(e));
+  }, [viewer, active, points]);
 
-    const onKey = (e) => { if (e.key === "Escape") onCancelRef.current(); };
-
-    map.on("click", onClick);
-    map.on("dblclick", onDblClick);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      map.off("click", onClick);
-      map.off("dblclick", onDblClick);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [active, map]);
-
-  if (!active || points.length === 0) return null;
-  return (
-    <>
-      {points.length > 1 && (
-        <Polyline positions={points} pathOptions={{ color: ROUTE_COLOR, weight: 3, opacity: 0.85 }}/>
-      )}
-      {points.map((p, i) => (
-        <CircleMarker key={i} center={p} radius={i === 0 ? 6 : 4}
-          pathOptions={{ color: ROUTE_COLOR, fillColor: ROUTE_COLOR, fillOpacity: 1 }}/>
-      ))}
-    </>
-  );
+  return null;
 }

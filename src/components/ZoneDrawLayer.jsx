@@ -1,100 +1,87 @@
 // components/ZoneDrawLayer.jsx
 // Yasak bölge (çokgen) çizimi ve render'ı. "DRAW_ZONE" modundayken haritaya
 // sırayla tıklanan noktaları biriktirir, ilk noktaya yakın tıklanınca veya
-// çift tıklanınca çokgeni kapatıp onFinish'i (MapWindow → drawingStore.add) çağırır. Mevcut bölgeler her zaman
-// (mod ne olursa olsun) kırmızı taralı çokgen olarak render edilir.
+// çift tıklanınca çokgeni kapatıp onFinish'i (MapWindow → drawingStore.add)
+// çağırır. Mevcut bölgeler her zaman (mod ne olursa olsun) kırmızı taralı
+// çokgen olarak render edilir — Cesium entity'leri imperatif olarak kurulur.
 
 import { useEffect, useRef, useState } from "react";
-import { useMap, Polygon, Polyline, CircleMarker } from "react-leaflet";
+import * as Cesium from "cesium";
+import { pickGroundLatLng, pixelDistance, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 
 const CLOSE_HIT_PX = 16;
+const ZONE_COLOR = Cesium.Color.fromCssColorString("#ff3b55");
 
-export default function ZoneDrawLayer({ zones, active, onFinish, onCancel }) {
-  const map = useMap();
+export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
 
-  // onFinish/onCancel MapWindow'da her render'da yeniden oluşturulan (memoize
-  // edilmemiş) fonksiyonlar — efekt bağımlılığına doğrudan koymak yerine ref
-  // üzerinden okunuyor (bkz. RouteDrawLayer.jsx'teki aynı düzeltme).
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
 
   // Mod her açıldığında temiz başla
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
   }, [active]);
 
-  useEffect(() => {
-    if (!active) return;
+  const finish = () => {
+    const finished = pointsRef.current;
+    pointsRef.current = [];
+    setPoints([]);
+    onFinishRef.current(finished);
+  };
 
-    // Leaflet map olayları (e.latlng/e.containerPoint) — ham DOM event değil,
-    // clientX/clientY burada YOK.
-    const distPx = (latlng, containerPoint) => {
-      const p = map.latLngToContainerPoint(latlng);
-      return Math.hypot(p.x - containerPoint.x, p.y - containerPoint.y);
-    };
-
-    // onFinish, başka bir bileşenin (MapWindow) state'ini güncelliyor — bu yüzden
-    // doğrudan olay işleyicisinde çağrılır, ASLA bir setState updater'ının içinde değil.
-    const finish = () => {
-      const finished = pointsRef.current;
-      pointsRef.current = [];
-      setPoints([]);
-      onFinishRef.current(finished);
-    };
-
-    const onClick = (e) => {
-      if (pointsRef.current.length >= 3 && distPx(pointsRef.current[0], e.containerPoint) < CLOSE_HIT_PX) {
+  useScreenSpaceClickHandler(viewer, active, {
+    onClick: (e) => {
+      const ll = pickGroundLatLng(viewer, e.position);
+      if (!ll) return;
+      if (pointsRef.current.length >= 3 && pixelDistance(viewer, pointsRef.current[0], e.position) < CLOSE_HIT_PX) {
         finish();
         return;
       }
-      const next = [...pointsRef.current, [e.latlng.lat, e.latlng.lng]];
+      const next = [...pointsRef.current, ll];
       pointsRef.current = next;
       setPoints(next);
-    };
+    },
+    onDoubleClick: () => { if (pointsRef.current.length >= 3) finish(); },
+    onCancel,
+  });
 
-    const onDblClick = (e) => {
-      e.originalEvent?.preventDefault?.();
-      if (pointsRef.current.length >= 3) finish();
-    };
+  // Kalıcı bölgeler — mod ne olursa olsun her zaman render edilir
+  useEffect(() => {
+    if (!viewer) return;
+    const entities = zones.map(z => viewer.entities.add({
+      polygon: {
+        hierarchy: z.coordinates.map(p => latLngToCartesian(p)),
+        height: 0,
+        material: ZONE_COLOR.withAlpha(0.15),
+        outline: true,
+        outlineColor: ZONE_COLOR,
+      },
+    }));
+    return () => entities.forEach(e => viewer.entities.remove(e));
+  }, [viewer, zones]);
 
-    const onKey = (e) => { if (e.key === "Escape") onCancelRef.current(); };
+  // Devam eden çizim önizlemesi
+  useEffect(() => {
+    if (!viewer || !active || points.length === 0) return;
+    const entities = [];
+    if (points.length > 1) {
+      entities.push(viewer.entities.add({
+        polyline: {
+          positions: points.map(p => latLngToCartesian(p)),
+          width: 2,
+          material: new Cesium.PolylineDashMaterialProperty({ color: ZONE_COLOR, dashLength: 8 }),
+        },
+      }));
+    }
+    points.forEach((p, i) => entities.push(viewer.entities.add({
+      position: latLngToCartesian(p),
+      point: { pixelSize: i === 0 ? 10 : 7, color: ZONE_COLOR },
+    })));
+    return () => entities.forEach(e => viewer.entities.remove(e));
+  }, [viewer, active, points]);
 
-    map.on("click", onClick);
-    map.on("dblclick", onDblClick);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      map.off("click", onClick);
-      map.off("dblclick", onDblClick);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [active, map]);
-
-  return (
-    <>
-      {zones.map(z => (
-        <Polygon
-          key={z.id}
-          positions={z.coordinates}
-          pathOptions={{
-            color: "#ff3b55", weight: 2, dashArray: "6 4",
-            fillColor: "#ff3b55", fillOpacity: 0.15,
-          }}
-        />
-      ))}
-
-      {active && points.length > 0 && (
-        <>
-          <Polyline positions={points} pathOptions={{ color: "#ff3b55", weight: 2, dashArray: "4 4" }}/>
-          {points.map((p, i) => (
-            <CircleMarker key={i} center={p} radius={i === 0 ? 6 : 4}
-              pathOptions={{ color: "#ff3b55", fillColor: "#ff3b55", fillOpacity: 1 }}/>
-          ))}
-        </>
-      )}
-    </>
-  );
+  return null;
 }

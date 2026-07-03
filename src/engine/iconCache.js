@@ -1,67 +1,119 @@
 // engine/iconCache.js
-// Uçak marker ikonlarını (L.divIcon) durum/heading bazında önbelleğe alır.
-// Her tick'te SVG string + divIcon yeniden inşa etmek yerine — heading'i 5°'lik
-// dilimlere yuvarlayıp durum başına (rtb/seçili/alarm/idle) tek bir instance paylaşılır.
+// Cesium billboard görselleri — durum başına (idle/selected/rtb/alarm) TEK
+// canvas üretilir ve Billboard.setImage(key, canvas) ile sabit bir string
+// anahtar altında kayıtlı tutulur. Heading artık ayrı ikon değil, billboard'un
+// kendi `rotation` özelliğiyle (ucuz, GPU tarafında) uygulanır — 288'lik
+// heading-bucket önbelleği (eski Leaflet divIcon yaklaşımı) burada gereksiz.
 
-import L from "leaflet";
+const ICON_SIZE = 34;
+const CENTER = ICON_SIZE / 2;
 
-const HEADING_BUCKET_DEG = 5; // 34x34px ikonda göze çarpmaz, 360 yön → 72 dilim
-const cache = new Map();
+const STATE_COLORS = {
+  idle:     { fill: "#556070", ring: "rgba(255,255,255,0.07)", dashed: false, ringWidth: 1 },
+  selected: { fill: "#00c2ff", ring: "rgba(0,194,255,0.55)",   dashed: false, ringWidth: 1.8 },
+  rtb:      { fill: "#f5a623", ring: "rgba(245,166,35,0.45)",  dashed: true,  ringWidth: 1.8 },
+  alarm:    { fill: "#ff3b55", ring: "rgba(255,59,85,0.55)",   dashed: false, ringWidth: 1.8 },
+};
 
-export function getCachedIcon(heading, selected, rtb, geoAlert, collision) {
-  const hBucket = Math.round(heading / HEADING_BUCKET_DEG) * HEADING_BUCKET_DEG % 360;
-  const stateBucket = selected ? "sel" : rtb ? "rtb" : (geoAlert || collision) ? "alarm" : "idle";
-  const key = `${hBucket}|${stateBucket}`;
+function drawAircraftIcon(ctx, color) {
+  ctx.globalAlpha = 0.95;
+  ctx.fillStyle = color;
+  ctx.beginPath();
+  ctx.moveTo(17, 3); ctx.lineTo(22, 27); ctx.lineTo(17, 22); ctx.lineTo(12, 27);
+  ctx.closePath(); ctx.fill();
 
-  let icon = cache.get(key);
-  if (!icon) {
-    icon = buildIcon(hBucket, stateBucket);
-    cache.set(key, icon);
-  }
-  return icon;
+  ctx.globalAlpha = 0.65;
+  ctx.beginPath();
+  ctx.moveTo(17, 14); ctx.lineTo(30, 22); ctx.lineTo(17, 19); ctx.lineTo(4, 22);
+  ctx.closePath(); ctx.fill();
+
+  ctx.globalAlpha = 0.5;
+  ctx.beginPath();
+  ctx.moveTo(17, 21); ctx.lineTo(21, 29); ctx.lineTo(17, 27); ctx.lineTo(13, 29);
+  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 1;
 }
 
-function buildIcon(heading, stateBucket) {
-  const isAlarm  = stateBucket === "alarm";
-  const rtb      = stateBucket === "rtb";
-  const selected = stateBucket === "sel";
+function buildAircraftCanvas(stateKey) {
+  const { fill, ring, dashed, ringWidth } = STATE_COLORS[stateKey];
+  const canvas = document.createElement("canvas");
+  canvas.width = ICON_SIZE; canvas.height = ICON_SIZE;
+  const ctx = canvas.getContext("2d");
 
-  const color = rtb      ? "#f5a623"
-              : selected ? "#00c2ff"
-              : isAlarm  ? "#ff3b55"
-              :            "#556070";
-  const ringColor = selected ? "rgba(0,194,255,0.55)"
-                  : isAlarm  ? "rgba(255,59,85,0.55)"
-                  : rtb      ? "rgba(245,166,35,0.45)"
-                  :            "rgba(255,255,255,0.07)";
-  const ringDash  = rtb && !selected ? "4 3" : "none";
-  const ringWidth = selected || isAlarm || rtb ? "1.8" : "1";
-  const anim = isAlarm && !selected
-    ? `<animateTransform attributeName="transform" type="rotate"
-         from="0 17 17" to="360 17 17" dur="1.8s"
-         repeatCount="indefinite" additive="sum"/>`
-    : "";
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="34" height="34" viewBox="0 0 34 34">
-    <g transform="rotate(${heading},17,17)">
-      <polygon points="17,3 22,27 17,22 12,27" fill="${color}" opacity="0.95"/>
-      <polygon points="17,14 30,22 17,19 4,22"  fill="${color}" opacity="0.65"/>
-      <polygon points="17,21 21,29 17,27 13,29" fill="${color}" opacity="0.5"/>
-    </g>
-    <circle cx="17" cy="17" r="9.5" fill="none" stroke="${ringColor}"
-      stroke-width="${ringWidth}" stroke-dasharray="${ringDash}">${anim}</circle>
-    <circle cx="17" cy="17" r="2.8" fill="${color}" opacity="0.9"/>
-  </svg>`;
-  return L.divIcon({ html: svg, className: "", iconSize: [34, 34], iconAnchor: [17, 17] });
+  // Heading 0 (kuzey/yukarı) referans yönünde çizilir — dönüş billboard.rotation'a bırakılır.
+  drawAircraftIcon(ctx, fill);
+
+  ctx.beginPath();
+  ctx.arc(CENTER, CENTER, 9.5, 0, Math.PI * 2);
+  ctx.strokeStyle = ring;
+  ctx.lineWidth = ringWidth;
+  ctx.setLineDash(dashed ? [4, 3] : []);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.beginPath();
+  ctx.arc(CENTER, CENTER, 2.8, 0, Math.PI * 2);
+  ctx.fillStyle = fill;
+  ctx.globalAlpha = 0.9;
+  ctx.fill();
+  ctx.globalAlpha = 1;
+
+  return canvas;
 }
 
-export const TARGET_ICON = L.divIcon({
-  html: `<svg xmlns="http://www.w3.org/2000/svg" width="32" height="32" viewBox="0 0 32 32">
-    <circle cx="16" cy="16" r="12" fill="none" stroke="#f5a623" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.8"/>
-    <circle cx="16" cy="16" r="4" fill="#f5a623" opacity="0.9"/>
-    <line x1="16" y1="2"  x2="16" y2="10" stroke="#f5a623" stroke-width="1.2" opacity="0.6"/>
-    <line x1="16" y1="22" x2="16" y2="30" stroke="#f5a623" stroke-width="1.2" opacity="0.6"/>
-    <line x1="2"  y1="16" x2="10" y2="16" stroke="#f5a623" stroke-width="1.2" opacity="0.6"/>
-    <line x1="22" y1="16" x2="30" y2="16" stroke="#f5a623" stroke-width="1.2" opacity="0.6"/>
-  </svg>`,
-  className: "", iconSize: [32, 32], iconAnchor: [16, 16],
-});
+// Modül yüklenirken bir kere üretilir — 4 canvas, 288 değil.
+const AIRCRAFT_ICONS = {
+  idle:     buildAircraftCanvas("idle"),
+  selected: buildAircraftCanvas("selected"),
+  rtb:      buildAircraftCanvas("rtb"),
+  alarm:    buildAircraftCanvas("alarm"),
+};
+
+export function getAircraftStateKey(selected, rtb, geoAlert, collision) {
+  if (geoAlert || collision) return "alarm";
+  if (rtb) return "rtb";
+  if (selected) return "selected";
+  return "idle";
+}
+
+// AircraftLayer, her billboard için ilk kurulumda bu haritadan canvas'ı alıp
+// billboard.setImage(key, canvas) çağırır — sonraki her güncelleme sadece
+// string anahtarı değiştirir, atlas yeniden yüklenmez.
+export const AIRCRAFT_ICON_CANVASES = AIRCRAFT_ICONS;
+export const AIRCRAFT_ICON_ANCHOR = { x: CENTER, y: CENTER };
+
+let targetIconCanvas = null;
+export function getTargetIconCanvas() {
+  if (targetIconCanvas) return targetIconCanvas;
+  const size = 32;
+  const c = size / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = size; canvas.height = size;
+  const ctx = canvas.getContext("2d");
+
+  ctx.strokeStyle = "#f5a623";
+  ctx.globalAlpha = 0.8;
+  ctx.lineWidth = 1.2;
+  ctx.setLineDash([4, 3]);
+  ctx.beginPath();
+  ctx.arc(c, c, 12, 0, Math.PI * 2);
+  ctx.stroke();
+  ctx.setLineDash([]);
+
+  ctx.globalAlpha = 0.9;
+  ctx.fillStyle = "#f5a623";
+  ctx.beginPath();
+  ctx.arc(c, c, 4, 0, Math.PI * 2);
+  ctx.fill();
+
+  ctx.globalAlpha = 0.6;
+  ctx.lineWidth = 1.2;
+  const seg = (x1, y1, x2, y2) => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
+  seg(16, 2, 16, 10); seg(16, 22, 16, 30); seg(2, 16, 10, 16); seg(22, 16, 30, 16);
+  ctx.globalAlpha = 1;
+
+  targetIconCanvas = canvas;
+  return canvas;
+}
+
+export const TARGET_ICON_ANCHOR = { x: 16, y: 16 };

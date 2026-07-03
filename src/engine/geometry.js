@@ -45,6 +45,33 @@ export function circleAreaM2(radiusMeters) {
   return Math.PI * radiusMeters * radiusMeters;
 }
 
+// Bir merkez noktadan verilen açıda (derece, kuzeyden saat yönünde) ve
+// mesafede (metre) hedef nokta — küresel "destination point" formülü.
+export function destinationPoint([lat, lng], bearingDeg, distanceMeters) {
+  const delta = distanceMeters / EARTH_RADIUS_M;
+  const theta = toRad(bearingDeg);
+  const phi1 = toRad(lat), lambda1 = toRad(lng);
+  const phi2 = Math.asin(
+    Math.sin(phi1) * Math.cos(delta) + Math.cos(phi1) * Math.sin(delta) * Math.cos(theta)
+  );
+  const lambda2 = lambda1 + Math.atan2(
+    Math.sin(theta) * Math.sin(delta) * Math.cos(phi1),
+    Math.cos(delta) - Math.sin(phi1) * Math.sin(phi2)
+  );
+  const lngDeg = (((lambda2 * 180) / Math.PI) + 540) % 360 - 180; // -180..180 aralığına sar
+  return [(phi2 * 180) / Math.PI, lngDeg];
+}
+
+// Merkez + yarıçaptan (metre) çokgen yaklaşıklığı — orta çift-tık menüsünün
+// "Alan" seçeneği tek noktadan dairesel bir yasak bölge tanımlar; mevcut
+// zone veri modeli/render/kaçınma mantığı zaten çokgen tabanlı olduğundan
+// hiçbiri değişmeden yeniden kullanılabiliyor.
+export function circlePolygon(center, radiusMeters, sides = 28) {
+  const points = [];
+  for (let i = 0; i < sides; i++) points.push(destinationPoint(center, (360 * i) / sides, radiusMeters));
+  return points;
+}
+
 // Ray-casting: nokta çokgenin içinde mi?
 export function pointInPolygon(point, polygon) {
   const [px, py] = point;

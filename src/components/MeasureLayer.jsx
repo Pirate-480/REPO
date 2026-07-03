@@ -6,11 +6,14 @@
 // sadece etkileşimi ve render'ı yönetir (Separation of Concerns).
 
 import { useEffect, useRef, useState } from "react";
-import { useMap, Polyline, Polygon, Circle, CircleMarker, Tooltip } from "react-leaflet";
+import * as Cesium from "cesium";
 import { haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2 } from "../engine/geometry.js";
+import { pickGroundLatLng, pixelDistance, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
+import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const CLOSE_HIT_PX = 16;
-const MEASURE_COLOR = "#00e676";
+const MEASURE_COLOR = Cesium.Color.fromCssColorString("#00e676");
 
 function formatDistance(m) {
   return m >= 1000 ? `${(m / 1000).toFixed(2)} km` : `${m.toFixed(0)} m`;
@@ -28,125 +31,139 @@ export function measurementLabel(m) {
   return formatDistance(polylineLengthMeters(m.coordinates));
 }
 
-export default function MeasureLayer({ measurements, active, mode, onFinish, onCancel }) {
-  const map = useMap();
+function centroid(points) {
+  const n = points.length;
+  return [points.reduce((s, p) => s + p[0], 0) / n, points.reduce((s, p) => s + p[1], 0) / n];
+}
+
+function anchorFor(m) {
+  return m.properties.kind === "CIRCLE" ? m.coordinates[0] : centroid(m.coordinates);
+}
+
+export default function MeasureLayer({ viewer, measurements, active, mode, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]);
 
-  // onFinish/onCancel MapWindow'da her render'da yeniden oluşturulan
-  // (memoize edilmemiş) fonksiyonlar — ref üzerinden okunur (bkz. ZoneDrawLayer).
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
-  const onCancelRef = useRef(onCancel);
-  onCancelRef.current = onCancel;
 
   // Mod her açıldığında/değiştiğinde temiz başla
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
   }, [active, mode]);
 
-  useEffect(() => {
-    if (!active) return;
+  const finish = (finalPoints) => {
+    pointsRef.current = [];
+    setPoints([]);
+    if (mode === "CIRCLE" && finalPoints.length === 2) {
+      const radius = haversineMeters(finalPoints[0], finalPoints[1]);
+      onFinishRef.current("CIRCLE", [finalPoints[0]], { radiusMeters: radius });
+    } else if (mode === "AREA" && finalPoints.length >= 3) {
+      onFinishRef.current("AREA", finalPoints, {});
+    } else if (mode === "LINEAR" && finalPoints.length >= 2) {
+      onFinishRef.current("LINEAR", finalPoints, {});
+    }
+  };
 
-    const distPx = (latlng, containerPoint) => {
-      const p = map.latLngToContainerPoint(latlng);
-      return Math.hypot(p.x - containerPoint.x, p.y - containerPoint.y);
-    };
-
-    const finish = (finalPoints) => {
-      pointsRef.current = [];
-      setPoints([]);
-      if (mode === "CIRCLE" && finalPoints.length === 2) {
-        const radius = haversineMeters(finalPoints[0], finalPoints[1]);
-        onFinishRef.current("CIRCLE", [finalPoints[0]], { radiusMeters: radius });
-      } else if (mode === "AREA" && finalPoints.length >= 3) {
-        onFinishRef.current("AREA", finalPoints, {});
-      } else if (mode === "LINEAR" && finalPoints.length >= 2) {
-        onFinishRef.current("LINEAR", finalPoints, {});
-      }
-    };
-
-    const onClick = (e) => {
-      const pt = [e.latlng.lat, e.latlng.lng];
+  useScreenSpaceClickHandler(viewer, active, {
+    onClick: (e) => {
+      const ll = pickGroundLatLng(viewer, e.position);
+      if (!ll) return;
 
       if (mode === "CIRCLE") {
-        const next = [...pointsRef.current, pt];
+        const next = [...pointsRef.current, ll];
         pointsRef.current = next; setPoints(next);
         if (next.length >= 2) finish(next); // merkez + kenar → otomatik tamamla
         return;
       }
 
       if (mode === "AREA" && pointsRef.current.length >= 3 &&
-          distPx(pointsRef.current[0], e.containerPoint) < CLOSE_HIT_PX) {
+          pixelDistance(viewer, pointsRef.current[0], e.position) < CLOSE_HIT_PX) {
         finish(pointsRef.current); // ilk noktaya yakın tıklama → çokgeni kapat
         return;
       }
 
-      const next = [...pointsRef.current, pt];
+      const next = [...pointsRef.current, ll];
       pointsRef.current = next; setPoints(next);
-    };
-
-    const onDblClick = (e) => {
-      e.originalEvent?.preventDefault?.();
+    },
+    onDoubleClick: () => {
       if (mode !== "CIRCLE" && pointsRef.current.length >= 2) finish(pointsRef.current);
-    };
+    },
+    onCancel,
+  });
 
-    const onKey = (e) => { if (e.key === "Escape") onCancelRef.current(); };
+  // Kalıcı ölçümler
+  useEffect(() => {
+    if (!viewer) return;
+    const entities = measurements.map(m => addMeasurementEntity(viewer, m));
+    return () => entities.forEach(e => viewer.entities.remove(e));
+  }, [viewer, measurements]);
 
-    map.on("click", onClick);
-    map.on("dblclick", onDblClick);
-    window.addEventListener("keydown", onKey);
-    return () => {
-      map.off("click", onClick);
-      map.off("dblclick", onDblClick);
-      window.removeEventListener("keydown", onKey);
-    };
-  }, [active, mode, map]);
+  // Devam eden çizim önizlemesi
+  useEffect(() => {
+    if (!viewer || !active || points.length === 0) return;
+    const entities = [];
+    if (mode !== "CIRCLE") {
+      if (points.length > 1) {
+        entities.push(viewer.entities.add({
+          polyline: {
+            positions: points.map(p => latLngToCartesian(p)),
+            width: 2,
+            material: new Cesium.PolylineDashMaterialProperty({ color: MEASURE_COLOR, dashLength: 8 }),
+          },
+        }));
+      }
+      points.forEach((p, i) => entities.push(viewer.entities.add({
+        position: latLngToCartesian(p),
+        point: { pixelSize: i === 0 ? 10 : 7, color: MEASURE_COLOR },
+      })));
+    } else if (points.length === 1) {
+      entities.push(viewer.entities.add({
+        position: latLngToCartesian(points[0]),
+        point: { pixelSize: 10, color: MEASURE_COLOR },
+      }));
+    }
+    return () => entities.forEach(e => viewer.entities.remove(e));
+  }, [viewer, active, mode, points]);
 
-  return (
-    <>
-      {measurements.map(m => <MeasurementShape key={m.id} measurement={m}/>)}
+  const labelItems = measurements.map(m => ({
+    id: m.id, anchor: anchorFor(m), label: measurementLabel(m), className: "cesium-measure-label",
+  }));
 
-      {active && mode !== "CIRCLE" && points.length > 0 && (
-        <>
-          <Polyline positions={points} pathOptions={{ color: MEASURE_COLOR, weight:2, dashArray:"4 4" }}/>
-          {points.map((p, i) => (
-            <CircleMarker key={i} center={p} radius={i === 0 ? 6 : 4}
-              pathOptions={{ color: MEASURE_COLOR, fillColor: MEASURE_COLOR, fillOpacity:1 }}/>
-          ))}
-        </>
-      )}
-      {active && mode === "CIRCLE" && points.length === 1 && (
-        <CircleMarker center={points[0]} radius={6}
-          pathOptions={{ color: MEASURE_COLOR, fillColor: MEASURE_COLOR, fillOpacity:1 }}/>
-      )}
-    </>
-  );
+  return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }
 
-function MeasurementShape({ measurement }) {
-  const { kind } = measurement.properties;
-  const label = measurementLabel(measurement);
-
+function addMeasurementEntity(viewer, m) {
+  const { kind } = m.properties;
   if (kind === "AREA") {
-    return (
-      <Polygon positions={measurement.coordinates}
-        pathOptions={{ color: MEASURE_COLOR, weight:2, fillColor: MEASURE_COLOR, fillOpacity:0.12 }}>
-        <Tooltip permanent direction="center" opacity={0.9}>{label}</Tooltip>
-      </Polygon>
-    );
+    return viewer.entities.add({
+      polygon: {
+        hierarchy: m.coordinates.map(p => latLngToCartesian(p)),
+        height: 0,
+        material: MEASURE_COLOR.withAlpha(0.12),
+        outline: true,
+        outlineColor: MEASURE_COLOR,
+      },
+    });
   }
   if (kind === "CIRCLE") {
-    return (
-      <Circle center={measurement.coordinates[0]} radius={measurement.properties.radiusMeters}
-        pathOptions={{ color: MEASURE_COLOR, weight:2, fillColor: MEASURE_COLOR, fillOpacity:0.1 }}>
-        <Tooltip permanent direction="center" opacity={0.9}>{label}</Tooltip>
-      </Circle>
-    );
+    return viewer.entities.add({
+      position: latLngToCartesian(m.coordinates[0]),
+      ellipse: {
+        semiMajorAxis: m.properties.radiusMeters,
+        semiMinorAxis: m.properties.radiusMeters,
+        height: 0,
+        material: MEASURE_COLOR.withAlpha(0.1),
+        outline: true,
+        outlineColor: MEASURE_COLOR,
+      },
+    });
   }
-  return (
-    <Polyline positions={measurement.coordinates} pathOptions={{ color: MEASURE_COLOR, weight:2.5 }}>
-      <Tooltip permanent direction="center" opacity={0.9}>{label}</Tooltip>
-    </Polyline>
-  );
+  return viewer.entities.add({
+    polyline: {
+      positions: m.coordinates.map(p => latLngToCartesian(p)),
+      width: 2.5,
+      material: MEASURE_COLOR,
+    },
+  });
 }

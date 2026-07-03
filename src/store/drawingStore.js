@@ -3,7 +3,7 @@
 // tek merkezi kaynak. Bilerek React'tan ve Leaflet'ten bağımsız saf JS —
 // harita motoruna "rastgele" bırakılmak yerine tüm çizimler burada, tek bir
 // şemayla yaşar: { id, type, coordinates, properties, createdAt }.
-//   type:        "zone" | "route" | "target" | "measurement" (genişletilebilir)
+//   type:        "zone" | "route" | "target" | "measurement" | "marker" (genişletilebilir)
 //   coordinates: [[lat,lng], ...] (çokgen/çizgi) veya [lat,lng] (tekil nokta)
 //   properties:  türe özgü serbest alanlar (ad, renk, önem seviyesi, vb.)
 // toJSON/loadJSON sayesinde aynı obje hem panelden düzenlenebilir hem de
