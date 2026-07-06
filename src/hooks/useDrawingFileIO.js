@@ -1,0 +1,45 @@
+// hooks/useDrawingFileIO.js
+// Çizimleri (bölge/rota/hedef/ölçüm) dosyaya kaydetme ve dosyadan yükleme —
+// gizli <input type=file> ile tetiklenen dosya seçici ve yükleme hatasının
+// (kullanıcı kapatana kadar kalıcı) toast state'i.
+
+import { useRef, useState } from "react";
+
+export function useDrawingFileIO({ drawingStore }) {
+  const fileInputRef = useRef(null);
+  const [loadError, setLoadError] = useState(null);
+
+  const save = () => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([drawingStore.toJSON()], { type: "application/json" }));
+    a.download = `gcs-cizimler-${Date.now()}.json`;
+    a.click();
+  };
+
+  const triggerLoad = () => fileInputRef.current?.click();
+
+  const handleFileChange = (e) => {
+    const file = e.target.files?.[0];
+    e.target.value = ""; // aynı dosya tekrar seçilebilsin
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try { drawingStore.loadJSON(reader.result); }
+      catch (err) {
+        console.error("Çizim dosyası yüklenemedi:", err);
+        setLoadError(err.message || "Çizim dosyası yüklenemedi.");
+      }
+    };
+    reader.onerror = () => setLoadError("Dosya okunamadı.");
+    reader.readAsText(file);
+  };
+
+  return {
+    fileInputRef,
+    loadError,
+    clearError: () => setLoadError(null),
+    save,
+    triggerLoad,
+    handleFileChange,
+  };
+}

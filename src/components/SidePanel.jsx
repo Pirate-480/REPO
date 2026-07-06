@@ -42,34 +42,38 @@ export default function SidePanel({
   wsStatus = "IDLE",
   collapsed = false,
   onToggleCollapse = () => {},
-  zones = [],
-  onRemoveZone = () => {},
-  onEditZone = () => {},
   onSaveDrawings = () => {},
   onLoadDrawings = () => {},
-  zoneDrawActive = false,
-  onToggleZoneDraw = () => {},
-  selectToolActive = false,
-  onToggleSelectTool = () => {},
-  routes = [],
-  onRemoveRoute = () => {},
-  onEditRoute = () => {},
-  routeDrawActive = false,
-  onToggleRouteDraw = () => {},
-  targets = [],
-  onRemoveTarget = () => {},
-  targetDrawActive = false,
-  onToggleTargetDraw = () => {},
-  measurements = [],
-  onRemoveMeasurement = () => {},
-  measureMode = "LINEAR",
-  measureActive = false,
-  onToggleMeasure = () => {},
-  markers = [],
-  onRemoveMarker = () => {},
+  selectTool = {},
+  zoneTool = {},
+  routeTool = {},
+  targetTool = {},
+  measureTool = {},
+  markerTool = {},
   expanderOpen = false,
   onToggleExpander = () => {},
 }) {
+  // Her araç hook'unun (useZoneTool, useRouteTool, ...) döndürdüğü kohezif
+  // obje burada, JSX gövdesini değiştirmeden eski düz değişken adlarına açılır.
+  const { active: selectToolActive = false, toggle: onToggleSelectTool = () => {} } = selectTool;
+  const {
+    items: zones = [], remove: onRemoveZone = () => {}, edit: onEditZone = () => {},
+    active: zoneDrawActive = false, toggleDraw: onToggleZoneDraw = () => {},
+  } = zoneTool;
+  const {
+    items: routes = [], remove: onRemoveRoute = () => {}, edit: onEditRoute = () => {},
+    active: routeDrawActive = false, toggleDraw: onToggleRouteDraw = () => {},
+  } = routeTool;
+  const {
+    items: targets = [], remove: onRemoveTarget = () => {},
+    active: targetDrawActive = false, toggleDraw: onToggleTargetDraw = () => {},
+  } = targetTool;
+  const {
+    items: measurements = [], remove: onRemoveMeasurement = () => {}, mode: measureMode = "LINEAR",
+    active: measureActive = false, toggleDraw: onToggleMeasure = () => {},
+  } = measureTool;
+  const { items: markers = [], remove: onRemoveMarker = () => {} } = markerTool;
+
   const [tab, setTab] = useState("SURU");
   // Ana araç ikonlarından (Cetvel/Çiz) hangisinin alt-mod satırı açık —
   // null | "CETVEL" | "CIZ". Sadece görsel bir açılır-satır durumu, gerçek

@@ -206,7 +206,13 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   const sendRTB = useCallback((selectedIds) => {
     acRef.current = acRef.current.map(ac => {
       if (!selectedIds.has(ac.id)) return ac;
-      return { ...ac, rtb: true, moving: true, currentTask: "PISTE_DON", targetCoords: computeRtbTarget(ac.id, ac.origin) };
+      // waypoints temizlenmezse üsse varınca stepAircraft eski rotanın kalan
+      // noktalarına devam eder (rtb=true kalırken uçak fiilen üsten uzaklaşır) —
+      // bkz. otomatik düşük-batarya RTB yolu (simulationEngine.js), aynı temizliği yapar.
+      return {
+        ...ac, rtb: true, moving: true, currentTask: "PISTE_DON",
+        targetCoords: computeRtbTarget(ac.id, ac.origin), waypoints: [],
+      };
     });
     notify();
   }, [notify]);

@@ -347,5 +347,6 @@ html, body, #root {
   font-size:12px; color:var(--c-text); box-shadow:0 4px 18px rgba(0,0,0,.4);
 }
 .error-toast__msg { flex:1; }
+.error-toast--info { border-color:var(--c-accent); }
 .error-toast__close { background:none; border:1px solid var(--c-border); color:var(--c-muted); border-radius:4px; padding:2px 8px; cursor:pointer; font-size:11px; }
 .error-toast__close:hover { border-color:var(--c-danger); color:var(--c-danger); }

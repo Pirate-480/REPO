@@ -11,6 +11,21 @@
 
 const VALID_TYPES = new Set(["zone", "route", "target", "measurement", "marker"]);
 
+function isFiniteLatLng(v) {
+  return Array.isArray(v) && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1]);
+}
+
+// coordinates ya tekil bir nokta ([lat,lng]) ya da bir dizi noktadır
+// ([[lat,lng], ...]) — her iki şekilde de HER koordinat çiftinin sonlu sayı
+// olması gerekir. Bu kontrol olmadan örn. ["a","b"] gibi "şekli geçerli"
+// ama içeriği bozuk bir koordinat, isValidDrawing'i geçip render katmanında
+// (Cesium entity oluşturma) yakalanmamış bir istisnaya yol açabilirdi.
+function isValidCoordinates(coordinates) {
+  if (!Array.isArray(coordinates) || coordinates.length === 0) return false;
+  if (isFiniteLatLng(coordinates)) return true;
+  return coordinates.every(isFiniteLatLng);
+}
+
 // Yüklenen bir kaydın { id, type, coordinates } şemasına uyup uymadığını kontrol
 // eder — bozuk/elle düzenlenmiş bir dosyanın diğer kodun her yerinde varsaydığı
 // alanları (bkz. dosya başındaki şema yorumu) sessizce eksik bırakmasını önler.
@@ -18,7 +33,7 @@ function isValidDrawing(d) {
   if (!d || typeof d !== "object") return false;
   if (typeof d.id !== "string" && typeof d.id !== "number") return false;
   if (!VALID_TYPES.has(d.type)) return false;
-  if (!Array.isArray(d.coordinates) || d.coordinates.length === 0) return false;
+  if (!isValidCoordinates(d.coordinates)) return false;
   return true;
 }
 
