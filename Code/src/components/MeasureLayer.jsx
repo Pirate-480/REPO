@@ -4,6 +4,8 @@ import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.
 import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
 import { haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2 } from "../engine/geometry.js";
 import { formatMeters, formatM2 } from "../utils/format.js";
+import { DRAWING_TYPE } from "../engine/constants.js";
+import { useHoverGroundPosition } from "../hooks/useHoverGroundPosition.js";
 
 export const MEASURE_MODES = ["LINEAR", "CIRCLE", "AREA"];
 
@@ -14,7 +16,7 @@ export const MEASURE_MODES = ["LINEAR", "CIRCLE", "AREA"];
 export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef, store, measurements }) {
   const pointsRef = useRef([]);
   const centerRef = useRef(null);
-  const mouseRef = useRef(null);
+  const mouseRef = useHoverGroundPosition(viewer, active);
   const draftRef = useRef({ line: null, polygon: null, ellipse: null, points: [] });
 
   // Returns whether there was actually an in-progress measurement to
@@ -31,7 +33,7 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
     const pts = pointsRef.current;
     if (pts.length >= 2) {
       const length = polylineLengthMeters(pts);
-      store.add("measurement", pts, { kind: "LINEAR", valueLabel: formatMeters(length) });
+      store.add(DRAWING_TYPE.MEASUREMENT, pts, { kind: "LINEAR", valueLabel: formatMeters(length) });
     }
     reset();
   };
@@ -40,7 +42,7 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
     const pts = pointsRef.current;
     if (pts.length >= 3) {
       const area = polygonAreaM2(pts);
-      store.add("measurement", pts, { kind: "AREA", valueLabel: formatM2(area) });
+      store.add(DRAWING_TYPE.MEASUREMENT, pts, { kind: "AREA", valueLabel: formatM2(area) });
     }
     reset();
   };
@@ -61,7 +63,7 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
         // circle must never reach the store.
         if (radius >= 1) {
           const area = circleAreaM2(radius);
-          store.add("measurement", [centerRef.current], {
+          store.add(DRAWING_TYPE.MEASUREMENT, [centerRef.current], {
             kind: "CIRCLE",
             radiusMeters: radius,
             valueLabel: formatM2(area),
@@ -86,25 +88,19 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
     onCancelToolRef: activeToolCancelRef,
   });
 
-  // Track mouse position for the live preview (RUL-006).
-  useEffect(() => {
-    if (!viewer || !active) return undefined;
-    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-    handler.setInputAction((e) => {
-      mouseRef.current = pickGroundLatLng(viewer, e.endPosition);
-    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    return () => handler.destroy();
-  }, [viewer, active]);
-
   // Reset any in-progress draft when the tool deactivates or mode switches.
   useEffect(() => {
     reset();
   }, [active, mode]);
 
   // Imperative draft preview, driven by a lightweight animation loop so
-  // mouse movement never triggers a React re-render (PERF-006 spirit).
+  // mouse movement never triggers a React re-render (PERF-006 spirit). Only
+  // runs while this tool is active — it used to keep looping forever (with
+  // an internal `if (!active)` no-op check) even while a different tool was
+  // selected; now the effect doesn't start the loop until `active` is true,
+  // and its cleanup (which already clears the draft) covers deactivation.
   useEffect(() => {
-    if (!viewer) return undefined;
+    if (!viewer || !active) return undefined;
     let raf;
     const draft = draftRef.current;
 
@@ -116,12 +112,6 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
     };
 
     const tick = () => {
-      if (!active) {
-        clearDraft();
-        raf = requestAnimationFrame(tick);
-        return;
-      }
-
       if (mode === "CIRCLE" && centerRef.current) {
         const radius = mouseRef.current ? haversineMeters(centerRef.current, mouseRef.current) : 1;
         if (!draft.ellipse) {
@@ -190,7 +180,7 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
       cancelAnimationFrame(raf);
       clearDraft();
     };
-  }, [viewer, active, mode]);
+  }, [viewer, active, mode, mouseRef]);
 
   // Persisted, finished measurements.
   useEffect(() => {

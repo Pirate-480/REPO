@@ -3,6 +3,8 @@ import * as Cesium from "cesium";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
 import { haversineMeters, polygonAreaM2, circleAreaM2, circlePolygon } from "../engine/geometry.js";
+import { DRAWING_TYPE } from "../engine/constants.js";
+import { useHoverGroundPosition } from "../hooks/useHoverGroundPosition.js";
 
 const DEFAULT_COLOR = "#7FE07F";
 
@@ -25,7 +27,7 @@ function areaMaterial(colorHex, hatch) {
 export default function AreaDrawLayer({ viewer, active, subMode, activeToolCancelRef, store, areas, onPlaced }) {
   const pointsRef = useRef([]);
   const centerRef = useRef(null);
-  const mouseRef = useRef(null);
+  const mouseRef = useHoverGroundPosition(viewer, active);
   const draftRef = useRef({ shape: null });
 
   // Returns whether there was an in-progress area to discard — see
@@ -50,10 +52,10 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
         // "normalized result is not a number" DeveloperError and halts
         // rendering entirely, so it must never reach the store.
         if (radius >= 1) {
-          const { id } = store.add("area", [centerRef.current], {
+          const { id } = store.add(DRAWING_TYPE.AREA, [centerRef.current], {
             shape: "circle",
             radiusMeters: radius,
-            name: `Area ${store.getByType("area").length + 1}`,
+            name: `Area ${store.getByType(DRAWING_TYPE.AREA).length + 1}`,
             color: DEFAULT_COLOR,
             icon: "●",
             hatch: false,
@@ -71,9 +73,9 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
   const finishPolygon = () => {
     const pts = pointsRef.current;
     if (pts.length >= 3) {
-      const { id } = store.add("area", pts, {
+      const { id } = store.add(DRAWING_TYPE.AREA, pts, {
         shape: "polygon",
-        name: `Area ${store.getByType("area").length + 1}`,
+        name: `Area ${store.getByType(DRAWING_TYPE.AREA).length + 1}`,
         color: DEFAULT_COLOR,
         icon: "▲",
         hatch: false,
@@ -92,25 +94,20 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
   });
 
   useEffect(() => {
-    if (!viewer || !active) return undefined;
-    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-    handler.setInputAction((e) => {
-      mouseRef.current = pickGroundLatLng(viewer, e.endPosition);
-    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    return () => handler.destroy();
-  }, [viewer, active]);
-
-  useEffect(() => {
     reset();
   }, [active, subMode]);
 
-  // Live preview.
+  // Live preview — only runs while this tool is active (it used to keep
+  // looping forever, even while a different tool was selected, checking
+  // `active` inside the tick and no-op'ing; now the effect itself doesn't
+  // start the loop until `active` is true, and its cleanup — which already
+  // clears the draft — covers deactivation).
   useEffect(() => {
-    if (!viewer) return undefined;
+    if (!viewer || !active) return undefined;
     let raf;
     const tick = () => {
       const draft = draftRef.current;
-      if (active && subMode === "CIRCLE" && centerRef.current) {
+      if (subMode === "CIRCLE" && centerRef.current) {
         const radius = mouseRef.current ? haversineMeters(centerRef.current, mouseRef.current) : 1;
         if (!draft.shape) {
           draft.shape = viewer.entities.add({
@@ -124,7 +121,7 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
             },
           });
         }
-      } else if (active && subMode === "POLYGON" && pointsRef.current.length >= 2) {
+      } else if (subMode === "POLYGON" && pointsRef.current.length >= 2) {
         const pts = [...pointsRef.current];
         if (mouseRef.current) pts.push(mouseRef.current);
         const positions = pts.map((p) => latLngToCartesian(p));
@@ -152,7 +149,7 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
         draftRef.current.shape = null;
       }
     };
-  }, [viewer, active, subMode]);
+  }, [viewer, active, subMode, mouseRef]);
 
   // Persisted areas.
   useEffect(() => {

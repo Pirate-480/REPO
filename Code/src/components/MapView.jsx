@@ -1,5 +1,7 @@
 import { createContext, useContext, useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
+import { applyMapStyle } from "../services/applyMapStyle.js";
+import { ACTIVE_MAP_STYLE } from "../config/mapStyle.config.js";
 
 const CesiumViewerContext = createContext(null);
 export function useCesiumViewer() {
@@ -8,8 +10,10 @@ export function useCesiumViewer() {
 
 // Initializes the primary 2.5D map workspace (PRD SYS-005/SYS-009, UI-001).
 // Uses a flat EllipsoidTerrainProvider (no Cesium Ion account/token required)
-// with a fixed -45° tilted camera and Google Satellite tiles — the same
-// no-token-dependency approach validated in the maps-sim prototype audit.
+// with a fixed -45° tilted camera. Base imagery comes from the
+// developer-configurable style registry (config/mapStyle.config.js /
+// config/mapStyles.js) via applyMapStyle — there is no hardcoded imagery
+// provider here, and no style-conditional logic lives in this component.
 export default function MapView({ children }) {
   const containerRef = useRef(null);
   const [viewer, setViewer] = useState(null);
@@ -33,16 +37,7 @@ export default function MapView({ children }) {
       navigationInstructionsInitiallyVisible: false,
     });
 
-    // OpenStreetMap tiles — unlike the unofficial Google tile endpoints, these
-    // reliably send the CORS headers Cesium needs to decode tiles into WebGL
-    // textures (no API key required either).
-    v.imageryLayers.addImageryProvider(
-      new Cesium.UrlTemplateImageryProvider({
-        url: "https://tile.openstreetmap.org/{z}/{x}/{y}.png",
-        maximumLevel: 19,
-        credit: "© OpenStreetMap contributors",
-      })
-    );
+    applyMapStyle(v, ACTIVE_MAP_STYLE);
 
     v.scene.screenSpaceCameraController.enableTilt = false;
     v.scene.screenSpaceCameraController.enableLook = false;

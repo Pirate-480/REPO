@@ -3,6 +3,8 @@ import * as Cesium from "cesium";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
 import { polylineLengthMeters } from "../engine/geometry.js";
+import { DRAWING_TYPE } from "../engine/constants.js";
+import { useHoverGroundPosition } from "../hooks/useHoverGroundPosition.js";
 
 // Draw tool — polyline routes (PRD DRW-001-008 / Issue #24). Click to place
 // vertices, double-click to finish; the finished route is persisted (name,
@@ -11,7 +13,7 @@ import { polylineLengthMeters } from "../engine/geometry.js";
 // right-click hit-test, which opens RouteDetailsPanel for this entity's id.
 export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, store, routes, onPlaced }) {
   const pointsRef = useRef([]);
-  const mouseRef = useRef(null);
+  const mouseRef = useHoverGroundPosition(viewer, active);
   const draftRef = useRef(null);
 
   // Returns whether there was an in-progress route to discard — see
@@ -31,8 +33,8 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
   const finish = () => {
     const pts = pointsRef.current;
     if (pts.length >= 2) {
-      const { id } = store.add("route", pts, {
-        name: `Route ${store.getByType("route").length + 1}`,
+      const { id } = store.add(DRAWING_TYPE.ROUTE, pts, {
+        name: `Route ${store.getByType(DRAWING_TYPE.ROUTE).length + 1}`,
         altitudes: pts.map(() => 0),
         lengthMeters: polylineLengthMeters(pts),
       });
@@ -49,24 +51,19 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
   });
 
   useEffect(() => {
-    if (!viewer || !active) return undefined;
-    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
-    handler.setInputAction((e) => {
-      mouseRef.current = pickGroundLatLng(viewer, e.endPosition);
-    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    return () => handler.destroy();
-  }, [viewer, active]);
-
-  useEffect(() => {
     reset();
   }, [active]);
 
-  // Live preview line.
+  // Live preview line — only runs while this tool is actually active. It
+  // used to loop forever (checking `active` inside the tick and no-op'ing
+  // when false) even while a different tool was selected; now the effect
+  // itself doesn't start the loop at all until `active` is true, and its
+  // cleanup (which already clears the draft) handles the deactivate case.
   useEffect(() => {
-    if (!viewer) return undefined;
+    if (!viewer || !active) return undefined;
     let raf;
     const tick = () => {
-      const hasPoints = active && pointsRef.current.length > 0;
+      const hasPoints = pointsRef.current.length > 0;
       if (hasPoints) {
         const pts = [...pointsRef.current];
         if (mouseRef.current) pts.push(mouseRef.current);
@@ -94,7 +91,7 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
         draftRef.current = null;
       }
     };
-  }, [viewer, active]);
+  }, [viewer, active, mouseRef]);
 
   // Persisted routes.
   useEffect(() => {

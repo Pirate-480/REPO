@@ -39,9 +39,18 @@ Parent issue #20 requires the main screen to include: a map, the five-tool basic
 
 These need a decision from the user/team; each doc below flags where it matters and records the working assumption used in the meantime:
 
-1. Merge target for `week01`: `dev` or `main`?
+1. Merge target for `week01`: `dev` or `main`? 
+- The branch will be merged into dev branch.
+
 2. Right-click disambiguation: hit-test object-under-cursor (context menu) vs. empty map (cancel tool) — confirm this is the intended rule.
 3. Issue #26's "R-03" reference — did the author mean R-02 (250-UAV performance, Week 5) or R-03 as literally written (bundle size/load time, Week 1)?
+-
+
 4. Target Details field list — are "WGS84 coordinates" / "EGM96 coordinates" separate composite fields, or is the intent atomic Lat/Lon/Alt fields with WGS84/EGM96 as datum labels?
+-
+
 5. OQ-03 persistence mechanism for save/delete (localStorage vs. IndexedDB vs. stub REST API)?
+-
+
 6. Should the Week 1 demo show a single 5-UAV group, or 2+ groups to prove multi-group coloring?
+- Yes, this is enough for now.

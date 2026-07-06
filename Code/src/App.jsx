@@ -15,6 +15,7 @@ import { useThrottledSnapshot } from "./hooks/useThrottledSnapshot.js";
 import { useSelection } from "./hooks/useSelection.js";
 import { useDrawingStore } from "./hooks/useDrawingStore.js";
 import { PRIORITY_COLORS } from "./engine/swarmColors.js";
+import { DRAWING_TYPE } from "./engine/constants.js";
 import { MEASURE_MODES } from "./components/MeasureLayer.jsx";
 
 const DRAW_MODES = ["ROUTE", "POLYGON", "CIRCLE"];
@@ -43,10 +44,10 @@ export default function App() {
     setActiveToolRaw(tool);
   }, []);
 
-  const targets = drawings.filter((d) => d.type === "target");
-  const routes = drawings.filter((d) => d.type === "route");
-  const areas = drawings.filter((d) => d.type === "area");
-  const measurements = drawings.filter((d) => d.type === "measurement");
+  const targets = drawings.filter((d) => d.type === DRAWING_TYPE.TARGET);
+  const routes = drawings.filter((d) => d.type === DRAWING_TYPE.ROUTE);
+  const areas = drawings.filter((d) => d.type === DRAWING_TYPE.AREA);
+  const measurements = drawings.filter((d) => d.type === DRAWING_TYPE.MEASUREMENT);
 
   const openTargetDetails = useCallback((id) => setEditingTargetId(id), []);
   const openRouteDetails = useCallback((id) => setEditingRouteId(id), []);
@@ -73,8 +74,8 @@ export default function App() {
 
   const handleDefineTargetFromMenu = () => {
     if (!contextMenu) return;
-    const { id } = store.add("target", [contextMenu.lat, contextMenu.lng], {
-      name: `Target ${store.getByType("target").length + 1}`,
+    const { id } = store.add(DRAWING_TYPE.TARGET, [contextMenu.lat, contextMenu.lng], {
+      name: `Target ${store.getByType(DRAWING_TYPE.TARGET).length + 1}`,
       priority: "IMPORTANT",
       color: PRIORITY_COLORS.IMPORTANT,
       altitude: 0,
