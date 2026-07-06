@@ -83,7 +83,6 @@ export function getAircraftStateKey(selected, rtb) {
 // billboard.setImage(key, canvas) çağırır — sonraki her güncelleme sadece
 // string anahtarı değiştirir, atlas yeniden yüklenmez.
 export const AIRCRAFT_ICON_CANVASES = AIRCRAFT_ICONS;
-export const AIRCRAFT_ICON_ANCHOR = { x: CENTER, y: CENTER };
 
 let targetIconCanvas = null;
 export function getTargetIconCanvas() {
@@ -118,5 +117,3 @@ export function getTargetIconCanvas() {
   targetIconCanvas = canvas;
   return canvas;
 }
-
-export const TARGET_ICON_ANCHOR = { x: 16, y: 16 };

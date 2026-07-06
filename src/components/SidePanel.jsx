@@ -30,7 +30,7 @@ const WS_STATUS_META = {
 };
 
 export default function SidePanel({
-  acs, missions = [], selectedIds,
+  acs, missions = [],
   selCount, movingCount, alertCount,
   onOpenReport, alertLogRef,
   onSelectMany = () => {},
@@ -264,7 +264,7 @@ export default function SidePanel({
       {/* ── Başlık ──────────────────────────────────────── */}
       <div className="side-panel__header">
         <div>
-          <div className="side-panel__logo">GCS — v3.0</div>
+          <div className="side-panel__logo">GCS — v4.0</div>
           <div className="side-panel__title">Taktik Sürü Yönetimi</div>
         </div>
         <button className="side-panel__toggle" onClick={onToggleCollapse} title="Paneli Kapat">◀</button>
@@ -372,7 +372,7 @@ export default function SidePanel({
       {tab === "TELEMETRI" && (
         <div className="side-tab-body">
           {selCount > 0 ? (
-            <UnitDetailsPanel selectedIds={selectedIds} displayData={acs} missions={missions} />
+            <UnitDetailsPanel displayData={acs} missions={missions} />
           ) : (
             <div className="tab-empty-msg">Seçili birim yok</div>
           )}

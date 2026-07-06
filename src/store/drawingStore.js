@@ -61,7 +61,7 @@ export function createDrawingStore(initial = []) {
 
   const update = (id, patch) => {
     drawings = drawings.map(d => d.id === id
-      ? { ...d, ...patch, properties: { ...d.properties, ...(patch.properties || {}) } }
+      ? { ...d, ...patch, properties: { ...d.properties, ...patch.properties } }
       : d);
     notify();
   };

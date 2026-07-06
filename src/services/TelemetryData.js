@@ -30,11 +30,16 @@ export const GEOFENCE_BOUNDS_BY_ORIGIN = {
   "ADANA":   GEOFENCE_BOUNDS_ADANA,
 };
 
+// 5'li sürülerin uçabileceği formasyonlar — her biri getFormationOffsets'te
+// kendi geometrisine sahip. Kasıtlı olarak "formasyonsuz" bir seçenek yok
+// (bkz. MapWindow.jsx'in "NONE" varsayılan durumu — hiçbir buton seçili
+// değilken getFormationOffsets'in switch'i sessizce ızgara dağılımına düşer).
 export const FORMATION_MODES = [
-  { id:"FREE",  label:"Serbest",  icon:"◎" },
-  { id:"LINE",  label:"Çizgisel", icon:"≡" },
-  { id:"V",     label:"V-Dizili", icon:"V" },
-  { id:"DENSE", label:"Yoğun",    icon:"⬡" },
+  { id:"ECHELON_RIGHT", label:"Sağ Kademe", icon:"◢" },
+  { id:"COLUMN",        label:"Çizgi",      icon:"⋮" },
+  { id:"V",             label:"V-Dizili",   icon:"V" },
+  { id:"CRESCENT",      label:"Turan",      icon:"☾" },
+  { id:"WALL",          label:"Duvar",      icon:"≡" },
 ];
 
 // 4.Hafta görev tipleri — HA'ların anlık görev tanımı (currentTask) bu
@@ -53,10 +58,6 @@ export const TASK_TYPES = [
 ];
 export const IDLE_TASK = "BEKLEMEDE";
 
-// Varsayılan sürü büyüklüğü — 1.Hafta'daki "5'li örnek uçuş" isterine göre
-// filo bu boyuttaki gruplara bölünüp her gruba bir swarmId atanır.
-export const DEFAULT_SWARM_SIZE = 5;
-
 // "Hedef" aracı — üç önem seviyesi, her biri varsayılan bir renkle gelir
 // (kullanıcı Hedef Detayları ekranından bu rengi değiştirebilir).
 export const TARGET_IMPORTANCE_LEVELS = [
@@ -65,13 +66,23 @@ export const TARGET_IMPORTANCE_LEVELS = [
   { id:"KRITIK",    label:"Kritik",    color:"#ff3b55" },
 ];
 
-// Formasyon ofset dizisi → [lat, lng] çiftleri
+// Formasyon ofset dizisi → [lat, lng] çiftleri. Sabit yön kuralı: negatif dLat
+// = geride (lider her zaman i=0, en önde/ofsetsiz), pozitif dLng = sağda.
+// NOT: ofsetler mutlak lat/lng ekseninde uygulanır (uçağın o anki başlığına
+// göre DÖNDÜRÜLMEZ) — mevcut basitleştirme, formasyonun görünen yönü haritada
+// her zaman aynıdır.
 export function getFormationOffsets(count, mode, spacing = 0.0009) {
   return Array.from({ length: count }, (_, i) => {
     switch (mode) {
-      case "LINE": {
-        const half = (count - 1) / 2;
-        return [0, (i - half) * spacing];
+      case "ECHELON_RIGHT": {
+        // Lider önde/ofsetsiz; her sonraki uçak bir öncekinin hem gerisinde
+        // hem sağında — klasik sağa kademeli merdiven dizilişi. i===0 için
+        // `-0 * spacing` gibi negatif-sıfır sonuçlarını önlemek üzere ayrı ele alınır.
+        return i === 0 ? [0, 0] : [-i * spacing * 0.7, i * spacing];
+      }
+      case "COLUMN": {
+        // Çizgi — tek sıra, burun-kuyruk: yanal ofset yok, sadece art arda.
+        return [-i * spacing, 0];
       }
       case "V": {
         if (i === 0) return [0, 0];
@@ -79,14 +90,27 @@ export function getFormationOffsets(count, mode, spacing = 0.0009) {
         const depth = Math.ceil(i / 2);
         return [-depth * spacing * 0.8, side * depth * spacing];
       }
-      case "DENSE": {
-        const cols = Math.ceil(Math.sqrt(count));
-        return [
-          (Math.floor(i / cols) - Math.floor(cols / 2)) * spacing * 0.6,
-          ((i % cols)           - Math.floor(cols / 2)) * spacing * 0.6,
-        ];
+      case "CRESCENT": {
+        // Turan (hilal) — merkezdeki uçak en önde, kenarlara doğru bir yay
+        // (arc) çizerek hem yana hem geriye kavisli; dıştan bakıldığında
+        // siluet ayın hilal şeklindeki dış kavisine benzer.
+        const centerIdx = (count - 1) / 2;
+        const half = centerIdx || 1; // count=1 için sıfıra bölmeyi önler
+        const t = (i - centerIdx) / half; // -1..1, merkezde 0
+        const ARC_SPAN_DEG = 140;
+        const angle = ((t * ARC_SPAN_DEG) / 2) * (Math.PI / 180);
+        const radius = spacing * Math.max(count - 1, 1) * 1.1;
+        const dLat = (1 - Math.cos(angle)) * radius;
+        return [dLat === 0 ? 0 : -dLat, Math.sin(angle) * radius];
       }
-      default: { // FREE
+      case "WALL": {
+        // Duvar — kanat kanada yan yana tek sıra (line abreast), hepsi aynı derinlikte.
+        const half = (count - 1) / 2;
+        return [0, (i - half) * spacing];
+      }
+      default: {
+        // Hiçbir formasyon seçilmemişken (MapWindow'un "NONE" varsayılanı) ya
+        // da tanınmayan bir mod verildiğinde ızgara dağılımına düşülür.
         const cols = Math.ceil(Math.sqrt(count));
         return [
           (Math.floor(i / cols) - Math.floor(cols / 2)) * spacing,

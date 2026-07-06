@@ -26,5 +26,9 @@ export default defineConfig({
   ],
   resolve: {
     extensions: ['.jsx', '.js', '.tsx', '.ts']
-  }
+  },
+  test: {
+    environment: 'jsdom',
+    globals: false,
+  },
 })

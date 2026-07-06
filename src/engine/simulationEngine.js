@@ -15,7 +15,7 @@ import {
 } from "../services/TelemetryData.js";
 
 export const TICK_MS    = 33;
-export const MOVE_SPEED = 0.00013;
+const MOVE_SPEED = 0.00013; // sadece bu modül içinde kullanılıyor
 export const TRAIL_MAX  = 110;
 export const BATTERY_DRAIN_PER_TICK = 0.004;
 
@@ -50,9 +50,12 @@ export function computeRtbTarget(id, origin) {
   return [baseCoords[0] + rtbRow * RTB_SPACING_DEG, baseCoords[1] + rtbCol * RTB_SPACING_DEG];
 }
 
-// Tek uçak için bir tick ilerlet. Dönüş: { aircraft, arrived }
-// arrived: SADECE rotanın tamamı bittiğinde true (ara waypoint'lere varış değil)
-function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
+// Kozmetik telemetri jitter'ı (hız/irtifa/pitch/roll/sinyal) + düşük batarya
+// RTB tetikleyicisi — hem bağımsız (stepAircraft) hem takipçi
+// (stepFollowerAircraft) uçaklar için ORTAK, TEK bir yerde hesaplanır. Böylece
+// batarya iki kez boşalmaz ve "düşük batarya formasyonu KIRAR" kuralı tek
+// yerden uygulanır (formationLeaderId burada null'lanır).
+function applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert) {
   const spd = Math.max(SPEED_MIN_KMH, Math.min(SPEED_MAX_KMH,
     ac.speed + (Math.random() - 0.5) * SPEED_JITTER_KMH
       + (wind.speed / 100) * (Math.random() - 0.5) * SPEED_WIND_JITTER_FACTOR));
@@ -62,14 +65,56 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
   const bat = Math.max(0, ac.battery - BATTERY_DRAIN_PER_TICK);
   const sig = Math.max(0, Math.min(100, ac.signalStrength + (Math.random() - 0.5) * SIGNAL_JITTER_PCT));
 
-  let { rtb, moving, targetCoords, currentTask } = ac;
+  let { rtb, moving, targetCoords, currentTask, formationLeaderId, formationOffset } = ac;
   let waypoints = ac.waypoints || [];
   if (!rtb && bat < RTB_BATTERY_THRESHOLD) {
     rtb = true; moving = true; currentTask = "PISTE_DON";
     targetCoords = computeRtbTarget(ac.id, ac.origin);
     waypoints = []; // düşük batarya — kalan rota iptal, direkt üsse
+    // Bir takipçi bile olsa düşük batarya formasyonu kırar — uçak bağımsız
+    // üsse döner (bir sonraki tick'te normal rota fiziğiyle, bkz. stepSimulation'ın 1. pasosu).
+    formationLeaderId = null; formationOffset = null;
     onAlert(`RTB:${ac.id}`, `DÜŞÜK BATARYA — ${ac.name}`, "warning");
   }
+
+  return { spd, alt, pitch, roll, bat, sig, rtb, moving, targetCoords, waypoints, currentTask, formationLeaderId, formationOffset };
+}
+
+// Geofence/yasak bölge alarmlarını ve kara kutu örneklemesini uygular —
+// bağımsız ve takipçi uçaklar için ORTAK (konum farklı hesaplanmış olsa da
+// uyarı/loglama mantığı aynı).
+function applyAlertsAndTelemetryLog(ac, currentCoords, sig, spd, alt, bat, rtb, zones, onAlert, onBlackboxSample) {
+  const geoOut = !inGeofence(currentCoords, ac.origin);
+  if (geoOut && !ac.geofenceAlert)
+    onAlert(`GEO:${ac.id}`, `SINIR İHLALİ — ${ac.name}`, "danger");
+  if (sig < LOW_SIGNAL_THRESHOLD)
+    onAlert(`SIG:${ac.id}`, `LİNK KESİNTİSİ — ${ac.name}`, "danger");
+
+  // Kaçınma hesaplaması bir şekilde yetersiz kalırsa görünür bir güvenlik ağı
+  if (zones && zones.length && zones.some(z => pointInPolygon(currentCoords, z.coordinates)))
+    onAlert(`ZONE:${ac.id}`, `YASAK BÖLGE İHLALİ — ${ac.name}`, "danger");
+
+  const trail = [...(ac.trail || []), currentCoords].slice(-TRAIL_MAX);
+
+  if (Math.random() < BLACKBOX_SAMPLE_RATE) {
+    onBlackboxSample(ac.id, ac.name, {
+      t: Date.now(), id: ac.id,
+      lat: currentCoords[0], lng: currentCoords[1],
+      spd: Math.round(spd), alt: Math.round(alt),
+      bat: parseFloat(bat.toFixed(1)), sig: Math.round(sig),
+      rtbJustTriggered: !ac.rtb && rtb,
+    });
+  }
+
+  return { geoOut, trail };
+}
+
+// Bağımsız (takipçi OLMAYAN) uçak için bir tick ilerlet. Dönüş: { aircraft, arrived }
+// arrived: SADECE rotanın tamamı bittiğinde true (ara waypoint'lere varış değil)
+function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
+  const j = applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert);
+  const { spd, alt, pitch, roll, bat, sig, formationLeaderId, formationOffset } = j;
+  let { rtb, moving, targetCoords, waypoints, currentTask } = j;
 
   let currentCoords = ac.currentCoords;
   let heading = ac.heading;
@@ -98,30 +143,86 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
     }
   }
 
-  const geoOut = !inGeofence(currentCoords, ac.origin);
-  if (geoOut && !ac.geofenceAlert)
-    onAlert(`GEO:${ac.id}`, `SINIR İHLALİ — ${ac.name}`, "danger");
-  if (sig < LOW_SIGNAL_THRESHOLD)
-    onAlert(`SIG:${ac.id}`, `LİNK KESİNTİSİ — ${ac.name}`, "danger");
-
-  // Kaçınma hesaplaması bir şekilde yetersiz kalırsa görünür bir güvenlik ağı
-  if (zones && zones.length && zones.some(z => pointInPolygon(currentCoords, z.coordinates)))
-    onAlert(`ZONE:${ac.id}`, `YASAK BÖLGE İHLALİ — ${ac.name}`, "danger");
-
-  const trail = [...(ac.trail || []), currentCoords].slice(-TRAIL_MAX);
-
-  if (Math.random() < BLACKBOX_SAMPLE_RATE) {
-    onBlackboxSample(ac.id, ac.name, {
-      t: Date.now(), id: ac.id,
-      lat: currentCoords[0], lng: currentCoords[1],
-      spd: Math.round(spd), alt: Math.round(alt),
-      bat: parseFloat(bat.toFixed(1)), sig: Math.round(sig),
-      rtbJustTriggered: !ac.rtb && rtb,
-    });
-  }
+  const { geoOut, trail } = applyAlertsAndTelemetryLog(ac, currentCoords, sig, spd, alt, bat, rtb, zones, onAlert, onBlackboxSample);
 
   const aircraft = {
     ...ac, currentCoords, targetCoords, waypoints, heading,
+    speed: Math.round(spd), altitude: Math.round(alt),
+    pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
+    battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
+    moving, rtb, swarmId, geofenceAlert: geoOut, collisionAlert: false,
+    trail, currentTask, formationLeaderId, formationOffset,
+  };
+
+  return { aircraft, arrived };
+}
+
+// Takipçi uçak — kendi kozmetik jitter'ı ve düşük batarya kontrolü BAĞIMSIZ
+// çalışır (her uçağın kendi bataryası kendi tükenir), ama GERÇEK KONUMU rota
+// fiziğiyle değil, liderin BU TICK'teki (stepSimulation'ın 1. pasosunda zaten
+// güncellenmiş) konumu + göreli formasyon ofseti ile belirlenir. "Formasyon
+// havada uçar, yere o şekilde konmaz" ilkesinin uygulaması budur.
+function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones) {
+  const j = applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert);
+  const { spd, alt, pitch, roll, bat, sig } = j;
+
+  // Düşük batarya bu tick'te formasyonu kırdıysa (j.formationLeaderId artık
+  // null) — uçak bağımsız oldu, hedefi/waypoint'leri kuruldu, hareketi bir
+  // sonraki tick'te 1. pasoya devrolur (bu tick'te henüz yer değiştirmez —
+  // 33ms'lik ihmal edilebilir bir gecikme, kabul edilebilir sadeleştirme).
+  if (j.formationLeaderId == null) {
+    const { geoOut, trail } = applyAlertsAndTelemetryLog(ac, ac.currentCoords, sig, spd, alt, bat, j.rtb, zones, onAlert, onBlackboxSample);
+    return {
+      aircraft: {
+        ...ac, targetCoords: j.targetCoords, waypoints: j.waypoints,
+        speed: Math.round(spd), altitude: Math.round(alt),
+        pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
+        battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
+        moving: j.moving, rtb: j.rtb, geofenceAlert: geoOut, collisionAlert: false,
+        trail, currentTask: j.currentTask, formationLeaderId: null, formationOffset: null,
+      },
+      arrived: false,
+    };
+  }
+
+  // Lider bulunamıyorsa (örn. ayrıca RTB'lenip filodan farklı bir yola girdi)
+  // savunmacı davranış: uçak olduğu yerde kalır, çökme olmaz.
+  if (!leader) {
+    const { geoOut, trail } = applyAlertsAndTelemetryLog(ac, ac.currentCoords, sig, spd, alt, bat, j.rtb, zones, onAlert, onBlackboxSample);
+    return {
+      aircraft: {
+        ...ac, speed: Math.round(spd), altitude: Math.round(alt),
+        pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
+        battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
+        geofenceAlert: geoOut, collisionAlert: false, trail,
+      },
+      arrived: false,
+    };
+  }
+
+  const [dLat, dLng] = ac.formationOffset ?? [0, 0];
+  const currentCoords = [leader.currentCoords[0] + dLat, leader.currentCoords[1] + dLng];
+  const heading = leader.heading;
+  const moving = leader.moving;
+  let rtb = j.rtb;
+  let swarmId = ac.swarmId;
+  let arrived = false;
+  let currentTask = leader.currentTask;
+
+  if (!moving) {
+    // Lider vardı (üsse döndü ya da göreve ulaştı) — takipçi de AYNI ANDA "varır".
+    // formationLeaderId/formationOffset BİLEREK temizlenmiyor — uçak parkta
+    // bile liderinin yanındaki göreli konumunda kalmaya devam eder (yeniden
+    // dispatch/RTB/sürü dağıtma formasyonu açıkça kırana kadar).
+    if (rtb) { rtb = false; swarmId = null; }
+    arrived = true;
+    currentTask = IDLE_TASK;
+  }
+
+  const { geoOut, trail } = applyAlertsAndTelemetryLog(ac, currentCoords, sig, spd, alt, bat, rtb, zones, onAlert, onBlackboxSample);
+
+  const aircraft = {
+    ...ac, currentCoords, heading,
     speed: Math.round(spd), altitude: Math.round(alt),
     pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
     battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
@@ -144,14 +245,32 @@ export function markCollisions(list, pairs, onAlert) {
   return next;
 }
 
-// Tüm filoyu bir tick ilerlet.
+// Tüm filoyu bir tick ilerlet. İKİ PASO: (1) takipçi olmayan (formationLeaderId
+// yok) uçaklar normal rota fiziğiyle ilerler — mevcut davranış birebir aynı;
+// (2) takipçiler, kendi liderinin BU TICK'te (1. pasoda) güncellenmiş
+// konumuna + göreli formasyon ofsetine kilitlenir. Formasyonun havada
+// korunması (yere konarken değil) bu iki-pasolu sıralamayla sağlanır — 1.
+// paso liderleri hareket ettirmeden 2. paso çalışsaydı takipçiler bir tick
+// GERİDE kalırdı.
 // callbacks: { onAlert(key,msg,type), onBlackboxSample(id,name,sample) }
 // zones: [{ id, points }] — kullanıcı tanımlı yasak bölgeler (güvenlik ağı kontrolü için)
 // Dönüş: { aircraftList, arrivedIds }
 export function stepSimulation(aircraftList, wind, callbacks, zones = []) {
   const arrivedIds = [];
+  const byId = new Map();
+
   let next = aircraftList.map(ac => {
+    if (ac.formationLeaderId != null) return ac; // 2. pasoda işlenecek
     const { aircraft, arrived } = stepAircraft(ac, wind, callbacks.onAlert, callbacks.onBlackboxSample, zones);
+    if (arrived) arrivedIds.push(ac.id);
+    byId.set(aircraft.id, aircraft);
+    return aircraft;
+  });
+
+  next = next.map(ac => {
+    if (ac.formationLeaderId == null) return ac; // 1. pasoda zaten işlendi
+    const leader = byId.get(ac.formationLeaderId) ?? null;
+    const { aircraft, arrived } = stepFollowerAircraft(ac, leader, wind, callbacks.onAlert, callbacks.onBlackboxSample, zones);
     if (arrived) arrivedIds.push(ac.id);
     return aircraft;
   });
@@ -181,9 +300,17 @@ export function summarizeMissions(missions, aircraftList) {
       const arrived = m.arrivedIds.has(ac.id);
       if (arrived) { progressSum += 1; return; }
 
-      const initial = m.initialDist.get(ac.id) || 0;
-      const current = geoDist(ac.currentCoords, ac.targetCoords);
-      const legsRemaining = 1 + (ac.waypoints?.length || 0);
+      // Takipçi uçaklar kendi rotalarını hesaplamaz (bkz. dispatchRoute'un
+      // lider-takipçi modeli, useSimulationEngine.js) — targetCoords/waypoints
+      // alanları anlamsız/statiktir. İlerleme ve ETA, HER ZAMAN aynı göreli
+      // konumda oldukları LİDERİN güncel rota verisinden okunur.
+      const progressSource = ac.formationLeaderId != null
+        ? (aircraftList.find(a => a.id === ac.formationLeaderId) ?? ac)
+        : ac;
+
+      const initial = m.initialDist.get(progressSource.id) || 0;
+      const current = geoDist(progressSource.currentCoords, progressSource.targetCoords);
+      const legsRemaining = 1 + (progressSource.waypoints?.length || 0);
       const legsDone = totalWaypoints - legsRemaining;
       const currentLegFraction = (legsDone === 0 && initial > 0)
         ? Math.min(1, Math.max(0, 1 - current / initial))

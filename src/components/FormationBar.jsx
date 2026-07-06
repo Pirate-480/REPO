@@ -13,6 +13,7 @@ export default function FormationBar({
   onRTB,            // () => void
   onClear,          // () => void
   onDisbandSwarm,   // () => void
+  onFormSwarm,      // () => void
 }) {
   const count = selectedIds.size;
   if (count === 0) return null;
@@ -54,10 +55,20 @@ export default function FormationBar({
         </div>
       )}
 
-      {/* Sağ: eylem butonları — sürüler "Sürü Oluştur" gibi ayrı bir eylem
-          gerektirmez: 2+ HA birlikte gönderildiğinde otomatik sürü olur
-          (bkz. useSimulationEngine.js#dispatchRoute). Dağıtmak yine de manuel. */}
+      {/* Sağ: eylem butonları — 2+ HA birlikte gönderildiğinde dispatchRoute
+          zaten otomatik sürü oluşturur (bkz. useSimulationEngine.js), ama
+          "Sürü Oluştur" kullanıcının uçaklar HENÜZ HAREKET ETMEDEN (park
+          hâlindeyken) açıkça bir grup kurmasını sağlar — dispatchRoute daha
+          sonra bu grubun swarmId'sini korur, üzerine yazmaz. */}
       <div className="command-bar__actions">
+        <button
+          className="cmd-btn ghost"
+          onClick={onFormSwarm}
+          disabled={count < 2}
+          title={count < 2 ? "En az 2 unsur seçin" : "Seçili unsurları bir sürü olarak grupla"}
+        >
+          ✚ Sürü Oluştur
+        </button>
         <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Seçili HA'ları sürüden çıkarıp nötr yap">⬡ Sürüyü Dağıt</button>
         <button className="cmd-btn warn" onClick={onRTB}>↩ Üsse Dönüş</button>
         <button className="cmd-btn ghost" onClick={onClear}>✕ Temizle</button>

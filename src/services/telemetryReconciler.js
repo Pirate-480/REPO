@@ -19,6 +19,17 @@ function nearestOrigin(coords) {
   return geoDist(coords, ATATURK_COORDS) <= geoDist(coords, ADANA_COORDS) ? "ATATÜRK" : "ADANA";
 }
 
+// Wire satırı [id, swarmId, lat, lon, alt, heading, speed] hiçbir tip/aralık
+// garantisi olmayan bir 3. parti kaynaktan (WS sunucusu) geliyor — `id` tanımlı
+// ve konum/telemetri alanları sonlu sayı değilse satır sessizce state'e
+// basılırdı (NaN koordinatlar haritayı/Cesium render'ını bozabilirdi).
+function isValidWireRow(row) {
+  if (!Array.isArray(row) || row.length < 7) return false;
+  const [id, , lat, lon, alt, heading, speed] = row;
+  if (id == null) return false;
+  return [lat, lon, alt, heading, speed].every(Number.isFinite);
+}
+
 // previousById: Map<id, aircraft>  — önceki tick'in tam uçak kayıtları
 // wireRows: [[id, swarmId, lat, lon, alt, heading, speed], ...]
 // lastSeenAt: Map<id, timestamp>   — çağıran taraf bu Map'i tick'ler arasında saklar
@@ -28,6 +39,10 @@ export function mergeFrame(previousById, wireRows, lastSeenAt, now = Date.now())
   const seenIds = new Set();
 
   for (const row of wireRows) {
+    if (!isValidWireRow(row)) {
+      console.warn("Geçersiz telemetri satırı atlandı:", row);
+      continue;
+    }
     const [id, swarmId, lat, lon, alt, heading, speed] = row;
     seenIds.add(id);
     lastSeenAt.set(id, now);

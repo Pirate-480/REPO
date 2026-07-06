@@ -3,6 +3,12 @@
 // deseniyle aynı ruhta: saf JS, hiçbir React import'u yok, sadece connect/disconnect/
 // durum callback'i sunan bir yüzey. Bağlantı kopunca üstel geri çekilmeyle (exponential
 // backoff) kendini yeniden dener; kasıtlı disconnect() sonrası yeniden bağlanmaz.
+//
+// Wire protokolü binary (bkz. binaryTelemetryProtocol.js) — sunucudan gelen
+// her mesaj, MAVLink v2 çerçeve yapısını taklit eden ard arda dizilmiş
+// çerçevelerden oluşur.
+
+import { decodeTelemetryBatch } from "./binaryTelemetryProtocol.js";
 
 const BACKOFF_INITIAL_MS = 500;
 const BACKOFF_MAX_MS = 10000;
@@ -46,6 +52,7 @@ export function createTelemetrySocket(url, { onFrame, onStatusChange } = {}) {
     setStatus(WS_STATUS.CONNECTING);
     try {
       socket = new WebSocket(url);
+      socket.binaryType = "arraybuffer"; // event.data doğrudan ArrayBuffer olsun — Blob'a çevirmek için ekstra async adım gerekmesin
     } catch {
       scheduleReconnect();
       return;
@@ -57,13 +64,17 @@ export function createTelemetrySocket(url, { onFrame, onStatusChange } = {}) {
     };
 
     socket.onmessage = (event) => {
+      // decodeTelemetryBatch kendi içinde bozuk/eksik çerçeveleri zaten atlıyor
+      // (asla fırlatmaz) — yine de tamamen beklenmedik bir istisnaya karşı
+      // (örn. event.data hiç ArrayBuffer değilse) soketi düşürmeden sadece bu
+      // mesajı yoksay.
       let rows;
       try {
-        rows = JSON.parse(event.data);
+        rows = decodeTelemetryBatch(event.data);
       } catch {
-        return; // Bozuk frame — soketi düşürmeden yoksay, sadece bu frame kaybolur
+        return;
       }
-      if (Array.isArray(rows)) onFrame?.(rows);
+      onFrame?.(rows);
     };
 
     socket.onerror = () => {
@@ -96,7 +107,5 @@ export function createTelemetrySocket(url, { onFrame, onStatusChange } = {}) {
     setStatus(WS_STATUS.CLOSED);
   };
 
-  const getStatus = () => status;
-
-  return { connect, disconnect, getStatus };
+  return { connect, disconnect };
 }

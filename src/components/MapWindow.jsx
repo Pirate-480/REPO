@@ -43,16 +43,14 @@ import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
+import TargetGoToButton from "./TargetGoToButton.jsx";
 
 const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
 
 export default function MapWindow() {
+  //Sistem ayaga kalktiginda kac adet ucan arac olacagini belirler.
   const [aircraftCount, setAircraftCount] = useState(25);
-  // SIM: yerel simülasyon motoru (Math.random() tabanlı) | WS: canlı WebSocket telemetrisi.
-  // Her iki hook da her zaman instantiate edilir (React hook'ları koşullu çağrılamaz);
-  // pasif olan `active=false` ile tick/bağlantı maliyetini sıfırlar (bkz. useSimulationEngine
-  // ve useTelemetrySocket'in `active` parametresi).
-  const [dataSource, setDataSource] = useState("SIM"); // "SIM" | "WS"
+  const [dataSource, setDataSource] = useState("SIM"); 
   const drawingStore = useDrawingStore();
   const simEngine = useSimulationEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "SIM");
   const wsEngine  = useTelemetrySocket(aircraftCount, dataSource === "WS");
@@ -63,14 +61,16 @@ export default function MapWindow() {
 
   const [targetCoord, setTargetCoord] = useState(null);
   const [clock,       setClock]       = useState(new Date());
-  const [formation,   setFormation]   = useState("FREE");
+  // "NONE" — hiçbir formasyon butonu seçili değilken getFormationOffsets
+  // sessizce ızgara dağılımına düşer (bkz. TelemetryData.js'in default case'i).
+  const [formation,   setFormation]   = useState("NONE");
   const [gcsClass,    setGcsClass]    = useState("");
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
   const [expanderOpen, setExpanderOpen] = useState(false);
 
-  const formationRef = useRef("FREE");
+  const formationRef = useRef("NONE");
   formationRef.current = formation;
 
   // ── Karşılıklı-dışlayıcı harita modu (NORMAL/SELECT/DRAW_*) — her çizim
@@ -100,9 +100,10 @@ export default function MapWindow() {
     mouseCoord,
     onTargetRef, onBoxSelectRef, onAircraftClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
+    hoveredTargetId,
   } = useMapInteractions({
     viewer, engine, selection, formationRef,
     setInteractionMode,
@@ -124,6 +125,7 @@ export default function MapWindow() {
 
   const handleRTB = () => {
     if (selection.selectedRef.current.size === 0) return;
+
     engine.sendRTB(selection.selectedRef.current);
     selection.clearSelection();
   };
@@ -134,13 +136,18 @@ export default function MapWindow() {
     selection.clearSelection();
   };
 
+  const handleFormSwarm = () => {
+    if (selection.selectedRef.current.size < 2) return;
+    engine.formSwarm(selection.selectedRef.current);
+  };
+
   const handleAircraftCountChange = (count) => {
     setAircraftCount(count);
     engine.resetFleet(count);
     selection.clearSelection();
     setTargetCoord(null);
     blackbox.close();
-    handleFormationChange("FREE");
+    handleFormationChange("NONE");
   };
 
   const handleDataSourceChange = (next) => {
@@ -149,7 +156,7 @@ export default function MapWindow() {
     selection.clearSelection();
     setTargetCoord(null);
     blackbox.close();
-    handleFormationChange("FREE");
+    handleFormationChange("NONE");
     // simEngine/wsEngine kendi `active` geçişiyle zaten sıfırlanır (WS bağlanır,
     // SIM'in interval'i durur) — burada ayrıca resetFleet çağırmaya gerek yok.
   };
@@ -176,12 +183,12 @@ export default function MapWindow() {
         onRTB={handleRTB}
         onClear={selection.clearSelection}
         onDisbandSwarm={handleDisbandSwarm}
+        onFormSwarm={handleFormSwarm}
       />
 
       <SidePanel
         acs={acs}
         missions={missions}
-        selectedIds={selection.selectedIds}
         selCount={selCount}
         movingCount={movingCount}
         alertCount={alertCount}
@@ -224,8 +231,8 @@ export default function MapWindow() {
               onMeasurementContextRef={onMeasurementContextRef}
               onCancelToolRef={onCancelToolRef}
               onOpenContextMenuRef={onOpenContextMenuRef}
+              onTargetHoverRef={onTargetHoverRef}
               acRef={engine.acRef}
-              selectedRef={selection.selectedRef}
               targets={targetTool.items}
               zones={zoneTool.items}
               routes={routeTool.items}
@@ -268,6 +275,14 @@ export default function MapWindow() {
             <AircraftLayer viewer={viewer} engine={engine} selection={selection} aircraftCount={aircraftCount}/>
 
             <TargetPingLayer viewer={viewer} coord={targetCoord} show={movingCount > 0}/>
+
+            <TargetGoToButton
+              viewer={viewer}
+              targets={targetTool.items}
+              hoveredTargetId={hoveredTargetId}
+              hasSelection={selCount > 0}
+              onGoTo={(latlng) => onTargetRef.current(latlng)}
+            />
           </>
         )}
 
@@ -314,7 +329,7 @@ export default function MapWindow() {
               : "CETVEL (DOĞRUSAL): Nokta eklemek için tıkla · Çift tıkla ile bitir · ESC: İptal"
             : interactionMode === "SELECT"
             ? "SOL TIK: Seç │ SOL BASILI + SÜRÜKLE: Kutu İçindekileri Ekle │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ SAĞ TIK: Seçimi/Aracı İptal Et"
-            : "SOL BASILI + SÜRÜKLE: Haritayı Kaydır │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ SEÇMEK İÇİN: \"Seç\" aracını aç"}
+            : "ORTA BASILI + SÜRÜKLE: Haritayı Kaydır │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ SEÇMEK İÇİN: \"Seç\" aracını aç"}
         </div>
 
       </div>

@@ -82,27 +82,34 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   useEffect(() => {
     if (!active) return;
     const tick = () => {
-      const { aircraftList, arrivedIds } = stepSimulation(acRef.current, weatherRef.current, {
-        onAlert: safeAlert,
-        onBlackboxSample,
-      }, getZones());
-      acRef.current = aircraftList;
+      // Bir tick'te fırlatılan beklenmeyen bir hata (bozuk bir bölge/uçak
+      // şekli vb.) tüm interval'i sessizce durdurmamalı — acRef bir önceki
+      // geçerli durumda kalır, bir sonraki tick normal şekilde denenir.
+      try {
+        const { aircraftList, arrivedIds } = stepSimulation(acRef.current, weatherRef.current, {
+          onAlert: safeAlert,
+          onBlackboxSample,
+        }, getZones());
+        acRef.current = aircraftList;
 
-      // Görev varış takibi — bu tick'te varan uçaklar hangi göreve aitse işaretle
-      if (arrivedIds.length && missionsRef.current.some(m => m.status === "ACTIVE")) {
-        const arrivedSet = new Set(arrivedIds);
-        missionsRef.current = missionsRef.current.map(m => {
-          if (m.status !== "ACTIVE") return m;
-          const newlyArrived = m.aircraftIds.filter(id => arrivedSet.has(id) && !m.arrivedIds.has(id));
-          if (!newlyArrived.length) return m;
-          const nextArrived = new Set(m.arrivedIds);
-          newlyArrived.forEach(id => nextArrived.add(id));
-          const status = nextArrived.size >= m.aircraftIds.length ? "DONE" : "ACTIVE";
-          return { ...m, arrivedIds: nextArrived, status };
-        });
+        // Görev varış takibi — bu tick'te varan uçaklar hangi göreve aitse işaretle
+        if (arrivedIds.length && missionsRef.current.some(m => m.status === "ACTIVE")) {
+          const arrivedSet = new Set(arrivedIds);
+          missionsRef.current = missionsRef.current.map(m => {
+            if (m.status !== "ACTIVE") return m;
+            const newlyArrived = m.aircraftIds.filter(id => arrivedSet.has(id) && !m.arrivedIds.has(id));
+            if (!newlyArrived.length) return m;
+            const nextArrived = new Set(m.arrivedIds);
+            newlyArrived.forEach(id => nextArrived.add(id));
+            const status = nextArrived.size >= m.aircraftIds.length ? "DONE" : "ACTIVE";
+            return { ...m, arrivedIds: nextArrived, status };
+          });
+        }
+
+        notify({ arrivedIds });
+      } catch (err) {
+        console.error("Simülasyon tick hatası — bu tick atlandı:", err);
       }
-
-      notify({ arrivedIds });
     };
     const id = setInterval(tick, TICK_MS);
     return () => clearInterval(id);
@@ -115,65 +122,74 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   }, []);
 
   // Ortak dispatch mantığı — tek hedef (points=[latlng]) ve çok noktalı serbest
-  // rota (points=[wp1,wp2,...]) aynı yolu izler: her uçak için formasyon ofseti
-  // uygulanır, sonra rota yasak bölgelere karşı kontrol edilip gerekirse
-  // etrafından dolanacak şekilde genişletilir (buildAvoidingRoute).
+  // rota (points=[wp1,wp2,...]) aynı yolu izler. LİDER-TAKİPÇİ modeli:
+  // "formasyon havada uçar, yere o şekilde konmaz" — sadece LİDER (selected[0])
+  // buildAvoidingRoute ile gerçek bir rota hesaplar; takipçiler kendi rotalarını
+  // HESAPLAMAZ, her tick liderin o anki konumuna göreli formasyon ofsetiyle
+  // kilitlenir (bkz. engine/simulationEngine.js'in lider-takipçi iki-pasolu
+  // mekaniği). Böylece grup sadece VARIŞTA değil, UÇUŞ BOYUNCA şeklini korur.
   const dispatchRoute = useCallback((points, selectedIds, formationMode, missionTarget) => {
     const selected = acRef.current.filter(ac => selectedIds.has(ac.id));
     if (selected.length === 0) return;
     const offsets = getFormationOffsets(selected.length, formationMode);
-    const initialDist = new Map();
-    let maxTotalWaypoints = 1;
     // Tek nokta (orta tık/hedefe gönder) → HEDEFE_GIT, çok noktalı çizilmiş rota → ROTA_TAKIP
     const task = points.length > 1 ? "ROTA_TAKIP" : "HEDEFE_GIT";
 
-    // Seçilip birlikte uçan HA'lar tanım gereği bir sürüdür — ayrı bir "Sürü
-    // Oluştur" eylemine gerek yok: 2+ uçak birlikte gönderildiğinde o anki
-    // sürü olarak renklendirilir (bkz. engine/swarmColors.js).
+    // Seçili grup zaten TAMAMEN aynı (null olmayan) swarmId'yi paylaşıyorsa
+    // (örn. "Sürü Oluştur" butonuyla önceden kurulmuş) o korunur — aksi halde
+    // (2+ uçak, ortak kimlik yok) yeni bir swarmId basılır.
     let dispatchSwarmId = null;
     if (selected.length > 1) {
-      swarmIdCounterRef.current += 1;
-      dispatchSwarmId = swarmIdCounterRef.current;
+      const sharedSwarmId = selected[0].swarmId;
+      const allShareSwarm = sharedSwarmId != null && selected.every(ac => ac.swarmId === sharedSwarmId);
+      dispatchSwarmId = allShareSwarm ? sharedSwarmId : ++swarmIdCounterRef.current;
     }
 
-    // Bölge engeli nedeniyle rota kurulamayan uçaklar dispatch dışı bırakılır —
-    // buildAvoidingRoute null dönerse o uçak eski görevinde/durumunda kalır ve
-    // kullanıcı aşağıda tek bir uyarıyla bilgilendirilir (bkz. routeAroundZones).
-    const dispatchedIds = [];
-    const blockedNames = [];
+    // Lider HER ZAMAN selected[0] — kendi formasyon slotuna (offsets[0]) göre
+    // gerçek rotasını alır. Lider bloklanırsa (bölge engeli) grubun TAMAMI
+    // (takipçiler dahil) dispatch dışı kalır — mirror edilecek bir lider
+    // hareketi olmadan takipçilerin gidecek bir yeri yoktur.
+    const leader = selected[0];
+    const [leadDLat, leadDLng] = offsets[0] ?? [0, 0];
+    const leaderOffsetPoints = points.map(([lat, lng]) => [lat + leadDLat, lng + leadDLng]);
+    const leaderRoute = buildAvoidingRoute(leader.currentCoords, leaderOffsetPoints, getZones());
+
+    if (!leaderRoute) {
+      safeAlert(
+        `ROUTE_BLOCKED:${leader.name}`,
+        `ROTA PLANLANAMADI — bölge engeli: ${leader.name}`,
+        "warning"
+      );
+      return;
+    }
+
+    const initialDist = new Map([[leader.id, geoDist(leader.currentCoords, leaderRoute[0])]]);
+    const maxTotalWaypoints = leaderRoute.length;
+    const dispatchedIds = selected.map(s => s.id);
 
     acRef.current = acRef.current.map(ac => {
+      if (ac.id === leader.id) {
+        return {
+          ...ac, targetCoords: leaderRoute[0], waypoints: leaderRoute.slice(1),
+          moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
+          currentTask: task, swarmId: dispatchSwarmId ?? ac.swarmId,
+          formationLeaderId: null, formationOffset: null, // lider asla takipçi değildir
+        };
+      }
       if (!selectedIds.has(ac.id)) return ac;
       const idx = selected.findIndex(s => s.id === ac.id);
       const [dLat, dLng] = offsets[idx] ?? [0, 0];
-      const offsetPoints = points.map(([lat, lng]) => [lat + dLat, lng + dLng]);
-      const route = buildAvoidingRoute(ac.currentCoords, offsetPoints, getZones());
-
-      if (!route) {
-        blockedNames.push(ac.name);
-        return ac;
-      }
-
-      initialDist.set(ac.id, geoDist(ac.currentCoords, route[0]));
-      maxTotalWaypoints = Math.max(maxTotalWaypoints, route.length);
-      dispatchedIds.push(ac.id);
-
       return {
-        ...ac, targetCoords: route[0], waypoints: route.slice(1),
+        ...ac,
         moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
-        currentTask: task,
-        swarmId: dispatchSwarmId ?? ac.swarmId,
+        currentTask: task, swarmId: dispatchSwarmId ?? ac.swarmId,
+        // Liderin KENDİ slotuna göre GÖRELİ ofset — hangi formasyonun "sıfır"
+        // indeksi neresi olursa olsun (bkz. TelemetryData.js'in CRESCENT/WALL
+        // gibi merkez-ağırlıklı şekilleri) grup içi dizilim her zaman doğru kalır.
+        formationLeaderId: leader.id,
+        formationOffset: [dLat - leadDLat, dLng - leadDLng],
       };
     });
-
-    if (blockedNames.length) {
-      safeAlert(
-        `ROUTE_BLOCKED:${blockedNames.join(",")}`,
-        `ROTA PLANLANAMADI — bölge engeli: ${blockedNames.join(", ")}`,
-        "warning"
-      );
-    }
-    if (dispatchedIds.length === 0) return; // hiçbir uçak için görev oluşturulamadı
 
     missionIdRef.current += 1;
     missionsRef.current = [
@@ -209,9 +225,12 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       // waypoints temizlenmezse üsse varınca stepAircraft eski rotanın kalan
       // noktalarına devam eder (rtb=true kalırken uçak fiilen üsten uzaklaşır) —
       // bkz. otomatik düşük-batarya RTB yolu (simulationEngine.js), aynı temizliği yapar.
+      // formationLeaderId de temizlenir — computeRtbTarget her uçağı KENDİ üs
+      // grid slotuna göndermek üzere kişiye özel, bu doğal olarak formasyonu dağıtır.
       return {
         ...ac, rtb: true, moving: true, currentTask: "PISTE_DON",
         targetCoords: computeRtbTarget(ac.id, ac.origin), waypoints: [],
+        formationLeaderId: null, formationOffset: null,
       };
     });
     notify();
@@ -229,12 +248,27 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     notify();
   }, [notify]);
 
-  // Seçili uçakları (hangi sürüde olurlarsa olsunlar) tekrar nötr yapar. Sürü
-  // OLUŞTURMA için ayrı bir eylem yok — 2+ HA birlikte gönderildiğinde
-  // dispatchRoute onları otomatik olarak sürü sayar (bkz. yukarısı).
+  // Seçili uçakları (hangi sürüde olurlarsa olsunlar) tekrar nötr yapar VE
+  // formasyon bağını (varsa) koparır — sürü dağılınca takipçilerin bir
+  // lidere kilitli kalması anlamsız olurdu.
   const disbandSwarm = useCallback((selectedIds) => {
     if (!selectedIds || selectedIds.size === 0) return;
-    acRef.current = acRef.current.map(ac => selectedIds.has(ac.id) ? { ...ac, swarmId: null } : ac);
+    acRef.current = acRef.current.map(ac => selectedIds.has(ac.id)
+      ? { ...ac, swarmId: null, formationLeaderId: null, formationOffset: null }
+      : ac);
+    notify();
+  }, [notify]);
+
+  // Kullanıcının açık "Sürü Oluştur" eylemi — seçili 2+ uçağa yeni bir
+  // swarmId atar (renk/kimlik), hiçbir hareket/dispatch GEREKTİRMEZ. Bunun
+  // dispatchRoute'un otomatik sürü oluşturma davranışından farkı: uçaklar
+  // park hâlindeyken bile önceden sürü kurulabilir; dispatchRoute daha sonra
+  // bu paylaşılan swarmId'yi KORUR (yeniden basmaz, bkz. yukarısı).
+  const formSwarm = useCallback((selectedIds) => {
+    if (!selectedIds || selectedIds.size < 2) return;
+    swarmIdCounterRef.current += 1;
+    const newSwarmId = swarmIdCounterRef.current;
+    acRef.current = acRef.current.map(ac => selectedIds.has(ac.id) ? { ...ac, swarmId: newSwarmId } : ac);
     notify();
   }, [notify]);
 
@@ -244,6 +278,6 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   // gereksiz yere abonelikten çıkıp yeniden abone olurdu.
   return useMemo(() => ({
     acRef, subscribe, blackboxRef, alertLogRef, missionsRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, fleetVersion,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, fleetVersion]);
+    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, fleetVersion,
+  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, fleetVersion]);
 }

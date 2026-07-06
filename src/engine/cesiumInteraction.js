@@ -59,3 +59,25 @@ export const AIRCRAFT_ALTITUDE_DISPLAY_SCALE = 0.05;
 export function aircraftDisplayHeight(ac) {
   return (ac?.altitude || 0) * AIRCRAFT_ALTITUDE_DISPLAY_SCALE;
 }
+
+// Cesium entity id'lerindeki "tür-" önekini ayrıştırır — zone/route/measurement/
+// target katmanlarının hepsi kendi entity'lerini bu kurala göre isimlendirir
+// (bkz. ZoneDrawLayer/RouteDrawLayer/TargetLayer), pointer etkileşim hook'ları
+// (usePointerActions/useLeftClickTool) tek bir yerden aynı sınıflandırmayı kullanır.
+export function classifyEntityId(id) {
+  if (typeof id !== "string") return null;
+  if (id.startsWith("target-"))      return { kind: "target",      rawId: id.slice("target-".length) };
+  if (id.startsWith("zone-"))        return { kind: "zone",        rawId: id.slice("zone-".length) };
+  if (id.startsWith("route-"))       return { kind: "route",       rawId: id.slice("route-".length) };
+  if (id.startsWith("measurement-")) return { kind: "measurement", rawId: id.slice("measurement-".length) };
+  return null;
+}
+
+// Orta-tık pan matematiği — tek yerden, sürükleme sırasında iki nokta
+// arasındaki farkı kamera pozisyonuna uygular (bkz. usePointerActions).
+export function applyCameraPanDelta(viewer, fromLatLng, toLatLng) {
+  const from = Cesium.Cartesian3.fromDegrees(fromLatLng[1], fromLatLng[0]);
+  const to   = Cesium.Cartesian3.fromDegrees(toLatLng[1], toLatLng[0]);
+  const delta = Cesium.Cartesian3.subtract(from, to, new Cesium.Cartesian3());
+  viewer.camera.position = Cesium.Cartesian3.add(viewer.camera.position, delta, new Cesium.Cartesian3());
+}

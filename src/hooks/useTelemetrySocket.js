@@ -70,33 +70,41 @@ export function useTelemetrySocket(initialCount, active = false) {
     if (!active) return;
     const socket = createTelemetrySocket(DEFAULT_WS_URL, {
       onFrame: (rows) => {
-        const mergedById = mergeFrame(byIdRef.current, rows, lastSeenAtRef.current);
-        const detected = applyDetection(Array.from(mergedById.values()), safeAlert);
+        // Sunucudan gelen bir frame'in işlenmesi sırasında beklenmeyen bir hata
+        // (mergeFrame/applyDetection zaten satır bazlı doğrulama yapıyor, ama
+        // güvenlik ağı olarak) tüm soket bağlantısını/hook'u çökertmemeli —
+        // sadece bu frame atlanır, acRef bir önceki geçerli durumda kalır.
+        try {
+          const mergedById = mergeFrame(byIdRef.current, rows, lastSeenAtRef.current);
+          const detected = applyDetection(Array.from(mergedById.values()), safeAlert);
 
-        // Kara kutu örneklemesi — batarya/sinyal placeholder olduğu için sadece
-        // konum/hız/irtifa örneklemesi anlamlı; simülasyon motoruyla aynı örnekleme
-        // oranı (~%3.3/tick) kullanılmıyor, her frame'de hafif örnekleme yeterli.
-        const records = blackboxRef.current.records;
-        detected.forEach(ac => {
-          if (Math.random() < 0.01) {
-            records.push({
-              t: Date.now(), id: ac.id,
-              lat: ac.currentCoords[0], lng: ac.currentCoords[1],
-              spd: ac.speed, alt: ac.altitude,
-              bat: ac.battery, sig: ac.signalStrength,
-              rtbJustTriggered: false,
-            });
-            if (records.length > BLACKBOX_RECORD_MAX) records.splice(0, records.length - BLACKBOX_RECORD_MAX);
+          // Kara kutu örneklemesi — batarya/sinyal placeholder olduğu için sadece
+          // konum/hız/irtifa örneklemesi anlamlı; simülasyon motoruyla aynı örnekleme
+          // oranı (~%3.3/tick) kullanılmıyor, her frame'de hafif örnekleme yeterli.
+          const records = blackboxRef.current.records;
+          detected.forEach(ac => {
+            if (Math.random() < 0.01) {
+              records.push({
+                t: Date.now(), id: ac.id,
+                lat: ac.currentCoords[0], lng: ac.currentCoords[1],
+                spd: ac.speed, alt: ac.altitude,
+                bat: ac.battery, sig: ac.signalStrength,
+                rtbJustTriggered: false,
+              });
+              if (records.length > BLACKBOX_RECORD_MAX) records.splice(0, records.length - BLACKBOX_RECORD_MAX);
+            }
+          });
+
+          byIdRef.current = new Map(detected.map(ac => [ac.id, ac]));
+          acRef.current = detected;
+          if (detected.length !== fleetSizeRef.current) {
+            fleetSizeRef.current = detected.length;
+            setFleetVersion(v => v + 1);
           }
-        });
-
-        byIdRef.current = new Map(detected.map(ac => [ac.id, ac]));
-        acRef.current = detected;
-        if (detected.length !== fleetSizeRef.current) {
-          fleetSizeRef.current = detected.length;
-          setFleetVersion(v => v + 1);
+          notify();
+        } catch (err) {
+          console.error("Telemetri frame işleme hatası — bu frame atlandı:", err);
         }
-        notify();
       },
       onStatusChange: setWsStatus,
     });
@@ -112,8 +120,9 @@ export function useTelemetrySocket(initialCount, active = false) {
   const sendRoute = useCallback(warnNoCommandChannel, []);
   const sendRTB = useCallback(warnNoCommandChannel, []);
   // swarmId wire protokolünden geliyor (Swarm_ID alanı) — istemci tarafında
-  // yeniden atanamaz, bu yüzden Sürüyü Dağıt WS modunda no-op.
+  // yeniden atanamaz, bu yüzden Sürüyü Dağıt/Sürü Oluştur WS modunda no-op.
   const disbandSwarm = useCallback(warnNoCommandChannel, []);
+  const formSwarm = useCallback(warnNoCommandChannel, []);
 
   // WS modunda "resetFleet" filo üretmez (filo sunucudan gelir) — sadece lokal
   // uzlaştırma durumunu temizler ve bağlantıyı tazeler.
@@ -135,6 +144,6 @@ export function useTelemetrySocket(initialCount, active = false) {
 
   return useMemo(() => ({
     acRef, subscribe, blackboxRef, alertLogRef, missionsRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, wsStatus, fleetVersion,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, wsStatus, fleetVersion]);
+    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, wsStatus, fleetVersion,
+  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, wsStatus, fleetVersion]);
 }

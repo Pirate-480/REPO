@@ -1,9 +1,10 @@
 // components/RouteDetailsPanel.jsx
 // "Rota Detayları" ekranı — TargetDetailsPanel.jsx deseninde: rota adı, her
 // nokta için düzenlenebilir WGS84 (+ yaklaşık EGM96) konum, tersine çevirme,
-// toplam uzunluk, kaydetme/silme. Tersine çevirme SADECE Kaydet'e basınca
-// kalıcı olur; o an rotayı uçan uçaklara yeniden komut GÖNDERMEZ (Hafta 1
-// kapsamı sadece düzenleme/kalıcılık, yeniden komutlama Hafta 4+).
+// toplam uzunluk, kaydetme/silme. Kaydetme SADECE kalıcılığı sağlar, o an
+// rotayı uçan uçaklara komut GÖNDERMEZ — seçili İHA'lara (varsa ters çevrilmiş/
+// elle düzenlenmiş) bu anki waypoint sırasıyla komut göndermek için ayrı
+// "Seçili İHA'ları Bu Rotaya Gönder" eylemi kullanılır (bkz. handleSendToSelection).
 
 import { useState, useEffect } from "react";
 import { polylineLengthMeters } from "../engine/geometry.js";

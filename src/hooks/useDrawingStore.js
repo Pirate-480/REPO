@@ -1,9 +1,9 @@
 // hooks/useDrawingStore.js
-// store/drawingStore.js'i React'a bağlayan ince kanca. İş mantığı (id üretimi,
-// JSON serileştirme) saf store'da yaşar; bu kanca sadece iki okuma yüzeyi sunar:
-//   - drawings    → React state, panel/liste render'ı için (değişiklikte re-render)
-//   - drawingsRef → senkron ref, motor/geometri hesapları için (her tick okunabilir)
-
+// store/drawingStore.js'i React'a bağlayan ince kanca — bkz. o dosyanın
+// başlık yorumu. Sadece MapWindow/araç hook'larının fiilen çağırdığı yüzeyi
+// dışa verir (add/update/remove/toJSON/loadJSON) — store'un tam API'si
+// (clear/getByType dahil) doğrudan store/drawingStore.js'in kendi testlerinde
+// zaten kapsanıyor.
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createDrawingStore } from "../store/drawingStore.js";
 
@@ -28,8 +28,6 @@ export function useDrawingStore(initial) {
     add: store.add,
     update: store.update,
     remove: store.remove,
-    clear: store.clear,
-    getByType: store.getByType,
     toJSON: store.toJSON,
     loadJSON: store.loadJSON,
   }), [drawings, store]);

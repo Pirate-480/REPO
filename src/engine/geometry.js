@@ -79,8 +79,11 @@ export function circlePolygon(center, radiusMeters, sides = 28) {
   return points;
 }
 
-// Ray-casting: nokta çokgenin içinde mi?
+// Ray-casting: nokta çokgenin içinde mi? Degenerate (<3 nokta) bir "çokgen"
+// hiçbir alanı kapatmaz — polygonAreaM2'deki aynı erken-çıkışla tutarlı olarak
+// burada da açıkça `false` döner (asla yanlışlıkla "içeride" saymaz).
 export function pointInPolygon(point, polygon) {
+  if (!polygon || polygon.length < 3) return false;
   const [px, py] = point;
   let inside = false;
   for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
@@ -104,7 +107,10 @@ function segmentsIntersect(p1, p2, p3, p4) {
 }
 
 // Bir doğru parçası çokgenin herhangi bir kenarını kesiyor mu (ya da uçlarından biri içeride mi)?
+// Degenerate (<3 nokta) bir çokgen hiçbir kenar/alan tanımlamaz — pointInPolygon
+// ile aynı guard, tutarlılık için burada da erken `false` döner.
 export function segmentIntersectsPolygon(p1, p2, polygon) {
+  if (!polygon || polygon.length < 3) return false;
   if (pointInPolygon(p1, polygon) || pointInPolygon(p2, polygon)) return true;
   for (let i = 0; i < polygon.length; i++) {
     const a = polygon[i];
@@ -119,9 +125,13 @@ function dist(a, b) {
   return Math.sqrt(dl * dl + dn * dn);
 }
 
-// Çokgenin bounding box köşelerinden start→köşe→end toplamı en kısa olanı,
-// küçük bir güvenlik payıyla dışa ofsetlenmiş biçimde döndürür.
-export function computeDetourWaypoint(start, end, polygon) {
+function isSamePoint(a, b, eps = 1e-9) {
+  return Math.abs(a[0] - b[0]) < eps && Math.abs(a[1] - b[1]) < eps;
+}
+
+// Çokgenin (marjinla dışa ofsetlenmiş) bounding box köşeleri — rankedDetourCandidates'ın
+// aday listesi için tek yerden üretilir.
+function boundingBoxCorners(polygon) {
   const lats = polygon.map(p => p[0]), lngs = polygon.map(p => p[1]);
   const minLat = Math.min(...lats), maxLat = Math.max(...lats);
   const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
@@ -131,24 +141,54 @@ export function computeDetourWaypoint(start, end, polygon) {
   const marginLat = Math.max((maxLat - minLat) * 0.15, MIN_MARGIN);
   const marginLng = Math.max((maxLng - minLng) * 0.15, MIN_MARGIN);
 
-  const corners = [
+  return [
     [minLat - marginLat, minLng - marginLng],
     [minLat - marginLat, maxLng + marginLng],
     [maxLat + marginLat, minLng - marginLng],
     [maxLat + marginLat, maxLng + marginLng],
   ];
+}
 
-  let best = corners[0], bestTotal = Infinity;
-  for (const c of corners) {
-    const total = dist(start, c) + dist(c, end);
-    if (total < bestTotal) { bestTotal = total; best = c; }
-  }
-  return best;
+// Çokgenin bounding box köşelerini, start/end açısından TERCİH SIRASINA göre
+// (en iyiden en kötüye) sıralı bir liste olarak döner — routeAroundZones bu
+// listeyi baştan sona DENER (geriye izleme/backtracking), tek bir "en iyi"
+// köşeyi seçip o çözüme götürmezse pes eden bir tasarımın aksine.
+//
+// ÖNEMLİ (bkz. bu modülün eski hâlinin bug'ı): routeAroundZones recursion'un
+// ikinci seviyesinde bu fonksiyonu start VEYA end olarak ÖNCEKİ seviyede
+// seçilmiş köşenin KENDİSİYLE çağırabilir — "en yakın köşe" saf mesafeyle
+// seçilirse köşe kendine mesafe 0 olduğundan yine KENDİSİNİ seçer, hiç
+// ilerleme kaydedilmez ve bütçe tükenene kadar bu tekrarlanır. Düzeltme:
+// (1) start/end'e eşit köşeler aday dışı bırakılır — kendine referans
+// yapısal olarak imkânsız hâle gelir; (2) adaylar üç kademede sıralanır:
+// önce HER İKİ bacağı da (start→köşe VE köşe→end) zone'u kesmeyenler, sonra
+// sadece start→köşe bacağı temiz olanlar (dıştaki recursion bu bacağı hemen
+// kapatır), sonra kalanlar — her kademe kendi içinde toplam mesafeye göre.
+// Tek bir simetrik köşe çifti arasında salınıp asla ilerlemeyen bir durumda
+// bile (iki aday sürekli birbirini "en iyi" seçip dursa da) routeAroundZones
+// bu SIRALI listedeki bir sonraki adaya geçtiğinden nihayetinde ya bir çözüm
+// bulunur ya da gerçekten tüm adaylar tükenir.
+function rankedDetourCandidates(start, end, polygon) {
+  const allCorners = boundingBoxCorners(polygon);
+  const corners = allCorners.filter(c => !isSamePoint(c, start) && !isSamePoint(c, end));
+  const candidates = corners.length ? corners : allCorners; // uç durum: hepsi start/end'e eşitse (pratikte olmaz) eski adaylara düş
+
+  const byTotalDist = (list) => [...list].sort((a, b) =>
+    (dist(start, a) + dist(a, end)) - (dist(start, b) + dist(b, end))
+  );
+
+  const fullyClear   = candidates.filter(c => !segmentIntersectsPolygon(start, c, polygon) && !segmentIntersectsPolygon(c, end, polygon));
+  const startLegOnly = candidates.filter(c => !fullyClear.includes(c) && !segmentIntersectsPolygon(start, c, polygon));
+  const rest         = candidates.filter(c => !fullyClear.includes(c) && !startLegOnly.includes(c));
+
+  return [...byTotalDist(fullyClear), ...byTotalDist(startLegOnly), ...byTotalDist(rest)];
 }
 
 // start→end bacağını tüm bölgelere karşı kontrol eder, kesişme varsa etrafından
 // dolanacak ara nokta(lar) ekler. Dönüş: [ ...detourWaypoints, end ] BAŞARILI ise,
-// maxDetours sınırına rağmen hâlâ bir bölgeyi kesen bir rota bulunamazsa `null`.
+// maxDetours sınırına rağmen hiçbir aday köşeyle geçerli bir rota kurulamazsa
+// `null` (çağıran taraf bunu "rota planlanamadı" olarak ele almalı — sessizce
+// bölgeyi kesen bir rota asla döndürülmez).
 // ÖNEMLİ: hem start→detour hem detour→end bacaklarını AYRI AYRI tekrar kontrol
 // eder — sadece ikincisini kontrol etmek, uçağın kaçınma noktasına GİDERKEN
 // bölgenin kenarından geçebilmesine yol açan bir açık kapı bırakıyordu.
@@ -159,12 +199,15 @@ export function routeAroundZones(start, end, zones, maxDetours = 2) {
   if (!blocking) return [end];
   if (maxDetours <= 0) return null; // kaçınma bütçesi tükendi — geçerli bir rota kurulamadı
 
-  const detour = computeDetourWaypoint(start, end, blocking.coordinates);
-  const toDetour = routeAroundZones(start, detour, zones, maxDetours - 1); // her zaman `detour` ile biter
-  if (!toDetour) return null;
-  const fromDetour = routeAroundZones(detour, end, zones, maxDetours - 1); // her zaman `end` ile biter
-  if (!fromDetour) return null;
-  return [...toDetour.slice(0, -1), detour, ...fromDetour];
+  // Adayları sırayla dene (geriye izleme) — biri çözüme götürmezse bir sonrakine geç.
+  for (const detour of rankedDetourCandidates(start, end, blocking.coordinates)) {
+    const toDetour = routeAroundZones(start, detour, zones, maxDetours - 1); // her zaman `detour` ile biter
+    if (!toDetour) continue;
+    const fromDetour = routeAroundZones(detour, end, zones, maxDetours - 1); // her zaman `end` ile biter
+    if (!fromDetour) continue;
+    return [...toDetour.slice(0, -1), detour, ...fromDetour];
+  }
+  return null; // hiçbir aday köşe bu bütçeyle bir çözüme götürmedi
 }
 
 // Tek hedefli ([end]) veya çok noktalı ([wp1,wp2,...]) bir rotanın HER bacağını

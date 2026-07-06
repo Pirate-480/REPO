@@ -48,17 +48,46 @@ const CLUSTER_COLOR = Cesium.Color.fromCssColorString("#000000");
 // neresini kontrol ediyor" birbirinden asla sapmaz.
 const displayHeight = aircraftDisplayHeight;
 
+// swarmId → Cesium.Color nesnesi önbelleği — getSwarmColor zaten CSS string'i
+// önbelliğe alıyordu, ama billboard.color HER TICK'TE (33ms, throttle YOK) o
+// string'i Cesium.Color.fromCssColorString'e vererek YENİDEN PARSE ediyordu —
+// 300+ uçaklı bir filoda bu, kamera render döngüsüyle rekabet eden gereksiz
+// bir ana-thread maliyeti (bkz. kullanıcının "zoom/hareket titriyor" şikayeti,
+// bu döngü render kare hızını düşüren adaylardan biriydi). Aynı swarmId için
+// aynı Color NESNESİ paylaşılır — billboard.color sadece okunur/kopyalanır,
+// mutasyona uğratılmaz, bu yüzden paylaşım güvenli.
+// swarmId sayacı oturum boyunca hep artar (bkz. swarmColors.js'teki AYNI
+// gerekçe) — sınırsız büyümeyi önlemek için aynı FIFO üst sınır burada da uygulanır.
+const SWARM_COLOR_OBJ_CACHE_MAX = 500;
+const swarmColorObjCache = new Map();
+function swarmColorObj(swarmId) {
+  let color = swarmColorObjCache.get(swarmId);
+  if (!color) {
+    color = Cesium.Color.fromCssColorString(getSwarmColor(swarmId));
+    if (swarmColorObjCache.size >= SWARM_COLOR_OBJ_CACHE_MAX) {
+      swarmColorObjCache.delete(swarmColorObjCache.keys().next().value);
+    }
+    swarmColorObjCache.set(swarmId, color);
+  }
+  return color;
+}
+
+// Sabit durum renkleri modül yüklenirken BİR KEZ parse edilir — RTB/seçili
+// rengi hiçbir zaman değişmez, her çağrıda yeniden parse etmenin anlamı yok.
+const RTB_COLOR = Cesium.Color.fromCssColorString("#f5a623");
+const SELECTED_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
+
 // Not: geofence/çarpışma alarmı artık uçağı/izini kırmızıya boyamıyor —
 // bu durum Alarm sekmesi/istatistik kartından takip edilir.
 function colorForState(ac) {
-  if (ac.rtb) return Cesium.Color.fromCssColorString("#f5a623");
-  return Cesium.Color.fromCssColorString(getSwarmColor(ac.swarmId));
+  if (ac.rtb) return RTB_COLOR;
+  return swarmColorObj(ac.swarmId);
 }
 
 function colorForStateSelected(ac, isSelected) {
-  if (ac.rtb) return Cesium.Color.fromCssColorString("#f5a623");
-  if (isSelected) return Cesium.Color.fromCssColorString("#00c2ff");
-  return Cesium.Color.fromCssColorString(getSwarmColor(ac.swarmId));
+  if (ac.rtb) return RTB_COLOR;
+  if (isSelected) return SELECTED_COLOR;
+  return swarmColorObj(ac.swarmId);
 }
 
 // trail bazen (WS bağlantısı henüz ilk kareyi tamamlamamışken/geç gelen
@@ -230,9 +259,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
         // "idle" ikonu beyaz tabanlı çizildiği için sürü rengiyle tonlanır
         // (çarpımsal tint) — böylece her sürü ekranda farklı renkte görünür.
         // selected/rtb kendi baskılı rengini korur (tint uygulanmaz = beyaz çarpan).
-        billboard.color = key === "idle"
-          ? Cesium.Color.fromCssColorString(getSwarmColor(ac.swarmId))
-          : Cesium.Color.WHITE;
+        billboard.color = key === "idle" ? swarmColorObj(ac.swarmId) : Cesium.Color.WHITE;
         billboard.scale = isSel ? 1.15 : 1;
 
         if (updateTrail) {

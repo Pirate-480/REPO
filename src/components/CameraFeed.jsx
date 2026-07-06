@@ -325,10 +325,8 @@ function FallbackCanvas({ aircraftId }) {
   useEffect(() => {
     const c = ref.current; if (!c) return;
     const ctx = c.getContext("2d");
-    let f = 0, id;
-    const seed = aircraftId * 137.5;
+    let id;
     const draw = () => {
-      f++;
       const w = c.width, h = c.height;
       ctx.fillStyle = "#040d06"; ctx.fillRect(0,0,w,h);
       ctx.strokeStyle="rgba(0,180,60,0.06)"; ctx.lineWidth=.5;

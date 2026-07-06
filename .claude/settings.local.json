@@ -13,7 +13,8 @@
       "PowerShell(npx playwright install chromium 2>&1)",
       "PowerShell(npx --yes playwright install chromium --with-deps 2>&1)",
       "Skill(run)",
-      "Skill(run:*)"
+      "Skill(run:*)",
+      "PowerShell(npx vitest run src/engine/simulationEngine.test.js 2>&1)"
     ]
   }
 }

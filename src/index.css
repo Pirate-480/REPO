@@ -66,6 +66,20 @@ html, body, #root {
 .cesium-measure-label--live { transform: translate(14px, 14px); opacity: .85; font-style: italic; }
 .cesium-marker-label { transform: translate(9px, -50%); color: var(--c-success); }
 
+/* Hedef üzerine hover'lanınca beliren "Hedefe Git" butonu — bkz. TargetGoToButton.jsx.
+   position:absolute + transform: bir noktanın HEMEN ÜSTÜNDE ortalanır (translate(-50%,-100%)),
+   ekstra bir dikey boşluk (marginTop benzeri) için negatif bir offset eklenir. */
+.target-goto-btn {
+  position: absolute; z-index: 900; transform: translate(-50%, calc(-100% - 14px));
+  display: none; align-items: center; gap: 6px;
+  background: var(--c-panel); border: 1px solid var(--c-accent, var(--c-border));
+  border-radius: 7px; padding: 7px 12px; white-space: nowrap;
+  color: var(--c-text); font-family: var(--font-ui); font-size: 12px; font-weight: 700;
+  backdrop-filter: var(--blur); box-shadow: 0 6px 18px rgba(0,0,0,.5);
+  cursor: pointer; pointer-events: auto;
+}
+.target-goto-btn:hover { background: rgba(0,194,255,.16); }
+
 /* ── Orta çift-tık eylem menüsü ── */
 .context-menu {
   position: absolute; z-index: 1000; min-width: 190px;

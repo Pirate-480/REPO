@@ -7,7 +7,7 @@ import { useState } from "react";
 import { RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, ATATURK_COORDS, ADANA_COORDS } from "../services/TelemetryData.js";
 import { TICK_MS, BATTERY_DRAIN_PER_TICK } from "../engine/simulationEngine.js";
 
-export default function UnitDetailsPanel({ selectedIds, displayData, missions = [] }) {
+export default function UnitDetailsPanel({ displayData, missions = [] }) {
   // displayData'dan doğrudan ac.selected oku — Set eşleşme gecikmesi olmaz
   const selected = displayData.filter(a => a.selected);
   const count    = selected.length;

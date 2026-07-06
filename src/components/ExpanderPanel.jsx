@@ -25,7 +25,7 @@ export default function ExpanderPanel({ acs, onClose }) {
 
   const toggle = (id) => setOpenSwarms(prev => {
     const next = new Set(prev);
-    next.has(id) ? next.delete(id) : next.add(id);
+    if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
 

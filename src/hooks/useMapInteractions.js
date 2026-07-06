@@ -18,6 +18,7 @@ export function useMapInteractions({
   const [mouseCoord, setMouseCoord] = useState(null);
   const [contextMenu, setContextMenu] = useState(null); // orta çift-tık menüsü — {x,y,latlng} | null
   const [measureContextMenu, setMeasureContextMenu] = useState(null); // ölçüm sağ-tık silme menüsü — {id,x,y} | null
+  const [hoveredTargetId, setHoveredTargetId] = useState(null); // fare bir Hedef'in üzerindeyken o hedefin id'si — TargetGoToButton.jsx'i besler
 
   // ── Fare imleci altındaki koordinat — alt bilgi çubuğunda gösterilir ────
   useEffect(() => {
@@ -89,6 +90,10 @@ export function useMapInteractions({
     setContextMenu({ x: screenPos.x, y: screenPos.y, latlng });
   };
 
+  // ── Hedef hover — TargetGoToButton.jsx'in ne zaman görüneceğini besler ──
+  const onTargetHoverRef = useRef(null);
+  onTargetHoverRef.current = (id) => setHoveredTargetId(id);
+
   // ── Hedefe varan uçakların seçimini otomatik temizle ─────
   useEffect(() => {
     return engine.subscribe((event) => {
@@ -106,8 +111,9 @@ export function useMapInteractions({
     mouseCoord,
     onTargetRef, onBoxSelectRef, onAircraftClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
+    hoveredTargetId,
   };
 }

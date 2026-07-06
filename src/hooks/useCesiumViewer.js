@@ -7,8 +7,10 @@
 import { useEffect, useState } from "react";
 import * as Cesium from "cesium";
 import { ATATURK_COORDS, GEOFENCE_BOUNDS, GEOFENCE_BOUNDS_ADANA } from "../services/TelemetryData.js";
-import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import {
+  createImageryProvider, createLocalTerrainProvider, applyTerrainAwareCameraSettings,
+} from "../engine/cesiumProviders.js";
 
 function addGeofenceEntities(viewer, b) {
   const color = Cesium.Color.fromCssColorString("#ff3b55");
@@ -37,20 +39,38 @@ export function useCesiumViewer(mapDivRef) {
   const [viewer, setViewer] = useState(null);
 
   useEffect(() => {
-    Cesium.Ion.defaultAccessToken = import.meta.env.VITE_CESIUM_ION_TOKEN;
+    // Hava-boşluklu (offline) dağıtım: Cesium Ion'a hiçbir erişim
+    // token'ı/isteği yok — tüm harita/arazi verisi projenin kendi yerel
+    // sunucusundan (bkz. engine/cesiumProviders.js) geliyor.
+    let cancelled = false;
 
     const v = new Cesium.Viewer(mapDivRef.current, {
       baseLayer: false,
-      terrainProvider: new Cesium.EllipsoidTerrainProvider(), // düz zemin — her tilt açısında güvenilir pick/pan
+      // Viewer senkron kurulur ama gerçek arazi (quantized-mesh) yüklemesi
+      // asenkron (CesiumTerrainProvider.fromUrl) — bu yüzden burada geçici
+      // olarak düz zemin kullanılır, aşağıda hazır olunca hot-swap edilir.
+      terrainProvider: new Cesium.EllipsoidTerrainProvider(),
       requestRenderMode: false, // uçaklar sürekli hareket ediyor, sahne asla idle değil
       animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
       homeButton: false, sceneModePicker: false, navigationHelpButton: false,
       fullscreenButton: false, infoBox: false, selectionIndicator: false,
     });
 
-    v.imageryLayers.addImageryProvider(
-      new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 })
-    );
+    // Yerel karo seti henüz yoksa harita tamamen boş kalmasın diye (bkz.
+    // engine/cesiumProviders.js) imagery provider seçimi de asenkron/probe'lu.
+    createImageryProvider().then((imageryProvider) => {
+      if (cancelled) return;
+      v.imageryLayers.addImageryProvider(imageryProvider);
+    });
+
+    // Gerçek arazi verisi hazır olunca (yerel quantized-mesh sunucusundan)
+    // viewer'a takılır — hazır değilse/erişilemezse createLocalTerrainProvider
+    // zaten düz zemine düşüyor, burada sadece unmount sonrası atama yapılmasın
+    // diye `cancelled` kontrol ediliyor.
+    createLocalTerrainProvider().then((terrainProvider) => {
+      if (cancelled) return;
+      v.terrainProvider = terrainProvider;
+    });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
     v.scene.skyAtmosphere.show = false;
@@ -68,6 +88,23 @@ export function useCesiumViewer(mapDivRef) {
     ctrl.enableTranslate = false;
     ctrl.enableLook = false;
     ctrl.zoomEventTypes = [Cesium.CameraEventType.WHEEL, Cesium.CameraEventType.PINCH];
+    // Cesium'un varsayılan tekerlek-zoom momentumu (inertiaZoom=0.8) her
+    // tekerlek "tık"ından sonra kamerayı bir süre KENDİLİĞİNDEN kaymaya devam
+    // ettirir (sönümlü animasyon). Sıradan bir fare tekerleği düz/sürekli
+    // değil AYRIK tıklar halinde olay ürettiğinden, bir sonraki tık genelde
+    // önceki tıkın momentumu DAHA SÖNMEDEN gelir — üst üste binen iki zoom
+    // animasyonu kamerayı "titreterek" (sıçra-dur-sıçra) ilerletir. Momentumu
+    // sıfırlamak her tekerlek olayının kendi zoom adımını ANINDA ve TAM
+    // uygulamasını sağlar, çakışan animasyon kalmaz.
+    ctrl.inertiaZoom = 0;
+
+    // Kamera zeminin/arazinin altına giremesin, zoom odak noktası gerçek
+    // arazi yüzeyine sabitlensin — bkz. engine/cesiumProviders.js. Düz
+    // zeminde (EllipsoidTerrainProvider) varsayılan zoom her zaman irtifa=0
+    // hedefliyordu; gerçek arazi yüklendiğinde Cesium'un kendi zoom mantığı
+    // otomatik olarak arazi yüksekliğine göre hesaplar, burada sadece
+    // "zeminin altına/içine giremesin" garantisi eklenir.
+    applyTerrainAwareCameraSettings(v);
 
     // Çizim araçlarının kendi çift-tık-ile-bitir mantığıyla çakışmasın diye
     // Cesium'un varsayılan "çift tıkla → entity'ye zoom" davranışı kapatılır.
@@ -84,6 +121,19 @@ export function useCesiumViewer(mapDivRef) {
       Cesium.Cartesian3.fromDegrees(ATATURK_COORDS[1], ATATURK_COORDS[0], 0),
       new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), 6000)
     );
+    // KRİTİK: camera.lookAt() sadece BİR KERELİK bir çerçeveleme değil — kamerayı
+    // KALICI olarak bu hedefe göreli özel bir `camera.transform` moduna sokar.
+    // Bu transform sıfırlanmadan bırakılırsa: (1) Cesium'un varsayılan tekerlek-
+    // zoom'u bu göreli çerçeveye göre hesaplanır ve enableCollisionDetection/
+    // minimumZoomDistance ile etkileşime girip kamerayı geçersiz bir konuma
+    // sıkıştırıp haritayı kaybettirebilir; (2) MapLasso.jsx'in elle
+    // `camera.position += delta` yapan pan matematiği DÜNYA çerçevesinde bir
+    // delta varsayıyor — ama transform kimlik değilse `camera.position` artık
+    // dünya koordinatı DEĞİL, o özel çerçeveye görelidir, bu yüzden pan sadece
+    // belli bir eksende/açıda "akıyormuş" gibi yanlış davranır. Çözüm: lookAt
+    // ile hesaplanan konum/yönü DÜNYA çerçevesine "gömüp" transform'u hemen
+    // kimliğe (Identity) sıfırlamak — Cesium'un kendi dokümante ettiği desen.
+    v.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 
     const geofenceEntities = [
       ...addGeofenceEntities(v, GEOFENCE_BOUNDS),
@@ -93,6 +143,7 @@ export function useCesiumViewer(mapDivRef) {
     setViewer(v);
 
     return () => {
+      cancelled = true;
       geofenceEntities.forEach(e => v.entities.remove(e));
       v.destroy();
       setViewer(null);

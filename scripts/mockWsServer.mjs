@@ -1,13 +1,14 @@
 // scripts/mockWsServer.mjs
-// Bağımsız mock WebSocket telemetri sunucusu — kasıtlı olarak src/ kodunu import
-// etmez (kendi basit pozisyon/hız modeli), sadece istemci mimarisini gerçek
-// simülasyon backend'i (3. hafta) gelene kadar test etmek için. Sabit protokol:
-// her tick'te tek JSON mesaj, filodaki her İHA için
-// [UAV_ID, Swarm_ID, Lat, Lon, Alt, Heading, Speed] dizisi, ~30Hz.
-//
-// Kullanım: node scripts/mockWsServer.mjs --count=25 --port=8765
+// Bağımsız mock WebSocket telemetri sunucusu — kasıtlı olarak src/'in geri
+// kalanını import etmez (kendi basit pozisyon/hız modeli), sadece istemci
+// mimarisini gerçek simülasyon backend'i gelene kadar test etmek için.
+// Wire protokolü: MAVLink v2 çerçeve yapısını taklit eden binary bir format
+// (bkz. src/services/binaryTelemetryProtocol.js — tek kaynak, hem burada
+// encode hem istemcide decode için kullanılıyor), her tick'te filodaki her
+// İHA için ard arda dizilmiş çerçeveler içeren TEK bir binary WS mesajı, ~30Hz.
 
 import { WebSocketServer } from "ws";
+import { encodeTelemetryBatch } from "../src/services/binaryTelemetryProtocol.js";
 
 const args = Object.fromEntries(
   process.argv.slice(2).map(arg => arg.replace(/^--/, "").split("="))
@@ -101,13 +102,20 @@ wss.on("connection", (ws) => {
   ws.on("close", () => console.log(`[mock-ws] istemci ayrıldı (aktif: ${wss.clients.size - 1})`));
 });
 
+// Çerçeve SEQ'i tick'ler arasında sürekli artar (tek bir tick'in N çerçevesi
+// startSeq..startSeq+N-1 alır) — bayt sınırını (0-255) sarma işini
+// encodeTelemetryBatch zaten her çerçeve için ayrı ayrı yapıyor.
+let seqCounter = 0;
+
 setInterval(() => {
   tick();
   if (wss.clients.size === 0) return;
-  const payload = JSON.stringify(
-    fleet.map(u => [u.id, u.swarmId, u.lat, u.lon, u.alt, Math.round(u.heading), Math.round(u.speed)])
+  const batch = encodeTelemetryBatch(
+    fleet.map(u => ({ id: u.id, swarmId: u.swarmId, lat: u.lat, lon: u.lon, alt: u.alt, heading: Math.round(u.heading), speed: Math.round(u.speed) })),
+    seqCounter
   );
+  seqCounter += fleet.length;
   wss.clients.forEach(client => {
-    if (client.readyState === client.OPEN) client.send(payload);
+    if (client.readyState === client.OPEN) client.send(batch);
   });
 }, TICK_MS);

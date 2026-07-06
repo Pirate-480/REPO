@@ -23,7 +23,7 @@ export function useSelection(aircraftRef) {
   // Tek uçak toggle — sol tık
   const toggleAircraft = useCallback((id) => {
     const next = new Set(selectedRef.current);
-    next.has(id) ? next.delete(id) : next.add(id);
+    if (next.has(id)) next.delete(id); else next.add(id);
     applySelection(next);
   }, [applySelection]);
 

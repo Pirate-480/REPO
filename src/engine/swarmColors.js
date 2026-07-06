@@ -6,6 +6,12 @@
 
 const GOLDEN_ANGLE = 137.508;
 const colorCache = new Map();
+// swarmId sayacı oturum boyunca hep artar (bkz. useSimulationEngine.js'in
+// swarmIdCounterRef'i) — cache'i sınırsız büyütmek yerine (uzun oturumlarda
+// kalıcı bellek sızıntısı), en eski girişi silen basit bir FIFO ile üst sınır
+// konur. Map'in ekleme sırasını koruması (JS spec garantisi) sayesinde
+// "en eski" == ilk anahtar.
+const MAX_CACHE_SIZE = 500;
 
 // Hiçbir sürüye atanmamış (swarmId=null/undefined) uçaklar için sabit nötr
 // renk — null aritmetikte 0'a düşüp yanlışlıkla hue=0 (kırmızı) üretmesin diye
@@ -21,6 +27,17 @@ export function getSwarmColor(swarmId) {
   if (colorCache.has(swarmId)) return colorCache.get(swarmId);
   const hue = (swarmId * GOLDEN_ANGLE) % 360;
   const color = `hsl(${hue.toFixed(1)}, 68%, 56%)`;
+  if (colorCache.size >= MAX_CACHE_SIZE) {
+    colorCache.delete(colorCache.keys().next().value);
+  }
   colorCache.set(swarmId, color);
   return color;
+}
+
+// Sadece testler için: cache'in gerçekten bir üst sınırı aştığında büyümeyi
+// durdurduğunu (FIFO eviction) doğrulamak üzere iç boyutu dışa açar — renk
+// hesaplaması deterministik olduğundan bu, dışarıdan kara-kutu olarak
+// gözlemlenebilecek TEK sinyaldir.
+export function _debugCacheSize() {
+  return colorCache.size;
 }
