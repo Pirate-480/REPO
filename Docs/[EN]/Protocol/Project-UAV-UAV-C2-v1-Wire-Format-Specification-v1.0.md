@@ -141,24 +141,27 @@ The following is a candidate **telemetry-only** layout. It is not the baseline i
 
 ```mermaid
 flowchart TB
-  subgraph frame[TelemetryFrameV1 - raw binary WebSocket payload, big-endian]
-    header[Frame header
-magic:uint16 | version:uint8 | type:uint8 | flags:uint16
-sourceSession:uint32 | sequence:uint64 | capturedAtMs:int64
-recordCount:uint16 | recordSize:uint16]
-    record[Repeated UavStateV1 record - 28 bytes
-uavId:uint32 | swarmId:uint16 | latitudeE7:int32 | longitudeE7:int32
-altitudeCm:int32 | headingCdeg:uint16 | groundSpeedCms:uint16
-verticalSpeedCms:int16 | fuelPermille:uint16 | flags:uint16]
-    extension[Optional extension section
-Only when frame flags declare it; versioned and length-prefixed]
+  subgraph frame["TelemetryFrameV1 — raw binary WebSocket payload, big-endian"]
+    header["Frame header<br/>
+    magic: uint16, version: uint8, type: uint8, flags: uint16<br/>
+    sourceSession: uint32, sequence: uint64, capturedAtMs: int64<br/>
+    recordCount: uint16, recordSize: uint16"]
+
+    record["Repeated UavStateV1 record — 28 bytes<br/>
+    uavId: uint32, swarmId: uint16, latitudeE7: int32, longitudeE7: int32<br/>
+    altitudeCm: int32, headingCdeg: uint16, groundSpeedCms: uint16<br/>
+    verticalSpeedCms: int16, fuelPermille: uint16, flags: uint16"]
+
+    extension["Optional extension section<br/>
+    Only when frame flags declare it; versioned and length-prefixed"]
+
     header --> record --> extension
   end
-  wire[WebSocket binary frame
-ArrayBuffer in browser] --> header
-  record --> decoder[Decoder checks: magic, version, record size, count, byte length, ranges, sequence]
-  decoder --> cache[Latest-state store keyed by UAV ID]
-  cache --> cesium[requestAnimationFrame direct Cesium updates]
+
+  wire["WebSocket binary frame<br/>ArrayBuffer in browser"] --> header
+  record --> decoder["Decoder checks: magic, version, record size, count, byte length, ranges, sequence"]
+  decoder --> cache["Latest-state store keyed by UAV ID"]
+  cache --> cesium["requestAnimationFrame direct Cesium updates"]
 ```
 
 ```text
