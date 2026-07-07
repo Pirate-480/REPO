@@ -245,6 +245,8 @@ function decodeTelemetryFrame(buffer: ArrayBuffer): TelemetryFrame {
 
 The `DataView` endianness flag must be explicit in every numeric read. The code above uses `false` for big-endian. A future codec change must never silently change byte order, field width, or the meaning of an existing field ID.
 
+**JavaScript `uint64` note:** decode a `uint64` source session or sequence with `DataView.getBigUint64()` and retain it as a `bigint` (or a decimal string at API boundaries). A JavaScript `number` cannot represent every possible `uint64` value exactly.
+
 ### 12 Schema evolution rules
 **For compact JSON arrays:** never reorder an existing index. Add a new envelope version or an explicit extension array/object. Publish the index dictionary with units, bounds, and compatibility rules.
 
@@ -389,3 +391,14 @@ Do not use as primary live telemetry:
 ```
 
 The architecture must optimize the **end-to-end operational path**, not only byte count. Batching, scoped subscriptions, newest-state coalescing, direct Cesium rendering, safe command lanes, and clear durable ownership usually produce more value than inventing a bit layout too early.
+
+### 19 References
+- **[REF-02]** [RFC 6455: The WebSocket Protocol](https://www.rfc-editor.org/rfc/rfc6455)
+- **[REF-03]** [Protocol Buffers Documentation: Overview](https://protobuf.dev/overview/)
+- **[REF-04]** [MessagePack format specification](https://github.com/msgpack/msgpack/blob/master/spec.md)
+- **[REF-05]** [FlatBuffers Documentation](https://flatbuffers.dev/)
+- **[REF-24]** [RFC 4648: The Base16, Base32, and Base64 Data Encodings](https://www.rfc-editor.org/rfc/rfc4648)
+- **[REF-25]** [Protocol Buffers Encoding Guide](https://protobuf.dev/programming-guides/encoding/)
+- **[REF-26]** [RFC 8949: Concise Binary Object Representation (CBOR)](https://www.rfc-editor.org/rfc/rfc8949)
+- **[REF-27]** [RFC 7692: Compression Extensions for WebSocket](https://www.rfc-editor.org/rfc/rfc7692)
+

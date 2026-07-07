@@ -1,4 +1,4 @@
-# PROJECT-UAV Diagram Companion - Version 1.0
+# PROJECT-UAV Diagram Companion - Version 1.0 (Layout-Fixed)
 
 This package contains the editable Mermaid JS source (`mmd/`) and high-resolution rendered previews (`png/`, `jpg/`) for all 20 architecture diagrams.
 
