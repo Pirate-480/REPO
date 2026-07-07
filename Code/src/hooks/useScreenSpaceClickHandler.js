@@ -1,9 +1,6 @@
 import { useEffect } from "react";
 import * as Cesium from "cesium";
 
-const DOUBLE_CLICK_MS = 350;
-const DOUBLE_CLICK_PX = 12;
-
 // Shared click/double-click wiring for draw-mode layers (Ruler, Target,
 // Route, Zone, Circle). Only active while `active` is true, so tools don't
 // compete for the same left-click while inactive.
@@ -40,24 +37,27 @@ export function useScreenSpaceClickHandler(viewer, active, { onClick, onDoubleCl
     if (!viewer || !active) return undefined;
     const canvas = viewer.scene.canvas;
     const handler = new Cesium.ScreenSpaceEventHandler(canvas);
-    let lastClick = null;
 
     handler.setInputAction((e) => {
-      const pos = { x: e.position.x, y: e.position.y };
-      const now = performance.now();
-      if (
-        lastClick &&
-        now - lastClick.time < DOUBLE_CLICK_MS &&
-        Math.hypot(pos.x - lastClick.pos.x, pos.y - lastClick.pos.y) < DOUBLE_CLICK_PX
-      ) {
-        lastClick = null;
-        onDoubleClick?.(e);
-        return;
-      }
-      lastClick = { pos, time: now };
       onClick?.(e);
     }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
 
-    return () => handler.destroy();
+    if (onDoubleClick) {
+      handler.setInputAction((e) => {
+        onDoubleClick?.(e);
+      }, Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+    }
+
+    const onKeyDown = (e) => {
+      if (e.key === "Enter") {
+        onDoubleClick?.();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+
+    return () => {
+      handler.destroy();
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [viewer, active, onClick, onDoubleClick]);
 }

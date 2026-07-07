@@ -9,6 +9,7 @@ export const DRAWING_TYPE = {
   ROUTE: "route",
   AREA: "area",
   MEASUREMENT: "measurement",
+  MARKER: "marker",
 };
 
 // Derived, not duplicated: ENTITY_PREFIX.TARGET is always exactly

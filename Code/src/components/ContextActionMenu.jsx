@@ -1,8 +1,8 @@
 import { useEffect, useRef } from "react";
 
 // Middle-double-click positional action menu (PRD §9.2 / US-OPR-03):
-// Go to Point, Define Target, Cancel.
-export default function ContextActionMenu({ x, y, hasSelection, onGoToPoint, onDefineTarget, onClose }) {
+// Go to Point, Define Target, Define Marker, Cancel.
+export default function ContextActionMenu({ x, y, hasSelection, onGoToPoint, onDefineTarget, onDefineMarker, onClose }) {
   const rootRef = useRef(null);
 
   useEffect(() => {
@@ -41,6 +41,15 @@ export default function ContextActionMenu({ x, y, hasSelection, onGoToPoint, onD
         }}
       >
         Define Target
+      </button>
+      <button
+        className="context-menu__item"
+        onClick={() => {
+          onDefineMarker();
+          onClose();
+        }}
+      >
+        Define Marker
       </button>
       <button className="context-menu__item context-menu__item--cancel" onClick={onClose}>
         Cancel

@@ -26,6 +26,7 @@ export default function MapLasso({
   onOpenTargetDetails,
   onOpenRouteDetails,
   onOpenAreaDetails,
+  onOpenMarkerDetails,
   onDeleteMeasurement,
   activeToolCancelRef,
 }) {
@@ -39,6 +40,7 @@ export default function MapLasso({
     onOpenTargetDetails,
     onOpenRouteDetails,
     onOpenAreaDetails,
+    onOpenMarkerDetails,
     onDeleteMeasurement,
     activeToolCancelRef,
   });
@@ -51,6 +53,7 @@ export default function MapLasso({
     onOpenTargetDetails,
     onOpenRouteDetails,
     onOpenAreaDetails,
+    onOpenMarkerDetails,
   });
 
   return null;

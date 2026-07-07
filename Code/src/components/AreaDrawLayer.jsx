@@ -5,6 +5,7 @@ import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction
 import { haversineMeters, polygonAreaM2, circleAreaM2, circlePolygon } from "../engine/geometry.js";
 import { DRAWING_TYPE } from "../engine/constants.js";
 import { useHoverGroundPosition } from "../hooks/useHoverGroundPosition.js";
+import { formatM2 } from "../utils/format.js";
 
 const DEFAULT_COLOR = "#7FE07F";
 
@@ -24,7 +25,7 @@ function areaMaterial(colorHex, hatch) {
 // `subMode` is "POLYGON" or "CIRCLE"; both produce a drawingStore "area"
 // entry (distinguished by properties.shape) with name/color/icon/hatch/size.
 // Editing/deleting is handled globally by MapLasso's right-click hit-test.
-export default function AreaDrawLayer({ viewer, active, subMode, activeToolCancelRef, store, areas, onPlaced }) {
+export default function AreaDrawLayer({ viewer, active, subMode, activeToolCancelRef, store, areas, onPlaced, hintDataRef }) {
   const pointsRef = useRef([]);
   const centerRef = useRef(null);
   const mouseRef = useHoverGroundPosition(viewer, active);
@@ -36,7 +37,27 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
     const hadPending = pointsRef.current.length > 0 || centerRef.current !== null;
     pointsRef.current = [];
     centerRef.current = null;
+    if (hintDataRef) hintDataRef.current = null;
     return hadPending;
+  };
+
+  const updateHint = () => {
+    if (!hintDataRef) return;
+    if (subMode === "CIRCLE") {
+      const rad = mouseRef.current && centerRef.current ? haversineMeters(centerRef.current, mouseRef.current) : 0;
+      hintDataRef.current = {
+        vertexCount: centerRef.current ? 1 : 0,
+        liveLabel: centerRef.current ? `Radius: ${rad.toFixed(0)}m` : null,
+      };
+    } else {
+      const pts = [...pointsRef.current];
+      if (mouseRef.current) pts.push(mouseRef.current);
+      const area = pts.length >= 3 ? polygonAreaM2(pts) : 0;
+      hintDataRef.current = {
+        vertexCount: pointsRef.current.length,
+        liveLabel: pts.length >= 3 ? `Area: ${formatM2(area)}` : null,
+      };
+    }
   };
 
   const onClick = (e) => {
@@ -68,6 +89,7 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
       return;
     }
     pointsRef.current = [...pointsRef.current, ll];
+    updateHint();
   };
 
   const finishPolygon = () => {
@@ -107,6 +129,7 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
     let raf;
     const tick = () => {
       const draft = draftRef.current;
+      updateHint();
       if (subMode === "CIRCLE" && centerRef.current) {
         const radius = mouseRef.current ? haversineMeters(centerRef.current, mouseRef.current) : 1;
         if (!draft.shape) {
@@ -148,8 +171,9 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
         viewer.entities.remove(draftRef.current.shape);
         draftRef.current.shape = null;
       }
+      if (hintDataRef) hintDataRef.current = null;
     };
-  }, [viewer, active, subMode, mouseRef]);
+  }, [viewer, active, subMode, mouseRef, hintDataRef]);
 
   // Persisted areas.
   useEffect(() => {

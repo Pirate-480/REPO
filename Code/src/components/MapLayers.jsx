@@ -5,6 +5,7 @@ import MeasureLayer from "./MeasureLayer.jsx";
 import TargetLayer from "./TargetLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
 import AreaDrawLayer from "./AreaDrawLayer.jsx";
+import MarkerLayer from "./MarkerLayer.jsx";
 
 // Mounted as MapView's child so it can read the Cesium viewer from context
 // and fan it out, as a plain prop, to every layer/tool component.
@@ -24,13 +25,16 @@ export default function MapLayers({
   routes,
   areas,
   measurements,
+  markers,
   onOpenTargetDetails,
   onOpenRouteDetails,
   onOpenAreaDetails,
+  onOpenMarkerDetails,
   onDeleteMeasurement,
   onTargetPlaced,
   onRoutePlaced,
   onAreaPlaced,
+  hintDataRef,
 }) {
   const viewer = useCesiumViewer();
 
@@ -47,10 +51,12 @@ export default function MapLayers({
         onOpenTargetDetails={onOpenTargetDetails}
         onOpenRouteDetails={onOpenRouteDetails}
         onOpenAreaDetails={onOpenAreaDetails}
+        onOpenMarkerDetails={onOpenMarkerDetails}
         onDeleteMeasurement={onDeleteMeasurement}
         activeToolCancelRef={activeToolCancelRef}
       />
       <AircraftLayer viewer={viewer} subscribe={subscribe} selectedRef={selection.selectedRef} />
+      <MarkerLayer viewer={viewer} markers={markers} />
       <MeasureLayer
         viewer={viewer}
         active={activeTool === "RULER"}
@@ -58,6 +64,7 @@ export default function MapLayers({
         activeToolCancelRef={activeToolCancelRef}
         store={store}
         measurements={measurements}
+        hintDataRef={hintDataRef}
       />
       <TargetLayer
         viewer={viewer}
@@ -74,6 +81,7 @@ export default function MapLayers({
         store={store}
         routes={routes}
         onPlaced={onRoutePlaced}
+        hintDataRef={hintDataRef}
       />
       <AreaDrawLayer
         viewer={viewer}
@@ -83,6 +91,7 @@ export default function MapLayers({
         store={store}
         areas={areas}
         onPlaced={onAreaPlaced}
+        hintDataRef={hintDataRef}
       />
     </>
   );

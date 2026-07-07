@@ -9,9 +9,10 @@ const DOUBLE_CLICK_PX = 12;
 
 // The part of the global mouse-interaction model (PRD §9.2, INT-001-007,
 // SYS-006) that is active for every tool, always: right-click and
-// middle-click/middle-drag-pan. Extracted verbatim out of MapLasso.jsx
-// (R6) — same handlers, same priority order, same cleanup — so no other
-// component needs to bind RIGHT_CLICK or MIDDLE_* directly.
+// middle-click/middle-drag-pan, plus an Escape-key cancel shortcut. Extracted
+// verbatim out of MapLasso.jsx (R6) — same handlers, same priority order,
+// same cleanup — so no other component needs to bind RIGHT_CLICK or
+// MIDDLE_* directly.
 //
 // Right-click's priority order (Week 1 review finding F-1): cancelling an
 // in-progress drawing ALWAYS comes first, since INT-002 requires right-click
@@ -30,6 +31,7 @@ export function useGlobalCancelAndPan({
   onOpenTargetDetails,
   onOpenRouteDetails,
   onOpenAreaDetails,
+  onOpenMarkerDetails,
   onDeleteMeasurement,
   activeToolCancelRef,
 }) {
@@ -43,6 +45,19 @@ export function useGlobalCancelAndPan({
 
     const noCtx = (e) => e.preventDefault();
     canvas.addEventListener("contextmenu", noCtx);
+
+    // Escape as a keyboard-only equivalent to right-click's cancel step
+    // (not its object-hit-test step — a key press has no cursor position to
+    // hit-test against). Right-click remains the PRD-specified mechanism
+    // (INT-002/SYS-006); this is purely an added convenience for the many
+    // users whose first instinct to back out of an in-progress action is
+    // the keyboard, not the mouse.
+    const onKeyDown = (e) => {
+      if (e.key !== "Escape") return;
+      const hadPendingDraft = activeToolCancelRef.current?.();
+      if (hadPendingDraft) setActiveTool("SELECT");
+    };
+    window.addEventListener("keydown", onKeyDown);
 
     const pan = { down: null, anchor: null, dragging: false };
     let singleClickTimer = null;
@@ -75,16 +90,22 @@ export function useGlobalCancelAndPan({
         if (id.startsWith(ENTITY_PREFIX.TARGET)) return onOpenTargetDetails(id);
         if (id.startsWith(ENTITY_PREFIX.ROUTE)) return onOpenRouteDetails(id);
         if (id.startsWith(ENTITY_PREFIX.AREA)) return onOpenAreaDetails(id);
-        if (id.startsWith(ENTITY_PREFIX.MEASUREMENT)) return onDeleteMeasurement(id);
+        if (id.startsWith(ENTITY_PREFIX.MARKER)) return onOpenMarkerDetails(id);
+        if (id.startsWith(ENTITY_PREFIX.MEASUREMENT)) return onDeleteMeasurement(id, e.position.x, e.position.y);
       }
       // Nothing was in progress and nothing relevant is under the cursor —
-      // ensure Select is active anyway (SYS-006).
+      // clear selection (Right click to deselect) and ensure Select is active (SYS-006).
+      selection.clear();
       setActiveTool("SELECT");
     }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
 
     handler.setInputAction((e) => {
       pan.down = { x: e.position.x, y: e.position.y };
-      pan.anchor = pickGroundLatLng(viewer, e.position);
+      // The world-space ground point grabbed at drag-start — fixed for the
+      // WHOLE gesture (see MOUSE_MOVE below for why this must never be
+      // reassigned mid-drag). undefined when the ray doesn't hit the
+      // ellipsoid (e.g. middle-click near the horizon).
+      pan.anchor = viewer.camera.pickEllipsoid(e.position, viewer.scene.globe.ellipsoid);
       pan.dragging = false;
     }, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
 
@@ -93,14 +114,43 @@ export function useGlobalCancelAndPan({
       const d = Math.hypot(e.endPosition.x - pan.down.x, e.endPosition.y - pan.down.y);
       if (!pan.dragging && d < DRAG_THRESHOLD_PX) return;
       pan.dragging = true;
-      const cur = pickGroundLatLng(viewer, e.endPosition);
-      if (cur && pan.anchor) {
-        const from = Cesium.Cartesian3.fromDegrees(pan.anchor[1], pan.anchor[0]);
-        const to = Cesium.Cartesian3.fromDegrees(cur[1], cur[0]);
-        const delta = Cesium.Cartesian3.subtract(from, to, new Cesium.Cartesian3());
-        viewer.camera.position = Cesium.Cartesian3.add(viewer.camera.position, delta, new Cesium.Cartesian3());
-      }
-      if (cur) pan.anchor = cur;
+      if (!pan.anchor) return; // nothing valid was grabbed at drag-start
+
+      // Rotate the camera (position AND orientation together) around the
+      // globe center so the grabbed ground point (pan.anchor) tracks the
+      // cursor — NOT a straight-line translation of camera.position. That
+      // was the previous implementation, and it caused a visible
+      // "vibration" while panning: translating position in a straight
+      // Cartesian line does not preserve the camera's fixed pitch/heading
+      // relative to the LOCAL surface normal, which changes as the camera
+      // moves across a curved globe. Re-picking the ground every frame from
+      // an already slightly-misoriented camera compounds that error frame
+      // over frame — a classic feedback-loop oscillation. A rotation
+      // applied identically to position/direction/up/right keeps the
+      // camera's orientation relative to the surface exactly consistent, so
+      // there's nothing to accumulate.
+      //
+      // Just as important: `pan.anchor` is intentionally never reassigned
+      // during the drag (unlike the old per-frame anchor reset it replaces).
+      // Every frame recomputes the FULL rotation from the camera's current
+      // (already-correct) state to the one fixed grabbed point — so a bad
+      // or skipped frame (e.g. a momentary off-globe pick) can't leave any
+      // lasting drift; the next good frame just self-corrects from scratch.
+      const cur = viewer.camera.pickEllipsoid(e.endPosition, viewer.scene.globe.ellipsoid);
+      if (!cur) return;
+
+      const axis = Cesium.Cartesian3.cross(cur, pan.anchor, new Cesium.Cartesian3());
+      const axisLength = Cesium.Cartesian3.magnitude(axis);
+      if (axisLength < Cesium.Math.EPSILON10) return; // cur ≈ anchor already — nothing to rotate
+
+      Cesium.Cartesian3.normalize(axis, axis);
+      const angle = Cesium.Cartesian3.angleBetween(cur, pan.anchor);
+      const rotation = Cesium.Matrix3.fromQuaternion(Cesium.Quaternion.fromAxisAngle(axis, angle));
+
+      viewer.camera.position = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.position, new Cesium.Cartesian3());
+      viewer.camera.direction = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.direction, new Cesium.Cartesian3());
+      viewer.camera.up = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.up, new Cesium.Cartesian3());
+      viewer.camera.right = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.right, new Cesium.Cartesian3());
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
     handler.setInputAction((e) => {
@@ -138,6 +188,7 @@ export function useGlobalCancelAndPan({
     return () => {
       handler.destroy();
       canvas.removeEventListener("contextmenu", noCtx);
+      window.removeEventListener("keydown", onKeyDown);
       if (singleClickTimer) clearTimeout(singleClickTimer);
     };
   }, [
@@ -147,6 +198,7 @@ export function useGlobalCancelAndPan({
     onOpenTargetDetails,
     onOpenRouteDetails,
     onOpenAreaDetails,
+    onOpenMarkerDetails,
     onDeleteMeasurement,
     setActiveTool,
     selection,

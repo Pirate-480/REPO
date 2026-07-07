@@ -18,6 +18,7 @@ Verification steps for the parent issue #20 exit criteria and each sub-issue's s
 | Right-click cancels active tool → returns to Select | For each of the 5 tools, activate it, start an interaction (e.g., place one vertex), right-click over empty map, confirm: tool reverts to Select, any in-progress/partial object is discarded, no leftover artifacts remain (PRD INT-007). Repeat at every interaction depth per tool (equivalent to PRD acceptance criterion AC-08). |
 | Right-click on an existing object opens its contextual action | Right-click an existing ruler measurement → delete menu appears (#22). Right-click an existing target → details/edit panel opens (#23). Confirm this does **not** also trigger tool cancellation. *(Depends on the disambiguation rule being confirmed — see [`README.md`](README.md) open question #2.)* |
 | Middle-button drag pans the map in every tool | With each of the 5 tools active, middle-drag the map; confirm it pans and is never intercepted by the active tool's own logic (PRD INT-003). |
+| Cesium default drag controls do not fight custom tools | Left-drag circular selection and middle-drag panning should not rotate, tilt, or right-drag-zoom the Cesium camera; mouse-wheel zoom remains available. |
 
 ## #21 — Selection Tool
 
@@ -61,6 +62,7 @@ Verification steps for the parent issue #20 exit criteria and each sub-issue's s
 - A swarm summary appears in a screen corner showing each group's label, color, and UAV count.
 - Zooming out or simulating UAV overlap triggers the density/aggregate representation ("N UAVs" label replacing individual icons).
 - The camera panel is present, can be enlarged, and can be swapped with the main map (and swapped back) — or, if descoped per [`implementation-plan.md`](implementation-plan.md), a placeholder panel is present satisfying #20's literal exit criterion.
+- Selecting a UAV changes the camera panel header/feed to that UAV; clearing selection falls back to UAV 01.
 
 ## Out of Scope — Do Not Test This Week
 

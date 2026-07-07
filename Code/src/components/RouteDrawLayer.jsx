@@ -11,7 +11,7 @@ import { useHoverGroundPosition } from "../hooks/useHoverGroundPosition.js";
 // per-vertex WGS84 + altitude, total length, reversible) and rendered.
 // Editing/deleting an existing route is handled globally by MapLasso's
 // right-click hit-test, which opens RouteDetailsPanel for this entity's id.
-export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, store, routes, onPlaced }) {
+export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, store, routes, onPlaced, hintDataRef }) {
   const pointsRef = useRef([]);
   const mouseRef = useHoverGroundPosition(viewer, active);
   const draftRef = useRef(null);
@@ -21,6 +21,7 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
   const reset = () => {
     const hadPending = pointsRef.current.length > 0;
     pointsRef.current = [];
+    if (hintDataRef) hintDataRef.current = null;
     return hadPending;
   };
 
@@ -28,6 +29,15 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
     const ll = pickGroundLatLng(viewer, e.position);
     if (!ll) return;
     pointsRef.current = [...pointsRef.current, ll];
+    if (hintDataRef) {
+      const pts = [...pointsRef.current];
+      if (mouseRef.current) pts.push(mouseRef.current);
+      const length = polylineLengthMeters(pts);
+      hintDataRef.current = {
+        vertexCount: pointsRef.current.length,
+        liveLabel: `${(length / 1000).toFixed(2)} km`,
+      };
+    }
   };
 
   const finish = () => {
@@ -67,6 +77,13 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
       if (hasPoints) {
         const pts = [...pointsRef.current];
         if (mouseRef.current) pts.push(mouseRef.current);
+        const length = polylineLengthMeters(pts);
+        if (hintDataRef) {
+          hintDataRef.current = {
+            vertexCount: pointsRef.current.length,
+            liveLabel: `${(length / 1000).toFixed(2)} km`,
+          };
+        }
         const positions = pts.map((p) => latLngToCartesian(p));
         if (!draftRef.current) {
           draftRef.current = viewer.entities.add({
@@ -80,6 +97,7 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
       } else if (draftRef.current) {
         viewer.entities.remove(draftRef.current);
         draftRef.current = null;
+        if (hintDataRef) hintDataRef.current = null;
       }
       raf = requestAnimationFrame(tick);
     };
@@ -90,8 +108,9 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
         viewer.entities.remove(draftRef.current);
         draftRef.current = null;
       }
+      if (hintDataRef) hintDataRef.current = null;
     };
-  }, [viewer, active, mouseRef]);
+  }, [viewer, active, mouseRef, hintDataRef]);
 
   // Persisted routes.
   useEffect(() => {

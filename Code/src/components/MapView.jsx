@@ -39,15 +39,25 @@ export default function MapView({ children }) {
 
     applyMapStyle(v, ACTIVE_MAP_STYLE);
 
-    v.scene.screenSpaceCameraController.enableTilt = false;
-    v.scene.screenSpaceCameraController.enableLook = false;
+    v.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
+
+    const cameraController = v.scene.screenSpaceCameraController;
+    cameraController.enableRotate = false;
+    cameraController.enableTranslate = false;
+    cameraController.enableTilt = false;
+    cameraController.enableLook = false;
+    cameraController.zoomEventTypes = Cesium.CameraEventType.WHEEL;
+    cameraController.inertiaSpin = 0;
+    cameraController.inertiaTranslate = 0;
+    cameraController.inertiaZoom = 0;
     v.scene.globe.depthTestAgainstTerrain = false;
     v.scene.skyAtmosphere.show = false;
     v.scene.skyBox.show = false;
     v.scene.sun.show = false;
     v.scene.moon.show = false;
     v.scene.fog.enabled = false;
-    v.cesiumWidget.creditContainer.style.display = "none";
+    // Do not hide Cesium's credit container: the configured imagery
+    // providers require visible attribution.
 
     v.camera.setView({
       destination: Cesium.Cartesian3.fromDegrees(32.87, 39.9, 45000),

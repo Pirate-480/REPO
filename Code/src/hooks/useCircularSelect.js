@@ -19,6 +19,7 @@ export function useCircularSelect({
   onOpenTargetDetails,
   onOpenRouteDetails,
   onOpenAreaDetails,
+  onOpenMarkerDetails,
 }) {
   useEffect(() => {
     if (!viewer || activeTool !== "SELECT") return undefined;
@@ -76,6 +77,7 @@ export function useCircularSelect({
         if (id.startsWith(ENTITY_PREFIX.TARGET)) return onOpenTargetDetails(id);
         if (id.startsWith(ENTITY_PREFIX.ROUTE)) return onOpenRouteDetails(id);
         if (id.startsWith(ENTITY_PREFIX.AREA)) return onOpenAreaDetails(id);
+        if (id.startsWith(ENTITY_PREFIX.MARKER)) return onOpenMarkerDetails(id);
         if (id.startsWith(ENTITY_PREFIX.MEASUREMENT)) return; // measurements: right-click-only, not left-selectable
         selection.select(id); // it's a UAV id
         return;
@@ -84,5 +86,5 @@ export function useCircularSelect({
     }, Cesium.ScreenSpaceEventType.LEFT_UP);
 
     return () => handler.destroy();
-  }, [viewer, activeTool, fleetRef, selection, onOpenTargetDetails, onOpenRouteDetails, onOpenAreaDetails]);
+  }, [viewer, activeTool, fleetRef, selection, onOpenTargetDetails, onOpenRouteDetails, onOpenAreaDetails, onOpenMarkerDetails]);
 }

@@ -13,7 +13,7 @@ export const MEASURE_MODES = ["LINEAR", "CIRCLE", "AREA"];
 // and polygon area measurement, with a live preview while placing vertices
 // and a persisted, labeled result. Deletion of a finished measurement is
 // handled globally by MapLasso's right-click hit-test (RUL-005).
-export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef, store, measurements }) {
+export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef, store, measurements, hintDataRef }) {
   const pointsRef = useRef([]);
   const centerRef = useRef(null);
   const mouseRef = useHoverGroundPosition(viewer, active);
@@ -26,7 +26,35 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
     const hadPending = pointsRef.current.length > 0 || centerRef.current !== null;
     pointsRef.current = [];
     centerRef.current = null;
+    if (hintDataRef) hintDataRef.current = null;
     return hadPending;
+  };
+
+  const updateHint = () => {
+    if (!hintDataRef) return;
+    if (mode === "CIRCLE") {
+      const rad = mouseRef.current && centerRef.current ? haversineMeters(centerRef.current, mouseRef.current) : 0;
+      hintDataRef.current = {
+        vertexCount: centerRef.current ? 1 : 0,
+        liveLabel: centerRef.current ? `Radius: ${rad.toFixed(0)}m (Area: ${formatM2(circleAreaM2(rad))})` : null,
+      };
+    } else if (mode === "LINEAR") {
+      const pts = [...pointsRef.current];
+      if (mouseRef.current) pts.push(mouseRef.current);
+      const len = pts.length >= 2 ? polylineLengthMeters(pts) : 0;
+      hintDataRef.current = {
+        vertexCount: pointsRef.current.length,
+        liveLabel: pts.length >= 2 ? `Length: ${formatMeters(len)}` : null,
+      };
+    } else if (mode === "AREA") {
+      const pts = [...pointsRef.current];
+      if (mouseRef.current) pts.push(mouseRef.current);
+      const area = pts.length >= 3 ? polygonAreaM2(pts) : 0;
+      hintDataRef.current = {
+        vertexCount: pointsRef.current.length,
+        liveLabel: pts.length >= 3 ? `Area: ${formatM2(area)}` : null,
+      };
+    }
   };
 
   const finishLinear = () => {
@@ -73,7 +101,11 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
       }
       return;
     }
+    const last = pointsRef.current[pointsRef.current.length - 1];
+    if (last && haversineMeters(last, ll) < 2) return;
+
     pointsRef.current = [...pointsRef.current, ll];
+    updateHint();
   };
 
   const onDoubleClick = () => {
@@ -112,6 +144,7 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
     };
 
     const tick = () => {
+      updateHint();
       if (mode === "CIRCLE" && centerRef.current) {
         const radius = mouseRef.current ? haversineMeters(centerRef.current, mouseRef.current) : 1;
         if (!draft.ellipse) {
@@ -144,29 +177,66 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
         const pts = [...pointsRef.current];
         if (mouseRef.current) pts.push(mouseRef.current);
         const positions = pts.map((p) => latLngToCartesian(p));
+        const labelPosition = positions[positions.length - 1];
+
         if (mode === "AREA" && pts.length >= 3) {
+          const areaLabel = formatM2(polygonAreaM2(pts));
           if (!draft.polygon) {
             draft.polygon = viewer.entities.add({
+              position: new Cesium.CallbackProperty(() => positions[positions.length - 1], false),
               polygon: {
                 hierarchy: new Cesium.CallbackProperty(() => new Cesium.PolygonHierarchy(positions), false),
                 material: Cesium.Color.YELLOW.withAlpha(0.15),
                 outline: true,
                 outlineColor: Cesium.Color.YELLOW,
               },
+              // RUL-006: live area readout while placing vertices, matching
+              // the live-updating label CIRCLE mode already had — this used
+              // to only appear once the shape was finished, giving no
+              // feedback during the most uncertain part of drawing it.
+              label: {
+                text: areaLabel,
+                font: "12px monospace",
+                fillColor: Cesium.Color.YELLOW,
+                pixelOffset: new Cesium.Cartesian2(0, -14),
+                showBackground: true,
+              },
             });
+          } else {
+            draft.polygon.label.text = areaLabel;
           }
         } else if (draft.polygon) {
           viewer.entities.remove(draft.polygon);
           draft.polygon = null;
         }
+
         if (!draft.line) {
+          const lineLabel = mode === "LINEAR" ? formatMeters(polylineLengthMeters(pts)) : null;
           draft.line = viewer.entities.add({
+            position: mode === "LINEAR" ? new Cesium.CallbackProperty(() => positions[positions.length - 1], false) : undefined,
             polyline: {
               positions: new Cesium.CallbackProperty(() => positions, false),
               width: 2,
               material: new Cesium.PolylineDashMaterialProperty({ color: Cesium.Color.YELLOW }),
             },
+            // RUL-006: same live readout for LINEAR mode's running distance.
+            // AREA mode's own label lives on draft.polygon above once it has
+            // enough vertices to actually be a polygon; before that (1-2
+            // points) there's no meaningful area to show yet.
+            label:
+              mode === "LINEAR"
+                ? {
+                    text: lineLabel,
+                    font: "12px monospace",
+                    fillColor: Cesium.Color.YELLOW,
+                    pixelOffset: new Cesium.Cartesian2(0, -14),
+                    showBackground: true,
+                  }
+                : undefined,
           });
+        } else if (mode === "LINEAR") {
+          draft.line.label.text = formatMeters(polylineLengthMeters(pts));
+          draft.line.position = new Cesium.CallbackProperty(() => labelPosition, false);
         }
       } else if (draft.line) {
         viewer.entities.remove(draft.line);

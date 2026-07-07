@@ -8,10 +8,17 @@ import { DEFAULT_MAP_STYLE } from "../config/mapStyle.config.js";
 const MAX_FALLBACK_HOPS = 3;
 
 function buildProvider(layerConfig) {
+  // Plain-string credits render as escaped text; `creditHtml` opts into
+  // Cesium's raw-HTML credit mode for providers that require linked/logo
+  // attribution.
+  const credit = layerConfig.creditHtml
+    ? new Cesium.Credit(layerConfig.creditHtml, true)
+    : layerConfig.credit;
+
   const provider = new Cesium.UrlTemplateImageryProvider({
     url: layerConfig.url,
     subdomains: layerConfig.subdomains,
-    credit: layerConfig.credit,
+    credit,
     maximumLevel: layerConfig.maximumLevel,
     minimumLevel: layerConfig.minimumLevel,
   });
@@ -53,6 +60,18 @@ export function applyMapStyle(viewer, styleId, hopsRemaining = MAX_FALLBACK_HOPS
   if (!style) {
     console.error(`[applyMapStyle] Unknown map style "${styleId}".`);
     return fallBack(viewer, styleId, hopsRemaining);
+  }
+
+  // A style that declares `requiresEnvKey` (e.g. GSAT_HIRES/MapTiler) is
+  // checked BEFORE ever constructing a provider — sending the request
+  // keyless would just fail with a 401 per tile instead of falling back
+  // cleanly, and would do so silently since per-tile errors are diagnostic-
+  // only (see buildProvider's errorEvent comment below).
+  if (style.requiresEnvKey && !import.meta.env[style.requiresEnvKey]) {
+    console.error(
+      `[applyMapStyle] Style "${styleId}" requires ${style.requiresEnvKey} to be set (see Code/.env.example) — falling back.`
+    );
+    return fallBack(viewer, styleId, hopsRemaining, style.fallback);
   }
 
   let newProviders;
