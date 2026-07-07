@@ -1,0 +1,21 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"16px"},"sequence":{"useMaxWidth":true,"actorMargin":92,"width":150,"height":68,"boxMargin":14,"boxTextMargin":8,"noteMargin":20,"messageMargin":74,"mirrorActors":false}}}%%
+sequenceDiagram
+  autonumber
+  participant Browser
+  participant LB as Load Balancer
+  participant GatewayA as Gateway A
+  participant Health as Health Check
+  participant GatewayB as Gateway B
+  participant State as Redis / Mission API
+
+  GatewayA->>Health: Health check fails
+  Health->>LB: Mark A unhealthy
+  Browser->>Browser: Socket closes; show degraded
+  Browser->>LB: Reconnect with backoff
+  LB->>GatewayB: Route upgrade
+  Browser->>GatewayB: Resubscribe scope
+  GatewayB->>State: Read snapshot + versions
+  State-->>GatewayB: Current state + deltas
+  GatewayB-->>Browser: Snapshot then streams
+  Browser->>Browser: Query in-flight command
+  Note over Browser,GatewayB: Gateways are replaceable; shared state enables recovery.

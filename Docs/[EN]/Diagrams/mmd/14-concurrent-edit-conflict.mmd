@@ -1,0 +1,22 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"16px"},"sequence":{"useMaxWidth":true,"actorMargin":92,"width":150,"height":68,"boxMargin":14,"boxTextMargin":8,"noteMargin":20,"messageMargin":74,"mirrorActors":false}}}%%
+sequenceDiagram
+  autonumber
+  actor PlannerA as Planner A
+  actor PlannerB as Planner B
+  participant BrowserA as Browser A
+  participant API as Mission API
+  participant DB as PostgreSQL/PostGIS
+  participant Gateway as Realtime Gateway
+
+  PlannerA->>BrowserA: Edit route v7
+  PlannerB->>API: Read route v7
+  BrowserA->>API: PATCH route (v7)
+  API->>DB: Validate + save route v8
+  DB-->>API: Commit route v8
+  API->>Gateway: Publish route_changed
+  PlannerB->>API: PATCH route (v7)
+  API->>DB: Compare expected v7 to v8
+  DB-->>API: Conflict; no update
+  API-->>PlannerB: 409 + current route v8
+  PlannerB->>PlannerB: Reload, merge, or discard
+  Note over PlannerA,PlannerB: Optimistic locking prevents silent overwrite.

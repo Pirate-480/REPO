@@ -1,0 +1,32 @@
+flowchart TB
+  decision{Which data path is this?}
+  api[Durable API / planning data
+Readable JSON object]
+  telemetry{High-rate replaceable telemetry?}
+  control[Command / status / alerts
+Typed JSON first; Protobuf when shared binary contract helps]
+  debug{Need fastest implementation and inspection?}
+  arrays[Compact batched JSON arrays
+MVP baseline]
+  benchmark{Benchmark shows bandwidth or decode pressure?}
+  proto[Protobuf binary over WSS
+Production upgrade]
+  fixed{Protobuf still misses measured budget?}
+  custom[Fixed-width custom binary codec
+Telemetry lane only]
+  nohex[Do not use bit strings, hex/base16, or base64
+as the primary live telemetry representation]
+
+  decision -->|Planning, bootstrap, CRUD| api
+  decision -->|Command, ACK, alert, domain delta| control
+  decision -->|Live telemetry snapshot or delta| telemetry
+  telemetry --> debug
+  debug -->|Yes| arrays
+  debug -->|No or later| benchmark
+  arrays --> benchmark
+  benchmark -->|No| arrays
+  benchmark -->|Yes| proto
+  proto --> fixed
+  fixed -->|No| proto
+  fixed -->|Yes, proven by profiling| custom
+  decision -. avoid .-> nohex

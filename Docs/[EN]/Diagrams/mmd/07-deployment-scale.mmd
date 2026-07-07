@@ -1,0 +1,31 @@
+flowchart TB
+    users["Operator Browsers"]
+    edge["CDN / Static Hosting<br/>frontend assets"]
+    loadbalancer["Reverse Proxy / L7 Load Balancer"]
+
+    subgraph app["Application Pool"]
+        apiA["API / Command Instance A"]
+        apiB["API / Command Instance B"]
+        gatewayA["WSS Gateway A"]
+        gatewayB["WSS Gateway B"]
+        adapter["Simulator Adapter Service"]
+    end
+
+    redis[("Redis HA / managed service")]
+    database[("PostgreSQL + PostGIS<br/>primary + backup / replica strategy")]
+    simulator["Simulator"]
+
+    users --> edge
+    users --> loadbalancer
+    loadbalancer --> apiA
+    loadbalancer --> apiB
+    loadbalancer --> gatewayA
+    loadbalancer --> gatewayB
+    apiA --> database
+    apiB --> database
+    gatewayA <--> redis
+    gatewayB <--> redis
+    adapter --> redis
+    apiA <--> adapter
+    apiB <--> adapter
+    adapter <--> simulator

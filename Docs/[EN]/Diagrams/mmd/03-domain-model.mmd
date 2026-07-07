@@ -1,0 +1,68 @@
+erDiagram
+    MISSION ||--o{ UAV : contains
+    MISSION ||--o{ SWARM : contains
+    MISSION ||--o{ TARGET : contains
+    MISSION ||--o{ MARKER : contains
+    MISSION ||--o{ ROUTE : contains
+    ROUTE ||--o{ ROUTE_WAYPOINT : orders
+    MISSION ||--o{ AREA : contains
+    MISSION ||--o{ TASK : schedules
+    MISSION ||--o{ COMMAND : records
+    SWARM ||--o{ UAV : groups
+    UAV ||--o{ COMMAND : receives
+    SWARM ||--o{ COMMAND : receives
+
+    MISSION {
+        uuid id PK
+        string name
+        string status
+    }
+    UAV {
+        uuid id PK
+        uuid mission_id FK
+        uuid current_swarm_id FK
+        string tail_number
+        jsonb capabilities
+    }
+    SWARM {
+        uuid id PK
+        uuid mission_id FK
+        string name
+        string formation
+    }
+    TARGET {
+        uuid id PK
+        uuid mission_id FK
+        geometry location
+        string priority
+    }
+    ROUTE {
+        uuid id PK
+        uuid mission_id FK
+        geometry line
+        int version
+    }
+    ROUTE_WAYPOINT {
+        uuid id PK
+        uuid route_id FK
+        int sequence_no
+        geometry location
+    }
+    AREA {
+        uuid id PK
+        uuid mission_id FK
+        geometry boundary
+        string area_type
+    }
+    TASK {
+        uuid id PK
+        uuid mission_id FK
+        string status
+    }
+    COMMAND {
+        uuid id PK
+        uuid mission_id FK
+        string command_type
+        string status
+        string idempotency_key
+    }

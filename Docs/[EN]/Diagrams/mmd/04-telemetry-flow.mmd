@@ -1,0 +1,27 @@
+flowchart TB
+    simulator["Simulator telemetry source<br/>batched frames"]
+    adapter["Simulator Adapter<br/>validate · normalize · sequence gate"]
+    latest[("Latest-state cache<br/>per UAV · TTL")]
+    pubsub["Pub/Sub<br/>replaceable current-state update"]
+    gateway["Native WSS Gateway<br/>scope · coalesce · fan-out"]
+    queue["Bounded telemetry queue<br/>keep newest frame only"]
+    metrics["Metrics + logs<br/>malformed / stale counters"]
+
+    subgraph browser["Browser rendering loop"]
+        direction LR
+        store["External telemetry store<br/>keyed by UAV ID"]
+        raf["requestAnimationFrame<br/>consume newest state"]
+        cesium["Direct Cesium updates<br/>position + orientation"]
+        panel["Selected-UAV panel<br/>React refresh at 5 Hz"]
+        store --> raf --> cesium
+        store --> panel
+    end
+
+    simulator -->|"batched telemetry frame"| adapter
+    adapter -->|"overwrite latest state"| latest
+    adapter -->|"publish current update"| pubsub
+    adapter -. "reject malformed or stale frame" .-> metrics
+    latest -->|"snapshot after subscribe / reconnect"| gateway
+    pubsub -->|"scoped current update"| gateway
+    gateway -->|"coalesced newest telemetry frame"| queue
+    queue --> store

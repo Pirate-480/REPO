@@ -1,0 +1,22 @@
+flowchart LR
+  browser[Browser]
+  api[Mission API]
+  gateway[Realtime Gateway]
+  adapter[Simulator Adapter]
+  db[(PostgreSQL/PostGIS)]
+  redis[(Redis latest state)]
+  simulator[Simulator / UAV source]
+
+  browser -->|HTTPS JSON objects
+planning, routes, targets, bootstrap| api
+  api -->|relational rows + geometry
+not serialized telemetry blobs| db
+  browser <-->|WSS compact JSON arrays initially
+or Protobuf binary after benchmark| gateway
+  gateway <-->|snapshot + current state| redis
+  adapter -->|normalize + validate
+canonical telemetry frame| redis
+  adapter <-->|simulator-specific protocol| simulator
+  browser -->|HTTPS JSON command request
+or typed binary later if justified| api
+  api -->|canonical command + ACK correlation| adapter

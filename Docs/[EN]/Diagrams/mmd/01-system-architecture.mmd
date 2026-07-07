@@ -1,0 +1,25 @@
+flowchart TB
+    browser["Operator Browser<br/>React + Vite + CesiumJS"]
+    proxy["Reverse Proxy / L7 Load Balancer<br/>TLS termination · WSS upgrade · health checks"]
+
+    subgraph backend["Backend Boundary"]
+        direction TB
+        api["Mission API + Command Service<br/>CRUD · validation · audit"]
+        gateway["Realtime Gateway Pool<br/>subscriptions · snapshots · fan-out"]
+        adapter["Simulator Adapter<br/>normalization · sequencing · ACK correlation"]
+        redis[("Redis<br/>latest state · Pub/Sub · TTL cache")]
+        postgres[("PostgreSQL + PostGIS<br/>durable mission and spatial data")]
+
+        api --> postgres
+        api <--> adapter
+        adapter --> redis
+        gateway <--> redis
+    end
+
+    simulator["Simulator / UAV Telemetry Source"]
+
+    browser -->|"HTTPS · bootstrap · planning CRUD"| proxy
+    browser <-->|"WSS · telemetry · status · alerts"| proxy
+    proxy --> api
+    proxy --> gateway
+    adapter <-->|"telemetry + commands"| simulator
