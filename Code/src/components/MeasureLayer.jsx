@@ -17,7 +17,23 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
   const pointsRef = useRef([]);
   const centerRef = useRef(null);
   const mouseRef = useHoverGroundPosition(viewer, active);
-  const draftRef = useRef({ line: null, polygon: null, ellipse: null, points: [] });
+  // `live` holds the CURRENT tick's data that entity CallbackProperty
+  // callbacks read from. This container itself never changes identity
+  // (draftRef is a stable ref), only its contents are overwritten each
+  // frame — critical, because a CallbackProperty's callback closure is
+  // created ONCE (when the entity is first added) and Cesium re-invokes
+  // that SAME closure every render frame. Earlier this closed over a
+  // tick()-local `const positions`, which is a fresh binding every call —
+  // so the very first closure ever created kept returning that one frozen
+  // snapshot forever, and the draft line/shape stopped tracking the mouse
+  // after the first frame it existed. Reading through a stable, externally
+  // mutated container is the correct pattern here.
+  const draftRef = useRef({
+    line: null,
+    polygon: null,
+    ellipse: null,
+    live: { positions: [], radius: 1 },
+  });
 
   // Returns whether there was actually an in-progress measurement to
   // discard — MapLasso's right-click handler needs this to decide whether
@@ -147,12 +163,19 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
       updateHint();
       if (mode === "CIRCLE" && centerRef.current) {
         const radius = mouseRef.current ? haversineMeters(centerRef.current, mouseRef.current) : 1;
+        draft.live.radius = Math.max(radius, 1);
         if (!draft.ellipse) {
           draft.ellipse = viewer.entities.add({
             position: latLngToCartesian(centerRef.current),
             ellipse: {
-              semiMinorAxis: new Cesium.CallbackProperty(() => Math.max(radius, 1), false),
-              semiMajorAxis: new Cesium.CallbackProperty(() => Math.max(radius, 1), false),
+              // Callbacks read draft.live (a stable, externally-mutated
+              // container) instead of closing over this call's `radius`
+              // const — a closure created once here would otherwise freeze
+              // at its creation-time value forever, since Cesium re-invokes
+              // the SAME closure every render frame rather than asking this
+              // component for a fresh one.
+              semiMinorAxis: new Cesium.CallbackProperty(() => draft.live.radius, false),
+              semiMajorAxis: new Cesium.CallbackProperty(() => draft.live.radius, false),
               material: Cesium.Color.YELLOW.withAlpha(0.15),
               outline: true,
               outlineColor: Cesium.Color.YELLOW,
@@ -177,15 +200,16 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
         const pts = [...pointsRef.current];
         if (mouseRef.current) pts.push(mouseRef.current);
         const positions = pts.map((p) => latLngToCartesian(p));
-        const labelPosition = positions[positions.length - 1];
+        draft.live.positions = positions;
+        draft.live.lastPosition = positions[positions.length - 1];
 
         if (mode === "AREA" && pts.length >= 3) {
           const areaLabel = formatM2(polygonAreaM2(pts));
           if (!draft.polygon) {
             draft.polygon = viewer.entities.add({
-              position: new Cesium.CallbackProperty(() => positions[positions.length - 1], false),
+              position: new Cesium.CallbackProperty(() => draft.live.lastPosition, false),
               polygon: {
-                hierarchy: new Cesium.CallbackProperty(() => new Cesium.PolygonHierarchy(positions), false),
+                hierarchy: new Cesium.CallbackProperty(() => new Cesium.PolygonHierarchy(draft.live.positions), false),
                 material: Cesium.Color.YELLOW.withAlpha(0.15),
                 outline: true,
                 outlineColor: Cesium.Color.YELLOW,
@@ -213,9 +237,9 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
         if (!draft.line) {
           const lineLabel = mode === "LINEAR" ? formatMeters(polylineLengthMeters(pts)) : null;
           draft.line = viewer.entities.add({
-            position: mode === "LINEAR" ? new Cesium.CallbackProperty(() => positions[positions.length - 1], false) : undefined,
+            position: mode === "LINEAR" ? new Cesium.CallbackProperty(() => draft.live.lastPosition, false) : undefined,
             polyline: {
-              positions: new Cesium.CallbackProperty(() => positions, false),
+              positions: new Cesium.CallbackProperty(() => draft.live.positions, false),
               width: 2,
               material: new Cesium.PolylineDashMaterialProperty({ color: Cesium.Color.YELLOW }),
             },
@@ -236,7 +260,6 @@ export default function MeasureLayer({ viewer, active, mode, activeToolCancelRef
           });
         } else if (mode === "LINEAR") {
           draft.line.label.text = formatMeters(polylineLengthMeters(pts));
-          draft.line.position = new Cesium.CallbackProperty(() => labelPosition, false);
         }
       } else if (draft.line) {
         viewer.entities.remove(draft.line);

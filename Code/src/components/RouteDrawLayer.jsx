@@ -15,6 +15,13 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
   const pointsRef = useRef([]);
   const mouseRef = useHoverGroundPosition(viewer, active);
   const draftRef = useRef(null);
+  // Stable container the draft polyline's CallbackProperty reads from every
+  // frame — see MeasureLayer.jsx for why this can't just be a tick()-local
+  // const (the callback closure is created once at entity-creation time and
+  // Cesium re-invokes that same closure every frame; closing over a local
+  // that's re-declared fresh on each tick() call freezes it at whatever
+  // value existed the one time the entity was actually created).
+  const liveRef = useRef([]);
 
   // Returns whether there was an in-progress route to discard — see
   // MeasureLayer's identical contract for why (F-1 fix in MapLasso).
@@ -84,11 +91,11 @@ export default function RouteDrawLayer({ viewer, active, activeToolCancelRef, st
             liveLabel: `${(length / 1000).toFixed(2)} km`,
           };
         }
-        const positions = pts.map((p) => latLngToCartesian(p));
+        liveRef.current = pts.map((p) => latLngToCartesian(p));
         if (!draftRef.current) {
           draftRef.current = viewer.entities.add({
             polyline: {
-              positions: new Cesium.CallbackProperty(() => positions, false),
+              positions: new Cesium.CallbackProperty(() => liveRef.current, false),
               width: 3,
               material: new Cesium.PolylineDashMaterialProperty({ color: Cesium.Color.fromCssColorString("#00C2FF") }),
             },

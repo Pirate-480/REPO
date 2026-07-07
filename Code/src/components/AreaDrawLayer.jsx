@@ -29,7 +29,7 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
   const pointsRef = useRef([]);
   const centerRef = useRef(null);
   const mouseRef = useHoverGroundPosition(viewer, active);
-  const draftRef = useRef({ shape: null });
+  const draftRef = useRef({ shape: null, live: { radius: 1, positions: [] } });
 
   // Returns whether there was an in-progress area to discard — see
   // MeasureLayer's identical contract for why (F-1 fix in MapLasso).
@@ -132,12 +132,16 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
       updateHint();
       if (subMode === "CIRCLE" && centerRef.current) {
         const radius = mouseRef.current ? haversineMeters(centerRef.current, mouseRef.current) : 1;
+        // draft.live is a stable container the CallbackProperty callbacks
+        // read from every frame — see MeasureLayer.jsx for why a tick()
+        // local const would freeze the entity at its creation-time value.
+        draft.live.radius = Math.max(radius, 1);
         if (!draft.shape) {
           draft.shape = viewer.entities.add({
             position: latLngToCartesian(centerRef.current),
             ellipse: {
-              semiMinorAxis: new Cesium.CallbackProperty(() => Math.max(radius, 1), false),
-              semiMajorAxis: new Cesium.CallbackProperty(() => Math.max(radius, 1), false),
+              semiMinorAxis: new Cesium.CallbackProperty(() => draft.live.radius, false),
+              semiMajorAxis: new Cesium.CallbackProperty(() => draft.live.radius, false),
               material: Cesium.Color.fromCssColorString(DEFAULT_COLOR).withAlpha(0.2),
               outline: true,
               outlineColor: Cesium.Color.fromCssColorString(DEFAULT_COLOR),
@@ -147,11 +151,11 @@ export default function AreaDrawLayer({ viewer, active, subMode, activeToolCance
       } else if (subMode === "POLYGON" && pointsRef.current.length >= 2) {
         const pts = [...pointsRef.current];
         if (mouseRef.current) pts.push(mouseRef.current);
-        const positions = pts.map((p) => latLngToCartesian(p));
+        draft.live.positions = pts.map((p) => latLngToCartesian(p));
         if (!draft.shape) {
           draft.shape = viewer.entities.add({
             polygon: {
-              hierarchy: new Cesium.CallbackProperty(() => new Cesium.PolygonHierarchy(positions), false),
+              hierarchy: new Cesium.CallbackProperty(() => new Cesium.PolygonHierarchy(draft.live.positions), false),
               material: Cesium.Color.fromCssColorString(DEFAULT_COLOR).withAlpha(0.2),
               outline: true,
               outlineColor: Cesium.Color.fromCssColorString(DEFAULT_COLOR),
