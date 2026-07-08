@@ -24,6 +24,19 @@ export function pickGroundLatLng(viewer, screenPosition) {
   return cartesian ? cartesianToLatLng(cartesian) : null;
 }
 
+// Bir [lat,lng] noktasındaki arazi yüksekliği (metre) — o an takılı olan
+// TerrainProvider ne ise onu kullanır (bkz. engine/cesiumProviders.js): gerçek
+// quantized-mesh arazi yüklüyse gerçek irtifa, düz EllipsoidTerrainProvider'da
+// her zaman 0 döner. globe.getHeight henüz o bölgenin arazi karosunu
+// yüklemediyse `undefined` döner — bu durumda `null` döndürülür ("DTED...
+// mevcutsa" — bkz. PRD sözlüğü) ki çağıran taraf yanıltıcı bir "0m" yerine
+// "—" gösterebilsin (bkz. UI-004 / eksikler.md #1).
+export function groundElevationMeters(viewer, [lat, lng]) {
+  const carto = Cesium.Cartographic.fromDegrees(lng, lat);
+  const h = viewer.scene.globe.getHeight(carto);
+  return Number.isFinite(h) ? h : null;
+}
+
 // [lat,lng] noktasının ekran pikseli — kamera arkasında/görünmezse undefined.
 // height: o noktanın hangi rakımda render edildiği (varsayılan 0 = zemin).
 // Uçaklar için mutlaka aircraftDisplayHeight(ac) geçilmeli — aksi halde

@@ -7,6 +7,7 @@
 import { useState } from "react";
 import { TASK_TYPES } from "../services/TelemetryData.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import Icon from "./icons/Icon.jsx";
 
 function taskLabel(id) {
   return TASK_TYPES.find(t => t.id === id)?.label ?? "Beklemede";
@@ -32,7 +33,7 @@ export default function ExpanderPanel({ acs, onClose }) {
   return (
     <div className="expander-panel">
       <div className="expander-panel__header">
-        <span className="modal-title">🕒 ZAMAN ÇİZELGESİ</span>
+        <span className="modal-title"><Icon name="expander"/> ZAMAN ÇİZELGESİ</span>
         <button className="modal-close" onClick={onClose}>KAPAT</button>
       </div>
       <div className="expander-panel__hint">

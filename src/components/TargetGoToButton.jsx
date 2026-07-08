@@ -9,6 +9,7 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import Icon from "./icons/Icon.jsx";
 
 export default function TargetGoToButton({ viewer, targets, hoveredTargetId, hasSelection, onGoTo }) {
   const elRef = useRef(null);
@@ -42,7 +43,7 @@ export default function TargetGoToButton({ viewer, targets, hoveredTargetId, has
       onClick={() => onGoTo(target.coordinates)}
       title="Seçili sürüyü bu hedefe gönder"
     >
-      🎯 Hedefe Git
+      <Icon name="target" size={14}/> Hedefe Git
     </button>
   );
 }

@@ -52,22 +52,70 @@ async function localTilesAvailable() {
   }
 }
 
+// Ağ erişimi gerçekten var mı — tek bir uydu karosunu (localTilesAvailable
+// ile AYNI probe deseni: content-type de görüntü mü diye ayrıca doğrulanır,
+// salt res.ok yeterli değil) kısa bir zaman aşımıyla dener. AbortController
+// olmadan fetch, çevrimdışı bir ağda onlarca saniye asılı kalabilir — bu da
+// haritanın "hiçbir zaman kaybolmasın" garantisini geciktirirdi.
+const NETWORK_PROBE_TIMEOUT_MS = 2500;
+async function networkImageryAvailable() {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), NETWORK_PROBE_TIMEOUT_MS);
+  try {
+    const res = await fetch(satelliteProbeUrl(), { signal: controller.signal });
+    if (!res.ok) return false;
+    const contentType = res.headers.get("content-type") || "";
+    return contentType.startsWith("image/");
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+function satelliteProbeUrl() {
+  return SATELLITE_TILE_URL_TEMPLATE.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0");
+}
+
+// Cesium paketinin İÇİNDE gelen (npm bağımlılığıyla birlikte kurulur, hiçbir
+// ek indirme/veri seti gerektirmez) düşük çözünürlüklü dünya görüntüsü —
+// hem yerel karo seti YOK hem ağ erişimi YOK olduğunda son çare olarak
+// kullanılır, böylece harita hava-boşluklu bir ortamda bile asla tamamen
+// boş/siyah kalmaz (bkz. eksikler.md #7 — "harita offline çalışabilir mi").
+// Gerçek offline sadakat (yüksek çözünürlüklü karo/arazi verisi) için hâlâ
+// public/assets/tiles ve public/assets/terrain doldurulmalı — bkz. docs/offline-map.md.
+async function createBundledOfflineImageryProvider() {
+  return Cesium.TileMapServiceImageryProvider.fromUrl(
+    Cesium.buildModuleUrl("Assets/Textures/NaturalEarthII"),
+    { credit: "Cesium NaturalEarthII (paket-içi, offline)" }
+  );
+}
+
 // Yerel karo seti henüz `public/assets/tiles` altına yerleştirilmemişse harita
 // tamamen boş/siyah kalırdı — bu, "önce offline'a geç, gerçek veriyi sonra
-// ekle" iş akışını kırar. Bu yüzden imagery provider seçimi de arazi gibi
-// PROBE'lu bir fallback'e sahip: yerel karolar varsa onlar kullanılır, yoksa
-// (geliştirme ortamında olduğu gibi) eskiden çalışan çevrimiçi kaynağa
-// (bkz. services/config.js) geçici olarak düşülür — harita hiçbir zaman
+// ekle" iş akışını kırar. Bu yüzden imagery provider seçimi ÜÇ kademeli bir
+// PROBE zincirine sahip: (1) yerel karolar varsa onlar kullanılır (en yüksek
+// kalite, tam offline); (2) yoksa ama ağ erişimi VARSA çevrimiçi uydu
+// görüntüsüne (bkz. services/config.js) geçici olarak düşülür; (3) NE yerel
+// karo NE ağ erişimi varsa (hava-boşluklu + veri seti kurulmamış) Cesium'un
+// paket-içi NaturalEarthII görüntüsüne düşülür — harita hiçbir koşulda
 // tamamen kaybolmaz, sadece hangi kaynağın aktif olduğu konsola yazılır.
 export async function createImageryProvider() {
   if (await localTilesAvailable()) {
     return createLocalImageryProvider();
   }
+  if (await networkImageryAvailable()) {
+    console.warn(
+      `Yerel harita karoları bulunamadı ("${LOCAL_TILES_URL_TEMPLATE}") — geçici olarak çevrimiçi uydu görüntüsüne düşülüyor. ` +
+      "Offline/hava-boşluklu dağıtım için gerçek karo setini public/assets/tiles altına yerleştirin."
+    );
+    return new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 });
+  }
   console.warn(
-    `Yerel harita karoları bulunamadı ("${LOCAL_TILES_URL_TEMPLATE}") — geçici olarak çevrimiçi uydu görüntüsüne düşülüyor. ` +
-    "Offline/hava-boşluklu dağıtım için gerçek karo setini public/assets/tiles altına yerleştirin."
+    "Ne yerel harita karoları ne de ağ erişimi mevcut — Cesium paketiyle gelen düşük " +
+    "çözünürlüklü NaturalEarthII görüntüsüne (tamamen offline) düşülüyor. Tam sadakat için " +
+    "public/assets/tiles altına gerçek bir karo seti yerleştirin (bkz. docs/offline-map.md)."
   );
-  return new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 });
+  return createBundledOfflineImageryProvider();
 }
 
 // Quantized-mesh formatındaki yerel arazi sunucusuna bağlanır. `fromUrl`,

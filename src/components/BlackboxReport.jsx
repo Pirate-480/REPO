@@ -1,3 +1,5 @@
+import Icon from "./icons/Icon.jsx";
+
 export default function BlackboxReport({ log, onClose, onDownload }) {
   if (!log) return null;
   const totalAlerts  = log.alerts.length;
@@ -13,7 +15,7 @@ export default function BlackboxReport({ log, onClose, onDownload }) {
     <div className="modal-overlay">
       <div className="modal-box">
         <div className="modal-header">
-          <span className="modal-title">⬛ KARA KUTU — UÇUŞ ÖZETİ</span>
+          <span className="modal-title"><Icon name="blackbox"/> KARA KUTU — UÇUŞ ÖZETİ</span>
           <button className="modal-close" onClick={onClose}>KAPAT</button>
         </div>
         <div className="modal-body">

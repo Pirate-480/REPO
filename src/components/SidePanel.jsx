@@ -3,11 +3,12 @@ import { useState, useEffect } from "react";
 import UnitDetailsPanel from "./UnitDetailsPanel.jsx";
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
+import Icon from "./icons/Icon.jsx";
 
 const MEASURE_MODES = [
-  { id:"LINEAR", label:"Doğrusal", icon:"📏" },
-  { id:"AREA",   label:"Alan",     icon:"📐" },
-  { id:"CIRCLE", label:"Daire",    icon:"⭕" },
+  { id:"LINEAR", label:"Doğrusal", icon:"measure-linear" },
+  { id:"AREA",   label:"Alan",     icon:"measure-area" },
+  { id:"CIRCLE", label:"Daire",    icon:"measure-circle" },
 ];
 
 // TELEMETRİ ve ALARM sekmeleri şimdilik kaldırıldı (kullanıcı isteği) — geri
@@ -87,6 +88,18 @@ export default function SidePanel({
   // İkincil bilgi panelleri (Uçak Sayısı / Bilgiler) — hangisi açık: null | "COUNT" | "INFO"
   const [openPanel, setOpenPanel] = useState(null);
 
+  // interactionMode DIŞARIDAN (sağ-tık iptal, başka bir aracın toggle'ı, vb.)
+  // NORMAL'e dönerse — yani ne bölge/rota çizimi ne de cetvel aktifken — açık
+  // kalmış bir flyout artık YANLIŞ bir izlenim verir (kullanıcı "Çiz" alt-modu
+  // görünüyor ama hiçbir çizim aracı aktif değil sanır). Bu, tek gerçek
+  // aktiflik kaynağı (useInteractionMode) ile bu panelin salt-görsel
+  // openFlyout state'i arasındaki TEK eşitsizlik noktasıydı (bkz. eksikler.md
+  // #9 / proje raporu) — kullanıcının kendi tıklamasıyla kapatma zaten çalışıyordu,
+  // bu sadece DIŞARIDAN gelen mod değişikliklerini yakalıyor.
+  useEffect(() => {
+    if (!zoneDrawActive && !routeDrawActive && !measureActive) setOpenFlyout(null);
+  }, [zoneDrawActive, routeDrawActive, measureActive]);
+
   const handleSelectAll   = () => onSelectMany(acs.map(a => a.id));
   const handleSelectAlarm = () => onSelectMany(acs.filter(a => a.geofenceAlert || a.collisionAlert).map(a => a.id));
   const handleSelectLowBat = () => onSelectMany(acs.filter(a => a.battery < 20).map(a => a.id));
@@ -119,20 +132,20 @@ export default function SidePanel({
   const toolIconRail = (
     <>
       <div className="tool-icon-row">
-        <button className={btnCls(selectToolActive ? "active" : "")} onClick={handleSelectToolClick} title="Seç">
-          🖱️<Label>Seç</Label>
+        <button className={btnCls(selectToolActive ? "active" : "")} data-tool="select" onClick={handleSelectToolClick} title="Seç">
+          <Icon name="select"/><Label>Seç</Label>
         </button>
-        <button className={btnCls(measureActive ? "active" : "")} onClick={handleCetvelMainClick} title="Cetvel">
-          📏<Label>Cetvel</Label>
+        <button className={btnCls(measureActive ? "active" : "")} data-tool="ruler" onClick={handleCetvelMainClick} title="Cetvel">
+          <Icon name="ruler"/><Label>Cetvel</Label>
         </button>
-        <button className={btnCls(targetDrawActive ? "active" : "")} onClick={handleHedefClick} title="Hedef">
-          🎯<Label>Hedef</Label>
+        <button className={btnCls(targetDrawActive ? "active" : "")} data-tool="target" onClick={handleHedefClick} title="Hedef">
+          <Icon name="target"/><Label>Hedef</Label>
         </button>
-        <button className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")} onClick={handleCizMainClick} title="Çiz">
-          ✎<Label>Çiz</Label>
+        <button className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")} data-tool={zoneDrawActive ? "zone" : "route"} onClick={handleCizMainClick} title="Çiz">
+          <Icon name="draw"/><Label>Çiz</Label>
         </button>
-        <button className={btnCls(expanderOpen ? "active" : "")} onClick={handleExpanderClick} title="Expander — Zaman Çizelgesi">
-          🕒<Label>Expander</Label>
+        <button className={btnCls(expanderOpen ? "active" : "")} data-tool="expander" onClick={handleExpanderClick} title="Expander — Zaman Çizelgesi">
+          <Icon name="expander"/><Label>Expander</Label>
         </button>
       </div>
 
@@ -142,10 +155,11 @@ export default function SidePanel({
             <button
               key={mm.id}
               className={btnCls(measureActive && measureMode === mm.id ? "active" : "")}
+              data-tool="ruler"
               onClick={() => handleMeasureSubClick(mm.id)}
               title={mm.label}
             >
-              {mm.icon}<Label>{mm.label}</Label>
+              <Icon name={mm.icon}/><Label>{mm.label}</Label>
             </button>
           ))}
         </div>
@@ -153,32 +167,33 @@ export default function SidePanel({
 
       {openFlyout === "CIZ" && (
         <div className="tool-flyout-row">
-          <button className={btnCls(zoneDrawActive ? "active" : "")} onClick={handleZoneSubClick} title="Yasak Bölge Çiz">
-            ▱<Label>Yasak Bölge</Label>
+          <button className={btnCls(zoneDrawActive ? "active" : "")} data-tool="zone" onClick={handleZoneSubClick} title="Yasak Bölge Çiz">
+            <Icon name="poly-shape"/><Label>Yasak Bölge</Label>
           </button>
           <button
             className={btnCls(routeDrawActive ? "active" : "")}
+            data-tool="route"
             onClick={handleRouteSubClick}
             title={selCount === 0 ? "Rota çiz (seçim yokken de kaydedilir, sonra atanabilir)" : "Özel Rota Çiz"}
           >
-            ✎<Label>Özel Rota</Label>
+            <Icon name="route"/><Label>Özel Rota</Label>
           </button>
         </div>
       )}
 
       {/* ── İkincil işlemler — ikon + (genişkende) görünür metin ── */}
       <div className="tool-icon-row">
-        <button className={btnCls()} onClick={handleSelectAll} title="Tümünü Seç">☑️<Label>Tümünü Seç</Label></button>
-        <button className={btnCls()} onClick={handleSelectAlarm} title="Alarmlıları Seç">⚠️<Label>Alarmlıları Seç</Label></button>
-        <button className={btnCls()} onClick={handleSelectLowBat} title="Düşük Bataryalıları Seç">🔋<Label>Düşük Batarya</Label></button>
-        <button className={btnCls()} onClick={onOpenReport} title="Kara Kutu Raporu">⬛<Label>Kara Kutu</Label></button>
-        <button className={btnCls()} onClick={onSaveDrawings} title="Çizimleri Kaydet">💾<Label>Kaydet</Label></button>
-        <button className={btnCls()} onClick={onLoadDrawings} title="Çizimleri Yükle">📂<Label>Yükle</Label></button>
+        <button className={btnCls()} onClick={handleSelectAll} title="Tümünü Seç"><Icon name="checkall"/><Label>Tümünü Seç</Label></button>
+        <button className={btnCls()} onClick={handleSelectAlarm} title="Alarmlıları Seç"><Icon name="warning"/><Label>Alarmlıları Seç</Label></button>
+        <button className={btnCls()} onClick={handleSelectLowBat} title="Düşük Bataryalıları Seç"><Icon name="battery-low"/><Label>Düşük Batarya</Label></button>
+        <button className={btnCls()} onClick={onOpenReport} title="Kara Kutu Raporu"><Icon name="blackbox"/><Label>Kara Kutu</Label></button>
+        <button className={btnCls()} onClick={onSaveDrawings} title="Çizimleri Kaydet"><Icon name="save"/><Label>Kaydet</Label></button>
+        <button className={btnCls()} onClick={onLoadDrawings} title="Çizimleri Yükle"><Icon name="load"/><Label>Yükle</Label></button>
         <button className={btnCls(openPanel === "COUNT" ? "active" : "")} onClick={handleOpenCount} title="Uçak Sayısı">
-          🔢<Label>Uçak Sayısı</Label>
+          <Icon name="hash"/><Label>Uçak Sayısı</Label>
         </button>
         <button className={btnCls(openPanel === "INFO" ? "active" : "")} onClick={handleOpenInfo} title="Bilgiler">
-          📊<Label>Bilgiler</Label>
+          <Icon name="chart"/><Label>Bilgiler</Label>
         </button>
       </div>
 

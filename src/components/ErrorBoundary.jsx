@@ -4,6 +4,7 @@
 // uygulamayı beyaz ekrana düşürmesin diye tek, üst düzey bir güvenlik ağı.
 
 import { Component } from "react";
+import Icon from "./icons/Icon.jsx";
 
 export default class ErrorBoundary extends Component {
   state = { error: null };
@@ -25,7 +26,9 @@ export default class ErrorBoundary extends Component {
         background: "#080b10", color: "#ff3b55", fontFamily: "monospace",
         textAlign: "center", padding: 24,
       }}>
-        <div style={{ fontSize: 18, fontWeight: "bold" }}>⚠ GCS beklenmeyen bir hatayla karşılaştı</div>
+        <div style={{ fontSize: 18, fontWeight: "bold", display:"flex", alignItems:"center", gap:8, justifyContent:"center" }}>
+          <Icon name="warning" size={20}/> GCS beklenmeyen bir hatayla karşılaştı
+        </div>
         <div style={{ color: "#8a94a6", maxWidth: 560, fontSize: 12 }}>{this.state.error.message}</div>
         <button
           onClick={() => window.location.reload()}

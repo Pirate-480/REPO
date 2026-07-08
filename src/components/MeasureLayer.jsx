@@ -48,11 +48,22 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
   }, [active, mode]);
 
   // ── Canlı imleç takibi — sadece hesap/önizleme için, tıklanana kadar
-  // pointsRef'e YAZILMAZ (finish() hâlâ yalnızca gerçek tıklamaları kullanır) ──
+  // pointsRef'e YAZILMAZ (finish() hâlâ yalnızca gerçek tıklamaları kullanır).
+  // Hafifçe throttle'lı (~20Hz — usePointerActions.js'in hedef-hover tespitiyle
+  // AYNI eşik): RUL-006'nın istediği "canlı" hissi korur ama her ham mousemove
+  // olayında bir pick+setState (React re-render) çalıştırmaz — orta-tık ile
+  // BİR ÇİZİM SIRASINDA panlarken (INT-003 tüm modlarda pan'a izin verir) bu
+  // handler ile usePointerActions'ın kendi postRender-batched pan'i aynı ana
+  // thread'i paylaşır; throttle'sız hâli haritanın "titreyerek" kaymasına
+  // katkıda bulunuyordu (bkz. useMapInteractions.js'teki aynı düzeltme). ──
   useEffect(() => {
     if (!viewer || !active) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    let lastHoverAt = 0;
     handler.setInputAction((e) => {
+      const now = performance.now();
+      if (now - lastHoverAt < 50) return;
+      lastHoverAt = now;
       setHoverPoint(pickGroundLatLng(viewer, e.endPosition));
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();

@@ -7,6 +7,7 @@ import { useState } from "react";
 import { RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, ATATURK_COORDS, ADANA_COORDS } from "../services/TelemetryData.js";
 import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/simulationEngine.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import Icon from "./icons/Icon.jsx";
 
 // targets/markers: drawingStore'daki type==="target"/"marker" çizimleri —
 // "Yer İşareti/Hedef Mesafesi" dropdown'unu besler.
@@ -143,7 +144,7 @@ function AircraftCard({ ac, missions, targets, markers, weatherRef, onCenterAirc
           <div className={`signal-bar__fill ${sigClass}`} style={{width:`${ac.signalStrength}%`}}/>
         </div>
         {ac.signalStrength < LOW_SIGNAL_THRESHOLD && (
-          <div className="link-warn">⚠ Link Kesintisi Riski</div>
+          <div className="link-warn"><Icon name="warning" size={12}/> Link Kesintisi Riski</div>
         )}
       </div>
 
@@ -186,8 +187,9 @@ function AircraftCard({ ac, missions, targets, markers, weatherRef, onCenterAirc
       {/* Alarm/arıza — TEK kompakt satır (ayrıntılı iki metrik kutusu yerine).
           "alert-strip" adı KULLANILMADI — AlertStrip.jsx'in kaydırılabilir
           alarm log kutusuyla aynı sınıf adı çakışırdı. */}
-      <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`}>
-        {hasAlert ? `⚠ ${alertParts.join(" · ")}` : "✓ Alarm Yok"}
+      <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`} style={{ display:"flex", alignItems:"center", gap:5 }}>
+        <Icon name={hasAlert ? "warning" : "check"} size={12}/>
+        {hasAlert ? alertParts.join(" · ") : "Alarm Yok"}
       </div>
 
       {/* Rüzgar */}
@@ -245,11 +247,11 @@ function AircraftCard({ ac, missions, targets, markers, weatherRef, onCenterAirc
       {/* Eylemler */}
       <div style={{ display:"flex", gap:6, marginTop:12 }}>
         <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onCenterAircraft(ac.currentCoords)}>
-          ⌖ HA Ortala
+          <Icon name="locate" size={13}/> HA Ortala
         </button>
         {ac.swarmId != null && (
           <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onOpenSwapModal(ac.id)}>
-            ⇄ Sürü Değiştir
+            <Icon name="swap" size={13}/> Sürü Değiştir
           </button>
         )}
       </div>

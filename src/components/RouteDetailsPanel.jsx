@@ -10,6 +10,7 @@ import { useState, useEffect } from "react";
 import { polylineLengthMeters } from "../engine/geometry.js";
 import { formatDistanceMeters } from "../engine/formatters.js";
 import { orthometricAltitudeM } from "../engine/egm96Placeholder.js";
+import Icon from "./icons/Icon.jsx";
 
 function toPoints(route) {
   const alts = route.properties.altitudesM || [];
@@ -60,7 +61,7 @@ export default function RouteDetailsPanel({ route, onSave, onDelete, onClose, se
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-box" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title">✎ ROTA DETAYLARI</span>
+          <span className="modal-title"><Icon name="route"/> ROTA DETAYLARI</span>
           <button className="modal-close" onClick={onClose}>KAPAT</button>
         </div>
 
@@ -102,7 +103,7 @@ export default function RouteDetailsPanel({ route, onSave, onDelete, onClose, se
           </FormRow>
 
           <button className="btn" style={{ width:"100%" }} onClick={handleReverse}>
-            ↕ Ters Çevir (1-2-3 → 3-2-1)
+            <Icon name="reverse" size={14}/> Ters Çevir (1-2-3 → 3-2-1)
           </button>
 
           <button
@@ -112,7 +113,7 @@ export default function RouteDetailsPanel({ route, onSave, onDelete, onClose, se
             disabled={selCount === 0}
             title={selCount === 0 ? "Önce haritadan uçak/sürü seçin" : `${selCount} seçili İHA'yı bu rotaya gönder`}
           >
-            🛫 Seçili İHA'ları Bu Rotaya Gönder{selCount > 0 ? ` (${selCount})` : ""}
+            <Icon name="plane-send" size={14}/> Seçili İHA'ları Bu Rotaya Gönder{selCount > 0 ? ` (${selCount})` : ""}
           </button>
         </div>
 

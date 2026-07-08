@@ -4,14 +4,14 @@
 // bu iki açılır menünün "ne yapacağı" detayından kurtaran ince bir katman.
 
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
-import { circlePolygon } from "../engine/geometry.js";
+import { circlePolygon, rectanglePolygon } from "../engine/geometry.js";
 import ContextActionMenu from "./ContextActionMenu.jsx";
 import MeasurementDeleteMenu from "./MeasurementDeleteMenu.jsx";
 
 export default function MapCommandPanel({
   contextMenu, onCloseContextMenu, onGoToPoint,
   measureContextMenu, onCloseMeasureContextMenu, onDeleteMeasurement,
-  hasSelection, drawingStore, onEditTarget,
+  hasSelection, drawingStore, onEditTarget, onDrawPolygonZone,
 }) {
   const handleGoToPoint = () => {
     if (!contextMenu) return;
@@ -27,9 +27,15 @@ export default function MapCommandPanel({
     if (!contextMenu) return;
     drawingStore.add("marker", contextMenu.latlng, { label: label || "İşaret" });
   };
-  const handleCreateZone = (radiusMeters) => {
+  // shape: "circle" | "rectangle" — kullanıcının ContextActionMenu'nün Alan
+  // Tanımla → Şekil Seç adımında yaptığı seçime göre (bkz. eksikler.md #4);
+  // "Çokgen" seçimi buraya hiç uğramaz, doğrudan onDrawPolygonZone'u tetikler.
+  const handleCreateZone = (shape, params) => {
     if (!contextMenu) return;
-    drawingStore.add("zone", circlePolygon(contextMenu.latlng, radiusMeters), { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
+    const coords = shape === "rectangle"
+      ? rectanglePolygon(contextMenu.latlng, params.halfWidthM, params.halfHeightM)
+      : circlePolygon(contextMenu.latlng, params.radiusMeters);
+    drawingStore.add("zone", coords, { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
   };
 
   return (
@@ -43,6 +49,7 @@ export default function MapCommandPanel({
           onCreateTarget={handleCreateTarget}
           onCreateMarker={handleCreateMarker}
           onCreateZone={handleCreateZone}
+          onDrawPolygonZone={onDrawPolygonZone}
           onClose={onCloseContextMenu}
         />
       )}

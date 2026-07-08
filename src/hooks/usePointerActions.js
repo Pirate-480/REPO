@@ -7,6 +7,25 @@
 //
 // MapLasso.jsx'ten ayrıldı (bkz. useLeftClickTool.js) — iki bağımsız
 // ScreenSpaceEventHandler kurulumu tek bir dosyada birbirine karışmasın diye.
+//
+// ÖNEMLİ — orta-tık sürüklemenin "titreme/vibration" kök nedeni (throttle'lı
+// bir önceki düzeltme bunu ÇÖZMEDİ çünkü sorun performans değil, KAYIP
+// mouseup/mousemove olaylarıydı): Cesium.ScreenSpaceEventHandler SADECE
+// canvas'a bağlı native mousemove/mouseup dinleyicileri kurar. Ama .side-panel
+// (sol kenar, tam yükseklik), .bottom-bar (alt kenar, tam genişlik),
+// .command-bar (üst, seçim varken), .swarm-summary gibi HARİTANIN ÜZERİNDE
+// duran gerçek DOM panelleri canvas'ın ÇOCUĞU DEĞİL, KARDEŞİ — imleç
+// sürükleme sırasında bu panellerin ÜZERİNE gelirse (harita kenarlarına doğru
+// panlarken bu sık olur) mousemove/mouseup canvas'a hiç ULAŞMAZ. Sürüklemenin
+// TAM ORTASINDA bu olursa panlama o karede "donar", ama daha kötüsü: eğer
+// BIRAKMA (mouseup) bir panelin üzerindeyken olursa pan.down/pan.dragging
+// SONSUZA DEK "true" takılı kalır — bundan sonra HİÇBİR fare tuşu basılı
+// olmasa bile canvas üzerindeki HER mousemove, aktif bir sürükleme sanılıp
+// kamerayı rastgele sıçratır (kullanıcının gördüğü "titreme" tam olarak budur).
+// Çözüm: MIDDLE_DOWN'dan itibaren hareket/bırakma takibini canvas-kapsamlı
+// Cesium handler'ından PENCERE (window) düzeyinde native dinleyicilere
+// taşımak — bunlar imlecin hangi DOM öğesinin üzerinde olduğundan bağımsız,
+// HER ZAMAN ateşlenir (bkz. aşağıdaki startWindowDragTracking).
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";

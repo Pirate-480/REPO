@@ -79,6 +79,24 @@ export function circlePolygon(center, radiusMeters, sides = 28) {
   return points;
 }
 
+// Merkez + yarı-genişlik/yarı-yükseklik (metre, D-B/K-G) çevresinde eksene
+// hizalı bir dikdörtgen köşeleri — orta çift-tık menüsünün "Alan Tanımla"
+// akışındaki Dikdörtgen seçeneği için (bkz. ContextActionMenu.jsx). circlePolygon
+// ile aynı yaklaşıklık düzeyinde: köşegen mesafe + köşeye olan açı hesaplanıp
+// destinationPoint ile dört köşe tek tek üretilir. Dönüş NE→SE→SW→NW sırasıyla
+// kapalı bir çokgen köşe listesi (zone veri modeliyle — polygonAreaM2/render —
+// birebir uyumlu, circlePolygon'un ürettiği formatın aynısı).
+export function rectanglePolygon(center, halfWidthM, halfHeightM) {
+  const diag = Math.sqrt(halfWidthM * halfWidthM + halfHeightM * halfHeightM);
+  const cornerBearing = (Math.atan2(halfWidthM, halfHeightM) * 180) / Math.PI; // kuzeyden NE köşesine açı
+  return [
+    destinationPoint(center, cornerBearing, diag),       // KD (NE)
+    destinationPoint(center, 180 - cornerBearing, diag),  // GD (SE)
+    destinationPoint(center, 180 + cornerBearing, diag),  // GB (SW)
+    destinationPoint(center, 360 - cornerBearing, diag),  // KB (NW)
+  ];
+}
+
 // Ray-casting: nokta çokgenin içinde mi? Degenerate (<3 nokta) bir "çokgen"
 // hiçbir alanı kapatmaz — polygonAreaM2'deki aynı erken-çıkışla tutarlı olarak
 // burada da açıkça `false` döner (asla yanlışlıkla "içeride" saymaz).

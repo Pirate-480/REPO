@@ -6,6 +6,7 @@
 import { useState, useEffect } from "react";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { orthometricAltitudeM } from "../engine/egm96Placeholder.js";
+import Icon from "./icons/Icon.jsx";
 
 export default function TargetDetailsPanel({ target, onSave, onDelete, onClose }) {
   const [name, setName] = useState(target.properties.name || "");
@@ -43,7 +44,7 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose }
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title">🎯 HEDEF DETAYLARI</span>
+          <span className="modal-title"><Icon name="target"/> HEDEF DETAYLARI</span>
           <button className="modal-close" onClick={onClose}>KAPAT</button>
         </div>
 

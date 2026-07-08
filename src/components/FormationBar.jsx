@@ -4,6 +4,7 @@
 // Çoklu seçim: + formasyon modları
 
 import { FORMATION_MODES } from "../services/TelemetryData.js";
+import Icon from "./icons/Icon.jsx";
 
 export default function FormationBar({
   selectedIds,      // Set<number>
@@ -13,7 +14,7 @@ export default function FormationBar({
   onRTB,            // () => void
   onClear,          // () => void
   onDisbandSwarm,   // () => void
-  onFormSwarm,      // () => void
+  onOpenSwarmCreate,// () => void — SwarmCreateModal.jsx'i açar (bkz. eksikler.md #8)
   diveEnabled,      // boolean
   onToggleDive,     // () => void
 }) {
@@ -65,22 +66,24 @@ export default function FormationBar({
       <div className="command-bar__actions">
         <button
           className="cmd-btn ghost"
-          onClick={onFormSwarm}
+          onClick={onOpenSwarmCreate}
           disabled={count < 2}
           title={count < 2 ? "En az 2 unsur seçin" : "Seçili unsurları bir sürü olarak grupla"}
         >
-          ✚ Sürü Oluştur
+          <Icon name="plus" size={13}/> Sürü Oluştur
         </button>
-        <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Seçili HA'ları sürüden çıkarıp nötr yap">⬡ Sürüyü Dağıt</button>
+        <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Seçili HA'ları sürüden çıkarıp nötr yap">
+          <Icon name="hexagon-outline" size={13}/> Sürüyü Dağıt
+        </button>
         <button
           className={`cmd-btn ghost ${diveEnabled ? "active" : ""}`}
           onClick={onToggleDive}
           title="Seçili unsur(lar) şimdi 25° ile dalışa geçseydi nereye/ne zaman çarpacağını haritada göster/gizle"
         >
-          ⤵ Dalış Tahmini
+          <Icon name="dive" size={13}/> Dalış Tahmini
         </button>
-        <button className="cmd-btn warn" onClick={onRTB}>↩ Üsse Dönüş</button>
-        <button className="cmd-btn ghost" onClick={onClear}>✕ Temizle</button>
+        <button className="cmd-btn warn" onClick={onRTB}><Icon name="rtb" size={13}/> Üsse Dönüş</button>
+        <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={13}/> Temizle</button>
       </div>
 
       <div className="command-bar__hint">ORTA TIK → Hedefe Gönder</div>

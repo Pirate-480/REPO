@@ -4,6 +4,7 @@
 // Önceki sürümdeki alakasız stok video klipleri yerine artık gerçek konum.
 import { useState, useEffect, useRef, useCallback } from "react";
 import { satelliteTileUrl } from "../services/config.js";
+import Icon from "./icons/Icon.jsx";
 
 const SAT_ZOOM = 17; // yakın plan İHA kamerası hissi
 const MAX_TILE_RETRIES = 2; // toplam 3 deneme (ilk + 2 retry) — sonra canvas fallback'e düş
@@ -122,7 +123,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
           justifyContent: "center",
         }}
       >
-        📷
+        <Icon name="camera" size={18}/>
       </button>
     );
   }
@@ -254,7 +255,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
             title={big ? "Haritayla yer değiştir" : "Haritayla yer değiştir (büyüt)"}
             onClick={e => { e.stopPropagation(); onSwap(); }}
           >
-            ⇄
+            <Icon name="swap" size={14}/>
           </CamBtn>
           <CamBtn
             title={isFullscreen ? "Küçült (ESC)" : "Tam ekran"}
@@ -266,7 +267,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
             title="Kamerayı kapat"
             onClick={e => { e.stopPropagation(); setIsFullscreen(false); setVisible(false); if (big) onSwap(); }}
           >
-            ✕
+            <Icon name="close" size={14}/>
           </CamBtn>
         </div>
 

@@ -5,8 +5,9 @@
 
 import { useMemo, useState } from "react";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import Icon from "./icons/Icon.jsx";
 
-export default function SwarmSummary({ acs }) {
+export default function SwarmSummary({ acs, swarmNames = {} }) {
   const [collapsed, setCollapsed] = useState(false);
 
   const swarms = useMemo(() => {
@@ -35,12 +36,14 @@ export default function SwarmSummary({ acs }) {
           {swarms.map(s => (
             <div key={s.swarmId} className="swarm-summary__row">
               <span className="color-swatch" style={{ background: getSwarmColor(s.swarmId) }}/>
-              <span className="swarm-summary__name">SÜRÜ-{s.swarmId}</span>
+              <span className="swarm-summary__name">{swarmNames[s.swarmId] || `SÜRÜ-${s.swarmId}`}</span>
               <span className="swarm-summary__count">{s.count} HA</span>
               <span className={`swarm-summary__bat ${(s.batSum / s.count) < 25 ? "warn" : ""}`}>
                 {Math.round(s.batSum / s.count)}%
               </span>
-              {s.alertCount > 0 && <span className="swarm-summary__alert">⚠{s.alertCount}</span>}
+              {s.alertCount > 0 && (
+                <span className="swarm-summary__alert"><Icon name="warning" size={11}/>{s.alertCount}</span>
+              )}
             </div>
           ))}
         </div>

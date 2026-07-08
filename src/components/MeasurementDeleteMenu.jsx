@@ -3,6 +3,7 @@
 // aynı .context-menu CSS'ini ve dışarı-tıkla/Escape kapatma desenini kullanır.
 
 import { useEffect, useRef } from "react";
+import Icon from "./icons/Icon.jsx";
 
 export default function MeasurementDeleteMenu({ x, y, onDelete, onClose }) {
   const rootRef = useRef(null);
@@ -28,10 +29,10 @@ export default function MeasurementDeleteMenu({ x, y, onDelete, onClose }) {
       onMouseDown={e => e.stopPropagation()}
     >
       <button className="context-menu__item" onClick={onDelete}>
-        🗑 Ölçümü Sil
+        <Icon name="trash" size={14}/> Ölçümü Sil
       </button>
       <button className="context-menu__item context-menu__item--cancel" onClick={onClose}>
-        ✕ İptal
+        <Icon name="close" size={14}/> İptal
       </button>
     </div>
   );

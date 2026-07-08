@@ -268,6 +268,10 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
   // (henüz mission'a devredilmemiş olsalar bile) mission'a AİT sayılır — RTB
   // gibi bir eylemin, arkada devam eden backend planlamasıyla çelişen bir
   // konum/duruma sürüklemesini önler.
+  // Dönüş DEĞERİ artık `fn`'in dönüşünü (varsa) yukarı taşır — sim.formSwarm'ın
+  // yeni swarmId dönüşü SwarmCreateModal.jsx'e kadar ulaşabilsin diye (bkz.
+  // useSimulationEngine.js). sendRTB/disbandSwarm gibi dönüş değerini
+  // görmezden gelen çağıranlar için davranış AYNI kalır.
   const delegateToIdle = useCallback((selectedIds, fn, actionLabel) => {
     const pendingIdSet = missionMetaRef.current?.dispatchedIdSet ?? new Set();
     const idleIdSet = new Set(sim.acRef.current.filter(ac => !pendingIdSet.has(ac.id)).map(ac => ac.id));
@@ -275,7 +279,8 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     if (applicable.size < selectedIds.size) {
       console.warn(`${actionLabel}: seçili unsurlardan bazıları aktif bir backend görevine bağlı — bu ilk sürümde desteklenmiyor, atlandı.`);
     }
-    if (applicable.size > 0) fn(applicable);
+    if (applicable.size > 0) return fn(applicable);
+    return undefined;
   }, [sim]);
 
   const sendRTB = useCallback((selectedIds) => delegateToIdle(selectedIds, sim.sendRTB, "Üsse Dönüş"), [delegateToIdle, sim]);

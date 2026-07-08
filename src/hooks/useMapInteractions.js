@@ -8,7 +8,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, groundElevationMeters } from "../engine/cesiumInteraction.js";
 
 export function useMapInteractions({
   viewer, engine, selection, formationRef,
@@ -16,17 +16,39 @@ export function useMapInteractions({
   setTargetCoord,
 }) {
   const [mouseCoord, setMouseCoord] = useState(null);
+  const [mouseElevation, setMouseElevation] = useState(null); // metre | null ("mevcut değil" — bkz. UI-004)
   const [contextMenu, setContextMenu] = useState(null); // orta çift-tık menüsü — {x,y,latlng} | null
   const [measureContextMenu, setMeasureContextMenu] = useState(null); // ölçüm sağ-tık silme menüsü — {id,x,y} | null
   const [hoveredTargetId, setHoveredTargetId] = useState(null); // fare bir Hedef'in üzerindeyken o hedefin id'si — TargetGoToButton.jsx'i besler
 
   // ── Fare imleci altındaki koordinat — alt bilgi çubuğunda gösterilir ────
+  // ÖNEMLİ (orta-tık sürükleme sırasındaki titreme/jitter'ın kök nedeni):
+  // Cesium MOUSE_MOVE'u HER ham tarayıcı mousemove olayında ateşler — bu
+  // handler THROTTLE'SIZ bırakılırsa her olayda bir pickEllipsoid + arazi
+  // yüksekliği örneklemesi VE İKİ React state güncellemesi (dolayısıyla
+  // MapWindow'un yeniden render'ı) çalıştırılır. usePointerActions.js'in kendi
+  // MOUSE_MOVE yorumunda BELGELENEN aynı anti-pattern: yüksek-anket-hızlı fare
+  // olayları saniyede yüzlerce kez ateşleyebilir; her birinde ağır iş + state
+  // güncellemesi yapmak, TAM ORTA-TIK SÜRÜKLEME sırasında usePointerActions'ın
+  // KENDİ postRender-batched pan güncellemesiyle aynı ana thread'i paylaşarak
+  // rekabet eder ve haritanın kayması "titreyerek" görünür. Çözüm AYNI desen:
+  // gerçek pick+setState PRD'nin panel-metni yenileme hızıyla (≈5Hz/200ms —
+  // bkz. TEL-003/UAV-004) tutarlı biçimde throttle'lanır; ham mousemove
+  // olayının kendisi hâlâ her zaman gelir ama çoğu olay hiçbir iş yapmadan atlanır.
   useEffect(() => {
     if (!viewer) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    let lastReadoutAt = 0;
+    const CURSOR_READOUT_THROTTLE_MS = 200; // ≈5Hz — bkz. yukarıdaki not
     handler.setInputAction((e) => {
+      const now = performance.now();
+      if (now - lastReadoutAt < CURSOR_READOUT_THROTTLE_MS) return;
+      lastReadoutAt = now;
       const ll = pickGroundLatLng(viewer, e.endPosition);
-      if (ll) setMouseCoord(ll);
+      if (ll) {
+        setMouseCoord(ll);
+        setMouseElevation(groundElevationMeters(viewer, ll));
+      }
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
   }, [viewer]);
@@ -108,7 +130,7 @@ export function useMapInteractions({
   }, [engine, selection]);
 
   return {
-    mouseCoord,
+    mouseCoord, mouseElevation,
     onTargetRef, onBoxSelectRef, onAircraftClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,

@@ -6,6 +6,7 @@
 import { useState, useEffect } from "react";
 import { polygonAreaM2 } from "../engine/geometry.js";
 import { formatAreaM2 } from "../engine/formatters.js";
+import Icon from "./icons/Icon.jsx";
 
 const ZONE_ICONS = ["🚫", "⚠️", "🛑", "☣️", "🌊", "🏭"];
 
@@ -38,7 +39,7 @@ export default function ZoneDetailsPanel({ zone, onSave, onDelete, onClose }) {
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title">▱ ALAN DETAYLARI</span>
+          <span className="modal-title"><Icon name="poly-shape"/> ALAN DETAYLARI</span>
           <button className="modal-close" onClick={onClose}>KAPAT</button>
         </div>
 

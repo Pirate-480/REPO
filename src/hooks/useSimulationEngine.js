@@ -264,12 +264,17 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   // dispatchRoute'un otomatik sürü oluşturma davranışından farkı: uçaklar
   // park hâlindeyken bile önceden sürü kurulabilir; dispatchRoute daha sonra
   // bu paylaşılan swarmId'yi KORUR (yeniden basmaz, bkz. yukarısı).
+  // Dönüş DEĞERİ (yeni swarmId) — SwarmCreateModal.jsx'in girilen (varsa)
+  // ismi hangi swarmId'ye bağlayacağını bilmesi için (bkz. MapWindow.jsx).
+  // Eskiden hiçbir şey döndürmüyordu; bu değişiklik GERİYE DÖNÜK UYUMLU —
+  // dönüş değerini görmezden gelen çağıranlar etkilenmez.
   const formSwarm = useCallback((selectedIds) => {
-    if (!selectedIds || selectedIds.size < 2) return;
+    if (!selectedIds || selectedIds.size < 2) return undefined;
     swarmIdCounterRef.current += 1;
     const newSwarmId = swarmIdCounterRef.current;
     acRef.current = acRef.current.map(ac => selectedIds.has(ac.id) ? { ...ac, swarmId: newSwarmId } : ac);
     notify();
+    return newSwarmId;
   }, [notify]);
 
   // Sürüler arası HA yer değiştirme — iki uçağın swarmId'sini takas eder

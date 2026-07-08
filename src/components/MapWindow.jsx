@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import Icon from "./icons/Icon.jsx";
 
 import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
 import { useHybridEngine } from "../hooks/useHybridEngine.js";
@@ -49,6 +50,7 @@ import TargetGoToButton from "./TargetGoToButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import SwarmSwapModal from "./SwarmSwapModal.jsx";
+import SwarmCreateModal from "./SwarmCreateModal.jsx";
 
 const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
 
@@ -83,6 +85,15 @@ export default function MapWindow() {
   // ayrı bir Set olarak tutulur (bkz. SwarmSwapModal.jsx#onPreviewChange).
   const [swapModalSourceId, setSwapModalSourceId] = useState(null);
   const [swapPreviewIds, setSwapPreviewIds] = useState(new Set());
+  // "Sürü Oluştur" onay modalı (bkz. SwarmCreateModal.jsx / eksikler.md #8) —
+  // seçim zaten FormationBar'da tutuluyor, burada sadece modalın açık/kapalı
+  // durumu tutulur. swarmNames: swarmId → kullanıcının verdiği (opsiyonel)
+  // isim — engine.formSwarm rengi/kimliği hâlâ tamamen otomatik atar, bu
+  // sadece ekranda "SÜRÜ-N" yerine gösterilecek bir etiket katmanıdır; nadir/
+  // kullanıcı-tetiklemeli bir olay olduğundan (30Hz telemetri değil) düz
+  // React state yeterli, ref-throttling gerekmez.
+  const [swarmCreateOpen, setSwarmCreateOpen] = useState(false);
+  const [swarmNames, setSwarmNames] = useState({});
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
@@ -111,7 +122,7 @@ export default function MapWindow() {
   // ── Harita etkileşim ref'leri (MapLasso) + orta çift-tık/ölçüm menüsü state'i —
   // bkz. hooks/useMapInteractions.js
   const {
-    mouseCoord,
+    mouseCoord, mouseElevation,
     onTargetRef, onBoxSelectRef, onAircraftClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
@@ -144,9 +155,13 @@ export default function MapWindow() {
     selection.clearSelection();
   };
 
-  const handleFormSwarm = () => {
+  const handleConfirmSwarmCreate = (name) => {
     if (selection.selectedRef.current.size < 2) return;
-    engine.formSwarm(selection.selectedRef.current);
+    const newSwarmId = engine.formSwarm(selection.selectedRef.current);
+    if (newSwarmId != null && name) {
+      setSwarmNames(prev => ({ ...prev, [newSwarmId]: name }));
+    }
+    setSwarmCreateOpen(false);
   };
 
   const handleToggleDive = () => setDiveEnabled(v => !v);
@@ -227,7 +242,7 @@ export default function MapWindow() {
         onRTB={handleRTB}
         onClear={selection.clearSelection}
         onDisbandSwarm={handleDisbandSwarm}
-        onFormSwarm={handleFormSwarm}
+        onOpenSwarmCreate={() => setSwarmCreateOpen(true)}
         diveEnabled={diveEnabled}
         onToggleDive={handleToggleDive}
       />
@@ -349,10 +364,22 @@ export default function MapWindow() {
           hasSelection={selCount > 0}
           drawingStore={drawingStore}
           onEditTarget={targetTool.edit}
+          onDrawPolygonZone={() => {
+            zoneTool.toggleDraw();
+            routeNotice.show("Yasak bölge çizimi aktif — köşe noktalarına tıklayın, bitirmek için çift tıklayın.");
+          }}
         />
 
-        <SwarmSummary acs={acs}/>
+        <SwarmSummary acs={acs} swarmNames={swarmNames}/>
       </div>
+
+      {swarmCreateOpen && (
+        <SwarmCreateModal
+          selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
+          onConfirm={handleConfirmSwarmCreate}
+          onClose={() => setSwarmCreateOpen(false)}
+        />
+      )}
 
       <div className="bottom-bar">
         <div className="bottom-bar__item">
@@ -365,6 +392,11 @@ export default function MapWindow() {
         {mouseCoord && (
           <div className="bottom-bar__item">
             CURSOR: <span>{mouseCoord[0].toFixed(5)}, {mouseCoord[1].toFixed(5)}</span>
+          </div>
+        )}
+        {mouseCoord && (
+          <div className="bottom-bar__item">
+            ALT: <span>{mouseElevation != null ? `${Math.round(mouseElevation)} m` : "—"}</span>
           </div>
         )}
         <div className="bottom-bar__item" style={{marginLeft:"auto",opacity:0.65,fontSize:"10px"}}>
@@ -456,7 +488,7 @@ export default function MapWindow() {
 
       {fileIO.loadError && (
         <div className="error-toast">
-          <span className="error-toast__msg">⚠ {fileIO.loadError}</span>
+          <span className="error-toast__msg"><Icon name="warning" size={13}/> {fileIO.loadError}</span>
           <button className="error-toast__close" onClick={fileIO.clearError}>KAPAT</button>
         </div>
       )}

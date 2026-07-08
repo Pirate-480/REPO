@@ -7,6 +7,7 @@
 // `onConfirm(sourceId, candidateId)` çağrılır.
 
 import { useState } from "react";
+import Icon from "./icons/Icon.jsx";
 
 export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, onConfirm, onClose }) {
   const [candidateId, setCandidateId] = useState("");
@@ -35,7 +36,7 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
     <div className="modal-overlay">
       <div className="modal-box" style={{ maxWidth: 420 }}>
         <div className="modal-header">
-          <span className="modal-title">⇄ SÜRÜLER ARASI YER DEĞİŞTİR</span>
+          <span className="modal-title"><Icon name="swap"/> SÜRÜLER ARASI YER DEĞİŞTİR</span>
           <button className="modal-close" onClick={handleClose}>KAPAT</button>
         </div>
         <div className="modal-body">
