@@ -77,7 +77,7 @@ export default function MapWindow() {
   const [dataSource, setDataSource] = useState("SIM"); // "SIM" | "WS"
   const drawingStore = useDrawingStore();
   const simEngine = useSimulationEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "SIM");
-  const wsEngine  = useTelemetrySocket(aircraftCount, dataSource === "WS");
+  const wsEngine  = useTelemetrySocket(aircraftCount, dataSource === "WS", drawingStore.drawingsRef);
   const engine    = dataSource === "SIM" ? simEngine : wsEngine;
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);

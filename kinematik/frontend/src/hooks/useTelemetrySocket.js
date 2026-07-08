@@ -42,13 +42,35 @@ function backendFormation(mode) {
   return ["V", "LINE", "WALL", "RIGHT_ECHELON", "TURAN"].includes(mode) ? mode : "V";
 }
 
+function restrictedFeaturesFromDrawings(drawingsRef) {
+  const drawings = drawingsRef?.current || [];
+  return drawings
+    .filter(d => d.type === "zone" && Array.isArray(d.coordinates) && d.coordinates.length >= 3)
+    .map((zone, idx) => {
+      const ring = zone.coordinates.map(([lat, lng]) => [lng, lat]);
+      const first = ring[0];
+      const last = ring[ring.length - 1];
+      const closed = first && last && first[0] === last[0] && first[1] === last[1]
+        ? ring
+        : [...ring, first];
+      return {
+        type: "Feature",
+        properties: {
+          id: zone.id || `zone-${idx + 1}`,
+          name: zone.properties?.name || "",
+        },
+        geometry: { type: "Polygon", coordinates: [closed] },
+      };
+    });
+}
+
 function warnNoCommandChannel() {
   console.warn("Canlı (WS) modda komut gönderilemez — wire protokolü sadece UAV→istemci telemetri taşıyor.");
 }
 
 // initialCount: WS modunda kullanılmaz (filo boyutunu sunucu belirler), sadece
 // useSimulationEngine ile çağrı imzası tutarlılığı için tutuluyor.
-export function useTelemetrySocket(initialCount, active = false) {
+export function useTelemetrySocket(initialCount, active = false, drawingsRef = null) {
   const acRef = useRef([]);
   const byIdRef = useRef(new Map());
   const lastSeenAtRef = useRef(new Map());
@@ -182,9 +204,9 @@ export function useTelemetrySocket(initialCount, active = false) {
       goal: { lat: latlng[0], lon: latlng[1], alt: cruiseAlt },
       formation: backendFormation(formationMode),
       N: count,
-      restricted_areas: null,
+      restricted_areas: restrictedFeaturesFromDrawings(drawingsRef),
     });
-  }, [startBackendMission]);
+  }, [startBackendMission, drawingsRef]);
 
   const sendRoute = useCallback((waypoints, selectedIds, formationMode) => {
     if (!waypoints?.length) return;

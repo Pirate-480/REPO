@@ -4,11 +4,15 @@ import struct
 import uuid
 import json
 import threading
+import os
+import subprocess
+import sys
 import pandas as pd
 from typing import List, Optional, Dict, Any
+from pathlib import Path
 from pyproj import Transformer
 from pydantic import BaseModel
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
 import numpy as np
 
@@ -81,8 +85,102 @@ def point_in_map_bounds(terrain_map: TerrainMap3D, x: float, y: float):
 # ==============================================================================
 active_missions: dict[str, 'SwarmEngine'] = {}
 mission_statuses: dict[str, str] = {}
+mission_route_packets: dict[str, bytes] = {}
 # Global CONFIG ve PRM yapısını ezerken race-condition olmaması için kilit
 planning_lock = threading.Lock()
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_GLOBAL_STORE = PROJECT_ROOT / os.environ.get("GLOBAL_ROADMAP_STORE", "global_region_7x7.sqlite")
+USE_GLOBAL_PLANNER = os.environ.get("USE_GLOBAL_PLANNER", "1") != "0"
+GLOBAL_VALIDATE_EDGES = os.environ.get("GLOBAL_VALIDATE_EDGES", "0") == "1"
+
+
+def encode_route_packet(latlon_rows):
+    """MAVLink-benzeri kompakt rota paketi: GPLN v1 + int32 lat/lon + float alt."""
+    rows = list(latlon_rows)
+    if len(rows) > 65535:
+        raise ValueError("Rota paketi 65535 waypoint sinirini asiyor.")
+    payload = bytearray(struct.pack("<4sBH", b"GPLN", 1, len(rows)))
+    for row in rows:
+        lat_i = int(round(float(row["latitude"]) * 1e7))
+        lon_i = int(round(float(row["longitude"]) * 1e7))
+        alt = float(row["altitude_msl"])
+        payload.extend(struct.pack("<iif", lat_i, lon_i, alt))
+    return bytes(payload)
+
+
+def _mission_restricted_geojson(payload: MissionPayload):
+    if not payload.restricted_areas:
+        return None
+    return {"type": "FeatureCollection", "features": payload.restricted_areas}
+
+
+def _point_payload(point: GeoPoint):
+    return point.model_dump() if hasattr(point, "model_dump") else point.dict()
+
+
+def _run_global_planner_subprocess(mission_id: str, payload: MissionPayload, csv_path: str):
+    if not DEFAULT_GLOBAL_STORE.exists():
+        raise FileNotFoundError(f"Global roadmap store bulunamadi: {DEFAULT_GLOBAL_STORE}")
+
+    mission_dir = PROJECT_ROOT / "kinematik" / "missions" / mission_id
+    mission_dir.mkdir(parents=True, exist_ok=True)
+    request_path = mission_dir / "request.json"
+    restricted_path = mission_dir / "restricted.geojson"
+    latlon_csv = mission_dir / "path_latlon.csv"
+    meta_path = mission_dir / "path_meta.json"
+
+    restricted_geojson = _mission_restricted_geojson(payload)
+    restricted_for_request = None
+    if restricted_geojson:
+        with open(restricted_path, "w", encoding="utf-8") as f:
+            json.dump(restricted_geojson, f, ensure_ascii=False)
+        restricted_for_request = str(restricted_path)
+
+    request = {
+        "start": _point_payload(payload.start),
+        "goal": _point_payload(payload.goal),
+        "restricted_geojson_path": restricted_for_request,
+    }
+    with open(request_path, "w", encoding="utf-8") as f:
+        json.dump(request, f, ensure_ascii=False, indent=2)
+
+    cmd = [
+        sys.executable,
+        "-B",
+        str(PROJECT_ROOT / "plan_path_for_sim.py"),
+        "--request",
+        str(request_path),
+        "--store",
+        str(DEFAULT_GLOBAL_STORE),
+        "--output-csv",
+        str(Path(csv_path).resolve()),
+        "--output-latlon-csv",
+        str(latlon_csv),
+        "--output-meta",
+        str(meta_path),
+    ]
+    if GLOBAL_VALIDATE_EDGES:
+        cmd.append("--validate-edges")
+
+    completed = subprocess.run(
+        cmd,
+        cwd=str(PROJECT_ROOT),
+        text=True,
+        capture_output=True,
+        timeout=float(os.environ.get("GLOBAL_PLAN_TIMEOUT_S", "240")),
+    )
+    if completed.returncode != 0:
+        raise RuntimeError(
+            "Global planner basarisiz oldu.\n"
+            f"STDOUT:\n{completed.stdout[-3000:]}\nSTDERR:\n{completed.stderr[-3000:]}"
+        )
+
+    with open(meta_path, "r", encoding="utf-8") as f:
+        meta = json.load(f)
+    latlon_df = pd.read_csv(latlon_csv)
+    mission_route_packets[mission_id] = encode_route_packet(latlon_df.to_dict("records"))
+    return meta
 
 # ==============================================================================
 # 3. KİNEMATİK MOTORLAR
@@ -269,6 +367,23 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             base_clearance = 5.0
             form_radius = formation_bounding_radius(payload.formation, payload.N, 15.0)
             CONFIG.clearance_margin = base_clearance + form_radius
+
+            if USE_GLOBAL_PLANNER:
+                mission_statuses[mission_id] = "PLANNING_GLOBAL_PATH"
+                meta = _run_global_planner_subprocess(mission_id, payload, csv_path)
+                active_missions[mission_id] = SwarmEngine(
+                    csv_path,
+                    N=payload.N,
+                    formation_name=payload.formation,
+                    d=15.0,
+                    crs=meta["dst_crs"],
+                )
+                mission_statuses[mission_id] = "READY"
+                print(
+                    f"[BASARILI] Global gorev {mission_id} planlandi: "
+                    f"{meta.get('waypoints')} waypoint, packet={len(mission_route_packets.get(mission_id, b''))} byte."
+                )
+                return
             
             # 3. Haritayı Yükle ve CRS Çözümle
             terrain_map = TerrainMap3D(
@@ -353,12 +468,29 @@ async def api_plan(payload: MissionPayload, bg_tasks: BackgroundTasks):
 
 @app.get("/health")
 async def api_health():
-    return {"status": "ok", "active_missions": len(active_missions)}
+    return {
+        "status": "ok",
+        "active_missions": len(active_missions),
+        "route_packets": len(mission_route_packets),
+        "global_planner": {
+            "enabled": USE_GLOBAL_PLANNER,
+            "store": str(DEFAULT_GLOBAL_STORE),
+            "store_exists": DEFAULT_GLOBAL_STORE.exists(),
+            "validate_edges": GLOBAL_VALIDATE_EDGES,
+        },
+    }
 
 @app.get("/plan/status/{mission_id}")
 async def api_status(mission_id: str):
     status = mission_statuses.get(mission_id, "NOT_FOUND")
     return {"mission_id": mission_id, "status": status}
+
+@app.get("/plan/path-bytes/{mission_id}")
+async def api_path_bytes(mission_id: str):
+    packet = mission_route_packets.get(mission_id)
+    if packet is None:
+        raise HTTPException(status_code=404, detail="Rota paketi bulunamadi veya gorev henuz hazir degil.")
+    return Response(content=packet, media_type="application/octet-stream")
 
 @app.websocket("/ws/telemetry/{mission_id}")
 async def websocket_telemetry(websocket: WebSocket, mission_id: str):
