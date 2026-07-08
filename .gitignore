@@ -26,3 +26,14 @@ dist-ssr
 node_modules
 
 cesium
+
+# Ham DEM kaynak karoları (Copernicus GLO-30) — büyük (GB), sadece işlem
+# girdisi; üretilen çıktı public/assets/terrain altında (o commit edilir).
+simülasyon-backend/dem_turkey_raw/
+
+# Python sanal ortamı — yerel kuruluma özgü, binlerce paket dosyası.
+simülasyon-backend/venv/
+
+# Python bytecode cache — çalıştırılan yorumlayıcıya göre değişir, kaynak değil.
+__pycache__/
+*.pyc

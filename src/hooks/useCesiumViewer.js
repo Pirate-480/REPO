@@ -11,6 +11,7 @@ import { latLngToCartesian } from "../engine/cesiumInteraction.js";
 import {
   createImageryProvider, createLocalTerrainProvider, applyTerrainAwareCameraSettings,
 } from "../engine/cesiumProviders.js";
+import { useCameraTiltControl } from "./useCameraTiltControl.js";
 
 function addGeofenceEntities(viewer, b) {
   const color = Cesium.Color.fromCssColorString("#ff3b55");
@@ -75,6 +76,15 @@ export function useCesiumViewer(mapDivRef) {
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
     v.scene.skyAtmosphere.show = false;
     v.scene.fog.enabled = false;
+    // Gerçek DEM yüksekliği çoğu yerde göreceli olarak küçük (onlarca/yüzlerce
+    // metre) — kamera birkaç km yükseklikteyken bu fark hemen hemen fark
+    // edilmez. Dikey abartma (verticalExaggeration), arazi geometrisini olduğu
+    // gibi tutup sadece GÖRSEL yüksekliği ölçeklendirir, böylece yatay/alçak
+    // açıyla bakıldığında dağlar ufukta belirgin şekilde yükselir.
+    v.scene.verticalExaggeration = 1;
+    // Işıklandırma olmadan arazi sadece düz doku ile kaplanır — tepe/vadi
+    // gölgelenmesi olmaz ve alçak açıda dağ silueti algılamak zorlaşır.
+    v.scene.globe.enableLighting = true;
     v.cesiumWidget.creditContainer.style.display = "none"; // orijinal Leaflet sürümünde de attributionControl={false} idi
 
     // Kamera her zaman NORMAL/DRAW modundan bağımsız aynı davranmalı — bu
@@ -119,7 +129,7 @@ export function useCesiumViewer(mapDivRef) {
     // FROM the target instead, so ATATURK_COORDS stays framed in view.
     v.camera.lookAt(
       Cesium.Cartesian3.fromDegrees(ATATURK_COORDS[1], ATATURK_COORDS[0], 0),
-      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), 6000)
+      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), 6000)
     );
     // KRİTİK: camera.lookAt() sadece BİR KERELİK bir çerçeveleme değil — kamerayı
     // KALICI olarak bu hedefe göreli özel bir `camera.transform` moduna sokar.
@@ -159,6 +169,8 @@ export function useCesiumViewer(mapDivRef) {
     ro.observe(mapDivRef.current);
     return () => ro.disconnect();
   }, [viewer, mapDivRef]);
+
+  useCameraTiltControl(viewer);
 
   return viewer;
 }
