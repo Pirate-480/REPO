@@ -1,0 +1,630 @@
+<title>Swarm GCS — Architecture & Data Flow Reference</title>
+<style>
+  :root {
+    --bg: #0b0f14;
+    --surface: #121822;
+    --surface-2: #1a2230;
+    --surface-3: #202a3a;
+    --ink: #dde4ec;
+    --ink-dim: #8a97ab;
+    --ink-faint: #5b6678;
+    --line: rgba(221,228,236,0.10);
+    --line-strong: rgba(221,228,236,0.18);
+    --accent: #ef5b6e;
+    --accent-dim: #ef5b6e33;
+    --data: #3ddc97;
+    --data-dim: #3ddc9733;
+    --warn: #e8a33d;
+    --warn-dim: #e8a33d33;
+    --shadow: 0 8px 24px rgba(0,0,0,0.35);
+  }
+  :root[data-theme="light"] {
+    --bg: #eef1f4;
+    --surface: #ffffff;
+    --surface-2: #f4f6f8;
+    --surface-3: #e9edf1;
+    --ink: #1b232c;
+    --ink-dim: #4d5b6b;
+    --ink-faint: #8492a3;
+    --line: rgba(27,35,44,0.10);
+    --line-strong: rgba(27,35,44,0.18);
+    --accent: #d43f52;
+    --accent-dim: #d43f5222;
+    --data: #1f9d6f;
+    --data-dim: #1f9d6f22;
+    --warn: #b5791a;
+    --warn-dim: #b5791a22;
+    --shadow: 0 8px 24px rgba(20,30,40,0.08);
+  }
+  @media (prefers-color-scheme: light) {
+    :root:not([data-theme="dark"]) {
+      --bg: #eef1f4;
+      --surface: #ffffff;
+      --surface-2: #f4f6f8;
+      --surface-3: #e9edf1;
+      --ink: #1b232c;
+      --ink-dim: #4d5b6b;
+      --ink-faint: #8492a3;
+      --line: rgba(27,35,44,0.10);
+      --line-strong: rgba(27,35,44,0.18);
+      --accent: #d43f52;
+      --accent-dim: #d43f5222;
+      --data: #1f9d6f;
+      --data-dim: #1f9d6f22;
+      --warn: #b5791a;
+      --warn-dim: #b5791a22;
+      --shadow: 0 8px 24px rgba(20,30,40,0.08);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  html { color-scheme: dark light; }
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: -apple-system, "Segoe UI", Roboto, Arial, sans-serif;
+    line-height: 1.6;
+    font-size: 16px;
+  }
+  ::selection { background: var(--accent); color: #fff; }
+
+  code, .mono, .flow-node__file, td.mono, .qa td:nth-child(2) {
+    font-family: ui-monospace, "Cascadia Code", "SF Mono", Consolas, "Liberation Mono", monospace;
+  }
+
+  a { color: var(--data); }
+
+  /* ---------- layout shell ---------- */
+  .shell {
+    display: grid;
+    grid-template-columns: 240px minmax(0,1fr);
+    max-width: 1280px;
+    margin: 0 auto;
+  }
+  @media (max-width: 880px) {
+    .shell { grid-template-columns: 1fr; }
+    nav.toc { position: static !important; height: auto !important; border-right: none !important; border-bottom: 1px solid var(--line); }
+  }
+
+  nav.toc {
+    position: sticky;
+    top: 0;
+    align-self: start;
+    height: 100vh;
+    overflow-y: auto;
+    padding: 28px 20px;
+    border-right: 1px solid var(--line);
+  }
+  nav.toc .brand {
+    font-size: 0.75rem;
+    letter-spacing: 0.09em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 700;
+    margin-bottom: 22px;
+  }
+  nav.toc ol { list-style: none; margin: 0; padding: 0; counter-reset: toc; }
+  nav.toc li { counter-increment: toc; margin-bottom: 2px; }
+  nav.toc a {
+    display: block;
+    padding: 7px 8px;
+    border-radius: 6px;
+    color: var(--ink-dim);
+    text-decoration: none;
+    font-size: 0.875rem;
+  }
+  nav.toc a:before {
+    content: counter(toc, decimal-leading-zero) "  ";
+    color: var(--ink-faint);
+    font-family: ui-monospace, monospace;
+    font-size: 0.75rem;
+  }
+  nav.toc a:hover { background: var(--surface-2); color: var(--ink); }
+
+  main { padding: 48px 40px 120px; min-width: 0; }
+  @media (max-width: 880px) { main { padding: 32px 20px 80px; } }
+
+  header.masthead { margin-bottom: 56px; }
+  .eyebrow {
+    font-size: 0.75rem;
+    letter-spacing: 0.12em;
+    text-transform: uppercase;
+    color: var(--accent);
+    font-weight: 700;
+    margin-bottom: 10px;
+  }
+  h1 {
+    font-size: clamp(1.9rem, 4vw, 2.6rem);
+    font-weight: 800;
+    letter-spacing: -0.01em;
+    margin: 0 0 14px;
+    text-wrap: balance;
+  }
+  .lede {
+    color: var(--ink-dim);
+    max-width: 62ch;
+    font-size: 1.05rem;
+  }
+
+  section { margin-bottom: 64px; scroll-margin-top: 24px; }
+  section h2 {
+    font-size: 1.4rem;
+    font-weight: 700;
+    margin: 0 0 8px;
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  section h2 .num { color: var(--ink-faint); font-family: ui-monospace, monospace; font-size: 0.9rem; font-weight: 500; }
+  section > .section-intro { color: var(--ink-dim); max-width: 68ch; margin: 0 0 24px; }
+  h3 { font-size: 1.05rem; font-weight: 700; margin: 28px 0 10px; }
+  h3.fe:before { content: "●"; color: var(--accent); margin-right: 8px; font-size: 0.7em; }
+  h3.be:before { content: "●"; color: var(--data); margin-right: 8px; font-size: 0.7em; }
+
+  /* ---------- layer band ---------- */
+  .layer-band {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin: 20px 0 8px;
+  }
+  .layer-chip {
+    background: var(--surface-2);
+    border: 1px solid var(--line-strong);
+    border-radius: 8px;
+    padding: 10px 16px;
+    font-weight: 600;
+    font-size: 0.9rem;
+  }
+  .layer-chip small { display: block; font-weight: 400; color: var(--ink-dim); font-size: 0.75rem; margin-top: 2px; }
+  .layer-sep { color: var(--ink-faint); font-size: 1.1rem; }
+
+  /* ---------- flow diagram ---------- */
+  .flow {
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 0;
+    max-width: 640px;
+    margin: 18px 0;
+  }
+  .flow-node {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-left: 3px solid var(--ink-faint);
+    border-radius: 10px;
+    padding: 14px 18px;
+    box-shadow: var(--shadow);
+  }
+  .flow-node.fe { border-left-color: var(--accent); }
+  .flow-node.be { border-left-color: var(--data); }
+  .flow-node.sys { border-left-color: var(--warn); }
+  .flow-node__file { font-weight: 700; font-size: 0.92rem; }
+  .flow-node__desc { color: var(--ink-dim); font-size: 0.875rem; margin-top: 4px; }
+  .flow-node__tag {
+    display: inline-block;
+    font-size: 0.65rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 700;
+    padding: 1px 6px;
+    border-radius: 4px;
+    margin-left: 8px;
+    vertical-align: middle;
+    position: relative;
+    top: -1px;
+  }
+  .flow-node.fe .flow-node__tag { background: var(--accent-dim); color: var(--accent); }
+  .flow-node.be .flow-node__tag { background: var(--data-dim); color: var(--data); }
+  .flow-arrow {
+    text-align: left;
+    padding-left: 22px;
+    color: var(--ink-faint);
+    font-size: 1.1rem;
+    line-height: 1;
+    margin: 2px 0;
+  }
+  .flow-arrow.branch { color: var(--warn); font-size: 0.8rem; font-family: ui-monospace, monospace; padding-left: 18px; }
+
+  /* two-column diagrams side by side on wide screens */
+  .flow-pair { display: grid; grid-template-columns: 1fr 1fr; gap: 28px; align-items: start; }
+  @media (max-width: 760px) { .flow-pair { grid-template-columns: 1fr; } }
+
+  /* ---------- tables ---------- */
+  .table-wrap { overflow-x: auto; border: 1px solid var(--line-strong); border-radius: 10px; }
+  table { border-collapse: collapse; width: 100%; font-size: 0.875rem; min-width: 560px; }
+  thead th {
+    text-align: left;
+    background: var(--surface-2);
+    color: var(--ink-dim);
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 700;
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--line-strong);
+    white-space: nowrap;
+  }
+  tbody td { padding: 10px 14px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  tbody tr:last-child td { border-bottom: none; }
+  tbody tr:hover { background: var(--surface-2); }
+  td.file, .qa td:first-child { color: var(--ink); font-weight: 600; }
+  td .path { color: var(--data); font-weight: 600; }
+  .qa .path { color: var(--data); font-weight: 700; }
+
+  /* ---------- callout cards ---------- */
+  .callouts { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; }
+  @media (max-width: 760px) { .callouts { grid-template-columns: 1fr; } }
+  .callout {
+    background: var(--surface);
+    border: 1px solid var(--line-strong);
+    border-radius: 10px;
+    padding: 18px 20px;
+  }
+  .callout .tag {
+    display: inline-block;
+    font-size: 0.7rem;
+    text-transform: uppercase;
+    letter-spacing: 0.06em;
+    font-weight: 700;
+    color: var(--warn);
+    background: var(--warn-dim);
+    padding: 2px 8px;
+    border-radius: 4px;
+    margin-bottom: 10px;
+  }
+  .callout p { margin: 0; color: var(--ink-dim); font-size: 0.9rem; }
+  .callout p .path { color: var(--ink); font-weight: 600; font-family: ui-monospace, monospace; }
+
+  footer {
+    color: var(--ink-faint);
+    font-size: 0.8rem;
+    border-top: 1px solid var(--line);
+    padding-top: 20px;
+    margin-top: 40px;
+  }
+
+  @media (prefers-reduced-motion: no-preference) {
+    section { animation: rise 0.4s ease both; }
+    @keyframes rise { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: translateY(0); } }
+  }
+</style>
+
+<div class="shell">
+  <nav class="toc">
+    <div class="brand">Swarm GCS — Architecture</div>
+    <ol>
+      <li><a href="#overview">Overview</a></li>
+      <li><a href="#two-engines">Two Engines, One Interface</a></li>
+      <li><a href="#flow-sim">Data Flow — SIM</a></li>
+      <li><a href="#flow-live">Data Flow — Live (WS)</a></li>
+      <li><a href="#where">Where Is It? Quick Reference</a></li>
+      <li><a href="#files-frontend">File Reference — Frontend</a></li>
+      <li><a href="#files-backend">File Reference — Backend</a></li>
+      <li><a href="#notes">Notes &amp; Dead Code</a></li>
+    </ol>
+  </nav>
+
+  <main>
+    <header class="masthead">
+      <div class="eyebrow">Internal Architecture Reference</div>
+      <h1>Swarm GCS — Data Flow &amp; File Map</h1>
+      <p class="lede">A map of every hand-off between the React/Cesium ground control client and the terrain-aware
+      Python mission-planning backend — which feature is designed where, and which file holds which information.</p>
+    </header>
+
+    <section id="overview">
+      <h2><span class="num">01</span> Overview</h2>
+      <p class="section-intro">The project is two separate processes: a React/Cesium client running in the browser,
+      and a separate Python (FastAPI) backend process. The client itself is layered — pure logic at the bottom,
+      React at the top.</p>
+
+      <div class="layer-band">
+        <div class="layer-chip">engine/<small>pure logic</small></div>
+        <span class="layer-sep">›</span>
+        <div class="layer-chip">services/<small>data &amp; telemetry</small></div>
+        <span class="layer-sep">›</span>
+        <div class="layer-chip">store/<small>drawing state</small></div>
+        <span class="layer-sep">›</span>
+        <div class="layer-chip">hooks/<small>React bridge</small></div>
+        <span class="layer-sep">›</span>
+        <div class="layer-chip">components/<small>UI</small></div>
+      </div>
+      <p style="color:var(--ink-dim); font-size:0.9rem; margin-top:14px;">
+        <code class="path">engine/</code> and <code class="path">services/</code> have no dependency on Cesium or React —
+        pure functions, directly testable. <code class="path">hooks/</code> wire them into React's lifecycle.
+        <code class="path">components/</code> mostly just render; they carry almost no logic of their own.
+      </p>
+    </section>
+
+    <section id="two-engines">
+      <h2><span class="num">02</span> Two Engines, One Interface</h2>
+      <p class="section-intro">
+        <code class="path">MapWindow.jsx</code> instantiates both engines at once (<code class="path">useSimulationEngine</code>
+        and <code class="path">useHybridEngine</code>) and picks which one to use based on the selected data source
+        (SIM / Live-WS). Both return the <b>exact same</b> external interface —
+        <code>acRef, subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm,
+        swapSwarmMembership, blackboxRef, alertLogRef, missionsRef, weatherRef, fleetVersion</code> (+
+        <code>wsStatus</code>, only on the hybrid engine) — which is why <code class="path">AircraftLayer</code>,
+        <code class="path">useSelection</code>, and every tool hook run without ever knowing which engine is active.
+      </p>
+      <div class="table-wrap">
+        <table>
+          <thead><tr><th>Engine</th><th>What it does</th><th>Key underlying file</th></tr></thead>
+          <tbody>
+            <tr><td class="file">useSimulationEngine.js</td><td>Simulates the entire fleet purely on the client — 33ms tick, physics, collisions, RTB, battery.</td><td class="mono">engine/simulationEngine.js</td></tr>
+            <tr><td class="file">useHybridEngine.js</td><td>Wraps that <b>same</b> SIM engine for the idle fleet; on dispatch sends a real mission to the backend, decodes the MAVLink stream, and merges mission aircraft back into the idle fleet.</td><td class="mono">services/backendMissionClient.js, services/mavlinkDecoder.js</td></tr>
+            <tr><td class="file">useTelemetrySocket.js</td><td><span style="color:var(--warn)">No longer used</span> — legacy mock-WS engine, exposes the same interface but isn't wired into <code class="path">MapWindow.jsx</code> anymore.</td><td class="mono">services/TelemetrySocket.js</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section id="flow-sim">
+      <h2><span class="num">03</span> Data Flow — Simulation (SIM) Mode</h2>
+      <p class="section-intro">Runs entirely inside the client; never touches the backend. Single chain from fleet
+      initialization to render:</p>
+      <div class="flow">
+        <div class="flow-node fe"><div class="flow-node__file">TelemetryData.js<span class="flow-node__tag">JS</span></div><div class="flow-node__desc">generateInitialAircraftData — initial fleet, home-base coordinates, formation offsets</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">useSimulationEngine.js</div><div class="flow-node__desc">33ms tick loop — fleet ref is persistent, updated in place every tick</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">engine/simulationEngine.js — stepSimulation</div><div class="flow-node__desc">movement, RTB target, battery/fuel drain, collision marking</div></div>
+        <div class="flow-arrow branch">├─ RouteOptimizer.js → calcNextPosition, detectCollisions (backed by spatialGrid.js)</div>
+        <div class="flow-arrow branch">└─ geometry.js → buildAvoidingRoute (zone-avoidance routing, at dispatch time)</div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">MapWindow.jsx</div><div class="flow-node__desc">passes acRef down to AircraftLayer and the panels</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">AircraftLayer.jsx</div><div class="flow-node__desc">Cesium billboard/cluster render — ~30fps, uses iconCache.js + swarmColors.js</div></div>
+      </div>
+    </section>
+
+    <section id="flow-live">
+      <h2><span class="num">04</span> Data Flow — Live (WS) Mode</h2>
+      <p class="section-intro">Two separate sub-flows: <b>mission planning</b> (one-shot HTTP call + background compute)
+      and <b>telemetry streaming</b> (continuous MAVLink WebSocket). Green boxes are Python backend files, red boxes
+      are frontend files.</p>
+
+      <h3 class="fe">4.1 — Mission Planning (dispatch → READY)</h3>
+      <div class="flow">
+        <div class="flow-node fe"><div class="flow-node__file">usePointerActions.js<span class="flow-node__tag">JS</span></div><div class="flow-node__desc">a single middle-click → triggers sendToTarget</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">useHybridEngine.js — dispatchToBackend</div><div class="flow-node__desc">selected aircraft stay visible on the map labeled "PLANNING MISSION" (never disappear)</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">backendMissionClient.js — planMission()</div><div class="flow-node__desc">POST /plan</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node be"><div class="flow-node__file">main.py — plan_mission_task<span class="flow-node__tag">PY</span></div><div class="flow-node__desc">runs in the background, sequentially (planning_lock)</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node be"><div class="flow-node__file">TerrainMap3D.py</div><div class="flow-node__desc">load terrain.tif, convert to UTM, ground elevation + altitude ceiling</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node be"><div class="flow-node__file">build_roadmap.py</div><div class="flow-node__desc">builds the PRM graph + macro-grid FROM SCRATCH (per mission); edge weights use ibitstar.py's energy formula</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node be"><div class="flow-node__file">fast_create_path.py</div><div class="flow-node__desc">corridor narrowing via hierarchical_roadmap.py + networkx A* search</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node be"><div class="flow-node__file">trajectory_planning.py</div><div class="flow-node__desc">fillet-arc smoothing → final 3D waypoint list</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node be"><div class="flow-node__file">main.py — SwarmEngine is created</div><div class="flow-node__desc">status → READY</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">backendMissionClient.js — waitForMissionReady()</div><div class="flow-node__desc">polls /plan/status/{id} every 1200ms</div></div>
+      </div>
+
+      <h3 class="be">4.2 — Telemetry Stream (post-READY, continuous)</h3>
+      <div class="flow">
+        <div class="flow-node sys"><div class="flow-node__file">main.py — simulation_loop<span class="flow-node__tag">50Hz</span></div><div class="flow-node__desc">runs continuously in the background, INDEPENDENT of the WS send loop: SwarmEngine.update → CoordinatedUAVEngine.update (leader) + _fly_towards (followers, formation.py offsets)</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node be"><div class="flow-node__file">main.py — /ws/telemetry/{id}<span class="flow-node__tag">20Hz</span></div><div class="flow-node__desc">pymavlink encodes HEARTBEAT (every 50th tick) + GLOBAL_POSITION_INT + ATTITUDE per UAV, concatenated into one WS message</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">mavlinkDecoder.js — decodeMavlinkBatch</div><div class="flow-node__desc">real MAVLink v2 framing + CRC validation (mavlink-mappings dictionary)</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">mavlinkDecoder.js — mavlinkMessagesToWireRows</div><div class="flow-node__desc">GLOBAL_POSITION_INT → [id, swarmId, lat, lon, alt, heading, speed]</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">telemetryReconciler.js — mergeFrame</div><div class="flow-node__desc">merges narrow wire rows into the full aircraft schema in place (ring-buffer trail, stale eviction)</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">useHybridEngine.js — handleMavlinkMessages</div><div class="flow-node__desc">removes mission aircraft from the idle fleet, merges into combinedAcRef</div></div>
+        <div class="flow-arrow">↓</div>
+        <div class="flow-node fe"><div class="flow-node__file">MapWindow.jsx → AircraftLayer.jsx</div><div class="flow-node__desc">render</div></div>
+      </div>
+    </section>
+
+    <section id="where">
+      <h2><span class="num">05</span> Where Is It? Quick Reference</h2>
+      <p class="section-intro">Direct answers to "which file do I go to for this information/feature" — grouped by topic.</p>
+
+      <h3>Flight, Physics &amp; Commands</h3>
+      <div class="table-wrap qa"><table>
+        <thead><tr><th>Question</th><th>File</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>Where is SIM aircraft movement/physics computed?</td><td class="path">engine/simulationEngine.js</td><td>stepSimulation — every tick</td></tr>
+          <tr><td>How is the return-to-base (RTB) target determined?</td><td class="path">engine/simulationEngine.js</td><td>computeRtbTarget</td></tr>
+          <tr><td>Where is collision detection?</td><td class="path">services/RouteOptimizer.js</td><td>O(n) via spatialGrid.js</td></tr>
+          <tr><td>How is a zone-avoiding route built?</td><td class="path">engine/geometry.js</td><td>buildAvoidingRoute</td></tr>
+          <tr><td>Where does a real mission get dispatched to the backend?</td><td class="path">hooks/useHybridEngine.js</td><td>dispatchToBackend</td></tr>
+          <tr><td>Where is the backend aircraft's physics (formation-following)?</td><td class="path">simülasyon-backend/main.py</td><td>SwarmEngine.update / _fly_towards, 50Hz</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Swarm &amp; Formation</h3>
+      <div class="table-wrap qa"><table>
+        <thead><tr><th>Question</th><th>File</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>Frontend formation offsets (SIM)</td><td class="path">services/TelemetryData.js</td><td>getFormationOffsets</td></tr>
+          <tr><td>Frontend formation name → backend name mapping</td><td class="path">engine/backendFormationMap.js</td><td>toBackendFormationName</td></tr>
+          <tr><td>The backend's real formation geometry</td><td class="path">simülasyon-backend/formation.py</td><td>right_echelon, line, v_formation, wall, turan</td></tr>
+          <tr><td>How is a swarm's color assigned?</td><td class="path">engine/swarmColors.js</td><td>deterministic by swarmId, cached</td></tr>
+          <tr><td>Who computes the swarm centroid?</td><td class="path">engine/swarmMath.js</td><td>consumed by SwarmCentroidLayer.jsx</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Terrain &amp; Path Planning (Backend)</h3>
+      <div class="table-wrap qa"><table>
+        <thead><tr><th>Question</th><th>File</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>Where is terrain.tif loaded, ground elevation read?</td><td class="path">TerrainMap3D.py</td><td>get_height, is_colliding, line_of_sight_3d</td></tr>
+          <tr><td>Where are altitude-ceiling / clearance constants?</td><td class="path">pipeline_config.py</td><td>CONFIG — absolute_altitude_ceiling_msl etc.</td></tr>
+          <tr><td>Where is the PRM (roadmap) graph built?</td><td class="path">build_roadmap.py</td><td>rebuilt FROM SCRATCH per mission, pickled</td></tr>
+          <tr><td>Where's the coarse/corridor pre-search?</td><td class="path">hierarchical_roadmap.py</td><td>macro_astar_path, hub-label lower bound</td></tr>
+          <tr><td>Where does the actual A* search run?</td><td class="path">fast_create_path.py</td><td>networkx.astar_path — <b>NOT ibitstar.py</b></td></tr>
+          <tr><td>Where is route smoothing (fillet/B-spline)?</td><td class="path">trajectory_planning.py</td><td>smooth_trajectory_fillet_arc</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>MAVLink &amp; Telemetry</h3>
+      <div class="table-wrap qa"><table>
+        <thead><tr><th>Question</th><th>File</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>Where are MAVLink messages encoded (backend)?</td><td class="path">simülasyon-backend/main.py</td><td>websocket_telemetry — pymavlink</td></tr>
+          <tr><td>Where are MAVLink messages decoded (frontend)?</td><td class="path">services/mavlinkDecoder.js</td><td>decodeMavlinkBatch — CRC + resync</td></tr>
+          <tr><td>Where does a narrow telemetry row merge into the full aircraft schema?</td><td class="path">services/telemetryReconciler.js</td><td>mergeFrame</td></tr>
+          <tr><td>Where's the HTTP/WS contract with the backend?</td><td class="path">services/backendMissionClient.js</td><td>planMission, createMissionSocket</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Map Interaction (Mouse/Touch)</h3>
+      <div class="table-wrap qa"><table>
+        <thead><tr><th>Question</th><th>File</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>Where is left-click / box selection?</td><td class="path">hooks/useLeftClickTool.js</td><td>only active in SELECT mode</td></tr>
+          <tr><td>Where is middle-click (send-to-target / menu)?</td><td class="path">hooks/usePointerActions.js</td><td>single=target, double=menu, drag=pan</td></tr>
+          <tr><td>Who wires those two hooks together?</td><td class="path">components/MapLasso.jsx</td><td>forwards refs from useMapInteractions.js</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>Drawing, Missions &amp; Persistence</h3>
+      <div class="table-wrap qa"><table>
+        <thead><tr><th>Question</th><th>File</th><th>Note</th></tr></thead>
+        <tbody>
+          <tr><td>Where is zone/route/target/measurement state held?</td><td class="path">store/drawingStore.js</td><td>single source of truth, pub/sub</td></tr>
+          <tr><td>Where is the black-box (flight recorder) report built?</td><td class="path">hooks/useBlackboxReport.js</td><td>rendered by components/BlackboxReport.jsx</td></tr>
+          <tr><td>Where is save/load of drawings to a file?</td><td class="path">hooks/useDrawingFileIO.js</td><td>drawingStore JSON import/export</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="files-frontend">
+      <h2><span class="num">06</span> File Reference — Frontend</h2>
+      <p class="section-intro">Full listing by directory. <span class="path" style="color:var(--data)">●</span> marks the
+      pure/independent layer; everything else is wired into React.</p>
+
+      <h3>src/engine/</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>File</th><th>Job</th><th>Main consumer(s)</th></tr></thead>
+        <tbody>
+          <tr><td class="file mono">simulationEngine.js</td><td>SIM's single tick step: movement, RTB, battery/fuel, collisions</td><td class="mono">useSimulationEngine.js</td></tr>
+          <tr><td class="file mono">geometry.js</td><td>Distance/area/centroid/point-in-polygon/zone-avoidance math</td><td class="mono">useSimulationEngine, MeasureLayer, RouteDetailsPanel…</td></tr>
+          <tr><td class="file mono">spatialGrid.js</td><td>Spatial hash grid for collision scanning</td><td class="mono">RouteOptimizer.js</td></tr>
+          <tr><td class="file mono">cesiumInteraction.js</td><td>Cesium coordinate/pixel conversion, camera pan, entity classification</td><td class="mono">~15 files — the shared Cesium adapter</td></tr>
+          <tr><td class="file mono">cesiumProviders.js</td><td>Builds local imagery/terrain providers</td><td class="mono">useCesiumViewer.js</td></tr>
+          <tr><td class="file mono">iconCache.js</td><td>Cached canvas icons per aircraft state</td><td class="mono">AircraftLayer, TargetPingLayer</td></tr>
+          <tr><td class="file mono">swarmColors.js</td><td>swarmId → color, deterministic and cached</td><td class="mono">AircraftLayer, ExpanderPanel, SwarmSummary…</td></tr>
+          <tr><td class="file mono">swarmMath.js</td><td>Swarm centroid computation</td><td class="mono">SwarmCentroidLayer.jsx</td></tr>
+          <tr><td class="file mono">clustering.js</td><td>Screen-space clustering for dense aircraft rendering</td><td class="mono">AircraftLayer.jsx</td></tr>
+          <tr><td class="file mono">formatters.js</td><td>Distance/area string formatting</td><td class="mono">MeasureLayer, RouteDetailsPanel, ZoneDetailsPanel</td></tr>
+          <tr><td class="file mono">egm96Placeholder.js</td><td>Ellipsoidal→orthometric altitude approximation</td><td class="mono">RouteDetailsPanel, TargetDetailsPanel</td></tr>
+          <tr><td class="file mono">divePrediction.js</td><td>Predicted dive-impact point/time</td><td class="mono">DivePredictionLayer.jsx</td></tr>
+          <tr><td class="file mono">backendFormationMap.js</td><td>Local formation ID → backend formation name</td><td class="mono">useHybridEngine.js</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>src/services/</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>File</th><th>Job</th><th>Main consumer(s)</th></tr></thead>
+        <tbody>
+          <tr><td class="file mono">TelemetryData.js</td><td>Constants + initial-fleet generator (coordinates, formations, task types)</td><td class="mono">nearly everywhere</td></tr>
+          <tr><td class="file mono">RouteOptimizer.js</td><td>Distance/bearing/wind/next-position/collision helpers</td><td class="mono">useSimulationEngine, simulationEngine.js</td></tr>
+          <tr><td class="file mono">config.js</td><td>Static satellite tile service config</td><td class="mono">CameraFeed.jsx, cesiumProviders.js</td></tr>
+          <tr><td class="file mono">binaryTelemetryProtocol.js</td><td><span style="color:var(--warn)">Dead code</span> — legacy custom binary frame encoder/decoder</td><td class="mono">TelemetrySocket.js (unused)</td></tr>
+          <tr><td class="file mono">TelemetrySocket.js</td><td><span style="color:var(--warn)">Dead code</span> — legacy mock WS client</td><td class="mono">useTelemetrySocket.js (unused)</td></tr>
+          <tr><td class="file mono">mavlinkDecoder.js</td><td>Real MAVLink v2 frame decoding + wire-row conversion</td><td class="mono">useHybridEngine.js, backendMissionClient.js</td></tr>
+          <tr><td class="file mono">backendMissionClient.js</td><td>Backend HTTP+WS client: planMission, waitForMissionReady, createMissionSocket</td><td class="mono">useHybridEngine.js</td></tr>
+          <tr><td class="file mono">telemetryReconciler.js</td><td>Narrow wire-row → wide aircraft schema merge (in-place mutation)</td><td class="mono">useHybridEngine.js, useTelemetrySocket.js</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>src/store/ &amp; src/hooks/</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>File</th><th>Job</th></tr></thead>
+        <tbody>
+          <tr><td class="file mono">store/drawingStore.js</td><td>Single source of truth for everything drawn on the map (zones, routes, targets, measurements, markers)</td></tr>
+          <tr><td class="file mono">hooks/useSimulationEngine.js</td><td>Pure local SIM data source</td></tr>
+          <tr><td class="file mono">hooks/useHybridEngine.js</td><td>Hybrid real-backend data source</td></tr>
+          <tr><td class="file mono">hooks/useTelemetrySocket.js</td><td><span style="color:var(--warn)">Dead code</span> — legacy mock-WS data source</td></tr>
+          <tr><td class="file mono">hooks/useSelection.js</td><td>Set of selected aircraft IDs</td></tr>
+          <tr><td class="file mono">hooks/useThrottledSnapshot.js</td><td>~5Hz React-state snapshot for panels</td></tr>
+          <tr><td class="file mono">hooks/useDrawingStore.js</td><td>React binding over drawingStore</td></tr>
+          <tr><td class="file mono">hooks/useCesiumViewer.js</td><td>Cesium Viewer setup</td></tr>
+          <tr><td class="file mono">hooks/useInteractionMode.js</td><td>Active tool mode (SELECT/NORMAL/DRAW_*)</td></tr>
+          <tr><td class="file mono">hooks/useZoneTool.js, useTargetTool.js, useRouteTool.js, useMeasureTool.js</td><td>Per-drawing-type tool logic</td></tr>
+          <tr><td class="file mono">hooks/useDrawingFileIO.js</td><td>Save/load drawings to/from a file</td></tr>
+          <tr><td class="file mono">hooks/useBlackboxReport.js</td><td>Black-box report generation</td></tr>
+          <tr><td class="file mono">hooks/useScreenSpaceClickHandler.js</td><td>Shared click-handler factory for all drawing layers</td></tr>
+          <tr><td class="file mono">hooks/usePointerActions.js</td><td>Mode-independent pointer: right/middle click</td></tr>
+          <tr><td class="file mono">hooks/useLeftClickTool.js</td><td>Mode-dependent left click: select/box-select</td></tr>
+          <tr><td class="file mono">hooks/useMapInteractions.js</td><td>Produces the shared refs/state between MapWindow and MapLasso</td></tr>
+        </tbody>
+      </table></div>
+
+      <h3>src/components/ (highlights)</h3>
+      <div class="table-wrap"><table>
+        <thead><tr><th>File</th><th>Job</th></tr></thead>
+        <tbody>
+          <tr><td class="file mono">MapWindow.jsx</td><td><b>Root orchestrator</b> — wires every hook and ~20 child components together</td></tr>
+          <tr><td class="file mono">AircraftLayer.jsx</td><td>Aircraft billboard/cluster render — ~30fps from engine.acRef</td></tr>
+          <tr><td class="file mono">MapLasso.jsx</td><td>Mounts usePointerActions + useLeftClickTool</td></tr>
+          <tr><td class="file mono">SidePanel.jsx</td><td>Main side panel — unit list, alerts, swarm summary, data-source selector</td></tr>
+          <tr><td class="file mono">UnitDetailsPanel.jsx</td><td>Single-aircraft detail panel</td></tr>
+          <tr><td class="file mono">FormationBar.jsx</td><td>Formation-mode selector toolbar</td></tr>
+          <tr><td class="file mono">MapCommandPanel.jsx / ContextActionMenu.jsx</td><td>Middle-double-click context menu</td></tr>
+          <tr><td class="file mono">ZoneDrawLayer / RouteDrawLayer / TargetLayer / MeasureLayer</td><td>Drawing layers (each feeds its own detail panel)</td></tr>
+          <tr><td class="file mono">BlackboxReport.jsx</td><td>Flight-recorder report modal</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="files-backend">
+      <h2><span class="num">07</span> File Reference — Backend</h2>
+      <p class="section-intro">9 Python files under <code class="path">simülasyon-backend/</code>, no subpackages.
+      Dependency direction: leaves (independent) → things depending on them → <code class="path">main.py</code> at the top.</p>
+
+      <div class="table-wrap"><table>
+        <thead><tr><th>File</th><th>Job</th><th>Depends on</th><th>Used by</th></tr></thead>
+        <tbody>
+          <tr><td class="file mono">main.py</td><td>FastAPI app — REST orchestration, 50Hz physics loop, MAVLink + JSON WS</td><td class="mono">formation, pipeline_config, build_roadmap, fast_create_path, TerrainMap3D</td><td>— (entrypoint)</td></tr>
+          <tr><td class="file mono">TerrainMap3D.py</td><td>terrain.tif loading, UTM conversion, obstacle inflation, ground/collision/line-of-sight queries</td><td class="mono">none</td><td>main.py, build_roadmap.py, fast_create_path.py</td></tr>
+          <tr><td class="file mono">pipeline_config.py</td><td>Central CONFIG — PRM sampling and altitude constants</td><td class="mono">none</td><td>main.py, build_roadmap.py, fast_create_path.py</td></tr>
+          <tr><td class="file mono">formation.py</td><td>Formation offset generators + yaw rotation</td><td class="mono">none</td><td>main.py</td></tr>
+          <tr><td class="file mono">build_roadmap.py</td><td>Builds the PRM graph + macro-grid, pickles to disk</td><td class="mono">TerrainMap3D, hierarchical_roadmap, ibitstar, pipeline_config</td><td>main.py</td></tr>
+          <tr><td class="file mono">hierarchical_roadmap.py</td><td>Coarse macro-grid layer + hub-label precomputation</td><td class="mono">none</td><td>build_roadmap.py, fast_create_path.py</td></tr>
+          <tr><td class="file mono">ibitstar.py</td><td>3D IBIT* sampling planner (includes RTree3D)</td><td class="mono">none</td><td>build_roadmap.py <i>(energy formula only)</i></td></tr>
+          <tr><td class="file mono">fast_create_path.py</td><td>Runtime path planning: load PRM, run A*, shortcut-prune</td><td class="mono">TerrainMap3D, hierarchical_roadmap, trajectory_planning, pipeline_config</td><td>main.py</td></tr>
+          <tr><td class="file mono">trajectory_planning.py</td><td>Fillet-arc / B-spline route smoothing</td><td class="mono">none</td><td>fast_create_path.py</td></tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section id="notes">
+      <h2><span class="num">08</span> Notes &amp; Dead Code</h2>
+      <div class="callouts">
+        <div class="callout">
+          <span class="tag">Dead Code</span>
+          <p>The <span class="path">TelemetrySocket.js</span> + <span class="path">binaryTelemetryProtocol.js</span> + <span class="path">useTelemetrySocket.js</span> trio is no longer wired into <span class="path">MapWindow.jsx</span>. Safe to delete since it exposes the same interface — currently only kept alive by its own tests.</p>
+        </div>
+        <div class="callout">
+          <span class="tag">Unused Path</span>
+          <p><span class="path">ibitstar.py</span>'s actual <code>IBITStar3D.plan()</code> search algorithm is NEVER called on the live request path — only its <code>calculate_energy_between_coords</code> energy formula is reused for edge weighting in <span class="path">build_roadmap.py</span>. The real search runs in <span class="path">fast_create_path.py</span> via <code>networkx.astar_path</code>.</p>
+        </div>
+        <div class="callout">
+          <span class="tag">Different Rates</span>
+          <p>On the backend, physics (<code>simulation_loop</code>, 50Hz) and telemetry sending (<code>websocket_telemetry</code>, 20Hz) are INDEPENDENT loops — the WS loop only reads the current state, it doesn't advance it.</p>
+        </div>
+        <div class="callout">
+          <span class="tag">Rebuilt Every Mission</span>
+          <p><span class="path">build_roadmap.py</span> builds the PRM graph FROM SCRATCH for every mission (no cached/shared graph) — this is why mission planning can take anywhere from a few seconds to tens of seconds.</p>
+        </div>
+      </div>
+    </section>
+
+    <footer>This report was produced by directly scanning the project's <span class="path" style="color:var(--data)">src/</span> and <span class="path" style="color:var(--data)">simülasyon-backend/</span> directories.</footer>
+  </main>
+</div>
