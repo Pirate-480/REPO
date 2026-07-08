@@ -1,6 +1,6 @@
 # Deep-Dive Comparative Audit — Prototype Repositories vs. Week 1 PRD
 
-**Prototype A** = `Demo_K2_UI` (Next.js) — `C:\Users\PC_9667\Desktop\Code\Demo_K2_UI`
+**Prototype A** = `Demo__UI` (Next.js) — `C:\Users\PC_9667\Desktop\Code\Demo__UI`
 **Prototype B** = `maps-sim` (Vite + React + CesiumJS) — `C:\Users\PC_9667\Desktop\Code\maps-sim`
 
 This audit is based on direct, first-hand inspection (git commands, `grep`/`sed`/file reads of source, package manifests) with targeted verification of every claim below. Evidence is cited by file:line. No files in either prototype were modified; no git state-changing commands were run.
@@ -9,13 +9,13 @@ This audit is based on direct, first-hand inspection (git commands, `grep`/`sed`
 
 ## Required Initial Checks
 
-| Check | Prototype A (Demo_K2_UI) | Prototype B (maps-sim) |
+| Check | Prototype A (Demo__UI) | Prototype B (maps-sim) |
 |---|---|---|
 | Current branch | `main` | **No Git repository exists.** `git rev-parse --show-toplevel` → `fatal: not a git repository`. No `.git` directory anywhere in the tree. |
 | All branches | Only `main` (no remotes configured) | N/A — not under version control |
 | Working-tree status | **NOT clean.** ~180 modified files, ~30 deleted files (mostly `download/qa-*.png` screenshots and `download/sample-mission.kml`), and 15 untracked paths including entire new route trees (`src/app/api/airports/`, `airspace/`, `camera/`, `live-session/`, `src/app/drone/`, `src/app/stats/`, `src/data/`) | N/A |
 | Recent commit history | 15 commits; most recent `98fb44b fix: session reset now fully restores mission`, `e535fa7 feat: Mission Maker...`, `19f0b10 feat: Phase 4 — Leaflet satellite map, Cesium 3D view...`. Several early commits are bare UUID strings with no message | No history exists |
-| Repo structure | Next.js App Router (`src/app`), ~40 domain components (`src/components/k2`), shadcn primitives (`src/components/ui`), Prisma (`prisma/`), `mini-services/k2-sim-engine` | Minimal Vite structure: `src/{components,engine,hooks,services,store}`, `Code/`, `Docs/` |
+| Repo structure | Next.js App Router (`src/app`), ~40 domain components (`src/components/`), shadcn primitives (`src/components/ui`), Prisma (`prisma/`), `mini-services/-sim-engine` | Minimal Vite structure: `src/{components,engine,hooks,services,store}`, `Code/`, `Docs/` |
 | Package manager / deps | `bun.lock`; 60+ dependencies | `package-lock.json`; only 3 runtime deps: `cesium`, `react`, `react-dom` |
 | Framework / build tooling | Next.js 16, TypeScript, Tailwind v4, ESLint | Vite 8, `oxlint`, plain JS |
 | Existing documentation | `worklog.md` at root; no `Docs/` folder | `Docs/` contains only an empty `Daily Progress/` subfolder — no PRD/spec content; `README.md` is unmodified Vite boilerplate |
@@ -39,22 +39,22 @@ This audit is based on direct, first-hand inspection (git commands, `grep`/`sed`
 | Best reusable components | B: `drawingStore.js`, `geometry.js`, `MapLasso.jsx`'s interaction model, `useSelection.js`, the tick/snapshot/render split. A: the clustering-grid *algorithm* (concept only), KML/GeoJSON export idea, tri-state panel UX | |
 | Components that must not be reused | A's Leaflet map stack, Prisma/NextAuth/Socket.io/`z-ai-web-dev-sdk` infrastructure, procedural EO/IR camera renderer. B's hover-sweep "circular select" hit-test logic specifically (harness is fine, hit-test must change) | |
 | Recommended primary reference repository | **Prototype B (maps-sim)** | |
-| Recommended secondary reference repository | **Prototype A (Demo_K2_UI)**, for clustering algorithm, export idea, panel UX only | |
+| Recommended secondary reference repository | **Prototype A (Demo__UI)**, for clustering algorithm, export idea, panel UX only | |
 
 ---
 
-## 2. Repository A Audit — Demo_K2_UI
+## 2. Repository A Audit — Demo__UI
 
 - **Branch/status:** `main`; working tree **dirty** — treat disk state, not `git log`, as ground truth.
 - **Tech stack:** Next.js 16 + TypeScript, Leaflet 1.9.4 + react-leaflet 5 (primary map), CesiumJS 1.142 + `resium` (installed, unused), Zustand 5, Prisma 6 + SQLite, NextAuth 4, Socket.io 4, shadcn/ui, Tailwind v4, `milsymbol`, `@dnd-kit`.
-- **Structure:** `src/app` (routes incl. `/drone/[droneId]`, `/stats`, many `/api/*`), `src/components/k2` (~40 components), `src/components/ui`, `src/lib` (`k2-store.ts`, `k2-types.ts`, `k2-engine.ts`), `mini-services/k2-sim-engine`, `prisma/schema.prisma`.
+- **Structure:** `src/app` (routes incl. `/drone/[droneId]`, `/stats`, many `/api/*`), `src/components/` (~40 components), `src/components/ui`, `src/lib` (`-store.ts`, `-types.ts`, `-engine.ts`), `mini-services/-sim-engine`, `prisma/schema.prisma`.
 - **Architectural strengths:** fast Leaflet render path (SVG icon caching by heading bucket, adaptive trail sampling, real zoom-adaptive clustering grid); working KML/GeoJSON export/import; draggable + right-click-delete route waypoints on the live map.
 - **Architectural weaknesses:**
   - Engine mismatch at the primary-workspace level — default screen is Leaflet, conflicting with SYS-009. The one working Cesium 3D globe (`tactical-map.tsx`, function `CesiumView3D`) is a toggle inside a secondary mini-panel, with none of the tool integrations wired to it.
   - Duplicated/split map logic across three surfaces (`global-map.tsx`, `leaflet-map.tsx`, `tactical-map.tsx`).
-  - Target domain model is a schema-level dead end: `SimSessionPayload` stores exactly one `targetLat`/`targetLon` pair (`k2-types.ts:99-100`) with **no priority field anywhere** (confirmed by grep) — supporting TGT-001–TGT-008 needs a schema rebuild, not an adaptation.
+  - Target domain model is a schema-level dead end: `SimSessionPayload` stores exactly one `targetLat`/`targetLon` pair (`-types.ts:99-100`) with **no priority field anywhere** (confirmed by grep) — supporting TGT-001–TGT-008 needs a schema rebuild, not an adaptation.
   - 1200+-line Zustand store mixing session/UI/command concerns; no test suite at all.
-- **Important file paths:** `src/components/k2/global-map.tsx`, `tactical-map.tsx`, `leaflet-map.tsx`, `center-view.tsx`, `mission-planner-modal.tsx`, `swarm-control-panel.tsx`, `eoir-camera.tsx`, `src/lib/k2-store.ts`, `k2-types.ts`.
+- **Important file paths:** `src/components//global-map.tsx`, `tactical-map.tsx`, `leaflet-map.tsx`, `center-view.tsx`, `mission-planner-modal.tsx`, `swarm-control-panel.tsx`, `eoir-camera.tsx`, `src/lib/-store.ts`, `-types.ts`.
 - **Feature maturity:** Map/clustering/camera mature (wrong engine at the primary layer); Select/Ruler/Target stub or absent; Drawing partial/split; Expander panel chrome mature, timeline concept absent.
 - **Technical debt:** unused Cesium-adjacent deps at the primary-map layer; three parallel map implementations; incompatible target model; large untracked feature surface outside this audit's scope.
 - **Risks:** adopting this map layer would violate SYS-009; scope (auth, DB, sockets, mission sim) is far beyond Week 1.
@@ -91,7 +91,7 @@ This audit is based on direct, first-hand inspection (git commands, `grep`/`sed`
 
 | Requirement / Acceptance Criterion | Prototype A | Prototype B | Evidence and File Paths | Best Source | Decision |
 |---|---|---|---|---|---|
-| #21 Single-click selection of UAVs | Partially implemented | Complete and PRD-compliant | A: `k2-store.ts:606`, `global-map.tsx:883-890`. B: `MapLasso.jsx:144-161` | B | Adapt B |
+| #21 Single-click selection of UAVs | Partially implemented | Complete and PRD-compliant | A: `-store.ts:606`, `global-map.tsx:883-890`. B: `MapLasso.jsx:144-161` | B | Adapt B |
 | #21 Single-click selection of targets | Missing | Complete and PRD-compliant | B: `MapLasso.jsx:149-152` | B | Adapt B |
 | #21 Single-click selection of drawings | Partially implemented | Partially implemented | B treats a picked zone as "empty space" (`onClearRef`) — zones aren't first-class selectable in either | Neither | Build from scratch |
 | #21 Circular multi-UAV selection via drag | Missing | Present but architecturally unsafe | B: `MapLasso.jsx:123-141`, cursor-proximity sweep, not a drawn circle | B (needs correction) | Adapt with correction |
@@ -116,7 +116,7 @@ This audit is based on direct, first-hand inspection (git commands, `grep`/`sed`
 | #23 Target color | Missing | Complete and PRD-compliant | B: `TargetDetailsPanel.jsx:11,55-60` | B | Adapt B |
 | #23 WGS84 coordinates | UI-only / mocked | Complete and PRD-compliant | B: `TargetDetailsPanel.jsx:70-74` | B | Adapt B |
 | #23 EGM96 coordinates | **Missing** | **Missing** | Zero hits for "egm96" in either repo | Neither | Must build from scratch |
-| #23 Latitude, longitude, altitude | Partially implemented | Partially implemented (lat/lon only) | A: `k2-types.ts:99-100`. B: `TargetDetailsPanel.jsx:37,70-74` | Neither | Must build altitude field |
+| #23 Latitude, longitude, altitude | Partially implemented | Partially implemented (lat/lon only) | A: `-types.ts:99-100`. B: `TargetDetailsPanel.jsx:37,70-74` | Neither | Must build altitude field |
 | #23 Save operation | Missing | Complete and PRD-compliant | B: `TargetDetailsPanel.jsx:27-30` | B | Adapt B |
 | #23 Edit operation | Missing | Functionally complete but PRD-incomplete | Form is editable; map→edit trigger not confirmed wired | B | Adapt B, verify trigger |
 | #23 Delete operation | Missing | Complete and PRD-compliant | B: `TargetDetailsPanel.jsx:32-35` | B | Adapt B |
