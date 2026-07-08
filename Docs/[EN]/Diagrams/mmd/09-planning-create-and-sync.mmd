@@ -1,0 +1,22 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"16px"},"sequence":{"useMaxWidth":true,"actorMargin":92,"width":150,"height":68,"boxMargin":14,"boxTextMargin":8,"noteMargin":20,"messageMargin":74,"mirrorActors":false}}}%%
+sequenceDiagram
+  autonumber
+  actor Planner
+  participant UI as Browser UI
+  participant API as Mission API
+  participant DB as PostgreSQL/PostGIS
+  participant GW as Realtime Gateway
+  participant Other as Other Browser
+
+  Planner->>UI: Enter target details
+  UI->>API: POST target (requestId)
+  API->>API: Authorize + validate
+  API->>DB: Insert target + outbox
+  DB-->>API: Commit target v1
+  API-->>UI: 201 target (ID, version)
+  API->>GW: Publish target_changed
+  GW-->>Other: target_changed
+  Other->>API: Fetch target delta
+  API-->>Other: Canonical target
+  Other->>Other: Render target entity
+  Note over UI,Other: Commit first; notify after commit.

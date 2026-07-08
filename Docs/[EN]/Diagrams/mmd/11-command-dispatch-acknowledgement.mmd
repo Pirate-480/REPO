@@ -1,0 +1,24 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"16px"},"sequence":{"useMaxWidth":true,"actorMargin":92,"width":150,"height":68,"boxMargin":14,"boxTextMargin":8,"noteMargin":20,"messageMargin":74,"mirrorActors":false}}}%%
+sequenceDiagram
+  autonumber
+  actor Operator
+  participant UI as Browser UI
+  participant Service as Command Service
+  participant DB as PostgreSQL
+  participant Adapter as Simulator Adapter
+  participant Sim as Simulator
+  participant Gateway as WSS Gateway
+
+  Operator->>UI: Confirm command
+  UI->>Service: POST command + key
+  Service->>Service: Authorize + validate
+  Service->>DB: Save pending + outbox
+  DB-->>Service: Command committed
+  Service->>Adapter: Dispatch with correlation ID
+  Adapter->>Sim: Translate + send
+  Sim-->>Adapter: ACK / reject / status
+  Adapter-->>Service: Normalized status
+  Service->>DB: Append status transition
+  Service->>Gateway: Publish command_status
+  Gateway-->>UI: Update timeline + alert
+  Note over Operator,Sim: Retry with the same key; never create a new command.

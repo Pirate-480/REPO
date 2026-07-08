@@ -1,0 +1,122 @@
+[
+  {
+    "source": "mmd/00-comprehensive-architecture.mmd",
+    "png": "png/00-comprehensive-architecture.png",
+    "jpg": "jpg/00-comprehensive-architecture.jpg",
+    "sha256": "f982d006225ef883c201b354cd847057c15f36415d964e58e7416ba6138e357d"
+  },
+  {
+    "source": "mmd/01-system-architecture.mmd",
+    "png": "png/01-system-architecture.png",
+    "jpg": "jpg/01-system-architecture.jpg",
+    "sha256": "af4d7af2450370f6da285a7def665eab53b954a1758cec2581a8e93d1c8297cd"
+  },
+  {
+    "source": "mmd/02-data-ownership.mmd",
+    "png": "png/02-data-ownership.png",
+    "jpg": "jpg/02-data-ownership.jpg",
+    "sha256": "35098c01d88abf426817271ad89c26325258b394aea02c1898c6ace37109e27f"
+  },
+  {
+    "source": "mmd/03-domain-model.mmd",
+    "png": "png/03-domain-model.png",
+    "jpg": "jpg/03-domain-model.jpg",
+    "sha256": "e34133bb5168a1d9efdab3e5c5d2dbd2880793801eafc1636d9f2e4c089b64f8"
+  },
+  {
+    "source": "mmd/04-telemetry-flow.mmd",
+    "png": "png/04-telemetry-flow.png",
+    "jpg": "jpg/04-telemetry-flow.jpg",
+    "sha256": "d381a9a2f1e75c1b8506ea71af32d88ff3e93c7b18af58a46acb3168ab1f7cba"
+  },
+  {
+    "source": "mmd/05-command-lifecycle.mmd",
+    "png": "png/05-command-lifecycle.png",
+    "jpg": "jpg/05-command-lifecycle.jpg",
+    "sha256": "04aaa560e6403d0a75048ceca84cec263b081b4f734f193e9a087f888678075d"
+  },
+  {
+    "source": "mmd/06-reconnect-flow.mmd",
+    "png": "png/06-reconnect-flow.png",
+    "jpg": "jpg/06-reconnect-flow.jpg",
+    "sha256": "8dc1dc762e6b7e58eb2e1697f5cb5087f65afa91f967799fd903386580a05b68"
+  },
+  {
+    "source": "mmd/07-deployment-scale.mmd",
+    "png": "png/07-deployment-scale.png",
+    "jpg": "jpg/07-deployment-scale.jpg",
+    "sha256": "e7e240ae6702f078c0b29c7093015aae28d0d5cb30c90fb649a43b176877ff03"
+  },
+  {
+    "source": "mmd/08-protocol-decision.mmd",
+    "png": "png/08-protocol-decision.png",
+    "jpg": "jpg/08-protocol-decision.jpg",
+    "sha256": "38c33b5a4693329806c428c00b1393086ae32d2a7e58ba832a6938299ee92aa9"
+  },
+  {
+    "source": "mmd/09-planning-create-and-sync.mmd",
+    "png": "png/09-planning-create-and-sync.png",
+    "jpg": "jpg/09-planning-create-and-sync.jpg",
+    "sha256": "54c90e30e185fa38f75c80053993cf804404c038885e08b836a2de5271a2cf2f"
+  },
+  {
+    "source": "mmd/10-telemetry-ingestion-and-rendering.mmd",
+    "png": "png/10-telemetry-ingestion-and-rendering.png",
+    "jpg": "jpg/10-telemetry-ingestion-and-rendering.jpg",
+    "sha256": "679a7141c0b3f8b4bf922fbb8015383368acc058e64694091d9efb3ee3211888"
+  },
+  {
+    "source": "mmd/11-command-dispatch-acknowledgement.mmd",
+    "png": "png/11-command-dispatch-acknowledgement.png",
+    "jpg": "jpg/11-command-dispatch-acknowledgement.jpg",
+    "sha256": "cf06539c925ab5462e1204eb2881d187422b44981ae37b3bfe1af5339a210388"
+  },
+  {
+    "source": "mmd/12-bulk-cancellation.mmd",
+    "png": "png/12-bulk-cancellation.png",
+    "jpg": "jpg/12-bulk-cancellation.jpg",
+    "sha256": "2a5fc8e84c8b8af62a52faac8ac046945cc60ff9970823a5a29c5bf3ba5ffbca"
+  },
+  {
+    "source": "mmd/13-reconnect-and-snapshot.mmd",
+    "png": "png/13-reconnect-and-snapshot.png",
+    "jpg": "jpg/13-reconnect-and-snapshot.jpg",
+    "sha256": "7bea30381aa5b873a93156e253ae847cf17d49a54e37ccd0fdcae74541949e45"
+  },
+  {
+    "source": "mmd/14-concurrent-edit-conflict.mmd",
+    "png": "png/14-concurrent-edit-conflict.png",
+    "jpg": "jpg/14-concurrent-edit-conflict.jpg",
+    "sha256": "aa27f33826d3a271400f9ab56d6e2be5445dd74d73954c2f948788f79948a25b"
+  },
+  {
+    "source": "mmd/15-gateway-failover.mmd",
+    "png": "png/15-gateway-failover.png",
+    "jpg": "jpg/15-gateway-failover.jpg",
+    "sha256": "491ac10b79ae0c7290a2c31f1370f4809367848e99a9d91742c4cbef032e9bff"
+  },
+  {
+    "source": "mmd/16-stale-malformed-telemetry.mmd",
+    "png": "png/16-stale-malformed-telemetry.png",
+    "jpg": "jpg/16-stale-malformed-telemetry.jpg",
+    "sha256": "470383c58c80f6054fd29fb8593bb9eaa696ab694273817f66e29d53aad1427f"
+  },
+  {
+    "source": "mmd/17-serialization-decision.mmd",
+    "png": "png/17-serialization-decision.png",
+    "jpg": "jpg/17-serialization-decision.jpg",
+    "sha256": "62777094694f4f0c9bf6c27d09ef0c710bf2948ed483ab12804fe2e84cd386a3"
+  },
+  {
+    "source": "mmd/18-fixed-binary-frame-layout.mmd",
+    "png": "png/18-fixed-binary-frame-layout.png",
+    "jpg": "jpg/18-fixed-binary-frame-layout.jpg",
+    "sha256": "a395d8c0e943be73e305c91594b270abef10199a10583f1fef529cd007a98eee"
+  },
+  {
+    "source": "mmd/19-encoding-by-data-path.mmd",
+    "png": "png/19-encoding-by-data-path.png",
+    "jpg": "jpg/19-encoding-by-data-path.jpg",
+    "sha256": "1f8490d3c9e3e66388b9966b8c3780659b14027e35f5fb56978924be9277d817"
+  }
+]

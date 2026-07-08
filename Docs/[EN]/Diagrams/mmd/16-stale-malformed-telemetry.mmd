@@ -1,0 +1,22 @@
+%%{init: {"theme":"base","themeVariables":{"fontFamily":"Arial, sans-serif","fontSize":"16px"},"sequence":{"useMaxWidth":true,"actorMargin":92,"width":150,"height":68,"boxMargin":14,"boxTextMargin":8,"noteMargin":20,"messageMargin":74,"mirrorActors":false}}}%%
+sequenceDiagram
+  autonumber
+  participant Sim as Simulator
+  participant Adapter as Simulator Adapter
+  participant Metrics as Metrics / Logs
+  participant Redis as Redis Latest State
+  participant Gateway as WSS Gateway
+  participant Browser
+
+  Sim->>Adapter: Send bad or stale frame
+  Adapter->>Adapter: Validate schema + freshness
+  Adapter->>Metrics: Increment diagnostic counter
+  Adapter->>Adapter: Reject; keep last valid state
+  Note right of Adapter: Rejected data never reaches Redis.
+  Redis-->>Gateway: Freshness becomes stale
+  Gateway-->>Browser: Send degraded status
+  Browser->>Browser: Show stale marker
+  Sim->>Adapter: Send valid newer frame
+  Adapter->>Redis: Save current state
+  Gateway-->>Browser: Send fresh frame
+  Note over Sim,Browser: Bad telemetry must not move a UAV or affect a command.
