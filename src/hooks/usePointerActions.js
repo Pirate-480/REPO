@@ -1,182 +1,285 @@
 // hooks/usePointerActions.js
-// Moddan bağımsız, her zaman kurulu fare eylemleri: sağ tık (entity-aware
-// menü/iptal), orta tık (tek: hedefe gönder / çift: eylem menüsü / basılı-
-// sürükle: harita KAYDIRMA — haritada PANLAMANIN tek yolu budur, sol tık
-// artık hiçbir modda haritayı kaydırmaz) ve hedef hover tespiti (bkz.
-// TargetGoToButton.jsx, bu hook'un sürdüğü onTargetHoverRef).
-//
-// MapLasso.jsx'ten ayrıldı (bkz. useLeftClickTool.js) — iki bağımsız
-// ScreenSpaceEventHandler kurulumu tek bir dosyada birbirine karışmasın diye.
-//
-// ÖNEMLİ — orta-tık sürüklemenin "titreme/vibration" kök nedeni (throttle'lı
-// bir önceki düzeltme bunu ÇÖZMEDİ çünkü sorun performans değil, KAYIP
-// mouseup/mousemove olaylarıydı): Cesium.ScreenSpaceEventHandler SADECE
-// canvas'a bağlı native mousemove/mouseup dinleyicileri kurar. Ama .side-panel
-// (sol kenar, tam yükseklik), .bottom-bar (alt kenar, tam genişlik),
-// .command-bar (üst, seçim varken), .swarm-summary gibi HARİTANIN ÜZERİNDE
-// duran gerçek DOM panelleri canvas'ın ÇOCUĞU DEĞİL, KARDEŞİ — imleç
-// sürükleme sırasında bu panellerin ÜZERİNE gelirse (harita kenarlarına doğru
-// panlarken bu sık olur) mousemove/mouseup canvas'a hiç ULAŞMAZ. Sürüklemenin
-// TAM ORTASINDA bu olursa panlama o karede "donar", ama daha kötüsü: eğer
-// BIRAKMA (mouseup) bir panelin üzerindeyken olursa pan.down/pan.dragging
-// SONSUZA DEK "true" takılı kalır — bundan sonra HİÇBİR fare tuşu basılı
-// olmasa bile canvas üzerindeki HER mousemove, aktif bir sürükleme sanılıp
-// kamerayı rastgele sıçratır (kullanıcının gördüğü "titreme" tam olarak budur).
-// Çözüm: MIDDLE_DOWN'dan itibaren hareket/bırakma takibini canvas-kapsamlı
-// Cesium handler'ından PENCERE (window) düzeyinde native dinleyicilere
-// taşımak — bunlar imlecin hangi DOM öğesinin üzerinde olduğundan bağımsız,
-// HER ZAMAN ateşlenir (bkz. aşağıdaki startWindowDragTracking).
+// Always-on pointer actions for the Cesium map:
+// - right click: entity-aware menu/cancel
+// - middle click: send selected swarm, double-click action menu, drag to pan
+// - mouse move: target hover detection when not panning
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, classifyEntityId, applyCameraPanDelta, pixelDistance } from "../engine/cesiumInteraction.js";
 
-const DOUBLE_CLICK_MS = 350; // orta tık: iki tıklama arası bu sürenin altındaysa çift tık
-const DOUBLE_CLICK_PX = 12;  // ikinci tıklamanın ilkine piksel yakınlık eşiği
-const DRAG_THRESHOLD_PX = 4; // bu kadar hareket ederse tık değil sürükleme (pan) sayılır
-const TARGET_HOVER_MARGIN_PX = 12; // hedef noktası yarıçapı (14px) + tolerans — bkz. aşağıdaki not
+const DOUBLE_CLICK_MS = 350;
+const DOUBLE_CLICK_PX = 12;
+const DRAG_THRESHOLD_PX = 4;
+const TARGET_HOVER_MARGIN_PX = 12;
+const MIDDLE_BUTTON = 1;
 
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
   onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, targets = [], setGcsClass,
 }) {
-  // Her render'da güncellenen ref — hover-tespiti efekti yeniden kurulmadan
-  // (bkz. diğer *Ref desenleri) her zaman güncel hedef listesini okuyabilsin.
-  const targetsRef = useRef(targets); targetsRef.current = targets;
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
 
   useEffect(() => {
     if (!viewer) return;
+
     const canvas = viewer.scene.canvas;
-    const handler = new Cesium.ScreenSpaceEventHandler(canvas);
+    const screenSpaceHandler = new Cesium.ScreenSpaceEventHandler(canvas);
+    const listenerOptions = { capture: true, passive: false };
 
-    const noCtx = e => e.preventDefault();
-    canvas.addEventListener("contextmenu", noCtx);
-    const noMiddleAutoScroll = e => { if (e.button === 1) e.preventDefault(); };
-    canvas.addEventListener("mousedown", noMiddleAutoScroll);
-
-    const pan = { down: null, anchor: null, dragging: false, pendingPos: null };
+    const pan = { down: null, anchor: null, dragging: false, pendingPos: null, tracking: false, pointerId: null };
     let singleClickTimer = null;
-    let lastClick = null; // { pos:{x,y}, time }
+    let lastClick = null;
     let lastHoverPickAt = 0;
     let lastHoveredTargetId = null;
 
-    handler.setInputAction((e) => {
-      const picked = viewer.scene.pick(e.position);
-      const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
-      if (hit?.kind === "target") { onSelectTargetRef.current(hit.rawId); return; }
-      if (hit?.kind === "measurement") { onMeasurementContextRef.current(hit.rawId, e.position); return; }
-      onCancelToolRef.current(); // zone/route/uçak/boş alan/tanınmayan — DEĞİŞMEDİ
-    }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
-
-    handler.setInputAction((e) => {
-      pan.down = { x: e.position.x, y: e.position.y };
-      pan.anchor = pickGroundLatLng(viewer, e.position);
-      pan.dragging = false;
-    }, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
-
-    handler.setInputAction((e) => {
-      // Hedef hover tespiti — "Hedefe Git" butonunun (TargetGoToButton.jsx)
-      // ne zaman görüneceğini besler. Sürükleme/pan sırasında ATLANIR (hem
-      // gereksiz hem de o an zaten farklı bir niyet var); ayrıca her mousemove'da
-      // DEĞİL, ~20Hz'e throttle'lanarak maliyet sınırlanır.
-      //
-      // KASITLI OLARAK scene.pick() KULLANILMIYOR: hedef 14px'lik küçük bir
-      // nokta primitive'i olduğundan Cesium'un piksel-tam hit-test'i alt-piksel
-      // düzeyinde kırılgan — fare hedefin 1-2px yakınında bile olsa arada bir
-      // "isabet yok" dönebiliyor (bu yüzden buton titreşip kaybolabiliyordu).
-      // Bunun yerine box-select'teki (useLeftClickTool.js) AYNI "en yakın
-      // varlık + margin" yaklaşımı: hedefin projekte edilmiş ekran konumuna
-      // olan piksel mesafesi TARGET_HOVER_MARGIN_PX'in altındaysa hover sayılır.
-      if (!pan.down) {
-        const now = performance.now();
-        if (now - lastHoverPickAt > 50) {
-          lastHoverPickAt = now;
-          let hoveredId = null;
-          let bestDist = TARGET_HOVER_MARGIN_PX;
-          targetsRef.current.forEach(t => {
-            const d = pixelDistance(viewer, t.coordinates, e.endPosition);
-            if (d <= bestDist) { bestDist = d; hoveredId = t.id; }
-          });
-          if (hoveredId !== lastHoveredTargetId) {
-            lastHoveredTargetId = hoveredId;
-            onTargetHoverRef.current(hoveredId);
-          }
-        }
-      }
-
-      if (!pan.down) return;
-      const d = Math.hypot(e.endPosition.x - pan.down.x, e.endPosition.y - pan.down.y);
-      if (!pan.dragging && d < DRAG_THRESHOLD_PX) return; // küçük titreşimler pan başlatmasın
-      if (!pan.dragging) { pan.dragging = true; setGcsClass("pan-active"); }
-
-      // KASITLI OLARAK burada pick/kamera güncellemesi YAPILMIYOR — sadece en
-      // güncel fare konumu kaydediliyor. Gerçek uygulama aşağıdaki postRender
-      // dinleyicisinde, render döngüsüyle AYNI hızda (kare başına bir kez)
-      // yapılıyor (bkz. applyPendingPan). Bir fare olayı saniyede yüzlerce kez
-      // ateşleyebilir (yüksek anket hızlı fareler) — her birinde tam bir
-      // pickEllipsoid + Cartographic dönüşümü + kamera yazması çalıştırmak,
-      // simülasyonun kendi 30Hz tick'iyle rekabet eden ana thread'de birikip
-      // dengesiz/patlamalı biçimde işlenmesine yol açıyordu — bu da haritanın
-      // fareyle DÜZGÜN akmak yerine "titreyerek" (sıçrama+durma) kaymasına
-      // neden oluyordu. Kareye bağlama, Cesium'un kendi dahili kamera
-      // denetleyicisinin (ScreenSpaceCameraController) hareketi TAM OLARAK
-      // nasıl uyguladığıyla aynı desendir.
-      pan.pendingPos = { x: e.endPosition.x, y: e.endPosition.y };
-    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-
-    // Bekleyen pan hareketini kare başına EN FAZLA BİR KEZ uygula (yukarıdaki
-    // not) — mousemove'un kendisi sadece en güncel konumu kaydeder.
-    const applyPendingPan = () => {
-      if (!pan.dragging || !pan.pendingPos || !pan.anchor) return;
-      const pos = pan.pendingPos;
-      pan.pendingPos = null;
-      const cur = pickGroundLatLng(viewer, pos);
-      // pickEllipsoid ufuk/gökyüzüne bakarken null döner — o karede hem
-      // delta uygulamayı hem anchor güncellemeyi atla (aksi halde bir sonraki
-      // başarılı pick, bayat bir anchor'a karşı sahte bir sıçrama hesaplar).
-      if (!cur) return;
-      applyCameraPanDelta(viewer, pan.anchor, cur);
-      pan.anchor = cur; // her uygulamada anchor'ı sıfırla — birikim/kayma önleme
+    const suppressEvent = (event) => {
+      event.preventDefault();
+      event.stopPropagation();
     };
-    viewer.scene.postRender.addEventListener(applyPendingPan);
 
-    handler.setInputAction((e) => {
-      const wasDragging = pan.dragging;
-      pan.down = null; pan.anchor = null; pan.dragging = false; pan.pendingPos = null;
-      setGcsClass("");
-      if (wasDragging) return; // sürüklemeydi (pan) — tık semantiği tetiklenmez
+    const suppressContextMenu = (event) => event.preventDefault();
 
-      const pos = { x: e.position.x, y: e.position.y };
-      const now = performance.now();
+    const suppressMiddleDefault = (event) => {
+      if (event.button === MIDDLE_BUTTON) suppressEvent(event);
+    };
 
-      // Önceki orta tıkla yeterince yakın zamanda + yeterince yakın konumda mı? → çift tık.
-      if (lastClick && now - lastClick.time < DOUBLE_CLICK_MS &&
-          Math.hypot(pos.x - lastClick.pos.x, pos.y - lastClick.pos.y) < DOUBLE_CLICK_PX) {
+    const canvasPositionFromMouse = (event) => {
+      const rect = canvas.getBoundingClientRect();
+      return { x: event.clientX - rect.left, y: event.clientY - rect.top };
+    };
+
+    const clearPendingSingleClick = () => {
+      if (singleClickTimer) {
         clearTimeout(singleClickTimer);
         singleClickTimer = null;
+      }
+    };
+
+    const resetPan = () => {
+      pan.down = null;
+      pan.anchor = null;
+      pan.dragging = false;
+      pan.pendingPos = null;
+      pan.pointerId = null;
+      setGcsClass("");
+    };
+
+    const applyPendingPan = () => {
+      if (!pan.dragging || !pan.pendingPos || !pan.anchor) return;
+
+      const nextPosition = pan.pendingPos;
+      pan.pendingPos = null;
+
+      const currentGroundPoint = pickGroundLatLng(viewer, nextPosition);
+      if (!currentGroundPoint) return;
+
+      applyCameraPanDelta(viewer, pan.anchor, currentGroundPoint);
+      pan.anchor = currentGroundPoint;
+    };
+
+    function stopWindowDragTracking() {
+      if (!pan.tracking) return;
+
+      window.removeEventListener("mousemove", handleWindowMouseMove, true);
+      window.removeEventListener("mouseup", handleWindowMouseUp, true);
+      window.removeEventListener("pointermove", handleWindowPointerMove, true);
+      window.removeEventListener("pointerup", handleWindowPointerUp, true);
+      window.removeEventListener("pointercancel", handleWindowPointerCancel, true);
+      window.removeEventListener("blur", handleWindowBlur, true);
+      pan.tracking = false;
+    }
+
+    function finishMiddleInteraction(event) {
+      if (event) suppressEvent(event);
+      if (!pan.down) return;
+
+      const wasDragging = pan.dragging;
+      if (wasDragging) applyPendingPan();
+
+      const clickPosition = event ? canvasPositionFromMouse(event) : pan.down;
+      resetPan();
+      stopWindowDragTracking();
+
+      if (wasDragging || !clickPosition) return;
+
+      const now = performance.now();
+      const isDoubleClick = lastClick &&
+        now - lastClick.time < DOUBLE_CLICK_MS &&
+        Math.hypot(clickPosition.x - lastClick.pos.x, clickPosition.y - lastClick.pos.y) < DOUBLE_CLICK_PX;
+
+      if (isDoubleClick) {
+        clearPendingSingleClick();
         lastClick = null;
-        const ll = pickGroundLatLng(viewer, pos);
-        if (ll) onOpenContextMenuRef.current(pos, ll);
+        const latLng = pickGroundLatLng(viewer, clickPosition);
+        if (latLng) onOpenContextMenuRef.current(clickPosition, latLng);
         return;
       }
 
-      // Tek tık adayı — DOUBLE_CLICK_MS içinde ikinci bir tık gelmezse "hedefe gönder" olarak uygula.
-      lastClick = { pos, time: now };
+      lastClick = { pos: clickPosition, time: now };
       singleClickTimer = setTimeout(() => {
         singleClickTimer = null;
-        const ll = pickGroundLatLng(viewer, pos);
-        if (ll) onTargetRef.current(ll); // onTargetRef zaten seçim boşsa no-op
+        const latLng = pickGroundLatLng(viewer, clickPosition);
+        if (latLng) onTargetRef.current(latLng);
       }, DOUBLE_CLICK_MS);
-    }, Cesium.ScreenSpaceEventType.MIDDLE_UP);
+    }
+
+    function handleWindowMouseMove(event) {
+      if (!pan.down) return;
+
+      suppressEvent(event);
+      updatePanPosition(canvasPositionFromMouse(event));
+    }
+
+    function handleWindowMouseUp(event) {
+      if (event.button === MIDDLE_BUTTON) finishMiddleInteraction(event);
+    }
+
+    function handleWindowPointerMove(event) {
+      if (!pan.down || event.pointerId !== pan.pointerId) return;
+      suppressEvent(event);
+      updatePanPosition(canvasPositionFromMouse(event));
+    }
+
+    function handleWindowPointerUp(event) {
+      if (event.pointerId !== pan.pointerId) return;
+      finishMiddleInteraction(event);
+    }
+
+    function handleWindowPointerCancel(event) {
+      if (event.pointerId !== pan.pointerId) return;
+      suppressEvent(event);
+      resetPan();
+      stopWindowDragTracking();
+    }
+
+    function updatePanPosition(nextPosition) {
+      const distanceFromDown = Math.hypot(nextPosition.x - pan.down.x, nextPosition.y - pan.down.y);
+
+      if (!pan.dragging && distanceFromDown < DRAG_THRESHOLD_PX) return;
+
+      if (!pan.dragging) {
+        clearPendingSingleClick();
+        lastClick = null;
+        pan.dragging = true;
+        setGcsClass("pan-active");
+      }
+
+      pan.pendingPos = nextPosition;
+    }
+
+    function handleWindowBlur() {
+      resetPan();
+      stopWindowDragTracking();
+    }
+
+    function startWindowDragTracking() {
+      if (pan.tracking) return;
+
+      window.addEventListener("mousemove", handleWindowMouseMove, listenerOptions);
+      window.addEventListener("mouseup", handleWindowMouseUp, listenerOptions);
+      window.addEventListener("pointermove", handleWindowPointerMove, listenerOptions);
+      window.addEventListener("pointerup", handleWindowPointerUp, listenerOptions);
+      window.addEventListener("pointercancel", handleWindowPointerCancel, listenerOptions);
+      window.addEventListener("blur", handleWindowBlur, true);
+      pan.tracking = true;
+    }
+
+    function startMiddleInteraction(event) {
+      if (event.button !== MIDDLE_BUTTON) return;
+      if (pan.down) {
+        suppressEvent(event);
+        return;
+      }
+
+      suppressEvent(event);
+      pan.down = canvasPositionFromMouse(event);
+      pan.anchor = pickGroundLatLng(viewer, pan.down);
+      pan.dragging = false;
+      pan.pendingPos = null;
+      pan.pointerId = event.pointerId ?? null;
+
+      if (event.pointerId != null && canvas.setPointerCapture) {
+        try {
+          canvas.setPointerCapture(event.pointerId);
+        } catch {
+          // Pointer capture can fail if the browser has already ended the pointer.
+        }
+      }
+
+      startWindowDragTracking();
+    }
+
+    function handleCanvasPointerDown(event) {
+      startMiddleInteraction(event);
+    }
+
+    function handleCanvasMouseDown(event) {
+      startMiddleInteraction(event);
+    }
+
+    canvas.addEventListener("contextmenu", suppressContextMenu);
+    canvas.addEventListener("pointerdown", handleCanvasPointerDown, listenerOptions);
+    canvas.addEventListener("mousedown", handleCanvasMouseDown, listenerOptions);
+    canvas.addEventListener("auxclick", suppressMiddleDefault, listenerOptions);
+    window.addEventListener("auxclick", suppressMiddleDefault, listenerOptions);
+
+    screenSpaceHandler.setInputAction((event) => {
+      const picked = viewer.scene.pick(event.position);
+      const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
+
+      if (hit?.kind === "target") {
+        onSelectTargetRef.current(hit.rawId);
+        return;
+      }
+
+      if (hit?.kind === "measurement") {
+        onMeasurementContextRef.current(hit.rawId, event.position);
+        return;
+      }
+
+      onCancelToolRef.current();
+    }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
+
+    screenSpaceHandler.setInputAction((event) => {
+      if (pan.down) return;
+
+      const now = performance.now();
+      if (now - lastHoverPickAt <= 50) return;
+      lastHoverPickAt = now;
+
+      let hoveredId = null;
+      let nearestDistance = TARGET_HOVER_MARGIN_PX;
+
+      targetsRef.current.forEach((target) => {
+        const distance = pixelDistance(viewer, target.coordinates, event.endPosition);
+        if (distance <= nearestDistance) {
+          nearestDistance = distance;
+          hoveredId = target.id;
+        }
+      });
+
+      if (hoveredId !== lastHoveredTargetId) {
+        lastHoveredTargetId = hoveredId;
+        onTargetHoverRef.current(hoveredId);
+      }
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+    viewer.scene.postRender.addEventListener(applyPendingPan);
 
     return () => {
-      handler.destroy();
+      screenSpaceHandler.destroy();
       viewer.scene.postRender.removeEventListener(applyPendingPan);
-      canvas.removeEventListener("contextmenu", noCtx);
-      canvas.removeEventListener("mousedown", noMiddleAutoScroll);
-      if (singleClickTimer) clearTimeout(singleClickTimer);
-      setGcsClass("");
-      onTargetHoverRef.current(null); // takılı kalmış bir hover butonu bırakma
+      stopWindowDragTracking();
+      canvas.removeEventListener("contextmenu", suppressContextMenu);
+      canvas.removeEventListener("pointerdown", handleCanvasPointerDown, true);
+      canvas.removeEventListener("mousedown", handleCanvasMouseDown, true);
+      canvas.removeEventListener("auxclick", suppressMiddleDefault, true);
+      window.removeEventListener("auxclick", suppressMiddleDefault, true);
+      clearPendingSingleClick();
+      resetPan();
+      onTargetHoverRef.current(null);
     };
-  }, [viewer, setGcsClass]); // ref'ler bağımlılık gerektirmez
+  }, [viewer, setGcsClass]);
 }
