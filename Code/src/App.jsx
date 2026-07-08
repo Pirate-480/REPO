@@ -14,12 +14,16 @@ import HudBar from "./components/HudBar.jsx";
 import Toast from "./components/Toast.jsx";
 import DrawHintOverlay from "./components/DrawHintOverlay.jsx";
 import MeasureDeleteConfirm from "./components/MeasureDeleteConfirm.jsx";
+import FormationPanel from "./components/FormationPanel.jsx";
+import TelemetryPanel from "./components/TelemetryPanel.jsx";
+import SwapPanel from "./components/SwapPanel.jsx";
 import { useSimulation } from "./hooks/useSimulation.js";
 import { useThrottledSnapshot } from "./hooks/useThrottledSnapshot.js";
 import { useSelection } from "./hooks/useSelection.js";
 import { useDrawingStore } from "./hooks/useDrawingStore.js";
 import { PRIORITY_COLORS } from "./engine/swarmColors.js";
 import { DRAWING_TYPE } from "./engine/constants.js";
+import { resolveLeader } from "./engine/formations.js";
 
 export default function App() {
   const [activeTool, setActiveToolRaw] = useState("SELECT");
@@ -37,7 +41,16 @@ export default function App() {
   const [deleteConfirm, setDeleteConfirm] = useState(null);
   const hintDataRef = useRef(null);
 
-  const { fleetRef, subscribe } = useSimulation();
+  // Week 2 (Issues #28-#30): activeFormations mirrors formationsRef (the
+  // sim-tick-owned Map) into React state purely so the UI re-renders when a
+  // formation changes — the same "ref for the hot path, state for display"
+  // split useSelection.js already uses for selectedIds/selectedRef.
+  const [activeFormations, setActiveFormations] = useState({});
+  const [diveEnabled, setDiveEnabled] = useState(false);
+  const [swapOpen, setSwapOpen] = useState(false);
+  const centerUavRef = useRef(null);
+
+  const { fleetRef, subscribe, formationsRef } = useSimulation();
   const snapshot = useThrottledSnapshot(fleetRef);
   const selection = useSelection();
   const { drawings, store } = useDrawingStore();
@@ -123,6 +136,65 @@ export default function App() {
     [selection, fleetRef, triggerToast]
   );
 
+  // Issue #28: commands a formation for the swarm the current selection
+  // resolves to (FormationPanel only ever calls this when eligible). Leader
+  // is resolved deterministically and kept stable across re-commands unless
+  // it's no longer a member (engine/formations.js's resolveLeader).
+  const commandFormation = useCallback(
+    (swarmId, type) => {
+      const members = fleetRef.current.filter((ac) => ac.swarmId === swarmId);
+      const previous = formationsRef.current.get(swarmId);
+      const leaderId = resolveLeader(members, previous?.leaderId);
+      const next = { type, leaderId };
+      formationsRef.current.set(swarmId, next);
+      setActiveFormations((prev) => ({ ...prev, [swarmId]: next }));
+      triggerToast(`Formation ${type} commanded.`);
+    },
+    [fleetRef, formationsRef, triggerToast]
+  );
+
+  const clearFormation = useCallback(
+    (swarmId) => {
+      formationsRef.current.delete(swarmId);
+      setActiveFormations((prev) => {
+        const next = { ...prev };
+        delete next[swarmId];
+        return next;
+      });
+      triggerToast("Formation cleared.");
+    },
+    [formationsRef, triggerToast]
+  );
+
+  // Issue #30: exchanges swarm membership for two UAVs. Any active
+  // formation for either affected swarm is cleared rather than silently
+  // left referencing a rank/leader that's no longer accurate — the operator
+  // can re-command a formation for the new membership if desired.
+  const handleSwapUavs = useCallback(
+    (idA, idB) => {
+      const a = fleetRef.current.find((ac) => ac.id === idA);
+      const b = fleetRef.current.find((ac) => ac.id === idB);
+      if (!a || !b || a.id === b.id || a.swarmId === b.swarmId) return false;
+      const swarmA = a.swarmId;
+      const swarmB = b.swarmId;
+      a.swarmId = swarmB;
+      b.swarmId = swarmA;
+      formationsRef.current.delete(swarmA);
+      formationsRef.current.delete(swarmB);
+      setActiveFormations((prev) => {
+        const next = { ...prev };
+        delete next[swarmA];
+        delete next[swarmB];
+        return next;
+      });
+      triggerToast(`Swapped ${a.tail} and ${b.tail} between swarms.`);
+      return true;
+    },
+    [fleetRef, formationsRef, triggerToast]
+  );
+
+  const handleCenterUav = useCallback((ac) => centerUavRef.current?.(ac), []);
+
   const openMiddleDoubleClickMenu = useCallback((pos, ll) => {
     setContextMenu({ x: pos.x, y: pos.y, lat: ll[0], lng: ll[1] });
   }, []);
@@ -147,6 +219,13 @@ export default function App() {
     });
     openMarkerDetails(id);
   };
+
+  // Dev-only debug hook (mirrors MapView.jsx's existing window.__viewer),
+  // used to drive/verify selection and formation state from outside React
+  // during manual testing — never present in a production build.
+  if (import.meta.env.DEV) {
+    window.__debug = { fleetRef, selection, formationsRef, activeFormations, commandFormation, clearFormation, handleSwapUavs };
+  }
 
   const editingTarget = editingTargetId ? store.getById(editingTargetId) : null;
   const editingRoute = editingRouteId ? store.getById(editingRouteId) : null;
@@ -199,6 +278,8 @@ export default function App() {
               onRoutePlaced={openRouteDetails}
               onAreaPlaced={openAreaDetails}
               hintDataRef={hintDataRef}
+              diveEnabled={diveEnabled}
+              centerUavRef={centerUavRef}
             />
           </MapView>
         </div>
@@ -212,8 +293,27 @@ export default function App() {
           />
         </div>
 
-        <SwarmSummary fleet={snapshot} />
+        <div className="right-panel-stack">
+          <SwarmSummary fleet={snapshot} onOpenSwap={() => setSwapOpen(true)} />
+          <FormationPanel
+            fleet={snapshot}
+            selectedIds={selection.selectedIds}
+            activeFormations={activeFormations}
+            onCommand={commandFormation}
+            onClear={clearFormation}
+          />
+          <TelemetryPanel
+            fleet={snapshot}
+            selectedIds={selection.selectedIds}
+            targets={targets}
+            onCenterUav={handleCenterUav}
+            diveEnabled={diveEnabled}
+            onToggleDive={() => setDiveEnabled((v) => !v)}
+          />
+        </div>
       </div>
+
+      {swapOpen && <SwapPanel fleet={snapshot} onClose={() => setSwapOpen(false)} onSwap={handleSwapUavs} />}
 
       {expanderOpen && <ExpanderPanel fleet={snapshot} onClose={() => setExpanderOpen(false)} />}
 

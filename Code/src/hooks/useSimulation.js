@@ -17,6 +17,11 @@ const TICK_MS = 33; // ~30 Hz, matching the PRD's eventual telemetry rate (TEL-0
 export function useSimulation() {
   const fleetRef = useRef(createInitialFleet());
   const listenersRef = useRef(new Set());
+  // Week 2 (Issue #28): swarmId -> { type, leaderId }, mutated directly by
+  // whatever commands a formation (App.jsx) — kept as a plain ref, not React
+  // state, for the same reason fleetRef is: read every tick, must never
+  // trigger a re-render on its own.
+  const formationsRef = useRef(new Map());
   const subscribeRef = useRef((fn) => {
     listenersRef.current.add(fn);
     return () => listenersRef.current.delete(fn);
@@ -28,11 +33,11 @@ export function useSimulation() {
       const now = performance.now();
       const dt = (now - last) / 1000;
       last = now;
-      stepFleet(fleetRef.current, dt);
+      stepFleet(fleetRef.current, dt, formationsRef.current);
       listenersRef.current.forEach((fn) => fn(fleetRef.current));
     }, TICK_MS);
     return () => clearInterval(interval);
   }, []);
 
-  return { fleetRef, subscribe: subscribeRef.current };
+  return { fleetRef, subscribe: subscribeRef.current, formationsRef };
 }
