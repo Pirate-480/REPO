@@ -18,6 +18,10 @@ export const TICK_MS    = 33;
 const MOVE_SPEED = 0.00013; // sadece bu modül içinde kullanılıyor
 export const TRAIL_MAX  = 110;
 export const BATTERY_DRAIN_PER_TICK = 0.004;
+// Batarya (sistem/elektronik gücü) ile TAMAMEN bağımsız izlenen ayrı bir
+// kaynak — RTB TETİKLEMEZ (sadece batarya eşiği tetikler), sadece menzil
+// hesabı için (bkz. UnitDetailsPanel.jsx#estimateFuelRangeKm) canlı tutulur.
+export const FUEL_DRAIN_PER_TICK = 0.004;
 
 // stepAircraft — kozmetik telemetri gürültüsü (gerçek hareketi YÖNETMEZ, sadece
 // gösterge panelindeki speed/altitude/pitch/roll/signal değerlerinin her tick
@@ -42,7 +46,7 @@ const RTB_COLS = 3;
 const RTB_SPACING_DEG = 0.0008; // RTB park grid'inde uçaklar arası boşluk
 
 // origin: uçağın kalktığı üs ("ADANA" | "ATATÜRK") — RTB her zaman kalkış
-// üssüne döner, sabit İstanbul koordinatına değil.
+// üssüne döner, tek/sabit bir koordinata değil.
 export function computeRtbTarget(id, origin) {
   const baseCoords = origin === "ADANA" ? ADANA_COORDS : ATATURK_COORDS;
   const rtbRow = Math.floor((id - 1) / RTB_COLS) - 1;
@@ -63,6 +67,7 @@ function applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert) {
   const pitch = Math.max(PITCH_MIN_DEG, Math.min(PITCH_MAX_DEG, (ac.pitch || 0) + (Math.random() - 0.5) * PITCH_JITTER_DEG));
   const roll  = Math.max(ROLL_MIN_DEG, Math.min(ROLL_MAX_DEG, (ac.roll  || 0) + (Math.random() - 0.5) * ROLL_JITTER_DEG));
   const bat = Math.max(0, ac.battery - BATTERY_DRAIN_PER_TICK);
+  const fuel = Math.max(0, (ac.fuel ?? 100) - FUEL_DRAIN_PER_TICK);
   const sig = Math.max(0, Math.min(100, ac.signalStrength + (Math.random() - 0.5) * SIGNAL_JITTER_PCT));
 
   let { rtb, moving, targetCoords, currentTask, formationLeaderId, formationOffset } = ac;
@@ -77,7 +82,7 @@ function applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert) {
     onAlert(`RTB:${ac.id}`, `DÜŞÜK BATARYA — ${ac.name}`, "warning");
   }
 
-  return { spd, alt, pitch, roll, bat, sig, rtb, moving, targetCoords, waypoints, currentTask, formationLeaderId, formationOffset };
+  return { spd, alt, pitch, roll, bat, fuel, sig, rtb, moving, targetCoords, waypoints, currentTask, formationLeaderId, formationOffset };
 }
 
 // Geofence/yasak bölge alarmlarını ve kara kutu örneklemesini uygular —
@@ -113,7 +118,7 @@ function applyAlertsAndTelemetryLog(ac, currentCoords, sig, spd, alt, bat, rtb, 
 // arrived: SADECE rotanın tamamı bittiğinde true (ara waypoint'lere varış değil)
 function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
   const j = applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert);
-  const { spd, alt, pitch, roll, bat, sig, formationLeaderId, formationOffset } = j;
+  const { spd, alt, pitch, roll, bat, fuel, sig, formationLeaderId, formationOffset } = j;
   let { rtb, moving, targetCoords, waypoints, currentTask } = j;
 
   let currentCoords = ac.currentCoords;
@@ -149,7 +154,14 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
     ...ac, currentCoords, targetCoords, waypoints, heading,
     speed: Math.round(spd), altitude: Math.round(alt),
     pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
-    battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
+    // ÖNEMLİ: bat/fuel tam hassasiyetiyle (yuvarlanmadan) saklanır — her tick
+    // 1 ondalığa yuvarlayıp GERİ YAZMAK, tekli tick düşüşü (0.004) yuvarlama
+    // eşiğinin (0.05) altında kaldığından değeri SONSUZA DEK aynı sayıda
+    // takılı bırakırdı (79.996 her seferinde 80.0'a geri yuvarlanır, bir
+    // sonraki tick yine 80'den başlar — asla azalmaz, düşük-batarya RTB'si de
+    // asla tetiklenmezdi). Yuvarlama SADECE gösterimde yapılır (bkz.
+    // UnitDetailsPanel.jsx/FormationBar.jsx'in `.toFixed(0)` çağrıları).
+    battery: bat, fuel, signalStrength: Math.round(sig),
     moving, rtb, swarmId, geofenceAlert: geoOut, collisionAlert: false,
     trail, currentTask, formationLeaderId, formationOffset,
   };
@@ -164,7 +176,7 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
 // havada uçar, yere o şekilde konmaz" ilkesinin uygulaması budur.
 function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones) {
   const j = applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert);
-  const { spd, alt, pitch, roll, bat, sig } = j;
+  const { spd, alt, pitch, roll, bat, fuel, sig } = j;
 
   // Düşük batarya bu tick'te formasyonu kırdıysa (j.formationLeaderId artık
   // null) — uçak bağımsız oldu, hedefi/waypoint'leri kuruldu, hareketi bir
@@ -177,7 +189,7 @@ function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones
         ...ac, targetCoords: j.targetCoords, waypoints: j.waypoints,
         speed: Math.round(spd), altitude: Math.round(alt),
         pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
-        battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
+        battery: bat, fuel, signalStrength: Math.round(sig), // tam hassasiyetle — bkz. stepAircraft'taki not
         moving: j.moving, rtb: j.rtb, geofenceAlert: geoOut, collisionAlert: false,
         trail, currentTask: j.currentTask, formationLeaderId: null, formationOffset: null,
       },
@@ -193,7 +205,7 @@ function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones
       aircraft: {
         ...ac, speed: Math.round(spd), altitude: Math.round(alt),
         pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
-        battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
+        battery: bat, fuel, signalStrength: Math.round(sig), // tam hassasiyetle — bkz. stepAircraft'taki not
         geofenceAlert: geoOut, collisionAlert: false, trail,
       },
       arrived: false,
@@ -225,7 +237,7 @@ function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones
     ...ac, currentCoords, heading,
     speed: Math.round(spd), altitude: Math.round(alt),
     pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
-    battery: parseFloat(bat.toFixed(1)), signalStrength: Math.round(sig),
+    battery: bat, fuel, signalStrength: Math.round(sig), // tam hassasiyetle — bkz. stepAircraft'taki not
     moving, rtb, swarmId, geofenceAlert: geoOut, collisionAlert: false,
     trail, currentTask,
   };
@@ -237,9 +249,14 @@ export function markCollisions(list, pairs, onAlert) {
   const alarmed = new Set();
   pairs.forEach(([idA, idB]) => { alarmed.add(idA); alarmed.add(idB); });
   const next = list.map(ac => alarmed.has(ac.id) ? { ...ac, collisionAlert: true } : ac);
+  // Çift başına .find() ile O(çift×n) yerine BİR KEZ kurulan Map ile O(1)
+  // arama — O(n+çift) toplar. 250 uçak @ 30Hz'de çarpışan çift sayısı
+  // arttıkça (yoğun formasyon/kesişme anları) eski maliyet ikinci dereceden
+  // büyüyordu.
+  const byId = new Map(next.map(ac => [ac.id, ac]));
   pairs.forEach(([idA, idB]) => {
-    const a = next.find(x => x.id === idA);
-    const b = next.find(x => x.id === idB);
+    const a = byId.get(idA);
+    const b = byId.get(idB);
     if (a && b) onAlert(`COL:${idA}-${idB}`, `KRİTİK MESAFE — ${a.name} ↔ ${b.name}`, "danger");
   });
   return next;

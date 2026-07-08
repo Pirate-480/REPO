@@ -272,12 +272,28 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     notify();
   }, [notify]);
 
+  // Sürüler arası HA yer değiştirme — iki uçağın swarmId'sini takas eder
+  // (SwarmSwapModal.jsx'in onay akışının sonucu). formationLeaderId/Offset
+  // her ikisinde de temizlenir — disbandSwarm'daki AYNI gerekçe: sürü
+  // üyeliği değişince yarım kalmış bir formasyon bağı anlamsız kalırdı.
+  const swapSwarmMembership = useCallback((idA, idB) => {
+    const a = acRef.current.find(ac => ac.id === idA);
+    const b = acRef.current.find(ac => ac.id === idB);
+    if (!a || !b) return;
+    acRef.current = acRef.current.map(ac => {
+      if (ac.id === idA) return { ...ac, swarmId: b.swarmId, formationLeaderId: null, formationOffset: null };
+      if (ac.id === idB) return { ...ac, swarmId: a.swarmId, formationLeaderId: null, formationOffset: null };
+      return ac;
+    });
+    notify();
+  }, [notify]);
+
   // Sabit kimlikli dönüş — acRef/subscribe/blackboxRef/alertLogRef/missionsRef
   // refs, geri kalanı useCallback ile zaten stabil. Bu memo olmadan
   // AircraftLayer/useThrottledSnapshot her ~200ms'lik throttled render'da
   // gereksiz yere abonelikten çıkıp yeniden abone olurdu.
   return useMemo(() => ({
-    acRef, subscribe, blackboxRef, alertLogRef, missionsRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, fleetVersion,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, fleetVersion]);
+    acRef, subscribe, blackboxRef, alertLogRef, missionsRef, weatherRef,
+    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion,
+  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion]);
 }

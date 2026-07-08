@@ -39,6 +39,9 @@ export function useTelemetrySocket(initialCount, active = false) {
   const alertLogRef = useRef([]);
   const cooldownsRef = useRef({});
   const missionsRef = useRef([]); // WS modunda komut kanalı yok — hep boş
+  // WS wire protokolü rüzgar taşımıyor (bkz. binaryTelemetryProtocol.js'in 7
+  // alanlık payload'u) — dir:null iken UI "Rüzgar verisi yok" gösterir.
+  const weatherRef = useRef({ dir: null, speed: 0 });
   const socketRef = useRef(null);
   const [wsStatus, setWsStatus] = useState(WS_STATUS.IDLE);
   // AircraftLayer'ın billboard koleksiyonunu yeniden kurması için filo BÜYÜKLÜĞÜ
@@ -75,8 +78,12 @@ export function useTelemetrySocket(initialCount, active = false) {
         // güvenlik ağı olarak) tüm soket bağlantısını/hook'u çökertmemeli —
         // sadece bu frame atlanır, acRef bir önceki geçerli durumda kalır.
         try {
-          const mergedById = mergeFrame(byIdRef.current, rows, lastSeenAtRef.current);
-          const detected = applyDetection(Array.from(mergedById.values()), safeAlert);
+          // mergeFrame artık byIdRef.current'ı YERİNDE günceller (bkz.
+          // telemetryReconciler.js dosya başı notu) — dönüş değeri AYNI Map
+          // referansıdır, ayrıca atamaya gerek yok. applyDetection de aynı
+          // şekilde `detected` içindeki nesneleri yerinde günceller.
+          mergeFrame(byIdRef.current, rows, lastSeenAtRef.current);
+          const detected = applyDetection(Array.from(byIdRef.current.values()), safeAlert);
 
           // Kara kutu örneklemesi — batarya/sinyal placeholder olduğu için sadece
           // konum/hız/irtifa örneklemesi anlamlı; simülasyon motoruyla aynı örnekleme
@@ -95,7 +102,11 @@ export function useTelemetrySocket(initialCount, active = false) {
             }
           });
 
-          byIdRef.current = new Map(detected.map(ac => [ac.id, ac]));
+          // byIdRef.current'ı burada YENİDEN KURMAYA gerek yok — mergeFrame
+          // zaten onu yerinde güncelledi (aynı anahtarlar, aynı nesne
+          // referansları); acRef.current'a atanan `detected` de o AYNI
+          // (şimdi geofence/collision alanları da güncellenmiş) nesneleri
+          // taşıyan taze bir dizi sarmalayıcısı.
           acRef.current = detected;
           if (detected.length !== fleetSizeRef.current) {
             fleetSizeRef.current = detected.length;
@@ -123,6 +134,7 @@ export function useTelemetrySocket(initialCount, active = false) {
   // yeniden atanamaz, bu yüzden Sürüyü Dağıt/Sürü Oluştur WS modunda no-op.
   const disbandSwarm = useCallback(warnNoCommandChannel, []);
   const formSwarm = useCallback(warnNoCommandChannel, []);
+  const swapSwarmMembership = useCallback(warnNoCommandChannel, []);
 
   // WS modunda "resetFleet" filo üretmez (filo sunucudan gelir) — sadece lokal
   // uzlaştırma durumunu temizler ve bağlantıyı tazeler.
@@ -143,7 +155,7 @@ export function useTelemetrySocket(initialCount, active = false) {
   }, [notify]);
 
   return useMemo(() => ({
-    acRef, subscribe, blackboxRef, alertLogRef, missionsRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, wsStatus, fleetVersion,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, wsStatus, fleetVersion]);
+    acRef, subscribe, blackboxRef, alertLogRef, missionsRef, weatherRef,
+    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, wsStatus, fleetVersion,
+  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, wsStatus, fleetVersion]);
 }

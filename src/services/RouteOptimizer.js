@@ -4,9 +4,19 @@
 import { GEOFENCE_BOUNDS, GEOFENCE_BOUNDS_BY_ORIGIN } from "./TelemetryData.js";
 import { detectCollisionsGrid } from "../engine/spatialGrid.js";
 
-// Öklid mesafesi (derece cinsinden)
+// Öklid mesafesi (derece cinsinden) — boylam bileşeni cos(ortalama enlem) ile
+// ÖLÇEKLENİR. Ham lat/lng derecesi eşit uzaklık birimiymiş gibi ele almak
+// 37-41° enlemlerde yön bağımlı ~%25 sapma üretiyordu (1° boylam ≈
+// cos(enlem)×1° enlem — bu bölgede cos(enlem)≈0.76-0.80): aynı gerçek metre
+// mesafesi D-B yönünde geoDist'i olduğundan DAHA KÜÇÜK, K-G yönünde ise doğru
+// gösteriyordu (bkz. COLLISION_DIST_DEG'in yön bağımlı hatalı tetiklenmesi).
+// Enlem ekseni referans alınır (metre karşılığı sabit kabul edilir, ~111.32
+// km/derece — bkz. engine/geometry.js'in AYNI referansı), sadece boylam ekseni
+// düzeltilir. Ekvatorda (enlem=0) cos(0)=1 olduğundan davranış DEĞİŞMEZ.
 export function geoDist(a, b) {
-  const dl = a[0] - b[0], dn = a[1] - b[1];
+  const meanLatRad = ((a[0] + b[0]) / 2) * (Math.PI / 180);
+  const dl = a[0] - b[0];
+  const dn = (a[1] - b[1]) * Math.cos(meanLatRad);
   return Math.sqrt(dl * dl + dn * dn);
 }
 

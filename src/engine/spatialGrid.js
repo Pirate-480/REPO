@@ -4,16 +4,33 @@
 
 // RouteOptimizer.js'den import etmiyoruz — o modül bu dosyayı import ediyor,
 // döngüsel bağımlılığı önlemek için basit mesafe hesabı burada tekrarlanır.
+// ÖNEMLİ: RouteOptimizer.js#geoDist'teki AYNI cos(ortalama enlem) düzeltmesi
+// burada da uygulanır — aksi halde grid hücre boyutu (aşağıdaki scaleLng) ile
+// asıl mesafe testi (geoDist) farklı ölçeklerde çalışır, bu da 3x3 komşuluk
+// taramasının eşik-altı bazı çiftleri (özellikle D-B ayrık, yüksek enlemde)
+// kaçırmasına yol açardı.
 function geoDist(a, b) {
-  const dl = a[0] - b[0], dn = a[1] - b[1];
+  const meanLatRad = ((a[0] + b[0]) / 2) * (Math.PI / 180);
+  const dl = a[0] - b[0];
+  const dn = (a[1] - b[1]) * Math.cos(meanLatRad);
   return Math.sqrt(dl * dl + dn * dn);
+}
+
+// Boylamı KENDİ enlemiyle ölçekler — grid bucket'lamasında hem lat hem
+// scaleLng(lat,lng) ekseni AYNI "izotropik sözde-derece" biriminde olur,
+// geoDist'in kullandığı ölçekle tutarlı kalır. İki uçak eşik mesafesi
+// içindeyken enlemleri neredeyse özdeş olacağından (~50m ≈ 0.00045°), her
+// uçağın KENDİ enlemini kullanması pratikte güvenli/tutarlıdır.
+function scaleLng(lat, lng) {
+  return lng * Math.cos(lat * (Math.PI / 180));
 }
 
 export function buildGrid(aircraftList, cellSize) {
   const grid = new Map();
   for (const ac of aircraftList) {
-    const cx = Math.floor(ac.currentCoords[0] / cellSize);
-    const cy = Math.floor(ac.currentCoords[1] / cellSize);
+    const [lat, lng] = ac.currentCoords;
+    const cx = Math.floor(lat / cellSize);
+    const cy = Math.floor(scaleLng(lat, lng) / cellSize);
     const key = `${cx},${cy}`;
     if (!grid.has(key)) grid.set(key, []);
     grid.get(key).push(ac);
@@ -27,8 +44,9 @@ export function detectCollisionsGrid(aircraftList, thresholdDeg) {
   const seenPairs = new Set();
 
   for (const ac of aircraftList) {
-    const cx = Math.floor(ac.currentCoords[0] / thresholdDeg);
-    const cy = Math.floor(ac.currentCoords[1] / thresholdDeg);
+    const [lat, lng] = ac.currentCoords;
+    const cx = Math.floor(lat / thresholdDeg);
+    const cy = Math.floor(scaleLng(lat, lng) / thresholdDeg);
 
     for (let dx = -1; dx <= 1; dx++) {
       for (let dy = -1; dy <= 1; dy++) {

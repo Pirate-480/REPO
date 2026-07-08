@@ -106,6 +106,31 @@ describe("useSimulationEngine — resetFleet / disbandSwarm / formSwarm", () => 
   });
 });
 
+describe("useSimulationEngine — swapSwarmMembership", () => {
+  it("iki uçağın swarmId'sini takas eder ve her ikisinin de formasyon bağını temizler", () => {
+    const { result } = renderHook(() => useSimulationEngine(1, { current: [] }, false));
+    act(() => {
+      result.current.acRef.current = [
+        { id: 1, swarmId: 1, formationLeaderId: 1, formationOffset: null },
+        { id: 2, swarmId: 3, formationLeaderId: null, formationOffset: null },
+      ];
+    });
+    act(() => { result.current.swapSwarmMembership(1, 2); });
+    const [a1, a2] = [1, 2].map(id => result.current.acRef.current.find(a => a.id === id));
+    expect(a1.swarmId).toBe(3);
+    expect(a2.swarmId).toBe(1);
+    expect(a1.formationLeaderId).toBeNull();
+    expect(a1.formationOffset).toBeNull();
+  });
+
+  it("id'lerden biri bulunamıyorsa no-op'tur", () => {
+    const { result } = renderHook(() => useSimulationEngine(1, { current: [] }, false));
+    act(() => { result.current.acRef.current = [{ id: 1, swarmId: 1 }]; });
+    act(() => { result.current.swapSwarmMembership(1, 999); });
+    expect(result.current.acRef.current[0].swarmId).toBe(1);
+  });
+});
+
 describe("useSimulationEngine — dispatchRoute (sendToTarget) lider-takipçi ataması", () => {
   it("selected[0] lider olur, diğerleri liderin id'sine ve göreli ofsete kilitlenir, hepsi aynı YENİ swarmId'yi paylaşır", () => {
     const { result } = renderHook(() => useSimulationEngine(1, { current: [] }, false));

@@ -14,6 +14,8 @@ export default function FormationBar({
   onClear,          // () => void
   onDisbandSwarm,   // () => void
   onFormSwarm,      // () => void
+  diveEnabled,      // boolean
+  onToggleDive,     // () => void
 }) {
   const count = selectedIds.size;
   if (count === 0) return null;
@@ -70,6 +72,13 @@ export default function FormationBar({
           ✚ Sürü Oluştur
         </button>
         <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Seçili HA'ları sürüden çıkarıp nötr yap">⬡ Sürüyü Dağıt</button>
+        <button
+          className={`cmd-btn ghost ${diveEnabled ? "active" : ""}`}
+          onClick={onToggleDive}
+          title="Seçili unsur(lar) şimdi 25° ile dalışa geçseydi nereye/ne zaman çarpacağını haritada göster/gizle"
+        >
+          ⤵ Dalış Tahmini
+        </button>
         <button className="cmd-btn warn" onClick={onRTB}>↩ Üsse Dönüş</button>
         <button className="cmd-btn ghost" onClick={onClear}>✕ Temizle</button>
       </div>

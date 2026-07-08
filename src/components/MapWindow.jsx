@@ -7,10 +7,12 @@
 // useCesiumViewer'da, tick döngüsü/çarpışma tespiti/marker render'ı ve fare
 // yönetimi kendi modüllerinde (engine/, AircraftLayer, MapLasso) yaşıyor.
 import { useEffect, useRef, useState } from "react";
+import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
+import { latLngToCartesian } from "../engine/cesiumInteraction.js";
 
 import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
-import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
+import { useHybridEngine } from "../hooks/useHybridEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
@@ -44,6 +46,9 @@ import MapCommandPanel from "./MapCommandPanel.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
+import DivePredictionLayer from "./DivePredictionLayer.jsx";
+import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
+import SwarmSwapModal from "./SwarmSwapModal.jsx";
 
 const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
 
@@ -53,7 +58,11 @@ export default function MapWindow() {
   const [dataSource, setDataSource] = useState("SIM"); 
   const drawingStore = useDrawingStore();
   const simEngine = useSimulationEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "SIM");
-  const wsEngine  = useTelemetrySocket(aircraftCount, dataSource === "WS");
+  // "Canlı (WS)" artık GERÇEK Python backend'ine bağlanır (bkz. hooks/useHybridEngine.js
+  // dosya başı yorumu) — hibrit model: bekleyen filo yerel SIM motorundan,
+  // dispatch edilen uçaklar gerçek backend mission'ından gelir. Eski mock WS
+  // (useTelemetrySocket.js) silinmedi ama artık burada çağrılmıyor.
+  const wsEngine  = useHybridEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "WS");
   const engine    = dataSource === "SIM" ? simEngine : wsEngine;
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
@@ -65,6 +74,15 @@ export default function MapWindow() {
   // sessizce ızgara dağılımına düşer (bkz. TelemetryData.js'in default case'i).
   const [formation,   setFormation]   = useState("NONE");
   const [gcsClass,    setGcsClass]    = useState("");
+  // Seçili unsur(lar) için "şimdi 25° ile dalışa geçilseydi nereye/ne zaman
+  // çarpardı" tahmininin haritada gösterilip gösterilmeyeceği — opsiyonel,
+  // FormationBar'daki "Dalış Tahmini" butonuyla açılıp kapanır.
+  const [diveEnabled, setDiveEnabled] = useState(false);
+  // Sürüler arası HA yer değiştirme modalı — hangi HA'dan başlatıldığı ve
+  // (varsa) önizlemedeki aday, haritada AircraftLayer'ın vurgulaması için
+  // ayrı bir Set olarak tutulur (bkz. SwarmSwapModal.jsx#onPreviewChange).
+  const [swapModalSourceId, setSwapModalSourceId] = useState(null);
+  const [swapPreviewIds, setSwapPreviewIds] = useState(new Set());
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
@@ -72,9 +90,7 @@ export default function MapWindow() {
 
   const formationRef = useRef("NONE");
   formationRef.current = formation;
-
-  // ── Karşılıklı-dışlayıcı harita modu (NORMAL/SELECT/DRAW_*) — her çizim
-  // aracı kendi DRAW_* modunu bu hook'un `toggle`'ı üzerinden açıp kapatır.
+  
   const { interactionMode, setInteractionMode, measureMode, setMeasureMode, toggle } = useInteractionMode();
 
   const routeNotice = useNotice();
@@ -89,8 +105,6 @@ export default function MapWindow() {
 
   const blackbox = useBlackboxReport({ engine });
   const fileIO   = useDrawingFileIO({ drawingStore });
-
-  // ── Cesium viewer kurulumu (kamera, geofence, resize) — bkz. hooks/useCesiumViewer.js
   const mapDivRef = useRef(null);
   const viewer = useCesiumViewer(mapDivRef);
 
@@ -113,12 +127,6 @@ export default function MapWindow() {
     setTargetCoord,
   });
 
-  // ── SidePanel'deki "Seç" araç ikonu — gerçek bir AÇIK/KAPALI araç: "Seç"
-  // kapalıyken sol tık haritayı kaydırır (pan), yalnızca bu buton basılıyken
-  // sol tıkla seçim/bounding-box aktif olur (bkz. MapLasso.jsx mode prop'u).
-  // Diğer çizim araçlarıyla (zoneTool.toggleDraw vb.) AYNI toggle deseni —
-  // mevcut seçimi silmez, sadece haritanın hangi sol-tık davranışını
-  // kullanacağını değiştirir.
   const selectTool = { active: interactionMode === "SELECT", toggle: () => toggle("SELECT") };
 
   const handleFormationChange = (mode) => setFormation(mode);
@@ -139,6 +147,42 @@ export default function MapWindow() {
   const handleFormSwarm = () => {
     if (selection.selectedRef.current.size < 2) return;
     engine.formSwarm(selection.selectedRef.current);
+  };
+
+  const handleToggleDive = () => setDiveEnabled(v => !v);
+
+  // "HA Ortala" — kamerayı bu uçağın konumuna kilitler. useCesiumViewer.js'in
+  // mount-zamanı kurulumuyla AYNI heading=0/pitch=-45°/range=6000 üçlüsü
+  // (bilinen-iyi bir çerçeveleme, mevcut zoom/açıyı okumaya çalışmak yerine
+  // sabit bir varsayılana sıfırlar — basit ve öngörülebilir). lookAt'ın hemen
+  // ardından lookAtTransform(IDENTITY) ZORUNLU — aksi halde kamera kalıcı
+  // olarak göreli bir çerçeveye kilitlenir ve MapLasso'nun elle pan matematiği
+  // (camera.position += delta, dünya çerçevesi varsayar) bozulur (bkz.
+  // useCesiumViewer.js'in bu konudaki ayrıntılı yorumu).
+  const handleCenterAircraft = (coords) => {
+    if (!viewer) return;
+    viewer.camera.lookAt(
+      latLngToCartesian(coords),
+      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), 6000)
+    );
+    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+  };
+
+  const handleOpenSwapModal = (aircraftId) => {
+    setSwapModalSourceId(aircraftId);
+    setSwapPreviewIds(new Set([aircraftId]));
+  };
+  const handleCloseSwapModal = () => {
+    setSwapModalSourceId(null);
+    setSwapPreviewIds(new Set());
+  };
+  const handleSwapPreviewChange = (candidateId) => {
+    if (swapModalSourceId == null) return;
+    setSwapPreviewIds(candidateId == null ? new Set([swapModalSourceId]) : new Set([swapModalSourceId, candidateId]));
+  };
+  const handleConfirmSwap = (idA, idB) => {
+    engine.swapSwarmMembership(idA, idB);
+    handleCloseSwapModal();
   };
 
   const handleAircraftCountChange = (count) => {
@@ -184,6 +228,8 @@ export default function MapWindow() {
         onClear={selection.clearSelection}
         onDisbandSwarm={handleDisbandSwarm}
         onFormSwarm={handleFormSwarm}
+        diveEnabled={diveEnabled}
+        onToggleDive={handleToggleDive}
       />
 
       <SidePanel
@@ -213,6 +259,9 @@ export default function MapWindow() {
         markerTool={{ items: markers, remove: drawingStore.remove }}
         expanderOpen={expanderOpen}
         onToggleExpander={() => setExpanderOpen(o => !o)}
+        weatherRef={engine.weatherRef}
+        onCenterAircraft={handleCenterAircraft}
+        onOpenSwapModal={handleOpenSwapModal}
       />
 
       <div className={`map-container ${mainView === "CAMERA" ? "map-container--mini" : ""}`}>
@@ -272,7 +321,11 @@ export default function MapWindow() {
 
             <MarkerLayer viewer={viewer} markers={markers}/>
 
-            <AircraftLayer viewer={viewer} engine={engine} selection={selection} aircraftCount={aircraftCount}/>
+            <AircraftLayer viewer={viewer} engine={engine} selection={selection} aircraftCount={aircraftCount} swapPreviewIds={swapPreviewIds}/>
+
+            <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
+
+            <SwarmCentroidLayer viewer={viewer} engine={engine} selection={selection}/>
 
             <TargetPingLayer viewer={viewer} coord={targetCoord} show={movingCount > 0}/>
 
@@ -374,6 +427,21 @@ export default function MapWindow() {
           onDownload={blackbox.download}
         />
       )}
+
+      {swapModalSourceId != null && (() => {
+        const sourceAc = acs.find(a => a.id === swapModalSourceId);
+        if (!sourceAc) return null;
+        const candidates = acs.filter(a => a.swarmId != null && a.swarmId !== sourceAc.swarmId);
+        return (
+          <SwarmSwapModal
+            sourceAc={sourceAc}
+            candidates={candidates}
+            onPreviewChange={handleSwapPreviewChange}
+            onConfirm={handleConfirmSwap}
+            onClose={handleCloseSwapModal}
+          />
+        );
+      })()}
 
       <CameraFeed
         displayData={acs}

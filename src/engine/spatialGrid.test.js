@@ -1,5 +1,8 @@
 import { describe, it, expect } from "vitest";
 import { buildGrid, detectCollisionsGrid } from "./spatialGrid.js";
+// spatialGrid.js kendi geoDist'ini dışa açmıyor (döngüsel bağımlılığı önlemek
+// için özel tutuluyor) — RouteOptimizer.js'deki AYNI formülü test doğrulaması için kullanıyoruz.
+import { geoDist } from "../services/RouteOptimizer.js";
 
 function ac(id, lat, lng) {
   return { id, currentCoords: [lat, lng] };
@@ -53,5 +56,34 @@ describe("detectCollisionsGrid", () => {
     detectCollisionsGrid(list, threshold);
     const elapsed = performance.now() - start;
     expect(elapsed).toBeLessThan(200); // cömert üst sınır — O(n²)'ye gerileme olursa burada patlar
+  });
+});
+
+// ── Anizotropi — yüksek enlemde hücre eşlemesi geoDist'in ölçeğiyle tutarlı
+// olmalı, aksi halde 3x3 komşuluk taraması gerçek eşik-altı bazı D-B ayrık
+// çiftleri (aralarında 2+ ham hücre olduğunda) tamamen KAÇIRIR. ──
+describe("detectCollisionsGrid — 37-41° enlem bandında anizotropi düzeltmesi", () => {
+  const threshold = 0.001;
+  const lat = 40; // İstanbul/Adana bandı — cos(40°)≈0.766
+
+  it("D-B ayrık, ham boylam farkı 2+ hücre olan ama GERÇEK mesafesi eşik-altı bir çifti kaçırmadan yakalar", () => {
+    // lng1=0.00095 (hücre 0'ın üst ucu), lng2=0.00225 — ham fark 0.0013,
+    // ÖLÇEKSİZ hücreleme bunları 0 ve 2 numaralı (komşu OLMAYAN) hücrelere
+    // koyardı; scaleLng ile ikisi de komşu hücrelere (0 ve 1) düşer.
+    const list = [ac(1, lat, 0.00095), ac(2, lat, 0.00225)];
+    const pairs = detectCollisionsGrid(list, threshold);
+    expect(pairs).toEqual([[1, 2]]);
+  });
+
+  it("aynı çiftin GERÇEKTEN eşik altında olduğunu (geoDist ile) doğrular — yukarıdaki testin ön koşulu", () => {
+    const dist = geoDist([lat, 0.00095], [lat, 0.00225]);
+    expect(dist).toBeLessThan(threshold);
+  });
+
+  it("K-G yönünde AYNI gerçek mesafedeki bir çifti de (referans/simetri) yakalar", () => {
+    const realWorldEquivDelta = geoDist([lat, 0.00095], [lat, 0.00225]);
+    const list = [ac(1, lat, 0), ac(2, lat + realWorldEquivDelta, 0)];
+    const pairs = detectCollisionsGrid(list, threshold);
+    expect(pairs).toEqual([[1, 2]]);
   });
 });

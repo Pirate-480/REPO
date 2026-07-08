@@ -7,7 +7,7 @@ function makeAc(overrides = {}) {
     id: 1, name: "SÜRÜ-001", origin: "ATATÜRK", swarmId: null,
     currentCoords: [...ATATURK_COORDS], targetCoords: [...ATATURK_COORDS],
     waypoints: [], speed: 150, altitude: 2000, pitch: 0, roll: 0,
-    battery: 80, heading: 0, signalStrength: 90,
+    battery: 80, fuel: 80, heading: 0, signalStrength: 90,
     selected: false, moving: false, rtb: false,
     geofenceAlert: false, collisionAlert: false,
     trail: [[...ATATURK_COORDS]], currentTask: IDLE_TASK,
@@ -32,6 +32,48 @@ describe("stepSimulation — düşük batarya otomatik RTB", () => {
     expect(next.waypoints).toEqual([]); // kalan rota iptal edilmiş olmalı
     expect(next.targetCoords).toEqual(computeRtbTarget(ac.id, ac.origin));
     expect(onAlert).toHaveBeenCalledWith(expect.stringContaining("RTB:"), expect.any(String), "warning");
+  });
+});
+
+describe("stepSimulation — yakıt tükenmesi (bataryadan bağımsız)", () => {
+  // Tek tick'in düşüşü (0.004) sonuçtaki 1-ondalık yuvarlamanın altında kaldığından
+  // (bkz. battery'nin de aynı hassasiyeti kullandığı mevcut kod) birkaç tick ilerletilir.
+  function runTicks(ac, n) {
+    let list = [ac];
+    for (let i = 0; i < n; i++) {
+      list = stepSimulation(list, { speed: 10 }, { onAlert: noop, onBlackboxSample: noop }).aircraftList;
+    }
+    return list[0];
+  }
+
+  it("bağımsız (takipçi olmayan) bir uçakta yakıt tick'ler ilerledikçe azalır, batarya ile bağımsız (paylaşılan bir alan değil)", () => {
+    const ac = makeAc({ battery: 80, fuel: 80 });
+    const after = runTicks(ac, 30); // ~30*0.004=0.12 → 1 ondalıkta görünür düşüş
+    expect(after.fuel).toBeLessThan(80);
+    expect(after.fuel).toBeCloseTo(80 - 30 * 0.004, 1);
+    // Batarya da kendi tükenme hızıyla (aynı sabit değer ama AYRI alan) azalır.
+    expect(after.battery).toBeCloseTo(80 - 30 * 0.004, 1);
+  });
+
+  it("yakıt 0'ın altına düşmez (clamp)", () => {
+    const ac = makeAc({ fuel: 0.001 });
+    const { aircraftList } = stepSimulation([ac], { speed: 10 }, { onAlert: noop, onBlackboxSample: noop });
+    expect(aircraftList[0].fuel).toBe(0);
+  });
+
+  it("takipçi uçakta da yakıt kendi başına (liderden bağımsız) tükenir", () => {
+    const leader = makeAc({ id: 1, moving: true, currentCoords: [40, 29], targetCoords: [41, 30], fuel: 90 });
+    const follower = makeAc({
+      id: 2, moving: true, formationLeaderId: 1, formationOffset: [0, 0.001],
+      currentCoords: [40, 29.001], fuel: 50,
+    });
+    let list = [leader, follower];
+    for (let i = 0; i < 30; i++) {
+      list = stepSimulation(list, { speed: 10 }, { onAlert: noop, onBlackboxSample: noop }).aircraftList;
+    }
+    const newFollower = list.find(a => a.id === 2);
+    expect(newFollower.fuel).toBeLessThan(50);
+    expect(newFollower.fuel).toBeCloseTo(50 - 30 * 0.004, 1);
   });
 });
 

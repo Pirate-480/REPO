@@ -27,6 +27,8 @@ const WS_STATUS_META = {
   OPEN:         { color:"#3ddc84", label:"Bağlı" },
   RECONNECTING: { color:"#f5a623", label:"Yeniden bağlanıyor…" },
   CLOSED:       { color:"#ff3b55", label:"Bağlantı yok" },
+  // useHybridEngine.js — gerçek backend mission planlaması/beklemesi başarısız olduğunda.
+  FAILED:       { color:"#ff3b55", label:"Görev başarısız" },
 };
 
 export default function SidePanel({
@@ -52,6 +54,9 @@ export default function SidePanel({
   markerTool = {},
   expanderOpen = false,
   onToggleExpander = () => {},
+  weatherRef,
+  onCenterAircraft = () => {},
+  onOpenSwapModal = () => {},
 }) {
   // Her araç hook'unun (useZoneTool, useRouteTool, ...) döndürdüğü kohezif
   // obje burada, JSX gövdesini değiştirmeden eski düz değişken adlarına açılır.
@@ -366,15 +371,15 @@ export default function SidePanel({
 
           {/* ── Aktif Görevler ─────────────────────────── */}
           <MissionList missions={missions} />
-        </div>
-      )}
 
-      {tab === "TELEMETRI" && (
-        <div className="side-tab-body">
-          {selCount > 0 ? (
-            <UnitDetailsPanel displayData={acs} missions={missions} />
-          ) : (
-            <div className="tab-empty-msg">Seçili birim yok</div>
+          {/* ── Seçili unsur(lar)ın detay paneli — TELEMETRİ sekmesi
+              kaldırıldığından (bkz. TABS yorumu) burada, seçim varken
+              doğrudan SÜRÜ sekmesinin altında gösterilir. ── */}
+          {selCount > 0 && (
+            <UnitDetailsPanel
+              displayData={acs} missions={missions} targets={targets} markers={markers}
+              weatherRef={weatherRef} onCenterAircraft={onCenterAircraft} onOpenSwapModal={onOpenSwapModal}
+            />
           )}
         </div>
       )}

@@ -1,14 +1,23 @@
 // services/TelemetryData.js
 // Uçak verisi üretimi, sabitler, formasyon algoritmaları
 
-export const ATATURK_COORDS       = [40.9769, 28.8146];
-export const ADANA_COORDS         = [37.0035, 35.3289];
+// NOT: bu iki üs, gerçek Python backend'inin (simülasyon-backend/) terrain.tif
+// kapsama alanına (lat 39.0-39.5, lon 32.5-33.0 — Ankara/Polatlı bandı) göre
+// konumlandırılmıştır — backend'e bir mission gönderildiğinde (WS/hibrit mod,
+// bkz. hooks/useHybridEngine.js) uçağın GERÇEK başlangıç konumu bu aralığın
+// dışındaysa backend "terrain sınırları dışında" hatasıyla planlamayı
+// reddediyor. Değerler backend'in kendi referans istemcisinde (simülasyon-
+// backend/index.html) kullanılan, sınırlar içinde olduğu doğrulanmış
+// koordinatlarla AYNIDIR. Adlar ("ATATÜRK"/"ADANA") tarihi/orijinal isimlerdir,
+// coğrafi olarak artık gerçek Atatürk/Adana havalimanlarını TEMSİL ETMEZLER.
+export const ATATURK_COORDS       = [39.42, 32.90];
+export const ADANA_COORDS         = [39.08, 32.58];
 export const COLLISION_DIST_DEG   = 0.00045;   // ~50m
 export const RTB_BATTERY_THRESHOLD = 15;        // %
 export const LOW_SIGNAL_THRESHOLD  = 30;        // RSSI
 
-// Her üs kendi çevresinde ayrı bir güvenlik sınırına sahip — tek bir İstanbul
-// kutusu kullanılırsa ADANA merkezli filo her zaman "sınır dışı" sayılırdı.
+// Her üs kendi çevresinde ayrı bir güvenlik sınırına sahip — tek bir kutu
+// kullanılırsa ADANA merkezli filo her zaman "sınır dışı" sayılırdı.
 const GEOFENCE_DELTA = { north: 0.0211, south: -0.0219, west: -0.0296, east: 0.0304 };
 
 export const GEOFENCE_BOUNDS = {
@@ -55,6 +64,11 @@ export const TASK_TYPES = [
   { id:"HEDEFE_GIT",    label:"Hedefe Git" },
   { id:"HEMEN_DAL",     label:"Hemen Dal" },
   { id:"PISTE_DON",     label:"Piste Dön" },
+  // hooks/useHybridEngine.js — gerçek backend mission'ı POST /plan'a
+  // gönderilip "READY" olana kadar (roadmap/rota planlama zaman alır) uçak
+  // hâlâ görünür/park hâlinde ama zaten "boşta" da değil; bu ara durumu ayrı
+  // bir etiketle gösterir (aksi halde "Beklemede"ye düşerdi).
+  { id:"GOREV_PLANLANIYOR", label:"Görev Planlanıyor" },
 ];
 export const IDLE_TASK = "BEKLEMEDE";
 
@@ -128,6 +142,12 @@ export function makeAircraftName(index) {
   return `SÜRÜ-${num}`;
 }
 
+// Kuyruk numarası — `name` alanından (üst gösterim/liste kimliği) AYRI,
+// gerçek bir İHA kuyruk numarası konvansiyonuna ("UAV-01") daha yakın kısa kimlik.
+export function makeTailNumber(index) {
+  return `UAV-${String(index + 1).padStart(2, '0')}`;
+}
+
 function makeGridCoords(count) {
   const cols = Math.ceil(Math.sqrt(count));
   const rows = Math.ceil(count / cols);
@@ -162,6 +182,7 @@ export function generateInitialAircraftData(count = 16) {
       id:             i + 1,
       swarmId:        null,
       name,
+      tailNumber:     makeTailNumber(i),
       currentCoords:  [lat, lng],
       targetCoords:   [lat, lng],
       waypoints:      [], // hedeften sonra sırayla gidilecek ek noktalar (rota/kaçınma)
@@ -170,6 +191,10 @@ export function generateInitialAircraftData(count = 16) {
       pitch:          Math.round((Math.random() - 0.5) * 6),
       roll:           Math.round((Math.random() - 0.5) * 10),
       battery:        Math.round(80 + Math.random() * 20),
+      // Batarya (sistem/elektronik gücü) ile TAMAMEN bağımsız izlenen ayrı bir
+      // kaynak — menzil hesabı (bkz. UnitDetailsPanel.jsx#estimateFuelRangeKm)
+      // buna dayanır, RTB tetiklemez (sadece batarya eşiği tetikler).
+      fuel:           Math.round(80 + Math.random() * 20),
       heading:        Math.round(Math.random() * 360),
       signalStrength: Math.round(55 + Math.random() * 45),
       selected:       false,

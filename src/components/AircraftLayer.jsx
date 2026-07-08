@@ -13,9 +13,13 @@ import { getSwarmColor } from "../engine/swarmColors.js";
 import { worldToWindowPx, aircraftDisplayHeight } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
 
-// İz her tick'te (33ms) değil, ~200ms'de bir güncellenir — bir iz çizgisinin
-// göze çarpır şekilde her karede değişmesi gerekmiyor, 500 uçak x 110 nokta
-// için gereksiz maliyet.
+// İz her tick'te (33ms) değil, uçak başına ~200ms'de bir güncellenir — bir iz
+// çizgisinin göze çarpır şekilde her karede değişmesi gerekmiyor. YAYILMIŞ:
+// TÜM uçaklar AYNI karede değil (frame % N === 0 olduğunda hepsi birden —
+// 500 uçakta tek karede ~27.500 Cartesian3 tahsisi/güncellemesi demekti),
+// her uçak `frame % N === ac.id % N` olduğunda KENDİ sırası geldiğinde
+// güncellenir — aynı toplam iş 6 kareye eşit dağılır, tek bir karede yük
+// zirvesi (spike) oluşmaz.
 const TRAIL_UPDATE_EVERY_N_TICKS = 6;
 
 // Ekran-uzayı kümeleme — uzaklaşınca/yoğun bölgelerde çakışan billboard'ları
@@ -90,14 +94,48 @@ function colorForStateSelected(ac, isSelected) {
   return swarmColorObj(ac.swarmId);
 }
 
+// ── Tahsis azaltma — Cesium scratch nesneleri ───────────────────────────────
+// billboard.position/label.position setter'ları değeri KOPYALAR (bkz.
+// Cesium kaynağı: `Cartesian3.clone(value, this._position)`) — bu yüzden
+// TEK bir modül-seviyesi scratch Cartesian3'ü tüm uçaklar arasında sırayla
+// paylaşmak güvenlidir: her `billboard.position = scratch` çağrısı anında
+// kendi kopyasını alır, bir sonraki uçak için scratch'in üzerine yazılması
+// önceki billboard'u ETKİLEMEZ. 250 uçak @ 30Hz'de bu, saniyede ~7500 yeni
+// Cartesian3 tahsisini SIFIRA indirir.
+const scratchBillboardPos = new Cesium.Cartesian3();
+const scratchClusterPos = new Cesium.Cartesian3();
+
 // trail bazen (WS bağlantısı henüz ilk kareyi tamamlamamışken/geç gelen
 // telemetri) boş ya da undefined gelebilir — savunmacı kontrol olmadan
 // .map çağrısı tüm katmanı çökertip haritayı beyaz ekrana düşürürdü.
-function trailPositions(trail, height) {
-  return (trail || []).map(p => Cesium.Cartesian3.fromDegrees(p[1], p[0], height));
+//
+// scratchPool: Map<aircraftId, Cartesian3[]> — her uçağın kendi kalıcı
+// Cartesian3 havuzu, iz noktası başına BİR KEZ tahsis edilir ve sonraki her
+// güncellemede fromDegrees'in result parametresiyle YERİNDE yeniden yazılır.
+// DIŞ dizi (result) yine de HER ÇAĞRIDA taze oluşturulur — Cesium'un
+// polyline.positions setter'ının aynı dizi REFERANSINI "değişmemiş" sayıp
+// güncellemeyi sessizce atlama ihtimaline karşı ucuz ama güvenli bir önlem
+// (asıl maliyetli kısım olan Cartesian3 nesneleri yine de paylaşılıp yeniden
+// kullanılıyor — dizinin kendisi sadece birkaç referans, ucuz).
+function trailPositions(trail, height, scratchPool, aircraftId) {
+  const points = trail || [];
+  let pool = scratchPool.get(aircraftId);
+  if (!pool) { pool = []; scratchPool.set(aircraftId, pool); }
+  while (pool.length < points.length) pool.push(new Cesium.Cartesian3());
+
+  const result = Array.from({ length: points.length });
+  for (let i = 0; i < points.length; i++) {
+    result[i] = Cesium.Cartesian3.fromDegrees(points[i][1], points[i][0], height, undefined, pool[i]);
+  }
+  return result;
 }
 
-export default function AircraftLayer({ viewer, engine, selection, aircraftCount }) {
+// Sürüler arası yer değiştirme (SwarmSwapModal.jsx) sırasında önizlemedeki
+// iki uçağı vurgulamak için — idle/selected/rtb tint mantığını EZER (en
+// yüksek öncelik), yeni bir ikon canvas'ı GEREKMEZ, sadece renk override.
+const SWAP_PREVIEW_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
+
+export default function AircraftLayer({ viewer, engine, selection, aircraftCount, swapPreviewIds }) {
   const billboardByIdRef = useRef(new Map());
   const polylineByIdRef  = useRef(new Map());
   const stateKeyByIdRef  = useRef(new Map());
@@ -105,6 +143,8 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
   const clusterBadgesRef = useRef(null);
   const lastClusteredIdsRef = useRef(new Set());
   const clusterMissStreakRef = useRef(new Map());
+  const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
+  const trailScratchPoolRef = useRef(new Map());
 
   // ── Billboard/polyline kurulumu — SADECE filo değiştiğinde (uçak sayısı/reset) ──
   useEffect(() => {
@@ -125,13 +165,14 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
     stateKeyByIdRef.current.clear();
     lastClusteredIdsRef.current = new Set();
     clusterMissStreakRef.current = new Map();
+    trailScratchPoolRef.current = new Map();
 
     engine.acRef.current.forEach(ac => {
       // Geç/eksik telemetri karesi — konumsuz bir uçak için billboard/iz
       // kurmaya çalışmak Cesium'u (ve dolayısıyla tüm haritayı) çökertir.
       if (!ac || !ac.currentCoords) return;
       const line = polylines.add({
-        positions: trailPositions(ac.trail, displayHeight(ac)),
+        positions: trailPositions(ac.trail, displayHeight(ac), trailScratchPoolRef.current, ac.id),
         width: 1.2,
         material: Cesium.Material.fromType(Cesium.Material.PolylineDashType, {
           color: colorForState(ac).withAlpha(0.3),
@@ -141,7 +182,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
       polylineByIdRef.current.set(ac.id, line);
 
       const billboard = billboards.add({
-        position: Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac)),
+        position: Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac), undefined, scratchBillboardPos),
         width: 34, height: 34,
         rotation: Cesium.Math.toRadians(-ac.heading),
         alignedAxis: Cesium.Cartesian3.ZERO, // ekran-uzayı rotasyon (kuzey/heading tabanlı, dünya ekseni değil)
@@ -175,7 +216,6 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
 
     const applyFrame = () => {
       frame++;
-      const updateTrail = frame % TRAIL_UPDATE_EVERY_N_TICKS === 0;
       const doCluster = frame % CLUSTER_UPDATE_EVERY_N_TICKS === 0;
       const selected = selection.selectedRef.current;
 
@@ -217,7 +257,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
           if (g.length < CLUSTER_MIN_COUNT) continue;
           const avgLat = g.reduce((s, m) => s + m.ac.currentCoords[0], 0) / g.length;
           const avgLng = g.reduce((s, m) => s + m.ac.currentCoords[1], 0) / g.length;
-          const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, 0);
+          const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, 0, undefined, scratchClusterPos);
 
           clusterBillboardsRef.current.add({
             position, width: 34, height: 34,
@@ -247,7 +287,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
         if (!billboard) continue;
 
         billboard.show = !lastClustered.has(ac.id);
-        billboard.position = Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac));
+        billboard.position = Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac), undefined, scratchBillboardPos);
         billboard.rotation = Cesium.Math.toRadians(-ac.heading);
 
         const isSel = selected.has(ac.id);
@@ -260,12 +300,16 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
         // (çarpımsal tint) — böylece her sürü ekranda farklı renkte görünür.
         // selected/rtb kendi baskılı rengini korur (tint uygulanmaz = beyaz çarpan).
         billboard.color = key === "idle" ? swarmColorObj(ac.swarmId) : Cesium.Color.WHITE;
-        billboard.scale = isSel ? 1.15 : 1;
+        // Sürü-değiştirme önizlemesi (SwarmSwapModal.jsx) EN YÜKSEK öncelikle
+        // yukarıdaki idle/selected/rtb tint'ini ezer — geçici, en fazla 2 uçak.
+        if (swapPreviewIdsRef.current?.has(ac.id)) billboard.color = SWAP_PREVIEW_COLOR;
+        billboard.scale = isSel || swapPreviewIdsRef.current?.has(ac.id) ? 1.15 : 1;
 
-        if (updateTrail) {
+        // Uçak başına yayılmış iz güncellemesi — bkz. TRAIL_UPDATE_EVERY_N_TICKS yorumu.
+        if (frame % TRAIL_UPDATE_EVERY_N_TICKS === ac.id % TRAIL_UPDATE_EVERY_N_TICKS) {
           const line = polylineByIdRef.current.get(ac.id);
           if (line) {
-            line.positions = trailPositions(ac.trail, displayHeight(ac));
+            line.positions = trailPositions(ac.trail, displayHeight(ac), trailScratchPoolRef.current, ac.id);
             line.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.3);
           }
         }

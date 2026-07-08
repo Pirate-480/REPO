@@ -7,8 +7,40 @@ describe("geoDist", () => {
     expect(geoDist([1, 1], [1, 1])).toBe(0);
   });
 
-  it("Öklid mesafesini doğru hesaplar", () => {
-    expect(geoDist([0, 0], [3, 4])).toBe(5);
+  it("ekvatorda (ortalama enlem=0) tam Pisagor mesafesini hesaplar — cos(0)=1, ölçekleme etkisiz", () => {
+    // a=[1.5,0], b=[-1.5,4] → ortalama enlem TAM 0, dl=3, dn=4 (ham)
+    expect(geoDist([1.5, 0], [-1.5, 4])).toBeCloseTo(5, 10);
+  });
+
+  it("ekvator dışında boylam bileşeni cos(ortalama enlem) ile küçültülür (ham Pisagor'dan biraz daha az)", () => {
+    // a=[0,0], b=[3,4] için ortalama enlem=1.5° — cos(1.5°)≈0.999657, bu
+    // yüzden ham Pisagor sonucu (5) yerine hafifçe daha küçük bir değer beklenir.
+    const d = geoDist([0, 0], [3, 4]);
+    expect(d).toBeLessThan(5);
+    expect(d).toBeCloseTo(4.9989, 4);
+  });
+
+  // ── Anizotropi düzeltmesi — 37-41° enlem bandında aynı GERÇEK mesafe,
+  // yönden bağımsız olarak AYNI geoDist değerini üretmeli. ──
+  it("K-G ve D-B yönünde aynı gerçek (metre) mesafe için aynı geoDist değerini üretir", () => {
+    const lat = 40; // İstanbul/Adana bandı
+    const rawDelta = 0.01;
+    const northSouth = geoDist([lat, 29], [lat + rawDelta, 29]);
+    // D-B'de AYNI gerçek mesafeyi elde etmek için ham boylam farkı 1/cos(lat)
+    // kadar BÜYÜK olmalı (boylam dereceleri bu enlemde daha az gerçek mesafeye karşılık gelir).
+    const cosLat = Math.cos((lat * Math.PI) / 180);
+    const eastWestRawDelta = rawDelta / cosLat;
+    const eastWest = geoDist([lat, 29], [lat, 29 + eastWestRawDelta]);
+    expect(eastWest).toBeCloseTo(northSouth, 8);
+  });
+
+  it("düzeltme OLMASAYDI ne olurdu — aynı HAM derece farkı D-B'de K-G'den daha KÜÇÜK bir geoDist üretir (boylam sıkışması doğru yansıtılıyor)", () => {
+    const lat = 40;
+    const rawDelta = 0.01;
+    const northSouth = geoDist([lat, 29], [lat + rawDelta, 29]);
+    const eastWest = geoDist([lat, 29], [lat, 29 + rawDelta]); // AYNI ham fark, ölçeklenmemiş D-B
+    expect(eastWest).toBeLessThan(northSouth);
+    expect(eastWest).toBeCloseTo(northSouth * Math.cos((lat * Math.PI) / 180), 10);
   });
 });
 

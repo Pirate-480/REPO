@@ -5,22 +5,31 @@
 
 import { useState } from "react";
 import { RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, ATATURK_COORDS, ADANA_COORDS } from "../services/TelemetryData.js";
-import { TICK_MS, BATTERY_DRAIN_PER_TICK } from "../engine/simulationEngine.js";
+import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/simulationEngine.js";
+import { getSwarmColor } from "../engine/swarmColors.js";
 
-export default function UnitDetailsPanel({ displayData, missions = [] }) {
+// targets/markers: drawingStore'daki type==="target"/"marker" çizimleri —
+// "Yer İşareti/Hedef Mesafesi" dropdown'unu besler.
+// weatherRef: useSimulationEngine/useTelemetrySocket'ın döndürdüğü rüzgar ref'i.
+// onCenterAircraft([lat,lng]) / onOpenSwapModal(aircraftId): MapWindow'dan gelen eylemler.
+export default function UnitDetailsPanel({
+  displayData, missions = [], targets = [], markers = [],
+  weatherRef, onCenterAircraft = () => {}, onOpenSwapModal = () => {},
+}) {
   // displayData'dan doğrudan ac.selected oku — Set eşleşme gecikmesi olmaz
   const selected = displayData.filter(a => a.selected);
   const count    = selected.length;
   if (count === 0) return null;
 
   const single = count === 1 ? selected[0] : null;
+  const cardProps = { missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal };
 
   return (
     <div className="telemetry-panel">
       {single ? (
-        <AircraftCard ac={single} missions={missions}/>
+        <AircraftCard ac={single} {...cardProps}/>
       ) : (
-        <MultiSummary aircraft={selected} missions={missions}/>
+        <MultiSummary aircraft={selected} {...cardProps}/>
       )}
     </div>
   );
@@ -44,12 +53,35 @@ function estimateBatteryMinutes(battery) {
   return (ticksLeft * TICK_MS) / 1000 / 60;
 }
 
+// Mevcut yakıt + hızla (sabit kabul edilerek) alınabilecek tahmini menzil (km) —
+// estimateBatteryMinutes ile AYNI desen, sadece eşiksiz (yakıt RTB tetiklemiyor,
+// bkz. simulationEngine.js'in FUEL_DRAIN_PER_TICK yorumu) — süre yakıt sıfırlanana kadar hesaplanır.
+function estimateFuelRangeKm(fuel, speed) {
+  if (fuel <= 0) return 0;
+  const ticksLeft = fuel / FUEL_DRAIN_PER_TICK;
+  const secondsLeft = (ticksLeft * TICK_MS) / 1000;
+  return secondsLeft * (speed / 3600);
+}
+
+// Saniyeyi "Xdk Ysn" biçimine çevirir — DivePredictionLayer.jsx'teki AYNI
+// mantık, iki dosya arasında paylaşılacak kadar büyük olmadığından yerel.
+function formatEta(seconds) {
+  const s = Math.round(seconds);
+  return s >= 60 ? `${Math.floor(s / 60)}dk ${s % 60}sn` : `${s}sn`;
+}
+
+// RouteOptimizer.js'in WIND_DIRS sırasıyla AYNI (K,KD,D,GD,G,GB,B,KB — K=0°'den saat yönünde 45°'lik adımlar)
+const WIND_DIR_DEGREES = { K: 0, KD: 45, D: 90, GD: 135, G: 180, GB: 225, B: 270, KB: 315 };
+
 // ── Tek uçak için tam telemetri kartı ─────────────────────────
 // Hem tekil seçimde hem çoklu seçimin her satırında (aynı, eksiksiz veriyle)
 // kullanılır — "seçilen tüm uçakların verisine erişilebilmeli" isteği burada
 // karşılanıyor: özet tablo değil, her uçak için tam kart.
-function AircraftCard({ ac, missions, title = "Aktif Telemetri" }) {
+function AircraftCard({ ac, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal, title = "Aktif Telemetri" }) {
+  const [distTargetKey, setDistTargetKey] = useState("");
+
   const batClass = ac.battery < RTB_BATTERY_THRESHOLD ? "crit" : ac.battery < 25 ? "warn" : "";
+  const fuelClass = ac.fuel < 15 ? "crit" : ac.fuel < 30 ? "warn" : "";
   const sigClass = ac.signalStrength < LOW_SIGNAL_THRESHOLD ? "crit"
                  : ac.signalStrength < 50 ? "warn" : "good";
   const status   = ac.geofenceAlert  ? "SINIR İHLALİ"
@@ -60,20 +92,39 @@ function AircraftCard({ ac, missions, title = "Aktif Telemetri" }) {
 
   const activeMission = missions.find(m => m.status === "ACTIVE" && m.aircraftIds.includes(ac.id));
 
+  const distanceOptions = [
+    ...targets.map(t => ({ key: `target-${t.id}`, label: t.properties?.name || "Hedef", coordinates: t.coordinates })),
+    ...markers.map(m => ({ key: `marker-${m.id}`, label: m.properties?.label || "İşaret", coordinates: m.coordinates })),
+  ];
+  const selectedDistTarget = distanceOptions.find(o => o.key === distTargetKey) || null;
+
+  const wind = weatherRef?.current;
+  const windDeg = wind && wind.dir != null ? WIND_DIR_DEGREES[wind.dir] : null;
+
+  const hasAlert = ac.geofenceAlert || ac.collisionAlert;
+  const alertParts = [];
+  if (ac.geofenceAlert) alertParts.push("Sınır İhlali");
+  if (ac.collisionAlert) alertParts.push("Çarpışma Riski");
+
   return (
     <>
       {title && <div className="telemetry-panel__title">{title}</div>}
-      <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:8 }}>
+      <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:2 }}>
         <div className="telemetry-panel__name">{ac.name}</div>
         <span className={`popup-badge ${ac.rtb?"rtb":ac.moving?"moving":"idle"}`}>
           {status}
         </span>
+      </div>
+      <div style={{ fontSize:10, color:"var(--c-muted)", fontFamily:"var(--font-mono)", marginBottom:8 }}>
+        {ac.tailNumber}
       </div>
 
       <div className="telemetry-panel__grid">
         <Metric label="Hız"    value={ac.speed}                  unit=" km/s"/>
         <Metric label="İrtifa" value={ac.altitude.toLocaleString()} unit=" FT"/>
         <Metric label="Batarya" value={`${ac.battery.toFixed(0)}`} unit="%" cls={batClass}/>
+        <Metric label="Yakıt" value={`${ac.fuel.toFixed(0)}`} unit="%" cls={fuelClass}/>
+        <Metric label="Menzil" value={estimateFuelRangeKm(ac.fuel, ac.speed).toFixed(0)} unit=" km"/>
         <Metric label="Heading" value={`${ac.heading}`}           unit="°"/>
         <Metric label="Sinyal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
         <Metric label="Menşe"   value={ac.origin}                  unit="" small/>
@@ -110,6 +161,9 @@ function AircraftCard({ ac, missions, title = "Aktif Telemetri" }) {
               unit={`, ${ac.targetCoords[1].toFixed(4)}`}
               small/>
             <Metric label="Hedefe Kalan" value={distKm(ac.currentCoords, ac.targetCoords).toFixed(1)} unit=" km"/>
+            <Metric label="Hedefe Süre"
+              value={formatEta(distKm(ac.currentCoords, ac.targetCoords) / Math.max(1, ac.speed) * 3600)}
+              unit=""/>
           </>
         ) : (
           <Metric label="Durum" value="Mevzide bekliyor" unit="" small/>
@@ -119,13 +173,7 @@ function AircraftCard({ ac, missions, title = "Aktif Telemetri" }) {
       {/* Uçuş durumu — güvenlik, batarya ömrü, üsse mesafe */}
       <div className="telemetry-panel__title" style={{marginTop:12}}>Uçuş Durumu</div>
       <div className="telemetry-panel__grid">
-        <Metric label="Güvenlik Sınırı"
-          value={ac.geofenceAlert ? "Dışarıda" : "İçeride"}
-          unit="" cls={ac.geofenceAlert ? "crit" : "good"}/>
-        <Metric label="Çarpışma Riski"
-          value={ac.collisionAlert ? "Var" : "Yok"}
-          unit="" cls={ac.collisionAlert ? "crit" : "good"}/>
-        <Metric label="Ana Üsse Mesafe"
+        <Metric label="Kalkış Pistine Mesafe"
           value={distKm(ac.currentCoords, originBaseCoords(ac.origin)).toFixed(1)} unit=" km"/>
         <Metric label="Kalan Pil Ömrü"
           value={ac.rtb ? "Dönüşte" : ac.battery <= RTB_BATTERY_THRESHOLD ? "Eşikte" : Math.round(estimateBatteryMinutes(ac.battery))}
@@ -134,6 +182,46 @@ function AircraftCard({ ac, missions, title = "Aktif Telemetri" }) {
         <Metric label="Kayıtlı Rota Noktası" value={ac.trail?.length ?? 0} unit=""/>
         <Metric label="Filo No" value={ac.id} unit=""/>
       </div>
+
+      {/* Alarm/arıza — TEK kompakt satır (ayrıntılı iki metrik kutusu yerine).
+          "alert-strip" adı KULLANILMADI — AlertStrip.jsx'in kaydırılabilir
+          alarm log kutusuyla aynı sınıf adı çakışırdı. */}
+      <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`}>
+        {hasAlert ? `⚠ ${alertParts.join(" · ")}` : "✓ Alarm Yok"}
+      </div>
+
+      {/* Rüzgar */}
+      <div className="telemetry-panel__title" style={{marginTop:12}}>Rüzgar</div>
+      {windDeg != null ? (
+        <div className="telemetry-panel__grid">
+          <Metric label="Yön" value={`${windDeg}°`} unit={` (${wind.dir})`} small/>
+          <Metric label="Kuvvet" value={wind.speed} unit=" km/h"/>
+        </div>
+      ) : (
+        <div style={{ fontSize:11, color:"var(--c-muted)" }}>Rüzgar verisi yok</div>
+      )}
+
+      {/* Yer işareti/hedef mesafesi — serbest seçilebilir dropdown */}
+      {distanceOptions.length > 0 && (
+        <div style={{ marginTop:12 }}>
+          <div className="telemetry-panel__title">Yer İşareti/Hedef Mesafesi</div>
+          <select
+            value={distTargetKey}
+            onChange={e => setDistTargetKey(e.target.value)}
+            style={selectStyle}
+          >
+            <option value="" style={{ background:"#080b10" }}>— Seçiniz —</option>
+            {distanceOptions.map(o => (
+              <option key={o.key} value={o.key} style={{ background:"#080b10" }}>{o.label}</option>
+            ))}
+          </select>
+          {selectedDistTarget && (
+            <div style={{ marginTop:4 }}>
+              <Metric label="Mesafe" value={distKm(ac.currentCoords, selectedDistTarget.coordinates).toFixed(1)} unit=" km"/>
+            </div>
+          )}
+        </div>
+      )}
 
       {/* Görev bilgisi */}
       {activeMission && (
@@ -153,6 +241,18 @@ function AircraftCard({ ac, missions, title = "Aktif Telemetri" }) {
           </div>
         </div>
       )}
+
+      {/* Eylemler */}
+      <div style={{ display:"flex", gap:6, marginTop:12 }}>
+        <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onCenterAircraft(ac.currentCoords)}>
+          ⌖ HA Ortala
+        </button>
+        {ac.swarmId != null && (
+          <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onOpenSwapModal(ac.id)}>
+            ⇄ Sürü Değiştir
+          </button>
+        )}
+      </div>
     </>
   );
 }
@@ -160,7 +260,7 @@ function AircraftCard({ ac, missions, title = "Aktif Telemetri" }) {
 // ── Çoklu seçim ──────────────────────────────────────────────
 // Üstte kısa bir sürü özeti, altında TEK bir uçağın tam kartı — ◀/▶ ve
 // açılır seçici ile seçili uçaklar arasında istediğin an geçiş yapılır.
-function MultiSummary({ aircraft, missions }) {
+function MultiSummary({ aircraft, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal }) {
   const [idx, setIdx] = useState(0);
   const safeIdx  = aircraft.length > 0 ? idx % aircraft.length : 0;
   const current  = aircraft[safeIdx] ?? null;
@@ -184,6 +284,17 @@ function MultiSummary({ aircraft, missions }) {
         {alerts > 0 && <Metric label="Alarm" value={alerts} unit="" cls="crit"/>}
       </div>
 
+      {/* Seçili uçak sürü içindeyse haritada KENDİ sürü renginden farklı,
+          seçim rengiyle (camgöbeği — bkz. AircraftLayer.jsx'in SELECTED_COLOR
+          önceliği, swarm tint'ini otomatik ezer) işaretlenir; burada hangi
+          sürüden olduğu kendi rengiyle ayrıca gösterilir. */}
+      {current?.swarmId != null && (
+        <div style={{ display:"flex", alignItems:"center", gap:6, margin:"6px 0 0", fontSize:10, color:"var(--c-muted)" }}>
+          <span className="color-swatch" style={{ background: getSwarmColor(current.swarmId) }}/>
+          <span>SÜRÜ-{current.swarmId} içinde — haritada seçim rengiyle (camgöbeği) işaretli</span>
+        </div>
+      )}
+
       {/* ── Uçak seçici — ◀/▶ ve açılır liste ile istenen ana geç ── */}
       <div style={{ display:"flex", alignItems:"center", gap:6, margin:"10px 0 8px" }}>
         <button onClick={goPrev} style={navBtnStyle}>◀</button>
@@ -205,7 +316,13 @@ function MultiSummary({ aircraft, missions }) {
         </span>
       </div>
 
-      {current && <AircraftCard ac={current} missions={missions} title={null}/>}
+      {current && (
+        <AircraftCard
+          ac={current} missions={missions} targets={targets} markers={markers}
+          weatherRef={weatherRef} onCenterAircraft={onCenterAircraft} onOpenSwapModal={onOpenSwapModal}
+          title={null}
+        />
+      )}
     </>
   );
 }
