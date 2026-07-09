@@ -18,10 +18,53 @@ export function cartesianToLatLng(cartesian) {
 }
 
 // Ekran noktasının altındaki zemin ([lat,lng]) — ufuk/gökyüzüne bakarken
-// (ray elipsoidi kesmiyorsa) null döner, çağıran taraf bunu görmezden gelmeli.
+// (ray hiçbir şeyi kesmiyorsa) null döner, çağıran taraf bunu görmezden gelmeli.
+//
+// ÖNEMLİ: camera.pickEllipsoid DÜZ WGS84 elipsoidiyle (irtifa=0 datum) kesişim
+// bulur — gerçek arazi rölyefini TAMAMEN yok sayar. Türkiye geneli quantized-
+// mesh arazi verisi eklendiğinden beri (bkz. cesiumProviders.js) bu dağlık
+// bölgelerde yanlış bir nokta döndürür (eğik kamerada sapma irtifa arttıkça
+// büyür). scene.globe.pick kamera ışınını YÜKLENMİŞ arazi karolarının GERÇEK
+// yüzeyiyle kesiştirir, ekranda görünen zeminle eşleşir — ama SADECE o an
+// render edilen karolarla sınırlıdır: karo henüz yüklenmemişse/kamera açısı
+// müsait değilse `undefined` döner (pickEllipsoid'in neredeyse hiç
+// başarısız olmayan davranışının aksine). Bu yüzden globe.pick önce denenir,
+// başarısız olursa pickEllipsoid'e düşülür — orta-çift-tık menüsünün/hedef-
+// bölge-rota yerleştirmenin globe.pick'in ara sıra boş dönmesi yüzünden
+// SESSİZCE hiçbir şey yapmaması (bkz. "alan tanımlamayı bozmuşsun") böylece
+// önlenir, düz-zeminde zaten ikisi de aynı sonucu verir.
 export function pickGroundLatLng(viewer, screenPosition) {
-  const cartesian = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
+  const ray = viewer.camera.getPickRay(screenPosition);
+  const terrainHit = ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined;
+  const cartesian = terrainHit ?? viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
   return cartesian ? cartesianToLatLng(cartesian) : null;
+}
+
+// Alt bar CURSOR/ALT okuması için: pickGroundLatLng + groundElevationMeters'ı
+// AYRI AYRI çağırmak, ALT'ın CURSOR'dan FARKLI bir noktanın yüksekliğini
+// göstermesine yol açabiliyordu — pickGroundLatLng globe.pick başarısız
+// olduğunda pickEllipsoid'e (elipsoid yüzeyi, ekranda görünenden yatay olarak
+// UZAK bir nokta) düşüyor, ama groundElevationMeters o (yanlış) lat/lng'de
+// getHeight sorgusu yapınca anlamsız bir rakım (ör. dağlık bir bölgede
+// negatif) dönebiliyordu ("rakım hala yanlış" — Uludağ'da ALT:-459m örneği).
+// Bu fonksiyon ikisini TEK ışın-arazi kesişiminden türetir: gerçek arazi
+// vurulduysa {latlng, elevation} o kesişimin KENDİ yüksekliğinden gelir;
+// vurulamadıysa (ray gökyüzünü/karo-yüklenmemiş bölgeyi kesiyorsa) CURSOR yine
+// de kullanılabilirlik için elipsoide düşer ama ALT kasıtlı olarak `null`
+// döner (çağıran taraf "—" göstermeli) — güvenilmez bir yatay konumun
+// yüksekliğini asla göstermemek için.
+export function pickGroundLatLngWithElevation(viewer, screenPosition) {
+  const ray = viewer.camera.getPickRay(screenPosition);
+  const terrainHit = ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined;
+  if (terrainHit) {
+    const carto = Cesium.Cartographic.fromCartesian(terrainHit);
+    return {
+      latlng: [Cesium.Math.toDegrees(carto.latitude), Cesium.Math.toDegrees(carto.longitude)],
+      elevation: carto.height,
+    };
+  }
+  const cartesian = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
+  return cartesian ? { latlng: cartesianToLatLng(cartesian), elevation: null } : null;
 }
 
 // Bir [lat,lng] noktasındaki arazi yüksekliği (metre) — o an takılı olan

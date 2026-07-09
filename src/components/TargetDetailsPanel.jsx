@@ -8,7 +8,7 @@ import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { orthometricAltitudeM } from "../engine/egm96Placeholder.js";
 import Icon from "./icons/Icon.jsx";
 
-export default function TargetDetailsPanel({ target, onSave, onDelete, onClose }) {
+export default function TargetDetailsPanel({ target, onSave, onDelete, onClose, onGoTo = () => {} }) {
   const [name, setName] = useState(target.properties.name || "");
   const [color, setColor] = useState(target.properties.color);
   const [importance, setImportance] = useState(target.properties.importance);
@@ -45,7 +45,12 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose }
       <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
           <span className="modal-title"><Icon name="target"/> HEDEF DETAYLARI</span>
-          <button className="modal-close" onClick={onClose}>KAPAT</button>
+          <div style={{ display:"flex", gap:8, alignItems:"center" }}>
+            <button className="btn" onClick={onGoTo} title="Kamerayı bu hedefe odakla">
+              <Icon name="locate" size={13}/> Haritada Göster
+            </button>
+            <button className="modal-close" onClick={onClose}>KAPAT</button>
+          </div>
         </div>
 
         <div style={{ padding: 16 }}>

@@ -22,6 +22,10 @@ export default function MarkerLayer({ viewer, markers }) {
         outlineColor: Cesium.Color.WHITE,
         outlineWidth: 1,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        // bkz. TargetLayer.jsx'in aynı konudaki yorumu — height:0 sabit
+        // kalırsa eğik kamerada işaret, tıklanan gerçek noktadan yatay
+        // olarak kaymış görünür.
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
       },
     }));
     return () => entities.forEach(e => viewer.entities.remove(e));

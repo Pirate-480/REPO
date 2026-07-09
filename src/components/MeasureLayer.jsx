@@ -128,26 +128,28 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
           polyline: {
             positions: linePoints.map(p => latLngToCartesian(p)),
             width: 2,
+            clampToGround: true,
             material: new Cesium.PolylineDashMaterialProperty({ color: MEASURE_COLOR, dashLength: 8 }),
           },
         }));
       }
       points.forEach((p, i) => entities.push(viewer.entities.add({
         position: latLngToCartesian(p),
-        point: { pixelSize: i === 0 ? 10 : 7, color: MEASURE_COLOR },
+        point: { pixelSize: i === 0 ? 10 : 7, color: MEASURE_COLOR, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND },
       })));
     } else {
       if (points.length === 1) {
         entities.push(viewer.entities.add({
           position: latLngToCartesian(points[0]),
-          point: { pixelSize: 10, color: MEASURE_COLOR },
+          point: { pixelSize: 10, color: MEASURE_COLOR, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND },
         }));
         if (hoverPoint) {
           const radius = haversineMeters(points[0], hoverPoint);
           entities.push(viewer.entities.add({
             position: latLngToCartesian(points[0]),
             ellipse: {
-              semiMajorAxis: radius, semiMinorAxis: radius, height: 0,
+              semiMajorAxis: radius, semiMinorAxis: radius,
+              heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
               material: MEASURE_COLOR.withAlpha(0.08),
               outline: true, outlineColor: MEASURE_COLOR,
             },
@@ -194,12 +196,16 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
 function addMeasurementEntity(viewer, m) {
   const { kind } = m.properties;
   const id = `measurement-${m.id}`;
+  // height:0 yerine CLAMP_TO_GROUND — bkz. ZoneDrawLayer.jsx'in aynı konudaki
+  // ayrıntılı yorumu: gerçek arazi verisi + depthTestAgainstTerrain açıkken
+  // height:0'da kalan bir dolgu, arazinin gerçek yüksekliği 0'ın üstünde
+  // olduğu HER yerde derinlik testiyle tamamen gizleniyordu.
   if (kind === "AREA") {
     return viewer.entities.add({
       id,
       polygon: {
         hierarchy: m.coordinates.map(p => latLngToCartesian(p)),
-        height: 0,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         material: MEASURE_COLOR.withAlpha(0.12),
         outline: true,
         outlineColor: MEASURE_COLOR,
@@ -213,7 +219,7 @@ function addMeasurementEntity(viewer, m) {
       ellipse: {
         semiMajorAxis: m.properties.radiusMeters,
         semiMinorAxis: m.properties.radiusMeters,
-        height: 0,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         material: MEASURE_COLOR.withAlpha(0.1),
         outline: true,
         outlineColor: MEASURE_COLOR,
@@ -229,6 +235,7 @@ function addMeasurementEntity(viewer, m) {
     polyline: {
       positions: m.coordinates.map(p => latLngToCartesian(p)),
       width: 6,
+      clampToGround: true,
       material: new Cesium.PolylineGlowMaterialProperty({
         glowPower: 0.25,
         taperPower: 1,

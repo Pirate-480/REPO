@@ -54,18 +54,21 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
         polyline: {
           positions: points.map(p => latLngToCartesian(p)),
           width: 3,
+          clampToGround: true,
           material: ROUTE_COLOR.withAlpha(0.85),
         },
       }));
     }
     points.forEach((p, i) => entities.push(viewer.entities.add({
       position: latLngToCartesian(p),
-      point: { pixelSize: i === 0 ? 10 : 7, color: ROUTE_COLOR },
+      point: { pixelSize: i === 0 ? 10 : 7, color: ROUTE_COLOR, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND },
     })));
     return () => entities.forEach(e => viewer.entities.remove(e));
   }, [viewer, active, points]);
 
-  // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir
+  // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.
+  // clampToGround: true — bkz. ZoneDrawLayer.jsx'in CLAMP_TO_GROUND yorumu,
+  // aynı height:0/derinlik-testi görünmezliği rotalarda da geçerliydi.
   useEffect(() => {
     if (!viewer) return;
     const entities = routes.map(r => viewer.entities.add({
@@ -73,6 +76,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
       polyline: {
         positions: r.coordinates.map(p => latLngToCartesian(p)),
         width: 3,
+        clampToGround: true,
         material: ROUTE_COLOR.withAlpha(0.6),
       },
     }));

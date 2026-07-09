@@ -35,12 +35,14 @@ const CLUSTER_UPDATE_EVERY_N_TICKS = 5;
 // ikonlarıyla görünür kalır, kümeleme sadece gerçekten kalabalık noktalarda devreye girer.
 const CLUSTER_CELL_PX = 34;
 const CLUSTER_MIN_COUNT = 4; // 1-3'lük gruplar normal billboard olarak kalır
+// Zaten kümeli bir uçak, ızgara hücre sınırında bir-iki komşusunu geçici
+// kaybetse bile kümede KALIR (CLUSTER_MIN_COUNT'a değil bu daha düşük eşiğe
+// bakılır) — Schmitt-trigger (giriş/çıkış eşiği farklı) deseni: tek bir sabit
+// eşikte grup büyüklüğü sınırda 3↔4 arasında gidip geldikçe her ~166ms'de bir
+// küme rozeti açılıp kapanıyordu ("yanıp sönme", özellikle uzaktan bakışta
+// birçok uçağın birbirine yakın düştüğü durumda belirgindi).
+const CLUSTER_MIN_COUNT_STICKY = CLUSTER_MIN_COUNT - 1;
 const CLUSTER_BADGE_OFFSET = new Cesium.Cartesian2(14, -14); // ikonun sağ-üst köşesi
-// Bir uçak, kümeden art arda kaç yeniden-hesaplamada (~166ms aralıklarla)
-// çıkmış görünürse GERÇEKTEN kümeden ayrılmış sayılır — ızgara hücre sınırında
-// gidip gelen bir uçağın billboard'unun her ~166ms'de bir görünüp kaybolması
-// ("parlama") bu gecikmeyle önlenir.
-const CLUSTER_EXIT_HYSTERESIS = 2;
 // Küme rozeti/ikonu tek bir sabit "küme rengi" kullanır — içindeki uçaklar
 // farklı sürülerden gelip farklı iz renklerine sahip olabildiği için (ekran-
 // uzayı kümeleme sürüden bağımsız), karışık renkler yerine tutarlı tek renk.
@@ -142,7 +144,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
   const clusterBillboardsRef = useRef(null);
   const clusterBadgesRef = useRef(null);
   const lastClusteredIdsRef = useRef(new Set());
-  const clusterMissStreakRef = useRef(new Map());
+  const clusterStickyKeyRef = useRef(new Map()); // bkz. clustering.js'in stickyKeyById yorumu
   const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
   const trailScratchPoolRef = useRef(new Map());
 
@@ -164,7 +166,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
     polylineByIdRef.current.clear();
     stateKeyByIdRef.current.clear();
     lastClusteredIdsRef.current = new Set();
-    clusterMissStreakRef.current = new Map();
+    clusterStickyKeyRef.current = new Map();
     trailScratchPoolRef.current = new Map();
 
     engine.acRef.current.forEach(ac => {
@@ -228,33 +230,42 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
           const p = worldToWindowPx(viewer, ac.currentCoords, displayHeight(ac));
           if (p) projected.push({ id: ac.id, x: p.x, y: p.y, ac });
         }
-        const groups = groupByScreenGrid(projected, CLUSTER_CELL_PX);
+        // marginPx: hücre sınırına yakın duran bir uçağın, kendisi hiç
+        // hareket etmese bile kamera/render kaynaklı bir-iki piksellik
+        // oynamayla farklı bir bucket'a atlayıp küme rozetinin konumunu
+        // kaydırmasını önler (bkz. clustering.js'in stickyKeyById yorumu).
+        const CLUSTER_STICKY_MARGIN_PX = 6;
+        const groups = groupByScreenGrid(projected, CLUSTER_CELL_PX, {
+          stickyKeyById: clusterStickyKeyRef.current,
+          marginPx: CLUSTER_STICKY_MARGIN_PX,
+        });
+        const previouslyClustered = lastClusteredIdsRef.current;
+
+        // ÖNEMLİ (eski hâlin "yanıp sönme" bug'ı): önceki sürüm, hangi uçakların
+        // "kümeli" sayılacağına histerezis'li ayrı bir set (nextClustered) ile
+        // karar veriyor, ama rozet/küme-ikonu render döngüsünü HÂLÂ ham
+        // `groups`'a göre çiziyordu. Bir uçağın grubu eşiğin altına düşünce
+        // histerezis onu "kümeli" saymaya (individual billboard GİZLİ) devam
+        // ediyordu, ama ham grup artık eşiği karşılamadığından o grup için HİÇBİR
+        // rozet çizilmiyordu — uçak birkaç yeniden-hesaplama boyunca (~332ms)
+        // NE tekil ikon NE rozet olarak görünüyordu (tamamen kayboluyordu),
+        // özellikle uzaktan bakışta (çok uçak sınır eşiğine yakın kümelendiğinde)
+        // bu tekrar tekrar olup "titreme/yanıp sönme" gibi algılanıyordu.
+        // Düzeltme: kümeli sayılma kararı VE rozet render'ı AYNI döngüde, AYNI
+        // veriden yapılır — ikisi hiçbir zaman birbirinden sapamaz.
         const rawClustered = new Set();
-        for (const g of groups) {
-          if (g.length >= CLUSTER_MIN_COUNT) g.forEach(m => rawClustered.add(m.id));
-        }
-
-        // Histerezis: bir uçak bu turda kümede değilse hemen "kümeden çıktı"
-        // sayılmaz — art arda CLUSTER_EXIT_HYSTERESIS kez kümesiz görünmesi
-        // gerekir. Izgara sınırında gidip gelen uçakların billboard'unun her
-        // yeniden hesaplamada görünüp kaybolmasını (parlama) önler.
-        const missStreak = clusterMissStreakRef.current;
-        const nextClustered = new Set(rawClustered);
-        for (const id of lastClusteredIdsRef.current) {
-          if (rawClustered.has(id)) { missStreak.delete(id); continue; }
-          const streak = (missStreak.get(id) || 0) + 1;
-          if (streak < CLUSTER_EXIT_HYSTERESIS) {
-            missStreak.set(id, streak);
-            nextClustered.add(id); // henüz eşiği aşmadı — kümede kalmaya devam
-          } else {
-            missStreak.delete(id);
-          }
-        }
-
         clusterBillboardsRef.current.removeAll();
         clusterBadgesRef.current.removeAll();
         for (const g of groups) {
-          if (g.length < CLUSTER_MIN_COUNT) continue;
+          // Schmitt-trigger: yeni bir küme CLUSTER_MIN_COUNT ister, ama bir
+          // önceki turda zaten kümeli olan üyeler içeren bir grup, sınırda bir
+          // üyesini kaybetse bile CLUSTER_MIN_COUNT_STICKY ile kümeli kalır.
+          const wasClustered = g.some(m => previouslyClustered.has(m.id));
+          const isCluster = g.length >= CLUSTER_MIN_COUNT ||
+            (wasClustered && g.length >= CLUSTER_MIN_COUNT_STICKY);
+          if (!isCluster) continue;
+          g.forEach(m => rawClustered.add(m.id));
+
           const avgLat = g.reduce((s, m) => s + m.ac.currentCoords[0], 0) / g.length;
           const avgLng = g.reduce((s, m) => s + m.ac.currentCoords[1], 0) / g.length;
           const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, 0, undefined, scratchClusterPos);
@@ -277,7 +288,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           });
         }
-        lastClusteredIdsRef.current = nextClustered;
+        lastClusteredIdsRef.current = rawClustered;
       }
       const lastClustered = lastClusteredIdsRef.current;
 

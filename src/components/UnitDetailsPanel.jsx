@@ -16,6 +16,7 @@ import Icon from "./icons/Icon.jsx";
 export default function UnitDetailsPanel({
   displayData, missions = [], targets = [], markers = [],
   weatherRef, onCenterAircraft = () => {}, onOpenSwapModal = () => {},
+  followAircraftId = null, onToggleFollow = () => {},
 }) {
   // displayData'dan doğrudan ac.selected oku — Set eşleşme gecikmesi olmaz
   const selected = displayData.filter(a => a.selected);
@@ -23,7 +24,10 @@ export default function UnitDetailsPanel({
   if (count === 0) return null;
 
   const single = count === 1 ? selected[0] : null;
-  const cardProps = { missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal };
+  const cardProps = {
+    missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
+    followAircraftId, onToggleFollow,
+  };
 
   return (
     <div className="telemetry-panel">
@@ -78,7 +82,10 @@ const WIND_DIR_DEGREES = { K: 0, KD: 45, D: 90, GD: 135, G: 180, GB: 225, B: 270
 // Hem tekil seçimde hem çoklu seçimin her satırında (aynı, eksiksiz veriyle)
 // kullanılır — "seçilen tüm uçakların verisine erişilebilmeli" isteği burada
 // karşılanıyor: özet tablo değil, her uçak için tam kart.
-function AircraftCard({ ac, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal, title = "Aktif Telemetri" }) {
+function AircraftCard({
+  ac, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
+  followAircraftId = null, onToggleFollow = () => {}, title = "Aktif Telemetri",
+}) {
   const [distTargetKey, setDistTargetKey] = useState("");
 
   const batClass = ac.battery < RTB_BATTERY_THRESHOLD ? "crit" : ac.battery < 25 ? "warn" : "";
@@ -249,6 +256,14 @@ function AircraftCard({ ac, missions, targets, markers, weatherRef, onCenterAirc
         <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onCenterAircraft(ac.currentCoords)}>
           <Icon name="locate" size={13}/> HA Ortala
         </button>
+        <button
+          className={`cmd-btn ghost ${followAircraftId === ac.id ? "active" : ""}`}
+          style={{ flex:1 }}
+          onClick={() => onToggleFollow(ac.id)}
+          title="Uçak hareket ederken haritayı ona kilitli tut"
+        >
+          <Icon name="locate" size={13}/> {followAircraftId === ac.id ? "Takipte" : "Takip Et"}
+        </button>
         {ac.swarmId != null && (
           <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onOpenSwapModal(ac.id)}>
             <Icon name="swap" size={13}/> Sürü Değiştir
@@ -262,7 +277,10 @@ function AircraftCard({ ac, missions, targets, markers, weatherRef, onCenterAirc
 // ── Çoklu seçim ──────────────────────────────────────────────
 // Üstte kısa bir sürü özeti, altında TEK bir uçağın tam kartı — ◀/▶ ve
 // açılır seçici ile seçili uçaklar arasında istediğin an geçiş yapılır.
-function MultiSummary({ aircraft, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal }) {
+function MultiSummary({
+  aircraft, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
+  followAircraftId = null, onToggleFollow = () => {},
+}) {
   const [idx, setIdx] = useState(0);
   const safeIdx  = aircraft.length > 0 ? idx % aircraft.length : 0;
   const current  = aircraft[safeIdx] ?? null;
@@ -322,6 +340,7 @@ function MultiSummary({ aircraft, missions, targets, markers, weatherRef, onCent
         <AircraftCard
           ac={current} missions={missions} targets={targets} markers={markers}
           weatherRef={weatherRef} onCenterAircraft={onCenterAircraft} onOpenSwapModal={onOpenSwapModal}
+          followAircraftId={followAircraftId} onToggleFollow={onToggleFollow}
           title={null}
         />
       )}

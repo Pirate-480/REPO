@@ -40,6 +40,13 @@ export default function TargetLayer({ viewer, targets, active, onMapClick, onCan
         outlineColor: Cesium.Color.fromCssColorString(t.properties.color),
         outlineWidth: 2,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        // height:0 sabitti — derinlik testi kapalı olduğundan (yukarıdaki
+        // satır) nokta hiçbir zaman "gizlenmiyordu" ama gerçek arazi
+        // yüksekliğinden bağımsız her zaman deniz seviyesinde render
+        // ediliyordu; eğik kamerada bu, noktanın tıklanan yerden yatay
+        // olarak kaymış görünmesine yol açıyordu (bkz. CesiumLabelOverlay.jsx'in
+        // aynı konudaki yorumu).
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
       },
     }));
     return () => entities.forEach(e => viewer.entities.remove(e));

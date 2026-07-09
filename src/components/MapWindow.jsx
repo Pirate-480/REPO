@@ -9,7 +9,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
-import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, groundElevationMeters } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
 import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
@@ -98,6 +98,11 @@ export default function MapWindow() {
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
   const [expanderOpen, setExpanderOpen] = useState(false);
+  // "Takip Et" (auto-follow) — açıkken kamera bu id'deki uçağı her karede
+  // DEĞİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
+  // ortalar; null ise takip kapalı. UnitDetailsPanel'deki "Ortala" butonunun
+  // yanına eklenen toggle bunu besler.
+  const [followAircraftId, setFollowAircraftId] = useState(null);
 
   const formationRef = useRef("NONE");
   formationRef.current = formation;
@@ -136,6 +141,7 @@ export default function MapWindow() {
     setEditingZoneId: zoneTool.edit,
     setEditingRouteId: routeTool.edit,
     setTargetCoord,
+    setExpanderOpen,
   });
 
   const selectTool = { active: interactionMode === "SELECT", toggle: () => toggle("SELECT") };
@@ -166,22 +172,62 @@ export default function MapWindow() {
 
   const handleToggleDive = () => setDiveEnabled(v => !v);
 
-  // "HA Ortala" — kamerayı bu uçağın konumuna kilitler. useCesiumViewer.js'in
-  // mount-zamanı kurulumuyla AYNI heading=0/pitch=-45°/range=6000 üçlüsü
-  // (bilinen-iyi bir çerçeveleme, mevcut zoom/açıyı okumaya çalışmak yerine
-  // sabit bir varsayılana sıfırlar — basit ve öngörülebilir). lookAt'ın hemen
-  // ardından lookAtTransform(IDENTITY) ZORUNLU — aksi halde kamera kalıcı
-  // olarak göreli bir çerçeveye kilitlenir ve MapLasso'nun elle pan matematiği
-  // (camera.position += delta, dünya çerçevesi varsayar) bozulur (bkz.
-  // useCesiumViewer.js'in bu konudaki ayrıntılı yorumu).
-  const handleCenterAircraft = (coords) => {
+  // Kamerayı bir [lat,lng] noktasına kilitler — "HA Ortala" ve hedef "Haritada
+  // Göster" butonlarının paylaştığı TEK yer. useCesiumViewer.js'in mount-zamanı
+  // kurulumuyla AYNI heading=0/pitch=-45°/range=6000 üçlüsü (bilinen-iyi bir
+  // çerçeveleme, mevcut zoom/açıyı okumaya çalışmak yerine sabit bir varsayılana
+  // sıfırlar — basit ve öngörülebilir). lookAt'ın hemen ardından
+  // lookAtTransform(IDENTITY) ZORUNLU — aksi halde kamera kalıcı olarak göreli
+  // bir çerçeveye kilitlenir ve MapLasso'nun elle pan matematiği (camera.position
+  // += delta, dünya çerçevesi varsayar) bozulur (bkz. useCesiumViewer.js'in bu
+  // konudaki ayrıntılı yorumu).
+  //
+  // ÖNEMLİ: hedef nokta irtifası HER ZAMAN 0 (deniz seviyesi) VARSAYILIYORDU —
+  // Türkiye geneli gerçek arazi verisi eklenmeden önce (düz EllipsoidTerrain)
+  // bu zaten doğruydu. Artık dağlık bölgelerde 0 irtifa genelde arazinin
+  // ALTINDA kalıyor; useCesiumViewer.js'te açık olan
+  // screenSpaceCameraController.enableCollisionDetection bunu tespit edip
+  // kamerayı lookAt'ın hesapladığı konumdan farklı bir yere "düzeltiyor" —
+  // dışarıdan "Ortala bazen yanlış koordinata odaklanıyor/kaçırıyor" gibi
+  // görünen budur. O noktadaki GERÇEK arazi yüksekliğini hedef alarak collision-
+  // detection'ın lookAt sonucunu ezmesi önlenir (henüz o karonun arazi verisi
+  // yüklenmemişse groundElevationMeters null döner, o durumda eski davranışa —
+  // 0 — düşülür).
+  const focusCameraOnPoint = (coords) => {
     if (!viewer) return;
+    const groundHeight = groundElevationMeters(viewer, coords) ?? 0;
     viewer.camera.lookAt(
-      latLngToCartesian(coords),
+      latLngToCartesian(coords, groundHeight),
       new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), 6000)
     );
     viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
   };
+  const handleCenterAircraft = (coords) => focusCameraOnPoint(coords);
+
+  // "Takip Et" toggle — aynı id'ye tekrar basmak takibi kapatır.
+  const handleToggleFollow = (aircraftId) => {
+    setFollowAircraftId(current => current === aircraftId ? null : aircraftId);
+  };
+
+  // Takip aktifken kamerayı HER TICK'te (33ms) değil ~1sn'de bir yeniden
+  // ortalar — AircraftLayer.jsx'teki "throttle'sız yüksek frekanslı state
+  // güncellemesi ana-thread'i render döngüsüyle rekabete sokup titremeye yol
+  // açar" bulgusuyla AYNI gerekçe (bkz. useMapInteractions.js'in MOUSE_MOVE
+  // yorumu) — burada da her karede lookAt çağırmak aynı sınıf soruna yol açardı.
+  const FOLLOW_UPDATE_MS = 1000;
+  useEffect(() => {
+    if (!followAircraftId || !viewer) return;
+    let lastAt = 0;
+    return engine.subscribe(() => {
+      const now = performance.now();
+      if (now - lastAt < FOLLOW_UPDATE_MS) return;
+      lastAt = now;
+      const ac = engine.acRef.current.find(a => a?.id === followAircraftId);
+      if (!ac || !ac.currentCoords) { setFollowAircraftId(null); return; }
+      focusCameraOnPoint(ac.currentCoords);
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [followAircraftId, viewer, engine]);
 
   const handleOpenSwapModal = (aircraftId) => {
     setSwapModalSourceId(aircraftId);
@@ -276,6 +322,8 @@ export default function MapWindow() {
         onToggleExpander={() => setExpanderOpen(o => !o)}
         weatherRef={engine.weatherRef}
         onCenterAircraft={handleCenterAircraft}
+        followAircraftId={followAircraftId}
+        onToggleFollow={handleToggleFollow}
         onOpenSwapModal={handleOpenSwapModal}
       />
 
@@ -429,6 +477,7 @@ export default function MapWindow() {
           onSave={targetTool.save}
           onDelete={targetTool.remove}
           onClose={targetTool.closeEditing}
+          onGoTo={() => focusCameraOnPoint(targetTool.editing.coordinates)}
         />
       )}
 

@@ -33,7 +33,17 @@ simülasyon-backend/dem_turkey_raw/
 
 # Python sanal ortamı — yerel kuruluma özgü, binlerce paket dosyası.
 simülasyon-backend/venv/
+venv/
+kinematik/venv/
 
 # Python bytecode cache — çalıştırılan yorumlayıcıya göre değişir, kaynak değil.
 __pycache__/
 *.pyc
+
+# kinematik backend'in her /plan isteğinde ürettiği geçici görev çıktıları
+# (rota CSV'si + PRM roadmap'i, mission_id'ye göre adlanır) — kaynak değil,
+# her görevde yeniden üretilir.
+kinematik/path_*.csv
+kinematik/roadmap_*.pkl
+kinematik/restricted_*.geojson
+kinematik/missions/

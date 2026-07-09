@@ -57,6 +57,8 @@ export default function SidePanel({
   onToggleExpander = () => {},
   weatherRef,
   onCenterAircraft = () => {},
+  followAircraftId = null,
+  onToggleFollow = () => {},
   onOpenSwapModal = () => {},
 }) {
   // Her araç hook'unun (useZoneTool, useRouteTool, ...) döndürdüğü kohezif
@@ -394,6 +396,7 @@ export default function SidePanel({
             <UnitDetailsPanel
               displayData={acs} missions={missions} targets={targets} markers={markers}
               weatherRef={weatherRef} onCenterAircraft={onCenterAircraft} onOpenSwapModal={onOpenSwapModal}
+              followAircraftId={followAircraftId} onToggleFollow={onToggleFollow}
             />
           )}
         </div>

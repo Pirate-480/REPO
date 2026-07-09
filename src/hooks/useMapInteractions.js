@@ -8,12 +8,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, groundElevationMeters } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLngWithElevation } from "../engine/cesiumInteraction.js";
 
 export function useMapInteractions({
   viewer, engine, selection, formationRef,
   setInteractionMode, setEditingTargetId, setEditingZoneId, setEditingRouteId,
-  setTargetCoord,
+  setTargetCoord, setExpanderOpen = () => {},
 }) {
   const [mouseCoord, setMouseCoord] = useState(null);
   const [mouseElevation, setMouseElevation] = useState(null); // metre | null ("mevcut değil" — bkz. UI-004)
@@ -44,10 +44,14 @@ export function useMapInteractions({
       const now = performance.now();
       if (now - lastReadoutAt < CURSOR_READOUT_THROTTLE_MS) return;
       lastReadoutAt = now;
-      const ll = pickGroundLatLng(viewer, e.endPosition);
-      if (ll) {
-        setMouseCoord(ll);
-        setMouseElevation(groundElevationMeters(viewer, ll));
+      // CURSOR ve ALT AYNI ışın-arazi kesişiminden gelir (bkz.
+      // pickGroundLatLngWithElevation'ın yorumu) — gerçek arazi vurulamadıysa
+      // ALT kasıtlı olarak null'dır, UI bunu "—" gösterir (yanlış/tutarsız bir
+      // rakım göstermek yerine).
+      const hit = pickGroundLatLngWithElevation(viewer, e.endPosition);
+      if (hit) {
+        setMouseCoord(hit.latlng);
+        setMouseElevation(hit.elevation);
       }
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
@@ -99,11 +103,15 @@ export function useMapInteractions({
   // "Seç" aracını YENİDEN AÇ — kullanıcı sağ tıkla iptal ettikten sonra
   // tekrar "Seç" butonuna basmak zorunda kalmamalı, sağ tık zaten "toparla ve
   // seçime devam et" niyetini taşıyor. (DRAW_* bir araç açıkken de aynı
-  // şekilde davranır: önce o aracı kapatır, sonra Seç'i açar.)
+  // şekilde davranır: önce o aracı kapatır, sonra Seç'i açar.) Expander
+  // (Zaman Çizelgesi) interactionMode'dan bağımsız kendi state'i olduğundan
+  // (SidePanel'in "active" mantığına göre değil, MapWindow'un expanderOpen'ına
+  // göre açık/kapalı) aynı "toparla" niyetiyle burada ayrıca kapatılır.
   const onCancelToolRef = useRef(null);
   onCancelToolRef.current = () => {
     setInteractionMode("SELECT");
     selection.clearSelection();
+    setExpanderOpen(false);
   };
 
   // ── Orta çift tık: tıklanan noktada eylem menüsü aç ──────────
