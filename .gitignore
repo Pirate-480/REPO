@@ -1,0 +1,4 @@
+// Ignore
+.claude
+node_modules
+dist
