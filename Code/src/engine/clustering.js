@@ -1,6 +1,6 @@
 // Screen-space density clustering (PRD UI-005 / Issue #26): when UAV icons
 // would visually overlap, replace them with a single aggregate "N UAVs" label.
-// Ported concept from the Demo_K2_UI prototype's zoom-adaptive grid (that
+// Ported concept from the Demo_UI prototype's zoom-adaptive grid (that
 // prototype's implementation is Leaflet/lat-lng-grid based; this version
 // operates in screen-space pixels, which works uniformly at any Cesium zoom
 // level/tilt without needing a separate degrees-per-pixel table per zoom).

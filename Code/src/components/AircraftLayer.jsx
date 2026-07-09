@@ -20,7 +20,7 @@ const CLUSTER_RECOMPUTE_MS = 150;
 // Also implements density/clustering (Issue #26 / UI-005): when UAV icons
 // would visually overlap, they're replaced by a single "N UAVs" aggregate
 // label — a screen-space port of the clustering concept found in the
-// Demo_K2_UI prototype audit (that implementation was Leaflet/lat-lng-grid
+// Demo_UI prototype audit (that implementation was Leaflet/lat-lng-grid
 // based; this one clusters in screen pixels, which is zoom/tilt-invariant).
 //
 // Two cadences, deliberately separate:
