@@ -1,0 +1,29 @@
+{
+  "dst_crs": "+proj=aeqd +lat_0=39.0 +lon_0=35.0 +datum=WGS84 +units=m +no_defs +type=crs",
+  "waypoints": 2,
+  "raw_waypoints": 2,
+  "profile": {
+    "hierarchical_context_s": 0.016091200000118988,
+    "endpoint_connect_s": 0.009523199999875942,
+    "graph_search_s": 0.35772220000035304,
+    "array_nodes": 269897.0,
+    "array_allowed_nodes": 22798.0,
+    "array_blocked_nodes": 0.0,
+    "array_blocked_edges": 0.0,
+    "array_heap_pushes": 23754.0,
+    "array_heap_pops": 21977.0,
+    "array_expanded_nodes": 8758.0,
+    "array_edge_relaxations": 23717.0,
+    "array_astar_search_s": 0.35772220000035304,
+    "graph_attempt_total_s": 0.3674126000000797,
+    "raw_waypoint_build_s": 0.003811099999893486,
+    "shortcut_s": 4.290000015316764e-05,
+    "pre_smooth_cleanup_s": 9.500000032858225e-06,
+    "smoothing_s": 1.99999976757681e-06,
+    "post_smooth_cleanup_s": 4.499999704421498e-06,
+    "validation_s": 5.139999984749011e-05,
+    "total_s": 39.31181740760803
+  },
+  "store": "C:\\Users\\PC_9843\\Desktop\\globalPlanning\\turkey_los_off_30k.sqlite",
+  "validate_edges": false
+}

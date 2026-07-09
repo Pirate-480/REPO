@@ -213,11 +213,16 @@
   </main>
 
   <script>
-    const API = "http://127.0.0.1:8000";
-    const WS = "ws://127.0.0.1:8000";
+    const urlParams = new URLSearchParams(window.location.search);
+    const host = urlParams.get('host') || '127.0.0.1';
+    const port = urlParams.get('port') || '8001';
+    const API = `http://${host}:${port}`;
+    const WS = `ws://${host}:${port}`;
     let socket = null;
 
     const el = (id) => document.getElementById(id);
+    // Update API label on UI
+    setTimeout(() => { el("api-url").textContent = API; }, 0);
     const log = (msg) => {
       el("log").textContent += `\n[${new Date().toLocaleTimeString("tr-TR")}] ${msg}`;
       el("log").scrollTop = el("log").scrollHeight;
@@ -284,7 +289,10 @@
 
     function connectTelemetry(missionId) {
       socket = new WebSocket(`${WS}/ws/telemetry-json/${missionId}`);
-      socket.onopen = () => log("JSON telemetri bağlı.");
+      socket.onopen = () => {
+        log("JSON telemetri bağlı.");
+        el("start-btn").disabled = false;
+      };
       socket.onmessage = (event) => renderRows(JSON.parse(event.data));
       socket.onclose = () => {
         log("Telemetri soketi kapandı.");

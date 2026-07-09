@@ -5,7 +5,6 @@ import uuid
 import json
 import threading
 import os
-import subprocess
 import sys
 import pandas as pd
 from typing import List, Optional, Dict, Any
@@ -14,14 +13,22 @@ from pyproj import Transformer
 from pydantic import BaseModel
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Response
 from fastapi.middleware.cors import CORSMiddleware
+from dataclasses import replace
 import numpy as np
+
+# Add project root, planning, and kinematik directories to Python's system path to resolve imports
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+sys.path.append(str(PROJECT_ROOT))
+sys.path.append(str(PROJECT_ROOT / "planning"))
+sys.path.append(str(PROJECT_ROOT / "kinematik"))
 
 # Modüllerin
 from formation import FORMATIONS, rotate_offset, formation_bounding_radius
-from pipeline_config import CONFIG
+import pipeline_config
 import build_roadmap
 import fast_create_path
 from TerrainMap3D import TerrainMap3D
+from global_terrain import GlobalTerrainMosaic
 
 app = FastAPI(title="UAV Swarm Orchestrator")
 
@@ -89,8 +96,49 @@ mission_route_packets: dict[str, bytes] = {}
 # Global CONFIG ve PRM yapısını ezerken race-condition olmaması için kilit
 planning_lock = threading.Lock()
 
-PROJECT_ROOT = Path(__file__).resolve().parents[1]
-DEFAULT_GLOBAL_STORE = PROJECT_ROOT / os.environ.get("GLOBAL_ROADMAP_STORE", "global_region_7x7.sqlite")
+# Global Terrain Mosaic Cache
+GLOBAL_TERRAIN_MOSAIC = None
+GLOBAL_TERRAIN_STORE_PATH = None
+
+def resolve_global_store_path() -> Path:
+    # 1. Check environment variable
+    env_store = os.environ.get("GLOBAL_ROADMAP_STORE")
+    if env_store:
+        p = Path(env_store)
+        if p.exists():
+            return p
+        # If absolute path doesn't exist, try relative to project root
+        p_rel = PROJECT_ROOT / env_store
+        if p_rel.exists():
+            return p_rel
+
+    # 2. Check for Turkey databases or validated SQLite stores in planning, project root, and sibling globalPlanning
+    candidates = []
+    planning_dir = PROJECT_ROOT / "planning"
+    if planning_dir.exists():
+        candidates.extend(list(planning_dir.glob("*.sqlite")))
+    if PROJECT_ROOT.exists():
+        candidates.extend(list(PROJECT_ROOT.glob("*.sqlite")))
+    sibling_dir = PROJECT_ROOT.parent / "globalPlanning"
+    if sibling_dir.exists():
+        candidates.extend(list(sibling_dir.glob("*.sqlite")))
+    
+    # Filter candidates to avoid files that are not database stores
+    db_candidates = [c for c in candidates if "checkpoint" not in c.name and "summary" not in c.name]
+    
+    if db_candidates:
+        # Prioritize turkey database files (the user is planning to run on Turkey)
+        for c in db_candidates:
+            if "turkey" in c.name.lower():
+                return c
+        for c in db_candidates:
+            if "validated" in c.name.lower():
+                return c
+        return db_candidates[0]
+        
+    # 3. Default fallback
+    return PROJECT_ROOT / "global_region_7x7.sqlite"
+
 USE_GLOBAL_PLANNER = os.environ.get("USE_GLOBAL_PLANNER", "1") != "0"
 GLOBAL_VALIDATE_EDGES = os.environ.get("GLOBAL_VALIDATE_EDGES", "0") == "1"
 
@@ -119,9 +167,8 @@ def _point_payload(point: GeoPoint):
     return point.model_dump() if hasattr(point, "model_dump") else point.dict()
 
 
-def _run_global_planner_subprocess(mission_id: str, payload: MissionPayload, csv_path: str):
-    if not DEFAULT_GLOBAL_STORE.exists():
-        raise FileNotFoundError(f"Global roadmap store bulunamadi: {DEFAULT_GLOBAL_STORE}")
+def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv_path: str, store_path: Path):
+    global GLOBAL_TERRAIN_MOSAIC, GLOBAL_TERRAIN_STORE_PATH
 
     mission_dir = PROJECT_ROOT / "kinematik" / "missions" / mission_id
     mission_dir.mkdir(parents=True, exist_ok=True)
@@ -145,40 +192,102 @@ def _run_global_planner_subprocess(mission_id: str, payload: MissionPayload, csv
     with open(request_path, "w", encoding="utf-8") as f:
         json.dump(request, f, ensure_ascii=False, indent=2)
 
-    cmd = [
-        sys.executable,
-        "-B",
-        str(PROJECT_ROOT / "plan_path_for_sim.py"),
-        "--request",
-        str(request_path),
-        "--store",
-        str(DEFAULT_GLOBAL_STORE),
-        "--output-csv",
-        str(Path(csv_path).resolve()),
-        "--output-latlon-csv",
-        str(latlon_csv),
-        "--output-meta",
-        str(meta_path),
-    ]
-    if GLOBAL_VALIDATE_EDGES:
-        cmd.append("--validate-edges")
-
-    completed = subprocess.run(
-        cmd,
-        cwd=str(PROJECT_ROOT),
-        text=True,
-        capture_output=True,
-        timeout=float(os.environ.get("GLOBAL_PLAN_TIMEOUT_S", "240")),
+    # 1. Update config dynamically in-process
+    config = replace(
+        pipeline_config.CONFIG,
+        global_planning_enabled=True,
+        global_roadmap_store=str(store_path),
+        global_corridor_loading_enabled=True,
+        global_validate_edges_against_current_terrain=GLOBAL_VALIDATE_EDGES,
+        launch_visualizer=False,
+        restricted_geojson_path=restricted_for_request,
+        smoothed_csv=str(Path(csv_path).resolve()),
+        smoothed_latlon_csv=str(latlon_csv),
     )
-    if completed.returncode != 0:
-        raise RuntimeError(
-            "Global planner basarisiz oldu.\n"
-            f"STDOUT:\n{completed.stdout[-3000:]}\nSTDERR:\n{completed.stderr[-3000:]}"
-        )
+    pipeline_config.CONFIG = config
+    fast_create_path.CONFIG = config
 
-    with open(meta_path, "r", encoding="utf-8") as f:
-        meta = json.load(f)
-    latlon_df = pd.read_csv(latlon_csv)
+    # 2. Reuse or Initialize GlobalTerrainMosaic (RAM Cache for TIFF maps)
+    if (GLOBAL_TERRAIN_MOSAIC is None or 
+        GLOBAL_TERRAIN_STORE_PATH != store_path or
+        GLOBAL_TERRAIN_MOSAIC.clearance_margin != config.clearance_margin):
+        
+        print("[TERRAIN] Yeni GlobalTerrainMosaic baslatiliyor...")
+        GLOBAL_TERRAIN_MOSAIC = GlobalTerrainMosaic(
+            str(store_path),
+            clearance_margin=config.clearance_margin,
+            gamma_max_deg=config.gamma_max_deg,
+            horizontal_safety_distance=config.horizontal_safety_distance,
+            restricted_geojson_path=config.restricted_geojson_path,
+            restricted_area_height=(
+                config.absolute_altitude_ceiling_msl + config.restricted_area_height_buffer
+                if config.absolute_altitude_ceiling_msl is not None
+                else None
+            ),
+            cache_size=config.global_terrain_cache_size,
+        )
+        GLOBAL_TERRAIN_STORE_PATH = store_path
+    else:
+        print("[CACHE] Mevcut GlobalTerrainMosaic RAM onbelleginden yeniden kullaniliyor.")
+
+    terrain = GLOBAL_TERRAIN_MOSAIC
+    terrain.altitude_ceiling = config.absolute_altitude_ceiling_msl
+
+    # Local mapper helper from WGS84 coordinates to metric projection
+    def _coord_from_lonlat_local(point):
+        lon = float(point["lon"])
+        lat = float(point["lat"])
+        requested_alt = float(point["alt"])
+        x, y = terrain.transformer.transform(lon, lat)
+        ground = terrain.get_height(x, y)
+        if not math.isfinite(ground):
+            raise ValueError(f"Nokta global DEM kapsami disinda veya zemin okunamadi: lat={lat}, lon={lon}")
+
+        min_alt = ground + terrain.clearance_margin + 5.0
+        alt = max(requested_alt, min_alt)
+        if terrain.altitude_ceiling is not None:
+            alt = min(alt, float(terrain.altitude_ceiling) - 1.0)
+        coord = [float(x), float(y), float(alt)]
+        if terrain.is_colliding(*coord):
+            raise ValueError(f"Nokta guvenli irtifaya yerlestirilemedi: lat={lat}, lon={lon}, alt={alt}")
+        return coord
+
+    start = _coord_from_lonlat_local(request["start"])
+    goal = _coord_from_lonlat_local(request["goal"])
+    collision_fn = lambda p: terrain.is_colliding(p[0], p[1], p[2])
+
+    # 3. Calculate path in-process (allowing RAM cache reuse)
+    smoothed, raw = fast_create_path.get_path_in_milliseconds(start, goal, terrain, collision_fn)
+    if not fast_create_path.validate_path_against_terrain(smoothed, terrain, label="Simulator global path"):
+        raise RuntimeError("Simulator icin guvenli global rota uretilemedi.")
+
+    # 4. Save CSV
+    output_csv = Path(csv_path).resolve()
+    output_csv.parent.mkdir(parents=True, exist_ok=True)
+    pd.DataFrame(smoothed, columns=["x", "y", "z"]).to_csv(output_csv, index=False)
+
+    # 5. Save LatLon CSV
+    arr = np.asarray(smoothed, dtype=float)
+    lons, lats = terrain._to_lonlat.transform(arr[:, 0], arr[:, 1])
+    latlon_df = pd.DataFrame({
+        "latitude": lats,
+        "longitude": lons,
+        "altitude_msl": arr[:, 2],
+    })
+    latlon_df.to_csv(latlon_csv, index=False)
+
+    # 6. Save metadata JSON
+    meta = {
+        "dst_crs": str(terrain.dst_crs),
+        "waypoints": int(len(smoothed)),
+        "raw_waypoints": int(len(raw)),
+        "profile": fast_create_path.get_last_query_profile(),
+        "store": str(store_path.resolve()),
+        "validate_edges": GLOBAL_VALIDATE_EDGES,
+    }
+    with open(meta_path, "w", encoding="utf-8") as f:
+        json.dump(meta, f, ensure_ascii=False, indent=2)
+
     mission_route_packets[mission_id] = encode_route_packet(latlon_df.to_dict("records"))
     return meta
 
@@ -354,23 +463,42 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             if payload.restricted_areas:
                 with open(geojson_path, "w") as f:
                     json.dump({"type": "FeatureCollection", "features": payload.restricted_areas}, f)
-                CONFIG.restricted_geojson_path = geojson_path
+                restricted_geojson_path = geojson_path
             else:
-                CONFIG.restricted_geojson_path = None
+                restricted_geojson_path = None
             
             # Göreve özel dosya yolları
-            CONFIG.roadmap_path = f"roadmap_{mission_id}.pkl"
+            roadmap_path = f"roadmap_{mission_id}.pkl"
             csv_path = f"path_{mission_id}.csv"
-            CONFIG.smoothed_csv = csv_path
+            smoothed_csv = csv_path
             
             # 2. Formasyona Özel Güvenlik Çemberi
             base_clearance = 5.0
             form_radius = formation_bounding_radius(payload.formation, payload.N, 15.0)
-            CONFIG.clearance_margin = base_clearance + form_radius
+            clearance_margin = base_clearance + form_radius
 
-            if USE_GLOBAL_PLANNER:
+            # Update frozen CONFIG via replace
+            new_config = replace(
+                pipeline_config.CONFIG,
+                restricted_geojson_path=restricted_geojson_path,
+                roadmap_path=roadmap_path,
+                smoothed_csv=smoothed_csv,
+                clearance_margin=clearance_margin
+            )
+            pipeline_config.CONFIG = new_config
+            fast_create_path.CONFIG = new_config
+
+            # Dynamically resolve store path and check fallback
+            store_path = resolve_global_store_path()
+            use_global = USE_GLOBAL_PLANNER
+            if use_global:
+                if not store_path.exists():
+                    print(f"[UYARI] Global veritabani bulunamadi ({store_path}). Yerel planlayiciya geciliyor.")
+                    use_global = False
+
+            if use_global:
                 mission_statuses[mission_id] = "PLANNING_GLOBAL_PATH"
-                meta = _run_global_planner_subprocess(mission_id, payload, csv_path)
+                meta = _run_global_planner_in_process(mission_id, payload, csv_path, store_path)
                 active_missions[mission_id] = SwarmEngine(
                     csv_path,
                     N=payload.N,
@@ -381,20 +509,20 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
                 mission_statuses[mission_id] = "READY"
                 print(
                     f"[BASARILI] Global gorev {mission_id} planlandi: "
-                    f"{meta.get('waypoints')} waypoint, packet={len(mission_route_packets.get(mission_id, b''))} byte."
+                    f"{meta.get('waypoints')} waypoint, store={store_path.name}, packet={len(mission_route_packets.get(mission_id, b''))} byte."
                 )
                 return
             
             # 3. Haritayı Yükle ve CRS Çözümle
             terrain_map = TerrainMap3D(
-                tiff_path=CONFIG.map_path,
-                clearance_margin=CONFIG.clearance_margin,
-                gamma_max_deg=CONFIG.gamma_max_deg,
-                horizontal_safety_distance=CONFIG.horizontal_safety_distance,
-                restricted_geojson_path=CONFIG.restricted_geojson_path,
-                restricted_area_height=(CONFIG.absolute_altitude_ceiling_msl + CONFIG.restricted_area_height_buffer if CONFIG.absolute_altitude_ceiling_msl else None)
+                tiff_path=pipeline_config.CONFIG.map_path,
+                clearance_margin=pipeline_config.CONFIG.clearance_margin,
+                gamma_max_deg=pipeline_config.CONFIG.gamma_max_deg,
+                horizontal_safety_distance=pipeline_config.CONFIG.horizontal_safety_distance,
+                restricted_geojson_path=pipeline_config.CONFIG.restricted_geojson_path,
+                restricted_area_height=(pipeline_config.CONFIG.absolute_altitude_ceiling_msl + pipeline_config.CONFIG.restricted_area_height_buffer if pipeline_config.CONFIG.absolute_altitude_ceiling_msl else None)
             )
-            terrain_map.altitude_ceiling = CONFIG.absolute_altitude_ceiling_msl
+            terrain_map.altitude_ceiling = pipeline_config.CONFIG.absolute_altitude_ceiling_msl
             
             # --- KRİTİK DÜZELTME: CRS String Çözümleme Güvencesi ---
             # Eğer terrain_map.crs karmaşık bir nesneyse, pyproj'un anlayacağı string veya EPSG formatına zorluyoruz.
@@ -406,9 +534,9 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
                 raise ValueError("Koordinat donusumu gecersiz sonuc uretti.")
 
             if not point_in_map_bounds(terrain_map, sx, sy):
-                raise ValueError("Baslangic noktasi terrain.tif sinirlari disinda.")
+                raise ValueError(f"Baslangic noktasi terrain.tif sinirlari disinda. Zemin UTM limitleri: {terrain_map.utm_left:.1f} to {terrain_map.utm_right:.1f}")
             if not point_in_map_bounds(terrain_map, gx, gy):
-                raise ValueError("Hedef noktasi terrain.tif sinirlari disinda.")
+                raise ValueError(f"Hedef noktasi terrain.tif sinirlari disinda. Zemin UTM limitleri: {terrain_map.utm_left:.1f} to {terrain_map.utm_right:.1f}")
 
             # 4. İrtifa Emniyet Kontrolleri
             ground_start = terrain_map.get_height(sx, sy)
@@ -419,8 +547,8 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             if ground_goal is None or np.isnan(ground_goal) or np.isinf(ground_goal):
                 raise ValueError("Hedef zemin yuksekligi okunamadi.")
 
-            min_allowed_start_z = ground_start + CONFIG.clearance_margin + 5.0
-            min_allowed_goal_z = ground_goal + CONFIG.clearance_margin + 5.0
+            min_allowed_start_z = ground_start + pipeline_config.CONFIG.clearance_margin + 5.0
+            min_allowed_goal_z = ground_goal + pipeline_config.CONFIG.clearance_margin + 5.0
             
             final_start_alt = max(payload.start.alt, min_allowed_start_z)
             final_goal_alt = max(payload.goal.alt, min_allowed_goal_z)
@@ -468,14 +596,15 @@ async def api_plan(payload: MissionPayload, bg_tasks: BackgroundTasks):
 
 @app.get("/health")
 async def api_health():
+    store_path = resolve_global_store_path()
     return {
         "status": "ok",
         "active_missions": len(active_missions),
         "route_packets": len(mission_route_packets),
         "global_planner": {
             "enabled": USE_GLOBAL_PLANNER,
-            "store": str(DEFAULT_GLOBAL_STORE),
-            "store_exists": DEFAULT_GLOBAL_STORE.exists(),
+            "store": str(store_path),
+            "store_exists": store_path.exists(),
             "validate_edges": GLOBAL_VALIDATE_EDGES,
         },
     }

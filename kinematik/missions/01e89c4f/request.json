@@ -1,0 +1,13 @@
+{
+  "start": {
+    "lat": 39.08,
+    "lon": 32.58,
+    "alt": 1800.0
+  },
+  "goal": {
+    "lat": 39.42,
+    "lon": 32.9,
+    "alt": 1850.0
+  },
+  "restricted_geojson_path": null
+}
