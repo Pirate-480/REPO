@@ -6,7 +6,7 @@ import { SWARM_META } from "../engine/mockTelemetry.js";
 // different swarms and swap their swarm membership. A centered modal rather
 // than a corner panel deliberately avoids the on-screen slot ExpanderPanel
 // already uses (Docs/week02/phase-a-plan.md §5 — regression risk table).
-export default function SwapPanel({ fleet, onClose, onSwap }) {
+export default function SwapPanel({ fleet, onClose, onSwap, onSelectionChange }) {
   const sorted = useMemo(() => [...fleet].sort((a, b) => a.tail.localeCompare(b.tail)), [fleet]);
   const [idA, setIdA] = useState(sorted[0]?.id ?? "");
   const [idB, setIdB] = useState(sorted.find((ac) => ac.id !== sorted[0]?.id)?.id ?? "");
@@ -20,6 +20,19 @@ export default function SwapPanel({ fleet, onClose, onSwap }) {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [onClose]);
+
+  // PRD SWM-005/US-CMD-04: reports the live dropdown selection up to App.jsx
+  // so the two candidate UAVs can be highlighted on the map while this
+  // dialog is open — see components/SwapHighlightLayer.jsx. The unmount
+  // cleanup clears it unconditionally, covering every way the dialog can
+  // close (Cancel, backdrop click, ✕, or a successful swap calling onClose).
+  useEffect(() => {
+    onSelectionChange?.(idA, idB);
+  }, [idA, idB, onSelectionChange]);
+
+  useEffect(() => {
+    return () => onSelectionChange?.(null, null);
+  }, [onSelectionChange]);
 
   const acA = sorted.find((ac) => ac.id === idA);
   const acB = sorted.find((ac) => ac.id === idB);

@@ -10,6 +10,8 @@ import AreaDrawLayer from "./AreaDrawLayer.jsx";
 import MarkerLayer from "./MarkerLayer.jsx";
 import MousePositionReadout from "./MousePositionReadout.jsx";
 import DiveProjectionLayer from "./DiveProjectionLayer.jsx";
+import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
+import SwapHighlightLayer from "./SwapHighlightLayer.jsx";
 
 // Mounted as MapView's child so it can read the Cesium viewer from context
 // and fan it out, as a plain prop, to every layer/tool component.
@@ -41,6 +43,7 @@ export default function MapLayers({
   hintDataRef,
   diveEnabled,
   centerUavRef,
+  swapHighlightIds,
 }) {
   const viewer = useCesiumViewer();
 
@@ -67,6 +70,8 @@ export default function MapLayers({
     <>
       <MousePositionReadout viewer={viewer} />
       <DiveProjectionLayer viewer={viewer} subscribe={subscribe} selectedRef={selection.selectedRef} enabled={diveEnabled} />
+      <SwarmCentroidLayer viewer={viewer} subscribe={subscribe} />
+      <SwapHighlightLayer viewer={viewer} subscribe={subscribe} highlightIds={swapHighlightIds} />
       <MapLasso
         viewer={viewer}
         activeTool={activeTool}

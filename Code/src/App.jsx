@@ -48,6 +48,7 @@ export default function App() {
   const [activeFormations, setActiveFormations] = useState({});
   const [diveEnabled, setDiveEnabled] = useState(false);
   const [swapOpen, setSwapOpen] = useState(false);
+  const [swapHighlightIds, setSwapHighlightIds] = useState([null, null]);
   const centerUavRef = useRef(null);
 
   const { fleetRef, subscribe, formationsRef } = useSimulation();
@@ -195,6 +196,14 @@ export default function App() {
 
   const handleCenterUav = useCallback((ac) => centerUavRef.current?.(ac), []);
 
+  // Stable identity is required here: SwapPanel's effect depends on this
+  // callback, so an inline arrow function (a new reference every App
+  // render) would re-run that effect every render — which calls this,
+  // which calls setSwapHighlightIds, which re-renders App, which recreates
+  // the inline function, forever. Caught live via a real "Maximum update
+  // depth exceeded" React error during this session's validation pass.
+  const handleSwapSelectionChange = useCallback((a, b) => setSwapHighlightIds([a, b]), []);
+
   const openMiddleDoubleClickMenu = useCallback((pos, ll) => {
     setContextMenu({ x: pos.x, y: pos.y, lat: ll[0], lng: ll[1] });
   }, []);
@@ -224,7 +233,7 @@ export default function App() {
   // used to drive/verify selection and formation state from outside React
   // during manual testing — never present in a production build.
   if (import.meta.env.DEV) {
-    window.__debug = { fleetRef, selection, formationsRef, activeFormations, commandFormation, clearFormation, handleSwapUavs };
+    window.__debug = { fleetRef, selection, formationsRef, activeFormations, commandFormation, clearFormation, handleSwapUavs, store };
   }
 
   const editingTarget = editingTargetId ? store.getById(editingTargetId) : null;
@@ -280,6 +289,7 @@ export default function App() {
               hintDataRef={hintDataRef}
               diveEnabled={diveEnabled}
               centerUavRef={centerUavRef}
+              swapHighlightIds={swapHighlightIds}
             />
           </MapView>
         </div>
@@ -306,6 +316,7 @@ export default function App() {
             fleet={snapshot}
             selectedIds={selection.selectedIds}
             targets={targets}
+            markers={markers}
             onCenterUav={handleCenterUav}
             diveEnabled={diveEnabled}
             onToggleDive={() => setDiveEnabled((v) => !v)}
@@ -313,7 +324,14 @@ export default function App() {
         </div>
       </div>
 
-      {swapOpen && <SwapPanel fleet={snapshot} onClose={() => setSwapOpen(false)} onSwap={handleSwapUavs} />}
+      {swapOpen && (
+        <SwapPanel
+          fleet={snapshot}
+          onClose={() => setSwapOpen(false)}
+          onSwap={handleSwapUavs}
+          onSelectionChange={handleSwapSelectionChange}
+        />
+      )}
 
       {expanderOpen && <ExpanderPanel fleet={snapshot} onClose={() => setExpanderOpen(false)} />}
 

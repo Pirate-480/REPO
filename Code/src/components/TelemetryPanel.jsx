@@ -20,14 +20,21 @@ import {
 // data. Fuel, wind, and center-of-gravity are explicitly simulated inputs
 // (see Docs/week02/phase-a-plan.md §4); this panel labels them as such
 // rather than presenting them as verified telemetry.
-export default function TelemetryPanel({ fleet, selectedIds, targets, onCenterUav, diveEnabled, onToggleDive }) {
+export default function TelemetryPanel({ fleet, selectedIds, targets, markers, onCenterUav, diveEnabled, onToggleDive }) {
   const [referenceId, setReferenceId] = useState("HOME");
 
   const ac = selectedIds.size === 1 ? fleet.find((a) => selectedIds.has(a.id)) : null;
 
+  // UAV-003e: "any marker or target" — both lists share the same drawingStore
+  // id space, so a plain lookup-by-id later (referenceTarget/referenceMarker
+  // below) can't collide between the two types.
   const referenceOptions = useMemo(
-    () => [{ id: "HOME", name: "Home reference" }, ...targets.map((t) => ({ id: t.id, name: t.properties?.name || "Target" }))],
-    [targets]
+    () => [
+      { id: "HOME", name: "Home reference" },
+      ...targets.map((t) => ({ id: t.id, name: `Target: ${t.properties?.name || "Target"}` })),
+      ...(markers ?? []).map((m) => ({ id: m.id, name: `Marker: ${m.properties?.name || "Marker"}` })),
+    ],
+    [targets, markers]
   );
 
   if (!ac) {
@@ -43,8 +50,15 @@ export default function TelemetryPanel({ fleet, selectedIds, targets, onCenterUa
   const rangeMeters = estimatedRangeMeters(ac.fuel, ac.speed);
   const flightTimeHours = remainingFlightTimeHours(ac.fuel);
 
-  const referenceTarget = referenceId === "HOME" ? null : targets.find((t) => t.id === referenceId);
-  const referencePoint = referenceId === "HOME" ? ac.homeReference : referenceTarget?.coordinates ?? null;
+  // Falls back through targets then markers; if the selected reference was
+  // deleted since being chosen, both lookups miss and referencePoint is
+  // null — distanceAndEta already renders that as "—" rather than throwing
+  // or showing a stale value, so a deleted marker/target can't break the panel.
+  const selectedReference =
+    referenceId === "HOME"
+      ? null
+      : targets.find((t) => t.id === referenceId) ?? (markers ?? []).find((m) => m.id === referenceId);
+  const referencePoint = referenceId === "HOME" ? ac.homeReference : selectedReference?.coordinates ?? null;
   const { distanceMeters: refDistance, etaSeconds: refEta } = distanceAndEta([ac.lat, ac.lon], referencePoint, ac.speed);
   const { distanceMeters: homeDistance } = distanceAndEta([ac.lat, ac.lon], ac.homeReference, ac.speed);
 
