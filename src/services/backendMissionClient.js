@@ -90,3 +90,31 @@ export function createMissionSocket(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, 
 
   return { close: () => socket.close() };
 }
+
+// GEÇİCİ YEDEK — main branch'ten çekilen backend artık /ws/telemetry'de gerçek
+// MAVLink DEĞİL, kendi "SWM" binary paketini (UTM x/y/z, lat/lon'a çevrilmemiş)
+// gönderiyor; mavlinkDecoder.js bunu çözemiyor. Backend MAVLink kodlayıcısını
+// geri alana kadar /ws/telemetry-json/{id} (main.py#telemetry_rows ile zaten
+// lat/lon'a çevrilmiş satırlar + main.py#environment_payload ile rüzgar/ağırlık
+// merkezi taşıyor) kullanılıyor. Backend düzelince BU FONKSİYON SİLİNİP
+// useHybridEngine.js createMissionSocket'e geri alınmalı.
+// onFrame({rows, wind, center_of_mass}): rows = [[i+1, formationName, lat, lon,
+//   alt, headingDeg, speed, fuel, riskScore], ...]
+export function createMissionSocketJson(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, { onFrame, onError, onClose } = {}) {
+  const socket = new WebSocket(`${wsBaseUrl}/ws/telemetry-json/${missionId}`);
+
+  socket.onmessage = (event) => {
+    let frame;
+    try {
+      frame = JSON.parse(event.data);
+    } catch (err) {
+      onError?.(err);
+      return;
+    }
+    if (frame && Array.isArray(frame.rows)) onFrame?.(frame);
+  };
+  socket.onerror = () => onError?.(new Error("Mission telemetri soketi hata verdi."));
+  socket.onclose = () => onClose?.();
+
+  return { close: () => socket.close() };
+}

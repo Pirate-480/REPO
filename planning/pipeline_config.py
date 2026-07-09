@@ -5,12 +5,12 @@ from dataclasses import dataclass
 import numpy as np
 
 
-@dataclass
+@dataclass(frozen=True)
 class PipelineConfig:
     # Manual mission inputs
     map_path: str = "terrain.tif"
     output_json: str = "saved_paths.json"
-    roadmap_path: str = "precomputed_map.pkl"
+    roadmap_path: str = "tiled_roadmap.sqlite"
     smoothed_csv: str = "smoothed_path.csv"
     smoothed_latlon_csv: str = "smoothed_path_latlon.csv"
     restricted_geojson_path: str | None = "restricted_areas.example.geojson"
@@ -29,28 +29,57 @@ class PipelineConfig:
     connection_radius: float | None = None
     roadmap_max_neighbors: int = 24
     roadmap_seed: int = 42
+    roadmap_skip_los_validation: bool = False
+    endpoint_connection_initial_candidates: int = 48
+    endpoint_connection_min_edges: int = 8
+    endpoint_connection_max_candidates: int | None = None
+
+    # Tiled global planning. Disabled by default for legacy compatibility.
+    tile_size_deg: float = 0.25
+    tile_store_dir: str = "tiles/"
+    tile_cache_size: int = 12
+    tile_roadmap_cache_size: int = 12
+    global_graph_path: str = "global_tile_graph.pkl"
+    tiled_planning_enabled: bool = False
+    tile_build_workers: int = 1
+    inter_tile_max_source_nodes_per_pair: int = 128
+    inter_tile_max_edges_per_node: int | None = 4
+    tile_overlay_max_edges_per_border_node: int = 4
+
+    # Offline global SQLite roadmap backend. This is intentionally separate
+    # from the older query-time tiled runtime and stays opt-in.
+    global_planning_enabled: bool = False
+    global_roadmap_store: str = "global_roadmap_3x3.sqlite"
+    global_corridor_loading_enabled: bool = False
+    global_corridor_tile_radius: int = 1
+    global_validate_nodes_against_current_terrain: bool = True
+    global_validate_edges_against_current_terrain: bool = False
+    global_restricted_edge_mask_enabled: bool = True
+    global_terrain_cache_size: int = 32
+    global_query_backend: str = "array_astar"  # "array_astar", "array_dijkstra", or "networkx_astar"
 
     # Hierarchical global-local planning
     hierarchical_planning_enabled: bool = True
     macro_grid_cell_size_m: float = 20_000.0
     macro_corridor_radius_cells: int = 1
+    macro_corridor_max_radius_cells: int = 3
     macro_nearest_cell_candidates: int = 256
-    macro_hub_labels_enabled: bool = False
+    macro_hub_labels_enabled: bool = True
     macro_hub_count: int = 24
     macro_hub_min_cell_separation: int = 3
 
     shortcut_max_passes: int = 2
-    shortcut_enable_climb_over: bool = False
+    shortcut_enable_climb_over: bool = True
     visualization_padding: float = 3000.0
     visualization_max_grid: int = 300
     launch_visualizer: bool = True
 
-    energy_mass: float = 1.5
+    energy_mass: float = 700.0
     energy_g: float = 9.81
-    energy_c_parasitic: float = 0.05
-    energy_c_induced: float = 15.0
-    energy_c_climb_extra: float = 10000.0
-
+    energy_c_parasitic: float = 0.42
+    energy_c_induced: float = 235000.0
+    energy_c_climb_extra: float = 850.0
+ 
     roadmap_energy_c_climb_extra: float = 100.0
 
     @property
@@ -126,6 +155,7 @@ def roadmap_metadata(terrain_map, config=CONFIG):
 
     return {
         "version": 4,
+        "tile_id": (0, 0),
         "map_path": map_path,
         "map_size_bytes": int(stat.st_size),
         "map_mtime_ns": int(stat.st_mtime_ns),
@@ -150,9 +180,16 @@ def roadmap_metadata(terrain_map, config=CONFIG):
             "connection_radius": config.connection_radius,
             "roadmap_max_neighbors": int(config.roadmap_max_neighbors),
             "roadmap_seed": int(config.roadmap_seed),
+            "roadmap_skip_los_validation": bool(config.roadmap_skip_los_validation),
+            "tile_size_deg": float(config.tile_size_deg),
+            "tile_build_workers": int(config.tile_build_workers),
+            "inter_tile_max_source_nodes_per_pair": int(config.inter_tile_max_source_nodes_per_pair),
+            "inter_tile_max_edges_per_node": config.inter_tile_max_edges_per_node,
+            "tile_overlay_max_edges_per_border_node": int(config.tile_overlay_max_edges_per_border_node),
             "hierarchical_planning_enabled": bool(config.hierarchical_planning_enabled),
             "macro_grid_cell_size_m": float(config.macro_grid_cell_size_m),
             "macro_corridor_radius_cells": int(config.macro_corridor_radius_cells),
+            "macro_corridor_max_radius_cells": int(config.macro_corridor_max_radius_cells),
             "macro_nearest_cell_candidates": int(config.macro_nearest_cell_candidates),
             "macro_hub_labels_enabled": bool(config.macro_hub_labels_enabled),
             "macro_hub_count": int(config.macro_hub_count),

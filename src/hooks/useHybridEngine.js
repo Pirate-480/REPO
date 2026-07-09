@@ -44,13 +44,20 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSimulationEngine } from "./useSimulationEngine.js";
 import { WS_STATUS } from "../services/TelemetrySocket.js";
 import {
-  planMission, waitForMissionReady, createMissionSocket,
+  planMission, waitForMissionReady, createMissionSocket, createMissionSocketJson,
   DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
 } from "../services/backendMissionClient.js";
 import { toBackendFormationName } from "../engine/backendFormationMap.js";
 import { mergeFrame } from "../services/telemetryReconciler.js";
 import { mavlinkMessagesToWireRows } from "../services/mavlinkDecoder.js";
-import { IDLE_TASK } from "../services/TelemetryData.js";
+import { IDLE_TASK, degToCompass } from "../services/TelemetryData.js";
+
+// GEÇİCİ ANAHTAR — bkz. backendMissionClient.js#createMissionSocketJson dosya
+// başı yorumu: main branch'ten çekilen backend /ws/telemetry'de artık gerçek
+// MAVLink değil "SWM" binary paketi gönderiyor, mavlinkDecoder.js bunu çözemez.
+// Backend MAVLink kodlayıcısı geri gelene kadar false — o zaman true'ya çevrilip
+// bu bayrak + createMissionSocketJson + handleJsonRows tamamen silinmeli.
+const USE_TEMP_JSON_ADAPTER = true;
 
 const ALERT_LOG_MAX = 50;
 // sim'in KENDİ "Sürü Oluştur" swarmId sayacıyla (1,2,3...) ÇAKIŞMAMASI için
@@ -74,6 +81,15 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
   const missionMetaRef = useRef(null); // { missionId, originalAircraft, swarmId, socket, abortController } | null
   const missionSwarmCounterRef = useRef(0);
   const [wsStatus, setWsStatus] = useState(WS_STATUS.IDLE);
+  // Bekleyen filodayken (henüz mission handoff olmamışken) sim'in kendi
+  // (mock) rüzgarını yansıtır; canlı mission telemetrisi geldikten sonra
+  // backend'in GERÇEK rüzgarına (main.py#environment_payload) geçilir — bkz.
+  // recombine/handleJsonFrame. UnitDetailsPanel'in okuduğu {dir, speed} eski
+  // şemasıyla uyumlu, ek olarak hassas `degree` alanı taşır.
+  const weatherRef = useRef(sim.weatherRef.current);
+  // HA ağırlık merkezi (main.py#environment_payload#center_of_mass) — sadece
+  // canlı mission sırasında dolu, aksi halde null.
+  const centerOfMassRef = useRef(null);
 
   const notify = useCallback((event) => {
     listenersRef.current.forEach(fn => fn(event));
@@ -97,6 +113,12 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
   const recombine = useCallback(() => {
     const missionAircraft = missionMetaRef.current ? Array.from(missionByIdRef.current.values()) : [];
     combinedAcRef.current = [...sim.acRef.current, ...missionAircraft];
+    // Mission handoff olana kadar (gerçek telemetri henüz akmıyorken) rüzgar
+    // göstergesi sim'in kendi (mock) rüzgarını izler — handoff sonrası
+    // handleJsonFrame gerçek rüzgarı yazar, burada ÜZERİNE YAZILMAZ.
+    if (!missionMetaRef.current?.handedOff) {
+      weatherRef.current = sim.weatherRef.current;
+    }
     notify();
   }, [sim, notify]);
 
@@ -119,6 +141,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     missionMetaRef.current = null;
     missionByIdRef.current = new Map();
     missionLastSeenAtRef.current = new Map();
+    centerOfMassRef.current = null;
     setWsStatus(WS_STATUS.IDLE);
     recombine();
   }, [active, sim, recombine]);
@@ -164,6 +187,58 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
       ac.rtb = false;
       ac.currentTask = "HEDEFE_GIT";
     });
+
+    recombine();
+  }, [sim, recombine]);
+
+  // GEÇİCİ YEDEK — handleMavlinkMessages'ın JSON-zarflı eşdeğeri (bkz.
+  // USE_TEMP_JSON_ADAPTER). Backend'in /ws/telemetry-json'u {rows, wind,
+  // center_of_mass} zarfı gönderiyor (main.py#environment_payload); satırlar
+  // zaten lat/lon'a çevrilmiş VE fuel/riskScore taşıyor (main.py#telemetry_rows,
+  // 9 alan). Satırdaki 2. alan (formation adı, string) mergeFrame'e DEĞİL,
+  // handleMavlinkMessages'la AYNI şekilde mission'ın kendi sayısal swarmId'si
+  // (meta.swarmId) geçirilir, aksi halde getSwarmColor string bir id alırdı.
+  const handleJsonFrame = useCallback((frame) => {
+    const meta = missionMetaRef.current;
+    if (!meta) return;
+
+    if (!meta.handedOff) {
+      meta.handedOff = true;
+      sim.acRef.current = sim.acRef.current.filter(ac => !meta.dispatchedIdSet.has(ac.id));
+    }
+
+    const sysidToAircraftId = new Map(meta.originalAircraft.map((ac, idx) => [idx + 1, ac.id]));
+    const wireRows = frame.rows
+      .map(([sysid, , lat, lon, alt, heading, speed, fuel, riskScore]) => {
+        const aircraftId = sysidToAircraftId.get(sysid);
+        if (aircraftId == null) return null;
+        return [aircraftId, meta.swarmId, lat, lon, alt, heading, speed, fuel, riskScore];
+      })
+      .filter(Boolean);
+
+    mergeFrame(missionByIdRef.current, wireRows, missionLastSeenAtRef.current);
+
+    meta.originalAircraft.forEach(orig => {
+      const ac = missionByIdRef.current.get(orig.id);
+      if (!ac) return;
+      ac.name = orig.name;
+      ac.tailNumber = orig.tailNumber;
+      ac.origin = orig.origin;
+      ac.moving = true;
+      ac.rtb = false;
+      ac.currentTask = "HEDEFE_GIT";
+    });
+
+    if (frame.wind) {
+      weatherRef.current = {
+        dir: degToCompass(frame.wind.direction_deg),
+        degree: frame.wind.direction_deg,
+        speed: Math.round(frame.wind.speed_mps * 3.6), // m/s → km/h, sim'in birimiyle tutarlı
+      };
+    }
+    if (frame.center_of_mass) {
+      centerOfMassRef.current = frame.center_of_mass;
+    }
 
     recombine();
   }, [sim, recombine]);
@@ -231,7 +306,9 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
       await waitForMissionReady(missionId, DEFAULT_API_BASE_URL, { signal: abortController.signal });
       if (!missionMetaRef.current || missionMetaRef.current.missionId !== missionId) return;
 
-      const socket = createMissionSocket(missionId, DEFAULT_WS_BASE_URL, { onMessages: handleMavlinkMessages });
+      const socket = USE_TEMP_JSON_ADAPTER
+        ? createMissionSocketJson(missionId, DEFAULT_WS_BASE_URL, { onFrame: handleJsonFrame })
+        : createMissionSocket(missionId, DEFAULT_WS_BASE_URL, { onMessages: handleMavlinkMessages });
       if (!missionMetaRef.current || missionMetaRef.current.missionId !== missionId) { socket.close(); return; }
       missionMetaRef.current.socket = socket;
       setWsStatus(WS_STATUS.OPEN);
@@ -250,7 +327,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
       }
       pushAlert(`Mission planning failed: ${err.message}`, "danger");
     }
-  }, [sim, recombine, pushAlert, handleMavlinkMessages]);
+  }, [sim, recombine, pushAlert, handleMavlinkMessages, handleJsonFrame]);
 
   const sendToTarget = useCallback((latlng, selectedIds, formationMode) => {
     dispatchToBackend([latlng], selectedIds, formationMode, latlng);
@@ -311,7 +388,8 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
 
   return useMemo(() => ({
     acRef: combinedAcRef, subscribe,
-    blackboxRef: sim.blackboxRef, alertLogRef: sim.alertLogRef, missionsRef: sim.missionsRef, weatherRef: sim.weatherRef,
+    blackboxRef: sim.blackboxRef, alertLogRef: sim.alertLogRef, missionsRef: sim.missionsRef,
+    weatherRef, centerOfMassRef,
     sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership,
     fleetVersion: sim.fleetVersion, wsStatus,
   }), [sim, subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, wsStatus]);

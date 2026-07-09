@@ -116,7 +116,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
   const labelItems = routes.map(r => ({
     id: r.id,
     anchor: r.coordinates[0],
-    label: r.properties.name || "Route",
+    label: r.properties.name || "Rota",
     className: "cesium-target-label",
   }));
 

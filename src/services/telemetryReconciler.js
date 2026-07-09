@@ -20,7 +20,10 @@
 
 import { geoDist, inGeofence, detectCollisions } from "./RouteOptimizer.js";
 import { TRAIL_MAX } from "../engine/simulationEngine.js";
-import { ATATURK_COORDS, ADANA_COORDS, IDLE_TASK, COLLISION_DIST_DEG, makeAircraftName, makeTailNumber } from "./TelemetryData.js";
+import {
+  ATATURK_COORDS, ADANA_COORDS, IDLE_TASK, COLLISION_DIST_DEG, makeAircraftName, makeTailNumber,
+  riskLevelFromScore,
+} from "./TelemetryData.js";
 
 // Bir UAV art arda kaç ms görünmezse filodan düşürülür — paket kaybı/jitter
 // toleransı için kısa süreli yoklukta son bilinen konum korunur.
@@ -120,7 +123,13 @@ export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
       console.warn("Geçersiz telemetri satırı atlandı:", row);
       continue;
     }
-    const [id, swarmId, lat, lon, alt, heading, speed] = row;
+    // fuel/riskScore (8./9. alan) wire v2 ile eklendi — eksikse (v1 kaynak)
+    // placeholder değerlere düşülür, geriye dönük uyumluluk korunur.
+    const [id, swarmId, lat, lon, alt, heading, speed, rawFuel, rawRiskScore] = row;
+    const hasFuel = Number.isFinite(rawFuel);
+    const hasRisk = Number.isFinite(rawRiskScore);
+    const fuel = hasFuel ? rawFuel : 100;
+    const riskScore = hasRisk ? rawRiskScore : 0;
     seenIds.add(id);
     lastSeenAt.set(id, now);
     const currentCoords = [lat, lon];
@@ -134,9 +143,9 @@ export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
         id, swarmId, name: makeAircraftName(id - 1), tailNumber: makeTailNumber(id - 1),
         origin: nearestOrigin(currentCoords),
         currentCoords, targetCoords: currentCoords, waypoints: [],
-        heading, speed, altitude: alt,
-        // PLACEHOLDER: backend henüz göndermiyor (wire protokolü v1, 7 alan)
-        pitch: 0, roll: 0, battery: 100, fuel: 100, signalStrength: 100,
+        heading, speed, altitude: alt, fuel, riskScore, riskLevel: riskLevelFromScore(riskScore),
+        // PLACEHOLDER: backend henüz göndermiyor
+        pitch: 0, roll: 0, battery: 100, signalStrength: 100,
         moving: true, rtb: false, geofenceAlert: false, collisionAlert: false,
         currentTask: IDLE_TASK, selected: false,
       };
@@ -161,6 +170,8 @@ export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
       prev.heading = heading;
       prev.speed = speed;
       prev.altitude = alt;
+      if (hasFuel) prev.fuel = fuel;
+      if (hasRisk) { prev.riskScore = riskScore; prev.riskLevel = riskLevelFromScore(riskScore); }
       prev.moving = true;
     }
   }

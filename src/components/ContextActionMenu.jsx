@@ -71,22 +71,22 @@ export default function ContextActionMenu({
           <button
             className="context-menu__item"
             disabled={!hasSelection}
-            title={hasSelection ? "" : "Select an aircraft/swarm first"}
+            title={hasSelection ? "" : "Önce bir uçak/sürü seçin"}
             onClick={() => { onGoToPoint(); onClose(); }}
           >
-            <Icon name="pin-goto" size={14}/> Go to Point
+            <Icon name="pin-goto" size={14}/> Noktaya Git
           </button>
           <button className="context-menu__item" onClick={() => { onCreateTarget(); onClose(); }}>
-            <Icon name="target" size={14}/> Define Target
+            <Icon name="target" size={14}/> Hedef Tanımla
           </button>
           <button className="context-menu__item" onClick={() => setStep("MARKER")}>
-            <Icon name="marker-pin" size={14}/> Add Marker
+            <Icon name="marker-pin" size={14}/> Yer İşareti Ekle
           </button>
           <button className="context-menu__item" onClick={() => setStep("SHAPE")}>
-            <Icon name="poly-shape" size={14}/> Define Area
+            <Icon name="poly-shape" size={14}/> Alan Tanımla
           </button>
           <button className="context-menu__item context-menu__item--cancel" onClick={onClose}>
-            <Icon name="close" size={14}/> Cancel
+            <Icon name="close" size={14}/> İptal
           </button>
         </>
       )}
@@ -96,14 +96,14 @@ export default function ContextActionMenu({
           <input
             ref={inputRef}
             className="context-menu__input"
-            placeholder="Label (optional)"
+            placeholder="Etiket (opsiyonel)"
             value={markerLabel}
             onChange={e => setMarkerLabel(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") submitMarker(); }}
           />
           <div className="context-menu__form-actions">
-            <button className="btn" onClick={submitMarker}>Add</button>
-            <button className="btn danger" onClick={onClose}>Cancel</button>
+            <button className="btn" onClick={submitMarker}>Ekle</button>
+            <button className="btn danger" onClick={onClose}>İptal</button>
           </div>
         </div>
       )}
@@ -111,16 +111,16 @@ export default function ContextActionMenu({
       {step === "SHAPE" && (
         <>
           <button className="context-menu__item" onClick={() => setStep("CIRCLE")}>
-            <Icon name="circle-shape" size={14}/> Circle
+            <Icon name="circle-shape" size={14}/> Daire
           </button>
           <button className="context-menu__item" onClick={() => setStep("RECT")}>
-            <Icon name="rect-shape" size={14}/> Rectangle
+            <Icon name="rect-shape" size={14}/> Dikdörtgen
           </button>
           <button className="context-menu__item" onClick={submitPolygon}>
-            <Icon name="poly-shape" size={14}/> Polygon (draw on map)
+            <Icon name="poly-shape" size={14}/> Çokgen (haritada çiz)
           </button>
           <button className="context-menu__item context-menu__item--cancel" onClick={onClose}>
-            <Icon name="close" size={14}/> Cancel
+            <Icon name="close" size={14}/> İptal
           </button>
         </>
       )}
@@ -131,14 +131,14 @@ export default function ContextActionMenu({
             ref={inputRef}
             className="context-menu__input"
             type="number" min="1" step="10"
-            placeholder="Radius (m)"
+            placeholder="Yarıçap (m)"
             value={zoneRadius}
             onChange={e => setZoneRadius(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") submitCircle(); }}
           />
           <div className="context-menu__form-actions">
-            <button className="btn" onClick={submitCircle}>Create</button>
-            <button className="btn danger" onClick={onClose}>Cancel</button>
+            <button className="btn" onClick={submitCircle}>Oluştur</button>
+            <button className="btn danger" onClick={onClose}>İptal</button>
           </div>
         </div>
       )}
@@ -149,7 +149,7 @@ export default function ContextActionMenu({
             ref={inputRef}
             className="context-menu__input"
             type="number" min="1" step="10"
-            placeholder="Half-width (m, E-W)"
+            placeholder="Yarı genişlik (m, D-B)"
             value={rectHalfW}
             onChange={e => setRectHalfW(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") submitRect(); }}
@@ -157,14 +157,14 @@ export default function ContextActionMenu({
           <input
             className="context-menu__input"
             type="number" min="1" step="10"
-            placeholder="Half-height (m, N-S)"
+            placeholder="Yarı yükseklik (m, K-G)"
             value={rectHalfH}
             onChange={e => setRectHalfH(e.target.value)}
             onKeyDown={e => { if (e.key === "Enter") submitRect(); }}
           />
           <div className="context-menu__form-actions">
-            <button className="btn" onClick={submitRect}>Create</button>
-            <button className="btn danger" onClick={onClose}>Cancel</button>
+            <button className="btn" onClick={submitRect}>Oluştur</button>
+            <button className="btn danger" onClick={onClose}>İptal</button>
           </div>
         </div>
       )}

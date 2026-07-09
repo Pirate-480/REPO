@@ -12,6 +12,10 @@ import {
   LOW_SIGNAL_THRESHOLD,
   COLLISION_DIST_DEG,
   IDLE_TASK,
+  LOW_FUEL_THRESHOLD,
+  LOW_BATTERY_RISK_THRESHOLD,
+  RISK_ALARM_SCORE,
+  riskLevelFromScore,
 } from "../services/TelemetryData.js";
 
 export const TICK_MS    = 33;
@@ -45,6 +49,16 @@ const DEG_PER_SECOND = MOVE_SPEED / (TICK_MS / 1000);
 const RTB_COLS = 3;
 const RTB_SPACING_DEG = 0.0008; // RTB park grid'inde uçaklar arası boşluk
 
+// Backend'deki SwarmEngine._compute_risk'in basitleştirilmiş istemci-tarafı
+// eşleniği — burada arazi/mesafe verisi olmadığından sadece yakıt+batarya
+// oranını kullanır; çarpışma yakınlığı (collisionAlert) markCollisions'ta ayrıca
+// skoru RISK_ALARM_SCORE'a yükseltir (bkz. main.py'nin separation_ratio'su).
+function computeFuelBatteryRisk(fuel, battery) {
+  const fuelRatio = Math.max(0, (LOW_FUEL_THRESHOLD - fuel) / LOW_FUEL_THRESHOLD);
+  const batteryRatio = Math.max(0, (LOW_BATTERY_RISK_THRESHOLD - battery) / LOW_BATTERY_RISK_THRESHOLD);
+  return Math.round(Math.min(100, Math.max(fuelRatio, batteryRatio) * 100) * 10) / 10;
+}
+
 // origin: uçağın kalktığı üs ("ADANA" | "ATATÜRK") — RTB her zaman kalkış
 // üssüne döner, tek/sabit bir koordinata değil.
 export function computeRtbTarget(id, origin) {
@@ -68,6 +82,7 @@ function applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert) {
   const roll  = Math.max(ROLL_MIN_DEG, Math.min(ROLL_MAX_DEG, (ac.roll  || 0) + (Math.random() - 0.5) * ROLL_JITTER_DEG));
   const bat = Math.max(0, ac.battery - BATTERY_DRAIN_PER_TICK);
   const fuel = Math.max(0, (ac.fuel ?? 100) - FUEL_DRAIN_PER_TICK);
+  const riskScore = computeFuelBatteryRisk(fuel, bat);
   const sig = Math.max(0, Math.min(100, ac.signalStrength + (Math.random() - 0.5) * SIGNAL_JITTER_PCT));
 
   let { rtb, moving, targetCoords, currentTask, formationLeaderId, formationOffset } = ac;
@@ -82,7 +97,7 @@ function applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert) {
     onAlert(`RTB:${ac.id}`, `LOW BATTERY — ${ac.name}`, "warning");
   }
 
-  return { spd, alt, pitch, roll, bat, fuel, sig, rtb, moving, targetCoords, waypoints, currentTask, formationLeaderId, formationOffset };
+  return { spd, alt, pitch, roll, bat, fuel, riskScore, sig, rtb, moving, targetCoords, waypoints, currentTask, formationLeaderId, formationOffset };
 }
 
 // Geofence/yasak bölge alarmlarını ve kara kutu örneklemesini uygular —
@@ -118,7 +133,7 @@ function applyAlertsAndTelemetryLog(ac, currentCoords, sig, spd, alt, bat, rtb, 
 // arrived: SADECE rotanın tamamı bittiğinde true (ara waypoint'lere varış değil)
 function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
   const j = applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert);
-  const { spd, alt, pitch, roll, bat, fuel, sig, formationLeaderId, formationOffset } = j;
+  const { spd, alt, pitch, roll, bat, fuel, riskScore, sig, formationLeaderId, formationOffset } = j;
   let { rtb, moving, targetCoords, waypoints, currentTask } = j;
 
   let currentCoords = ac.currentCoords;
@@ -162,6 +177,7 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
     // asla tetiklenmezdi). Yuvarlama SADECE gösterimde yapılır (bkz.
     // UnitDetailsPanel.jsx/FormationBar.jsx'in `.toFixed(0)` çağrıları).
     battery: bat, fuel, signalStrength: Math.round(sig),
+    riskScore, riskLevel: riskLevelFromScore(riskScore),
     moving, rtb, swarmId, geofenceAlert: geoOut, collisionAlert: false,
     trail, currentTask, formationLeaderId, formationOffset,
   };
@@ -176,7 +192,7 @@ function stepAircraft(ac, wind, onAlert, onBlackboxSample, zones) {
 // havada uçar, yere o şekilde konmaz" ilkesinin uygulaması budur.
 function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones) {
   const j = applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert);
-  const { spd, alt, pitch, roll, bat, fuel, sig } = j;
+  const { spd, alt, pitch, roll, bat, fuel, riskScore, sig } = j;
 
   // Düşük batarya bu tick'te formasyonu kırdıysa (j.formationLeaderId artık
   // null) — uçak bağımsız oldu, hedefi/waypoint'leri kuruldu, hareketi bir
@@ -190,6 +206,7 @@ function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones
         speed: Math.round(spd), altitude: Math.round(alt),
         pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
         battery: bat, fuel, signalStrength: Math.round(sig), // tam hassasiyetle — bkz. stepAircraft'taki not
+        riskScore, riskLevel: riskLevelFromScore(riskScore),
         moving: j.moving, rtb: j.rtb, geofenceAlert: geoOut, collisionAlert: false,
         trail, currentTask: j.currentTask, formationLeaderId: null, formationOffset: null,
       },
@@ -206,6 +223,7 @@ function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones
         ...ac, speed: Math.round(spd), altitude: Math.round(alt),
         pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
         battery: bat, fuel, signalStrength: Math.round(sig), // tam hassasiyetle — bkz. stepAircraft'taki not
+        riskScore, riskLevel: riskLevelFromScore(riskScore),
         geofenceAlert: geoOut, collisionAlert: false, trail,
       },
       arrived: false,
@@ -238,6 +256,7 @@ function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones
     speed: Math.round(spd), altitude: Math.round(alt),
     pitch: parseFloat(pitch.toFixed(1)), roll: parseFloat(roll.toFixed(1)),
     battery: bat, fuel, signalStrength: Math.round(sig), // tam hassasiyetle — bkz. stepAircraft'taki not
+    riskScore, riskLevel: riskLevelFromScore(riskScore),
     moving, rtb, swarmId, geofenceAlert: geoOut, collisionAlert: false,
     trail, currentTask,
   };
@@ -248,7 +267,11 @@ function stepFollowerAircraft(ac, leader, wind, onAlert, onBlackboxSample, zones
 export function markCollisions(list, pairs, onAlert) {
   const alarmed = new Set();
   pairs.forEach(([idA, idB]) => { alarmed.add(idA); alarmed.add(idB); });
-  const next = list.map(ac => alarmed.has(ac.id) ? { ...ac, collisionAlert: true } : ac);
+  const next = list.map(ac => {
+    if (!alarmed.has(ac.id)) return ac;
+    const riskScore = Math.max(ac.riskScore ?? 0, RISK_ALARM_SCORE);
+    return { ...ac, collisionAlert: true, riskScore, riskLevel: riskLevelFromScore(riskScore) };
+  });
   // Çift başına .find() ile O(çift×n) yerine BİR KEZ kurulan Map ile O(1)
   // arama — O(n+çift) toplar. 250 uçak @ 30Hz'de çarpışan çift sayısı
   // arttıkça (yoğun formasyon/kesişme anları) eski maliyet ikinci dereceden

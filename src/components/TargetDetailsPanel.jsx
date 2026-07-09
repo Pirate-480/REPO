@@ -44,31 +44,31 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose, 
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title"><Icon name="target"/> TARGET DETAILS</span>
+          <span className="modal-title"><Icon name="target"/> HEDEF DETAYLARI</span>
           <div style={{ display:"flex", gap:8, alignItems:"center" }}>
-            <button className="btn" onClick={onGoTo} title="Focus camera on this target">
-              <Icon name="locate" size={13}/> Show on Map
+            <button className="btn" onClick={onGoTo} title="Kamerayı bu hedefe odakla">
+              <Icon name="locate" size={13}/> Haritada Göster
             </button>
-            <button className="modal-close" onClick={onClose}>CLOSE</button>
+            <button className="modal-close" onClick={onClose}>KAPAT</button>
           </div>
         </div>
 
         <div style={{ padding: 16 }}>
-          <FormRow label="Name">
+          <FormRow label="İsim">
             <input
               value={name} onChange={e => setName(e.target.value)}
-              style={inputStyle} placeholder="Target name"
+              style={inputStyle} placeholder="Hedef adı"
             />
           </FormRow>
 
-          <FormRow label="Color">
+          <FormRow label="Renk">
             <input
               type="color" value={color} onChange={e => setColor(e.target.value)}
               style={{ ...inputStyle, padding: 2, height: 30, width: 60 }}
             />
           </FormRow>
 
-          <FormRow label="Importance Level">
+          <FormRow label="Önem Seviyesi">
             <select value={importance} onChange={e => handleImportanceChange(e.target.value)} style={inputStyle}>
               {TARGET_IMPORTANCE_LEVELS.map(l => (
                 <option key={l.id} value={l.id} style={{ background:"#080b10" }}>{l.label}</option>
@@ -76,30 +76,30 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose, 
             </select>
           </FormRow>
 
-          <FormRow label="Position (WGS84)">
+          <FormRow label="Konum (WGS84)">
             <div style={{ fontFamily:"var(--font-mono)", fontSize:11.5, color:"var(--c-text)" }}>
               {lat.toFixed(6)}, {lng.toFixed(6)}
             </div>
           </FormRow>
 
-          <FormRow label="Altitude (WGS84 Ellipsoidal, m)">
+          <FormRow label="İrtifa (WGS84 Elipsoidal, m)">
             <input
               type="number" value={altitude} onChange={e => setAltitude(e.target.value)}
               style={inputStyle}
             />
           </FormRow>
 
-          <FormRow label="Approx. Orthometric Altitude (EGM96, rough)">
+          <FormRow label="Yaklaşık Ortometrik İrtifa (EGM96, kaba)">
             <div style={{ fontFamily:"var(--font-mono)", fontSize:11.5, color:"var(--c-text)" }}>
               {orthometricAltitudeM(parseFloat(altitude) || 0, lat).toFixed(1)} m
             </div>
-            <div style={{ fontSize:9, opacity:.6, marginTop:3 }}>*Not real geoid data — an approximation.</div>
+            <div style={{ fontSize:9, opacity:.6, marginTop:3 }}>*Gerçek jeoid verisi değil — bir yaklaşım.</div>
           </FormRow>
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={handleSave}>Save</button>
-          <button className="btn danger" onClick={handleDelete}>Delete</button>
+          <button className="btn" onClick={handleSave}>Kaydet</button>
+          <button className="btn danger" onClick={handleDelete}>Sil</button>
         </div>
       </div>
     </div>

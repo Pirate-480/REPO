@@ -15,6 +15,33 @@ export const ADANA_COORDS         = [39.08, 32.58];
 export const COLLISION_DIST_DEG   = 0.00045;   // ~50m
 export const RTB_BATTERY_THRESHOLD = 15;        // %
 export const LOW_SIGNAL_THRESHOLD  = 30;        // RSSI
+export const LOW_FUEL_THRESHOLD    = 20;        // %
+export const LOW_BATTERY_RISK_THRESHOLD = 20;   // % — risk skoru için (RTB_BATTERY_THRESHOLD'dan ayrı)
+
+// Risk eşiği alarm algoritması — backend'deki (kinematik/main.py#SwarmEngine.
+// _compute_risk) ile AYNI skala (0-100) ve eşikler. SIM motoru da aynı
+// eşiklere eşlenir ki UI hangi motorun aktif olduğundan bağımsız çalışsın.
+export const RISK_WARNING_SCORE = 50;
+export const RISK_ALARM_SCORE   = 80;
+export const RISK_LEVELS = {
+  NONE:     { label: "Yok",    color: "#00e676" },
+  CAUTION:  { label: "Dikkat", color: "#f5a623" },
+  WARNING:  { label: "Uyarı",  color: "#ff8a3d" },
+  CRITICAL: { label: "Kritik", color: "#ff3b55" },
+};
+
+export function riskLevelFromScore(score) {
+  if (score >= RISK_ALARM_SCORE) return "CRITICAL";
+  if (score >= RISK_WARNING_SCORE) return "WARNING";
+  if (score > 0) return "CAUTION";
+  return "NONE";
+}
+
+const COMPASS_DIRS = ["K","KKD","KD","DKD","D","DGD","GD","GGD","G","GGB","GB","BGB","B","BKB","KB","KKB"];
+export function degToCompass(deg) {
+  const idx = Math.round(((deg % 360) + 360) % 360 / 22.5) % 16;
+  return COMPASS_DIRS[idx];
+}
 
 // Her üs kendi çevresinde ayrı bir güvenlik sınırına sahip — tek bir kutu
 // kullanılırsa ADANA merkezli filo her zaman "sınır dışı" sayılırdı.
@@ -44,40 +71,40 @@ export const GEOFENCE_BOUNDS_BY_ORIGIN = {
 // (bkz. MapWindow.jsx'in "NONE" varsayılan durumu — hiçbir buton seçili
 // değilken getFormationOffsets'in switch'i sessizce ızgara dağılımına düşer).
 export const FORMATION_MODES = [
-  { id:"ECHELON_RIGHT", label:"Echelon Right", icon:"◢" },
-  { id:"COLUMN",        label:"Column",        icon:"⋮" },
-  { id:"V",             label:"V-Formation",   icon:"V" },
-  { id:"CRESCENT",      label:"Crescent",      icon:"☾" },
-  { id:"WALL",          label:"Wall",          icon:"≡" },
+  { id:"ECHELON_RIGHT", label:"Sağ Kademe", icon:"◢" },
+  { id:"COLUMN",        label:"Çizgi",      icon:"⋮" },
+  { id:"V",             label:"V-Dizili",   icon:"V" },
+  { id:"CRESCENT",      label:"Turan",      icon:"☾" },
+  { id:"WALL",          label:"Duvar",      icon:"≡" },
 ];
 
 // Week 4 mission types — a UAV's current task (currentTask) takes its value
 // from this set.
 export const TASK_TYPES = [
-  { id:"TAKSI",         label:"Taxi" },
-  { id:"KALKIS",        label:"Takeoff" },
-  { id:"TIRMAN",        label:"Climb" },
-  { id:"ROTA_TAKIP",    label:"Follow Route" },
-  { id:"SURUYE_KATIL",  label:"Join Swarm" },
-  { id:"SURUDEN_AYRIL", label:"Leave Swarm" },
-  { id:"NOKTAYA_GIT",   label:"Go to Point" },
-  { id:"HEDEFE_GIT",    label:"Go to Target" },
-  { id:"HEMEN_DAL",     label:"Immediate Dive" },
-  { id:"PISTE_DON",     label:"Return to Runway" },
+  { id:"TAKSI",         label:"Taksi" },
+  { id:"KALKIS",        label:"Kalkış" },
+  { id:"TIRMAN",        label:"Tırmanış" },
+  { id:"ROTA_TAKIP",    label:"Rota Takibi" },
+  { id:"SURUYE_KATIL",  label:"Sürüye Katıl" },
+  { id:"SURUDEN_AYRIL", label:"Sürüden Ayrıl" },
+  { id:"NOKTAYA_GIT",   label:"Noktaya Git" },
+  { id:"HEDEFE_GIT",    label:"Hedefe Git" },
+  { id:"HEMEN_DAL",     label:"Hemen Dal" },
+  { id:"PISTE_DON",     label:"Piste Dön" },
   // hooks/useHybridEngine.js — until a real backend mission POSTed to /plan
   // becomes "READY" (roadmap/route planning takes time), the aircraft is
   // still visible/parked but no longer "idle" either; this intermediate
   // state gets its own label (otherwise it would fall back to "Idle").
-  { id:"GOREV_PLANLANIYOR", label:"Planning Mission" },
+  { id:"GOREV_PLANLANIYOR", label:"Görev Planlanıyor" },
 ];
 export const IDLE_TASK = "IDLE";
 
 // "Target" tool — three priority levels, each with a default color (the user
 // can change it from the Target Details screen).
 export const TARGET_IMPORTANCE_LEVELS = [
-  { id:"AZ_ONEMLI", label:"Low",       color:"#7fa8c9" },
-  { id:"ONEMLI",    label:"Important", color:"#f5a623" },
-  { id:"KRITIK",    label:"Critical",  color:"#ff3b55" },
+  { id:"AZ_ONEMLI", label:"Az Önemli", color:"#7fa8c9" },
+  { id:"ONEMLI",    label:"Önemli",    color:"#f5a623" },
+  { id:"KRITIK",    label:"Kritik",    color:"#ff3b55" },
 ];
 
 // Formasyon ofset dizisi → [lat, lng] çiftleri. Sabit yön kuralı: negatif dLat
@@ -195,6 +222,7 @@ export function generateInitialAircraftData(count = 16) {
       // kaynak — menzil hesabı (bkz. UnitDetailsPanel.jsx#estimateFuelRangeKm)
       // buna dayanır, RTB tetiklemez (sadece batarya eşiği tetikler).
       fuel:           Math.round(80 + Math.random() * 20),
+      riskScore:      0,
       heading:        Math.round(Math.random() * 360),
       signalStrength: Math.round(55 + Math.random() * 45),
       selected:       false,

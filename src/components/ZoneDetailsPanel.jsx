@@ -39,26 +39,26 @@ export default function ZoneDetailsPanel({ zone, onSave, onDelete, onClose }) {
     <div className="modal-overlay" onClick={onClose}>
       <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
         <div className="modal-header">
-          <span className="modal-title"><Icon name="poly-shape"/> AREA DETAILS</span>
-          <button className="modal-close" onClick={onClose}>CLOSE</button>
+          <span className="modal-title"><Icon name="poly-shape"/> ALAN DETAYLARI</span>
+          <button className="modal-close" onClick={onClose}>KAPAT</button>
         </div>
 
         <div style={{ padding: 16 }}>
-          <FormRow label="Name">
+          <FormRow label="İsim">
             <input
               value={name} onChange={e => setName(e.target.value)}
-              style={inputStyle} placeholder="Area name"
+              style={inputStyle} placeholder="Alan adı"
             />
           </FormRow>
 
-          <FormRow label="Color">
+          <FormRow label="Renk">
             <input
               type="color" value={color} onChange={e => setColor(e.target.value)}
               style={{ ...inputStyle, padding: 2, height: 30, width: 60 }}
             />
           </FormRow>
 
-          <FormRow label="Icon">
+          <FormRow label="İkon">
             <div style={{ display:"flex", gap:6 }}>
               {ZONE_ICONS.map(ic => (
                 <button
@@ -76,20 +76,20 @@ export default function ZoneDetailsPanel({ zone, onSave, onDelete, onClose }) {
             </div>
           </FormRow>
 
-          <FormRow label="Appearance">
+          <FormRow label="Görünüm">
             <div style={{ display:"flex", gap:6 }}>
               <button
                 className={`quick-select-btn ${!hatch ? "active" : ""}`}
                 onClick={() => setHatch(false)}
-              >Solid</button>
+              >Dolu</button>
               <button
                 className={`quick-select-btn ${hatch ? "active" : ""}`}
                 onClick={() => setHatch(true)}
-              >Hatched</button>
+              >Taramalı</button>
             </div>
           </FormRow>
 
-          <FormRow label="Size">
+          <FormRow label="Büyüklük">
             <div style={{ fontFamily:"var(--font-mono)", fontSize:13, fontWeight:700, color:"var(--c-accent)" }}>
               {formatAreaM2(areaM2)}
             </div>
@@ -97,8 +97,8 @@ export default function ZoneDetailsPanel({ zone, onSave, onDelete, onClose }) {
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={handleSave}>Save</button>
-          <button className="btn danger" onClick={handleDelete}>Delete</button>
+          <button className="btn" onClick={handleSave}>Kaydet</button>
+          <button className="btn danger" onClick={handleDelete}>Sil</button>
         </div>
       </div>
     </div>

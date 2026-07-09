@@ -1,7 +1,7 @@
 // components/FormationBar.jsx
-// Top command bar — visible only when a selection exists.
-// Single selection: aircraft name + telemetry summary.
-// Multi selection: + formation modes.
+// Üst komut çubuğu — sadece bir seçim varken görünür.
+// Tekil seçim: uçak adı + telemetri özeti.
+// Çoklu seçim: + formasyon modları.
 
 import { FORMATION_MODES } from "../services/TelemetryData.js";
 import Icon from "./icons/Icon.jsx";
@@ -28,7 +28,7 @@ export default function FormationBar({
       <div className="command-bar__info">
         <span className="command-bar__swatch" style={{ background:"var(--c-accent)" }}/>
         <span className="command-bar__label">
-          {singleAc ? singleAc.name : `${count} Units Selected`}
+          {singleAc ? singleAc.name : `${count} Birim Seçili`}
         </span>
         {singleAc && (
           <span className={`command-bar__count ${singleAc.battery < 20 ? "warn" : ""}`}>
@@ -43,7 +43,7 @@ export default function FormationBar({
       {/* Center: formation — shown at 2+ selected */}
       {count > 1 && (
         <div className="command-bar__formations">
-          <span className="command-bar__section-label">FORMATION</span>
+          <span className="command-bar__section-label">FORMASYON</span>
           {FORMATION_MODES.map(fm => (
             <button
               key={fm.id}
@@ -58,35 +58,35 @@ export default function FormationBar({
         </div>
       )}
 
-      {/* Right: action buttons — sending 2+ UAVs together already auto-forms a
-          swarm via dispatchRoute (see useSimulationEngine.js), but "Form
-          Swarm" lets the user explicitly group aircraft BEFORE they move
-          (while still parked) — dispatchRoute later preserves that group's
-          swarmId rather than overwriting it. */}
+      {/* Sağ: eylem butonları — 2+ İHA'yı birlikte göndermek dispatchRoute
+          üzerinden zaten otomatik bir sürü kurar (bkz. useSimulationEngine.js),
+          ama "Sürü Oluştur" kullanıcının uçakları hareket etmeden ÖNCE
+          (hâlâ parktayken) açıkça gruplamasını sağlar — dispatchRoute daha
+          sonra o grubun swarmId'sini ÜZERİNE YAZMADAN korur. */}
       <div className="command-bar__actions">
         <button
           className="cmd-btn ghost"
           onClick={onOpenSwarmCreate}
           disabled={count < 2}
-          title={count < 2 ? "Select at least 2 units" : "Group the selected units into a swarm"}
+          title={count < 2 ? "En az 2 birim seçin" : "Seçili birimleri bir sürüye grupla"}
         >
-          <Icon name="plus" size={13}/> Form Swarm
+          <Icon name="plus" size={13}/> Sürü Oluştur
         </button>
-        <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Remove the selected UAVs from their swarm and make them neutral">
-          <Icon name="hexagon-outline" size={13}/> Disband Swarm
+        <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Seçili İHA'ları sürülerinden çıkar ve nötrle">
+          <Icon name="hexagon-outline" size={13}/> Sürüyü Dağıt
         </button>
         <button
           className={`cmd-btn ghost ${diveEnabled ? "active" : ""}`}
           onClick={onToggleDive}
-          title="Show/hide where and when the selected unit(s) would impact if they dove now at 25°"
+          title="Seçili birim(ler) şimdi 25°'de dalışa geçerse nereye/ne zaman çarpacağını göster/gizle"
         >
-          <Icon name="dive" size={13}/> Dive Prediction
+          <Icon name="dive" size={13}/> Dalış Tahmini
         </button>
-        <button className="cmd-btn warn" onClick={onRTB}><Icon name="rtb" size={13}/> RTB</button>
-        <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={13}/> Clear</button>
+        <button className="cmd-btn warn" onClick={onRTB}><Icon name="rtb" size={13}/> Üsse Dön</button>
+        <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={13}/> Temizle</button>
       </div>
 
-      <div className="command-bar__hint">MIDDLE-CLICK → Send to Point</div>
+      <div className="command-bar__hint">ORTA TIK → Noktaya Gönder</div>
     </div>
   );
 }

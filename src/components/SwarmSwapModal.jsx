@@ -36,28 +36,28 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
     <div className="modal-overlay">
       <div className="modal-box" style={{ maxWidth: 420 }}>
         <div className="modal-header">
-          <span className="modal-title"><Icon name="swap"/> SWAP BETWEEN SWARMS</span>
-          <button className="modal-close" onClick={handleClose}>CLOSE</button>
+          <span className="modal-title"><Icon name="swap"/> SÜRÜLER ARASI YER DEĞİŞTİR</span>
+          <button className="modal-close" onClick={handleClose}>KAPAT</button>
         </div>
         <div className="modal-body">
           <div className="report-row">
-            <span className="report-row__label">Source UAV</span>
-            <span className="report-row__val">{sourceAc.tailNumber} (SWARM-{sourceAc.swarmId})</span>
+            <span className="report-row__label">Kaynak İHA</span>
+            <span className="report-row__val">{sourceAc.tailNumber} (SÜRÜ-{sourceAc.swarmId})</span>
           </div>
 
           {candidates.length === 0 ? (
             <div style={{ marginTop: 10, fontSize: 12, color: "var(--c-muted)" }}>
-              No other UAV found in a different swarm.
+              Başka bir sürüde İHA bulunamadı.
             </div>
           ) : (
             <>
               <div style={{ marginTop: 12 }}>
-                <div className="report-section__title">UAV to Swap With</div>
+                <div className="report-section__title">Yer Değiştirilecek İHA</div>
                 <select value={candidateId} onChange={handleSelect} style={selectStyle}>
-                  <option value="" style={{ background: "#080b10" }}>— Select —</option>
+                  <option value="" style={{ background: "#080b10" }}>— Seç —</option>
                   {candidates.map(ac => (
                     <option key={ac.id} value={ac.id} style={{ background: "#080b10" }}>
-                      {ac.tailNumber} (SWARM-{ac.swarmId})
+                      {ac.tailNumber} (SÜRÜ-{ac.swarmId})
                     </option>
                   ))}
                 </select>
@@ -65,16 +65,16 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
               {candidateId && (
                 <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, fontSize: 12, cursor: "pointer" }}>
                   <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-                  I confirm swapping the swarm membership of these two UAVs
+                  Bu iki İHA'nın sürü üyeliğini değiştirmeyi onaylıyorum
                 </label>
               )}
             </>
           )}
         </div>
         <div className="modal-footer">
-          <button className="btn" onClick={handleClose}>Cancel</button>
+          <button className="btn" onClick={handleClose}>İptal</button>
           <button className="btn danger" disabled={!candidateId || !confirmed} onClick={handleConfirm}>
-            Swap
+            Yer Değiştir
           </button>
         </div>
       </div>

@@ -264,3 +264,80 @@ def corridor_node_ids(macro_roadmap, macro_path, radius_cells):
     for cell in corridor_cells:
         node_ids.update(nodes_by_cell[cell])
     return node_ids, corridor_cells
+
+
+def build_tile_overlay_graph(tile_roadmap, max_edges_per_border_node=None):
+    """Build an overlay graph from precomputed shortest paths between border nodes."""
+    nodes = tile_roadmap["nodes"]
+    graph = tile_roadmap["graph"]
+    tile_id = tuple(tile_roadmap.get("tile_id", (0, 0)))
+    border_nodes = [
+        int(node_id)
+        for node_id, data in graph.nodes(data=True)
+        if data.get("is_border")
+    ]
+
+    overlay = nx.Graph()
+    for node_id in border_nodes:
+        coord = nodes[node_id]
+        overlay.add_node(
+            (tile_id, node_id),
+            tile_id=tile_id,
+            local_node_id=node_id,
+            coords=tuple(float(v) for v in coord),
+            center=(float(coord[0]), float(coord[1])),
+        )
+
+    for source in border_nodes:
+        lengths, paths = nx.single_source_dijkstra(graph, source, weight="weight")
+        targets = [
+            target for target in border_nodes
+            if target != source and target in lengths
+        ]
+        targets.sort(key=lambda target: float(lengths[target]))
+        if max_edges_per_border_node is not None:
+            targets = targets[:max(1, int(max_edges_per_border_node))]
+        for target in targets:
+            if source >= target:
+                continue
+            overlay.add_edge(
+                (tile_id, source),
+                (tile_id, target),
+                weight=float(lengths[target]),
+                kind="intra_tile_overlay",
+                tile_id=tile_id,
+                local_path=[int(v) for v in paths[target]],
+            )
+
+    return {
+        "version": 1,
+        "tile_id": tile_id,
+        "graph": overlay,
+        "border_nodes": border_nodes,
+    }
+
+
+def build_global_tile_graph(tile_overlays, adjacency):
+    """Combine tile overlays and cross-tile border links into a global overlay graph."""
+    global_graph = nx.Graph()
+    for overlay in tile_overlays:
+        global_graph = nx.compose(global_graph, overlay["graph"])
+
+    if isinstance(adjacency, dict):
+        physical_edges = adjacency.get("physical_edges", [])
+    else:
+        physical_edges = adjacency
+
+    for edge in physical_edges:
+        u = edge["u"]
+        v = edge["v"]
+        weight = float(edge["weight"])
+        attrs = {key: value for key, value in edge.items() if key not in {"u", "v", "weight"}}
+        attrs.setdefault("kind", "inter_tile_physical")
+        global_graph.add_edge(u, v, weight=weight, **attrs)
+
+    return {
+        "version": 1,
+        "graph": global_graph,
+        "tile_count": len(tile_overlays),
+    }

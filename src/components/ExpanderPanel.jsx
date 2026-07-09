@@ -10,7 +10,7 @@ import { getSwarmColor } from "../engine/swarmColors.js";
 import Icon from "./icons/Icon.jsx";
 
 function taskLabel(id) {
-  return TASK_TYPES.find(t => t.id === id)?.label ?? "Idle";
+  return TASK_TYPES.find(t => t.id === id)?.label ?? "Boşta";
 }
 
 export default function ExpanderPanel({ acs, onClose }) {
@@ -33,11 +33,11 @@ export default function ExpanderPanel({ acs, onClose }) {
   return (
     <div className="expander-panel">
       <div className="expander-panel__header">
-        <span className="modal-title"><Icon name="expander"/> TIMELINE</span>
-        <button className="modal-close" onClick={onClose}>CLOSE</button>
+        <span className="modal-title"><Icon name="expander"/> ZAMAN ÇİZELGESİ</span>
+        <button className="modal-close" onClick={onClose}>KAPAT</button>
       </div>
       <div className="expander-panel__hint">
-        Drag-and-drop mission planning is coming in Week 4 — currently showing each UAV's live task status.
+        Sürükle-bırak görev planlama 4.Hafta'da geliyor — şu anda her İHA'nın anlık görev durumu gösteriliyor.
       </div>
       <div className="expander-panel__body">
         {swarmIds.map(id => {
@@ -47,8 +47,8 @@ export default function ExpanderPanel({ acs, onClose }) {
             <div key={id} className="expander-swarm">
               <div className="expander-swarm__header" onClick={() => toggle(id)}>
                 <span className="color-swatch" style={{ background: getSwarmColor(id) }}/>
-                <span>SWARM-{id}</span>
-                <span className="expander-swarm__count">{members.length} UAV</span>
+                <span>SÜRÜ-{id}</span>
+                <span className="expander-swarm__count">{members.length} İHA</span>
                 <span>{isOpen ? "▾" : "▸"}</span>
               </div>
               {isOpen && (

@@ -16,6 +16,7 @@ class TerrainMap3D:
         self.horizontal_safety_distance = horizontal_safety_distance
         self.restricted_geojson_path = restricted_geojson_path
         self.restricted_area_height = restricted_area_height
+        self._has_restricted_obstacles = False
         # Opsiyonel: disaridan set edilebilir "guvenli seyir tavani". Set edilirse,
         # line_of_sight_3d, iki nokta da bu tavanin ustundeyse zemin taramasini
         # tamamen atlar (daglarin en yuksegi + clearance'in ustunde carpisma
@@ -180,6 +181,7 @@ class TerrainMap3D:
             restricted_height = float(self.restricted_area_height)
 
         self.z_matrix[mask] = restricted_height
+        self._has_restricted_obstacles = True
         print(f"-> Restricted GeoJSON uygulandi: {int(np.count_nonzero(mask))} hucre sanal engel yapildi.")
 
     def get_height(self, x, y):
@@ -246,7 +248,8 @@ class TerrainMap3D:
         # zemine hic bakmadan True donebiliriz (geometrik olarak carpisma imkansiz).
         if (self.safe_cruise_ceiling is not None
                 and p1[2] > self.safe_cruise_ceiling
-                and p2[2] > self.safe_cruise_ceiling):
+                and p2[2] > self.safe_cruise_ceiling
+                and not self._has_restricted_obstacles):
             return True
 
         steps = max(1, int(dist / step_size))
