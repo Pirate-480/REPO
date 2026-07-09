@@ -25,7 +25,7 @@ export default function MapCommandPanel({
   };
   const handleCreateMarker = (label) => {
     if (!contextMenu) return;
-    drawingStore.add("marker", contextMenu.latlng, { label: label || "İşaret" });
+    drawingStore.add("marker", contextMenu.latlng, { label: label || "Marker" });
   };
   // shape: "circle" | "rectangle" — kullanıcının ContextActionMenu'nün Alan
   // Tanımla → Şekil Seç adımında yaptığı seçime göre (bkz. eksikler.md #4);

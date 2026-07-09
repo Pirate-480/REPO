@@ -152,6 +152,127 @@ html, body, #root {
 .context-menu__form-actions { display: flex; gap: 6px; }
 .context-menu__form-actions .btn { flex: 1; }
 
+/* Sidebar flyout menu rows shared by the Actions popup and asset panels. */
+.sidebar-popup__item {
+  display: flex; align-items: center; gap: 8px;
+  text-align: left; padding: 8px 10px; border: none;
+  background: transparent; color: var(--c-text); font-size: 12px; font-weight: 600;
+  cursor: pointer; transition: background .12s, color .12s; white-space: nowrap; width: 100%;
+}
+.sidebar-popup__item:hover:not(:disabled) { background: color-mix(in srgb, var(--c-accent) 14%, transparent); }
+.sidebar-popup__item.active { color: var(--c-accent); background: color-mix(in srgb, var(--c-accent) 10%, transparent); }
+.sidebar-popup__item:disabled { opacity: .42; cursor: default; color: var(--c-muted); }
+.sidebar-popup__meta { margin-left: auto; color: var(--c-muted); font-family: var(--font-mono); font-size: 10px; }
+.sidebar-popup__divider { height: 1px; background: var(--c-border); margin: 4px 2px; }
+
+/* ── Sidebar flyout — portal-based popout panel (SidebarPopup.jsx), modeled
+   on the K2 reference UI. Renders directly under <body> via createPortal,
+   so it is NEVER clipped by the sidebar's own scrolling list area and always
+   stacks above the rest of the app through a fixed, explicit z-index. ── */
+.sidebar-flyout {
+  position: fixed; z-index: var(--z-context-menu);
+  display: flex; flex-direction: column; overflow: hidden;
+  background: var(--c-panel-2); border: 1px solid var(--c-border);
+  backdrop-filter: var(--blur); box-shadow: 0 10px 40px rgba(0,0,0,.7);
+  transition: opacity .15s ease;
+}
+.sidebar-flyout--maximized { z-index: var(--z-modal); box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-accent) 45%, transparent), 0 20px 70px rgba(0,0,0,.85); }
+.sidebar-flyout__header {
+  display: flex; align-items: center; justify-content: space-between;
+  flex-shrink: 0; padding: 7px 10px; border-bottom: 1px solid var(--c-border);
+  background: var(--c-panel-2);
+}
+.sidebar-flyout__title { font-family: var(--font-mono); font-size: 10px; font-weight: 700; letter-spacing: .12em; text-transform: uppercase; color: var(--c-accent); }
+.sidebar-flyout__actions { display: flex; align-items: center; gap: 2px; }
+.sidebar-flyout__iconbtn {
+  display: flex; align-items: center; justify-content: center;
+  width: 20px; height: 20px; background: transparent; border: none;
+  color: var(--c-muted); cursor: pointer; transition: color .15s;
+}
+.sidebar-flyout__iconbtn:hover { color: var(--c-accent); }
+.sidebar-flyout__iconbtn--close:hover { color: var(--c-danger); }
+.sidebar-flyout__body { flex: 1; min-height: 0; overflow-y: auto; }
+.sidebar-flyout--maximized .sidebar-flyout__body { display: flex; flex-direction: column; }
+
+/* ── Kategori rayı — Zones/Routes/Targets/Measurements/Markers gibi popup
+   tetikleyicileri, sayı rozetiyle (K2'nin sol/sağ panel popup satırlarıyla
+   AYNI dil: ikon + kısa etiket + aktifken vurgu). ── */
+.category-row { display:flex; flex-direction:column; gap:4px; padding:0; }
+.category-btn {
+  display:flex; align-items:center; gap:9px; width:100%; padding:7px 9px;
+  border:1px solid var(--c-border); background: rgba(0,0,0,.2); color: var(--c-muted);
+  cursor:pointer; transition: transform .12s ease-out, border-color .12s, background-color .12s, color .12s;
+  font-family: var(--font-ui); font-size: 11.5px; font-weight: 700;
+}
+.category-btn:hover { transform: translateY(-1px); border-color: color-mix(in srgb, var(--c-accent) 50%, transparent); color: var(--c-text); }
+.category-btn.active { border-color: var(--c-accent); color: var(--c-accent); background: color-mix(in srgb, var(--c-accent) 12%, transparent); }
+.category-btn:disabled { opacity: .4; cursor: default; }
+.category-btn:disabled:hover { transform: none; border-color: var(--c-border); color: var(--c-muted); }
+.category-btn__label { flex: 1; text-align: left; }
+.category-btn__count {
+  font-family: var(--font-mono); font-size: 10px; font-weight: 700;
+  min-width: 16px; text-align: center; padding: 1px 5px;
+  background: rgba(255,255,255,.06); color: var(--c-text);
+}
+.category-btn.active .category-btn__count { background: color-mix(in srgb, var(--c-accent) 22%, transparent); color: var(--c-accent); }
+
+/* ── Popup içindeki liste satırları (mission-item'la aynı görsel dil, ama
+   flyout gövdesine gömülü olduğundan kenar boşlukları burada tanımlı). ── */
+.flyout-list { padding: 8px; }
+.flyout-empty { padding: 20px 12px; text-align: center; font-size: 11px; color: var(--c-muted); }
+.flyout-group-title {
+  margin: 4px 4px 6px;
+  color: var(--c-muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .12em;
+  text-transform: uppercase;
+}
+.asset-row {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+.asset-row__body {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 9px;
+  border: 1px solid var(--c-border);
+  border-left: 2px solid var(--c-border);
+  background: rgba(0,0,0,.28);
+  color: var(--c-text);
+  text-align: left;
+  font-family: var(--font-ui);
+}
+.asset-row__body--clickable { cursor: pointer; transition: border-color .12s, background-color .12s; }
+.asset-row__body--clickable:hover { border-left-color: var(--c-accent); background: color-mix(in srgb, var(--c-accent) 6%, transparent); }
+.asset-row__main { display: flex; flex-direction: column; min-width: 0; gap: 2px; }
+.asset-row__title {
+  overflow: hidden;
+  color: var(--c-accent);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-weight: 800;
+  letter-spacing: .04em;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.asset-row__meta { color: var(--c-muted); font-size: 10px; font-weight: 700; }
+.asset-row__delete {
+  padding: 0 10px;
+  border: 1px solid color-mix(in srgb, var(--c-danger) 35%, transparent);
+  background: color-mix(in srgb, var(--c-danger) 8%, transparent);
+  color: var(--c-danger);
+  cursor: pointer;
+  font-size: 10.5px;
+  font-weight: 800;
+}
+.asset-row__delete:hover { background: color-mix(in srgb, var(--c-danger) 18%, transparent); border-color: var(--c-danger); }
+
 /* ── Komut çubuğu ── */
 .command-bar {
   position: absolute; top: 0; left: var(--sidebar-w); right: 0; height: 52px;
@@ -230,6 +351,41 @@ html, body, #root {
 .side-panel__toggle:hover { background: color-mix(in srgb, var(--c-accent) 28%, transparent); border-color: var(--c-accent); }
 .side-panel--collapsed { align-items:center; }
 .side-panel--collapsed .side-panel__header { padding:14px 0; justify-content:center; }
+.side-panel__body {
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  overflow-y: auto;
+  padding-bottom: 10px;
+}
+.side-panel__body::-webkit-scrollbar { width:3px; }
+.side-panel__body::-webkit-scrollbar-thumb { background:var(--c-border); }
+.sidebar-section {
+  padding: 8px 8px 0;
+  border-bottom: 1px solid color-mix(in srgb, var(--c-border) 75%, transparent);
+}
+.sidebar-section:last-child { border-bottom: none; }
+.sidebar-section__title {
+  margin: 0 2px 6px;
+  color: var(--c-muted);
+  font-family: var(--font-mono);
+  font-size: 8.5px;
+  font-weight: 800;
+  letter-spacing: .14em;
+  text-transform: uppercase;
+}
+.side-panel--collapsed .side-panel__body { display:flex; flex-direction:column; align-items:center; }
+.side-panel--collapsed .sidebar-section { width:100%; padding:6px 5px 0; }
+.side-panel--collapsed .sidebar-section__title { display:none; }
+.side-panel--collapsed .category-row { align-items:center; gap:6px; }
+.side-panel--collapsed .category-btn {
+  width:34px;
+  height:34px;
+  justify-content:center;
+  padding:0;
+}
+.side-panel--collapsed .category-btn__label,
+.side-panel--collapsed .category-btn__count { display:none; }
 
 /* ── Sidebar Sekmeleri ── */
 .side-tabs { display:flex; flex-shrink:0; border-bottom:1px solid var(--c-border); }
@@ -265,6 +421,7 @@ html, body, #root {
    .active durumunda renk data-tool niteliğine göre değişir (bkz. SidePanel.jsx) —
    her aracın KENDİ semantik rengi vardır (eksikler.md #9: hangi mod aktif net olsun). */
 .tool-icon-row { display:flex; flex-direction:column; gap:6px; padding:10px 8px 4px; }
+.sidebar-section .tool-icon-row { padding:0 0 4px; }
 .tool-icon-btn {
   width:34px; height:34px; flex-shrink:0; display:flex; align-items:center; justify-content:center;
   padding:0; border:1px solid var(--c-border); background: rgba(0,0,0,.22); color: var(--c-muted);
@@ -298,15 +455,18 @@ html, body, #root {
 }
 .tool-icon-btn--labeled.active .tool-icon-btn__label { color: var(--active-color, #fff); }
 
-.count-selector { padding:10px 10px 14px; margin:8px 10px 0; background: color-mix(in srgb, #ff8ce1 6%, transparent); border:1px solid rgba(255,140,225,0.22); }
+.count-selector { padding:10px 10px 14px; margin:8px 10px 0; background: color-mix(in srgb, var(--c-accent) 7%, transparent); border:1px solid color-mix(in srgb, var(--c-accent) 24%, transparent); }
 .count-selector__label { font-size:10px; font-weight:700; color:var(--c-text); letter-spacing:.04em; margin-bottom:8px; }
 .count-selector__buttons { display:flex; flex-wrap:wrap; gap:6px; }
-.count-selector-btn { padding:9px 14px; border:1px solid #ff8ce1; background: rgba(255,140,225,0.18); color:#ffd4f3; font-size:13px; font-weight:800; cursor:pointer; transition: all .15s; }
-.count-selector-btn:hover { background: rgba(255,140,225,0.32); border-color:#ff70c7; color:#fff; }
-.count-selector-btn.active { background:#ff8ce1; border-color:#ff5fbf; color:#211a31; }
+.count-selector-btn { padding:9px 14px; border:1px solid var(--c-border); background: rgba(0,0,0,.22); color:var(--c-text); font-size:13px; font-weight:800; cursor:pointer; transition: all .15s; }
+.count-selector-btn:hover:not(:disabled) { background: color-mix(in srgb, var(--c-accent) 15%, transparent); border-color: color-mix(in srgb, var(--c-accent) 48%, transparent); color:#fff; }
+.count-selector-btn.active { background: color-mix(in srgb, var(--c-accent) 28%, transparent); border-color:var(--c-accent); color:#eafcff; box-shadow: inset 0 0 10px color-mix(in srgb, var(--c-accent) 22%, transparent); }
+.count-selector-btn:disabled { opacity:.4; cursor: default; }
+.count-selector--disabled { opacity:.55; }
 
 /* ── Stat Grid ── */
 .stat-grid { display:grid; grid-template-columns:1fr 1fr; gap:6px; padding:8px 10px; flex-shrink:0; }
+.stat-grid--flyout { padding:0 0 8px; }
 .stat-card { background: rgba(0,0,0,.28); border:1px solid var(--c-border); padding:8px 10px; position:relative; overflow:hidden; }
 .stat-card::before { content:''; position:absolute; top:0; left:0; right:0; height:2px; background:var(--c-accent); opacity:.6; }
 .stat-card.danger::before { background:var(--c-danger); opacity:.85; }
@@ -318,6 +478,53 @@ html, body, #root {
 .stat-card__value.danger  { color:var(--c-danger); }
 .stat-card__value.warning { color:var(--c-warning); }
 .stat-card__value.success { color:var(--c-success); }
+.source-status {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin-left: 8px;
+  color: var(--c-muted);
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+.source-status__dot { width:7px; height:7px; border-radius:50%; display:inline-block; }
+.status-readout-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  padding-bottom: 8px;
+}
+.status-metric {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  border: 1px solid var(--c-border);
+  border-left: 2px solid var(--c-border);
+  background: rgba(0,0,0,.28);
+  padding: 8px 9px;
+}
+.status-metric--accent { border-left-color: var(--c-accent); }
+.status-metric--danger { border-left-color: var(--c-danger); }
+.status-metric--warning { border-left-color: var(--c-warning); }
+.status-metric--success { border-left-color: var(--c-success); }
+.status-metric__label {
+  color: var(--c-muted);
+  font-size: 9px;
+  font-weight: 800;
+  letter-spacing: .1em;
+  text-transform: uppercase;
+}
+.status-metric__value {
+  color: var(--c-text);
+  font-family: var(--font-mono);
+  font-size: 18px;
+  font-weight: 800;
+  line-height: 1;
+}
+.status-metric--accent .status-metric__value { color: var(--c-accent); }
+.status-metric--danger .status-metric__value { color: var(--c-danger); }
+.status-metric--warning .status-metric__value { color: var(--c-warning); }
+.status-metric--success .status-metric__value { color: var(--c-success); }
 
 /* ── Aktif Görevler / listeler — seçili/hover satırda sol kenarlık vurgusu ── */
 .mission-list { flex:1; overflow-y:auto; padding:4px 10px 10px; }
@@ -417,6 +624,7 @@ html, body, #root {
 .bottom-bar { position:absolute; bottom:0; left:var(--sidebar-w); right:0; height:36px; background: rgba(6,8,10,.95); border-top:1px solid var(--c-border); backdrop-filter:var(--blur); z-index: var(--z-bottombar); display:flex; align-items:center; padding:0 14px; gap:18px; transition:left .22s ease; }
 .bottom-bar__item { display:flex; align-items:center; gap:5px; font-size:10.5px; color:var(--c-muted); white-space:nowrap; }
 .bottom-bar__item span { color:var(--c-text); font-family:var(--font-mono); font-variant-numeric: tabular-nums; }
+.bottom-bar__hint { margin-left:auto; opacity:.85; font-size:10px; letter-spacing:.02em; overflow:hidden; text-overflow:ellipsis; }
 .bottom-bar__live-dot { width:6px; height:6px; border-radius:50%; background:var(--c-success); box-shadow: 0 0 4px var(--c-success); animation:pulse-dot 2s ease-in-out infinite; }
 @keyframes pulse-dot { 0%,100%{opacity:1;transform:scale(1)} 50%{opacity:.35;transform:scale(.6)} }
 @media (prefers-reduced-motion: reduce) {

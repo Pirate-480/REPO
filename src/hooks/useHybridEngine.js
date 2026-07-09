@@ -89,7 +89,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
   // (Kara Kutu raporunun "İkaz Özeti" bölümü) — sadece alertLogRef'e yazmak
   // mesajı canlı listede gösterirdi ama Kara Kutu raporunda hiç görünmezdi.
   const pushAlert = useCallback((msg, type) => {
-    const entry = { msg, type, time: new Date().toLocaleTimeString("tr-TR") };
+    const entry = { msg, type, time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
     sim.blackboxRef.current.alerts.push(entry);
     sim.alertLogRef.current = [...sim.alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
   }, [sim]);
@@ -170,13 +170,13 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
 
   const dispatchToBackend = useCallback(async (points, selectedIds, formationMode, _missionTarget) => {
     if (missionMetaRef.current) {
-      pushAlert("Aktif bir görev tamamlanmadan yeni görev başlatılamaz — ilk sürüm tek seferde bir backend görevini destekliyor.", "warning");
+      pushAlert("Cannot start a new mission before the active one finishes — this initial version supports one backend mission at a time.", "warning");
       return;
     }
     const selected = sim.acRef.current.filter(ac => selectedIds.has(ac.id));
     if (selected.length === 0) return;
     if (selected.length > MAX_BACKEND_N) {
-      pushAlert(`Backend prototipi en fazla ${MAX_BACKEND_N} İHA destekliyor — daha küçük bir grup seçin.`, "warning");
+      pushAlert(`Backend prototype supports at most ${MAX_BACKEND_N} UAVs — select a smaller group.`, "warning");
       return;
     }
 
@@ -248,7 +248,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
         setWsStatus(WS_STATUS.FAILED);
         recombine();
       }
-      pushAlert(`Görev planlanamadı: ${err.message}`, "danger");
+      pushAlert(`Mission planning failed: ${err.message}`, "danger");
     }
   }, [sim, recombine, pushAlert, handleMavlinkMessages]);
 

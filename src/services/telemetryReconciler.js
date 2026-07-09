@@ -196,7 +196,7 @@ function markCollisionsInPlace(list, pairs, onAlert) {
     const b = byId.get(idB);
     if (a) a.collisionAlert = true;
     if (b) b.collisionAlert = true;
-    if (a && b) onAlert(`COL:${idA}-${idB}`, `KRİTİK MESAFE — ${a.name} ↔ ${b.name}`, "danger");
+    if (a && b) onAlert(`COL:${idA}-${idB}`, `CRITICAL DISTANCE — ${a.name} ↔ ${b.name}`, "danger");
   });
 }
 

@@ -79,7 +79,7 @@ function applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert) {
     // Bir takipçi bile olsa düşük batarya formasyonu kırar — uçak bağımsız
     // üsse döner (bir sonraki tick'te normal rota fiziğiyle, bkz. stepSimulation'ın 1. pasosu).
     formationLeaderId = null; formationOffset = null;
-    onAlert(`RTB:${ac.id}`, `DÜŞÜK BATARYA — ${ac.name}`, "warning");
+    onAlert(`RTB:${ac.id}`, `LOW BATTERY — ${ac.name}`, "warning");
   }
 
   return { spd, alt, pitch, roll, bat, fuel, sig, rtb, moving, targetCoords, waypoints, currentTask, formationLeaderId, formationOffset };
@@ -91,13 +91,13 @@ function applyTelemetryJitterAndBatteryCheck(ac, wind, onAlert) {
 function applyAlertsAndTelemetryLog(ac, currentCoords, sig, spd, alt, bat, rtb, zones, onAlert, onBlackboxSample) {
   const geoOut = !inGeofence(currentCoords, ac.origin);
   if (geoOut && !ac.geofenceAlert)
-    onAlert(`GEO:${ac.id}`, `SINIR İHLALİ — ${ac.name}`, "danger");
+    onAlert(`GEO:${ac.id}`, `GEOFENCE BREACH — ${ac.name}`, "danger");
   if (sig < LOW_SIGNAL_THRESHOLD)
-    onAlert(`SIG:${ac.id}`, `LİNK KESİNTİSİ — ${ac.name}`, "danger");
+    onAlert(`SIG:${ac.id}`, `LINK LOSS — ${ac.name}`, "danger");
 
   // Kaçınma hesaplaması bir şekilde yetersiz kalırsa görünür bir güvenlik ağı
   if (zones && zones.length && zones.some(z => pointInPolygon(currentCoords, z.coordinates)))
-    onAlert(`ZONE:${ac.id}`, `YASAK BÖLGE İHLALİ — ${ac.name}`, "danger");
+    onAlert(`ZONE:${ac.id}`, `NO-FLY ZONE BREACH — ${ac.name}`, "danger");
 
   const trail = [...(ac.trail || []), currentCoords].slice(-TRAIL_MAX);
 
@@ -257,7 +257,7 @@ export function markCollisions(list, pairs, onAlert) {
   pairs.forEach(([idA, idB]) => {
     const a = byId.get(idA);
     const b = byId.get(idB);
-    if (a && b) onAlert(`COL:${idA}-${idB}`, `KRİTİK MESAFE — ${a.name} ↔ ${b.name}`, "danger");
+    if (a && b) onAlert(`COL:${idA}-${idB}`, `CRITICAL DISTANCE — ${a.name} ↔ ${b.name}`, "danger");
   });
   return next;
 }

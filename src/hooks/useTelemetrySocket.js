@@ -64,7 +64,7 @@ export function useTelemetrySocket(initialCount, active = false) {
     const now = Date.now();
     if (cooldownsRef.current[key] && now - cooldownsRef.current[key] < ALERT_COOLDOWN_MS) return;
     cooldownsRef.current[key] = now;
-    const entry = { msg, type, time: new Date().toLocaleTimeString("tr-TR") };
+    const entry = { msg, type, time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
     blackboxRef.current.alerts.push(entry);
     alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
   }, []);

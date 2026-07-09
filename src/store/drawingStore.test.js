@@ -69,12 +69,12 @@ describe("createDrawingStore — loadJSON şema ve koordinat doğrulaması", () 
 
   it("bozuk (JSON olmayan) bir string için anlaşılır bir hata fırlatır", () => {
     const store = createDrawingStore();
-    expect(() => store.loadJSON("{ bozuk")).toThrow(/JSON değil/);
+    expect(() => store.loadJSON("{ bozuk")).toThrow(/not valid JSON/);
   });
 
   it("dizi olmayan bir kök yapı için hata fırlatır", () => {
     const store = createDrawingStore();
-    expect(() => store.loadJSON(JSON.stringify({ not: "an array" }))).toThrow(/dizi bekleniyor/);
+    expect(() => store.loadJSON(JSON.stringify({ not: "an array" }))).toThrow(/expected an array/);
   });
 
   it("geçersiz type için hata fırlatır", () => {

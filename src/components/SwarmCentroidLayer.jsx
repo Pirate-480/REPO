@@ -51,7 +51,7 @@ export default function SwarmCentroidLayer({ viewer, engine, selection }) {
               disableDepthTestDistance: Number.POSITIVE_INFINITY,
             },
             label: {
-              text: `+ SÜRÜ-${swarmId} Ağırlık Merkezi`,
+              text: `+ SWARM-${swarmId} Center of Mass`,
               font: "600 11px sans-serif",
               fillColor: CENTROID_COLOR,
               pixelOffset: new Cesium.Cartesian2(0, -16),

@@ -81,7 +81,7 @@ describe("randomWind", () => {
     const w = randomWind();
     expect(w.speed).toBeGreaterThanOrEqual(5);
     expect(w.speed).toBeLessThanOrEqual(50);
-    expect(["K", "KD", "D", "GD", "G", "GB", "B", "KB"]).toContain(w.dir);
+    expect(["N", "NE", "E", "SE", "S", "SW", "W", "NW"]).toContain(w.dir);
   });
 });
 

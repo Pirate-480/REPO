@@ -41,9 +41,9 @@ export default function TargetGoToButton({ viewer, targets, hoveredTargetId, has
       className="target-goto-btn"
       onMouseDown={e => e.stopPropagation()} // haritanın sol-tık pan/seçim mantığıyla çakışmasın
       onClick={() => onGoTo(target.coordinates)}
-      title="Seçili sürüyü bu hedefe gönder"
+      title="Send selected swarm to this target"
     >
-      <Icon name="target" size={14}/> Hedefe Git
+      <Icon name="target" size={14}/> Go to Target
     </button>
   );
 }

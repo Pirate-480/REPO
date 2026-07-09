@@ -22,7 +22,7 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
       // Sessizce hiçbir şey olmaması ("uçaklar rotayı takip etmiyor" şikayeti)
       // kafa karıştırıcıydı — seçim yokken çizilen rotanın SADECE kaydedildiğini,
       // hiçbir İHA'ya gönderilmediğini açıkça bildir.
-      notify("Rota kaydedildi ama hiçbir İHA'ya gönderilmedi (seçim yoktu) — Rotalar listesinden açıp \"Seçili İHA'ları Bu Rotaya Gönder\" ile sonra atayabilirsiniz.");
+      notify("Route saved but not sent to any UAV (nothing was selected) — open it from the Routes list and use \"Send Selected UAVs to This Route\" to assign it later.");
     }
     setInteractionMode("NORMAL");
   };

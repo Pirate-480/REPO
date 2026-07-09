@@ -36,7 +36,7 @@ export default function SwarmSummary({ acs, swarmNames = {} }) {
           {swarms.map(s => (
             <div key={s.swarmId} className="swarm-summary__row">
               <span className="color-swatch" style={{ background: getSwarmColor(s.swarmId) }}/>
-              <span className="swarm-summary__name">{swarmNames[s.swarmId] || `SÜRÜ-${s.swarmId}`}</span>
+              <span className="swarm-summary__name">{swarmNames[s.swarmId] || `SWARM-${s.swarmId}`}</span>
               <span className="swarm-summary__count">{s.count} HA</span>
               <span className={`swarm-summary__bat ${(s.batSum / s.count) < 25 ? "warn" : ""}`}>
                 {Math.round(s.batSum / s.count)}%

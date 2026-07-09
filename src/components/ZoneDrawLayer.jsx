@@ -20,6 +20,15 @@ const ZONE_COLOR = Cesium.Color.fromCssColorString("#ff3b55"); // çizim önizle
 export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
+  // Fare imlecinin ANLIK konumu — MeasureLayer.jsx'in hoverPoint'iyle AYNI amaç
+  // (rubber-band önizleme + "buraya tıklarsan kapanır" ipucu, aşağıya bkz.) ve
+  // AYNI throttle deseni (~20Hz, ham mousemove'da pick+setState çalıştırmamak
+  // için — bkz. useMapInteractions.js'teki jitter düzeltmesiyle aynı gerekçe).
+  const [hoverPoint, setHoverPoint] = useState(null);
+  // İmleç ilk köşeye (kapatma mesafesi içine) yeterince yakın mı — evetse
+  // o köşe büyütülüp vurgulanır, kullanıcı "buraya tıklarsan çokgeni kapatır"
+  // bilgisini TIKLAMADAN önce görsel olarak alır.
+  const [nearClose, setNearClose] = useState(false);
 
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
@@ -27,7 +36,26 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
   // Mod her açıldığında temiz başla
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
+    setHoverPoint(null);
+    setNearClose(false);
   }, [active]);
+
+  useEffect(() => {
+    if (!viewer || !active) return;
+    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    let lastHoverAt = 0;
+    handler.setInputAction((e) => {
+      const now = performance.now();
+      if (now - lastHoverAt < 50) return;
+      lastHoverAt = now;
+      setHoverPoint(pickGroundLatLng(viewer, e.endPosition));
+      setNearClose(
+        pointsRef.current.length >= 3 &&
+        pixelDistance(viewer, pointsRef.current[0], e.endPosition) < CLOSE_HIT_PX
+      );
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    return () => handler.destroy();
+  }, [viewer, active]);
 
   const finish = () => {
     const finished = pointsRef.current;
@@ -92,30 +120,57 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
     return () => entities.forEach(e => viewer.entities.remove(e));
   }, [viewer, zones]);
 
-  // Devam eden çizim önizlemesi
+  // Devam eden çizim önizlemesi — çizgi son yerleştirilen noktadan İMLECE
+  // kadar uzatılır (rubber-band, MeasureLayer.jsx'teki AYNI teknik) — önceden
+  // sadece YERLEŞTİRİLMİŞ noktalar arasında çizgi vardı, kullanıcı bir
+  // sonraki tıkın nereye denk geleceğini önceden GÖREMİYORDU.
   useEffect(() => {
-    if (!viewer || !active || points.length === 0) return;
+    if (!viewer || !active || (points.length === 0 && !hoverPoint)) return;
     const entities = [];
     // Çizim önizlemesi (hem çizgi hem noktalar) de aynı height:0/derinlik-testi
     // sorunundan etkileniyordu — kullanıcı gerçek arazi üzerinde çokgen
     // köşelerine tıkladıkça HİÇBİRİNİ göremiyordu (bkz. yukarıdaki kalıcı
     // bölge yorumunun aynısı). clampToGround/CLAMP_TO_GROUND ile düzeltilir.
-    if (points.length > 1) {
+    const linePoints = hoverPoint && !nearClose ? [...points, hoverPoint] : points;
+    if (linePoints.length > 1) {
       entities.push(viewer.entities.add({
         polyline: {
-          positions: points.map(p => latLngToCartesian(p)),
+          positions: linePoints.map(p => latLngToCartesian(p)),
           width: 2,
           clampToGround: true,
           material: new Cesium.PolylineDashMaterialProperty({ color: ZONE_COLOR, dashLength: 8 }),
         },
       }));
     }
+    // İmleç kapatma mesafesindeyken çizgiyi son noktadan doğrudan İLK noktaya
+    // kapat (hoverPoint'e değil) — kullanıcı çokgenin TAM OLARAK nasıl
+    // kapanacağını, tıklamadan önce görür.
+    if (nearClose && points.length >= 3) {
+      entities.push(viewer.entities.add({
+        polyline: {
+          positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
+          width: 2,
+          clampToGround: true,
+          material: new Cesium.PolylineDashMaterialProperty({ color: Cesium.Color.fromCssColorString("#4ade80"), dashLength: 8 }),
+        },
+      }));
+    }
     points.forEach((p, i) => entities.push(viewer.entities.add({
       position: latLngToCartesian(p),
-      point: { pixelSize: i === 0 ? 10 : 7, color: ZONE_COLOR, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND },
+      point: {
+        // İlk köşe HER ZAMAN biraz büyük (kapanış noktası olduğu belli olsun);
+        // imleç kapatma mesafesindeyken YEŞİLE dönüp daha da büyür — "buraya
+        // tıklarsan biter" sinyalini tıklamadan ÖNCE, açıkça verir.
+        pixelSize: i === 0 ? (nearClose ? 15 : 10) : 7,
+        color: i === 0 && nearClose ? Cesium.Color.fromCssColorString("#4ade80") : ZONE_COLOR,
+        outlineColor: Cesium.Color.WHITE,
+        outlineWidth: i === 0 && nearClose ? 2 : 0,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
     })));
     return () => entities.forEach(e => viewer.entities.remove(e));
-  }, [viewer, active, points]);
+  }, [viewer, active, points, hoverPoint, nearClose]);
 
   const labelItems = zones.map(z => ({
     id: z.id,

@@ -29,7 +29,7 @@ export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
     body: JSON.stringify(payload),
   });
   if (!res.ok) {
-    let detail = `Görev planlama isteği reddedildi (HTTP ${res.status}).`;
+    let detail = `Mission planning request rejected (HTTP ${res.status}).`;
     try {
       const body = await res.json();
       if (body?.detail) detail = body.detail;
@@ -44,7 +44,7 @@ export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
 
 export async function pollMissionStatus(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
   const res = await fetch(`${apiBaseUrl}/plan/status/${missionId}`);
-  if (!res.ok) throw new Error(`Görev durumu sorgulanamadı (HTTP ${res.status}).`);
+  if (!res.ok) throw new Error(`Could not query mission status (HTTP ${res.status}).`);
   const data = await res.json();
   return { missionId: data.mission_id, status: data.status };
 }
@@ -55,7 +55,7 @@ export async function pollMissionStatus(missionId, apiBaseUrl = DEFAULT_API_BASE
 // olursa (örn. kullanıcı resetFleet çağırdıysa) bekleme sessizce durur.
 export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { intervalMs = 1200, onStatusChange, signal } = {}) {
   for (;;) {
-    if (signal?.aborted) throw new Error("Görev bekleme iptal edildi.");
+    if (signal?.aborted) throw new Error("Mission wait was canceled.");
     const { status } = await pollMissionStatus(missionId, apiBaseUrl);
     onStatusChange?.(status);
     if (status === "READY") return;

@@ -44,40 +44,40 @@ export const GEOFENCE_BOUNDS_BY_ORIGIN = {
 // (bkz. MapWindow.jsx'in "NONE" varsayılan durumu — hiçbir buton seçili
 // değilken getFormationOffsets'in switch'i sessizce ızgara dağılımına düşer).
 export const FORMATION_MODES = [
-  { id:"ECHELON_RIGHT", label:"Sağ Kademe", icon:"◢" },
-  { id:"COLUMN",        label:"Çizgi",      icon:"⋮" },
-  { id:"V",             label:"V-Dizili",   icon:"V" },
-  { id:"CRESCENT",      label:"Turan",      icon:"☾" },
-  { id:"WALL",          label:"Duvar",      icon:"≡" },
+  { id:"ECHELON_RIGHT", label:"Echelon Right", icon:"◢" },
+  { id:"COLUMN",        label:"Column",        icon:"⋮" },
+  { id:"V",             label:"V-Formation",   icon:"V" },
+  { id:"CRESCENT",      label:"Crescent",      icon:"☾" },
+  { id:"WALL",          label:"Wall",          icon:"≡" },
 ];
 
-// 4.Hafta görev tipleri — HA'ların anlık görev tanımı (currentTask) bu
-// kümeden değer alır.
+// Week 4 mission types — a UAV's current task (currentTask) takes its value
+// from this set.
 export const TASK_TYPES = [
-  { id:"TAKSI",         label:"Taksi" },
-  { id:"KALKIS",        label:"Kalkış" },
-  { id:"TIRMAN",        label:"Tırman" },
-  { id:"ROTA_TAKIP",    label:"Rota Takip" },
-  { id:"SURUYE_KATIL",  label:"Sürüye Katıl" },
-  { id:"SURUDEN_AYRIL", label:"Sürüden Ayrıl" },
-  { id:"NOKTAYA_GIT",   label:"Noktaya Git" },
-  { id:"HEDEFE_GIT",    label:"Hedefe Git" },
-  { id:"HEMEN_DAL",     label:"Hemen Dal" },
-  { id:"PISTE_DON",     label:"Piste Dön" },
-  // hooks/useHybridEngine.js — gerçek backend mission'ı POST /plan'a
-  // gönderilip "READY" olana kadar (roadmap/rota planlama zaman alır) uçak
-  // hâlâ görünür/park hâlinde ama zaten "boşta" da değil; bu ara durumu ayrı
-  // bir etiketle gösterir (aksi halde "Beklemede"ye düşerdi).
-  { id:"GOREV_PLANLANIYOR", label:"Görev Planlanıyor" },
+  { id:"TAKSI",         label:"Taxi" },
+  { id:"KALKIS",        label:"Takeoff" },
+  { id:"TIRMAN",        label:"Climb" },
+  { id:"ROTA_TAKIP",    label:"Follow Route" },
+  { id:"SURUYE_KATIL",  label:"Join Swarm" },
+  { id:"SURUDEN_AYRIL", label:"Leave Swarm" },
+  { id:"NOKTAYA_GIT",   label:"Go to Point" },
+  { id:"HEDEFE_GIT",    label:"Go to Target" },
+  { id:"HEMEN_DAL",     label:"Immediate Dive" },
+  { id:"PISTE_DON",     label:"Return to Runway" },
+  // hooks/useHybridEngine.js — until a real backend mission POSTed to /plan
+  // becomes "READY" (roadmap/route planning takes time), the aircraft is
+  // still visible/parked but no longer "idle" either; this intermediate
+  // state gets its own label (otherwise it would fall back to "Idle").
+  { id:"GOREV_PLANLANIYOR", label:"Planning Mission" },
 ];
-export const IDLE_TASK = "BEKLEMEDE";
+export const IDLE_TASK = "IDLE";
 
-// "Hedef" aracı — üç önem seviyesi, her biri varsayılan bir renkle gelir
-// (kullanıcı Hedef Detayları ekranından bu rengi değiştirebilir).
+// "Target" tool — three priority levels, each with a default color (the user
+// can change it from the Target Details screen).
 export const TARGET_IMPORTANCE_LEVELS = [
-  { id:"AZ_ONEMLI", label:"Az Önemli", color:"#7fa8c9" },
-  { id:"ONEMLI",    label:"Önemli",    color:"#f5a623" },
-  { id:"KRITIK",    label:"Kritik",    color:"#ff3b55" },
+  { id:"AZ_ONEMLI", label:"Low",       color:"#7fa8c9" },
+  { id:"ONEMLI",    label:"Important", color:"#f5a623" },
+  { id:"KRITIK",    label:"Critical",  color:"#ff3b55" },
 ];
 
 // Formasyon ofset dizisi → [lat, lng] çiftleri. Sabit yön kuralı: negatif dLat
@@ -139,7 +139,7 @@ const GRID_OFFSET = 0.0010;
 
 export function makeAircraftName(index) {
   const num = String(index + 1).padStart(3, '0');
-  return `SÜRÜ-${num}`;
+  return `UNIT-${num}`;
 }
 
 // Kuyruk numarası — `name` alanından (üst gösterim/liste kimliği) AYRI,

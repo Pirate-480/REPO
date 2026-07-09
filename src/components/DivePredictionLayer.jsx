@@ -21,7 +21,7 @@ const DIVE_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
 function formatLabel(dive) {
   const km = (dive.horizontalDistanceM / 1000).toFixed(dive.horizontalDistanceM < 10000 ? 1 : 0);
   const eta = Math.round(dive.etaSeconds);
-  const etaText = eta >= 60 ? `${Math.floor(eta / 60)}dk ${eta % 60}sn` : `${eta}sn`;
+  const etaText = eta >= 60 ? `${Math.floor(eta / 60)}m ${eta % 60}s` : `${eta}s`;
   return `⤵ ${km} km · ${etaText}`;
 }
 

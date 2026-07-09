@@ -46,6 +46,30 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
     onCancel,
   });
 
+  // Numbered vertex marker — shared shape for both the live drawing preview
+  // and saved routes (see below), matching the design system's "numbered
+  // point = path vertex" convention (precision mission-planning needs to see
+  // vertex ORDER, not just position — bkz. design.md "Route/Path Drafting:
+  // Show numbered points").
+  const numberedPoint = (position, index, { pixelSize = 9, alpha = 1 } = {}) => ({
+    position,
+    point: {
+      pixelSize: index === 0 ? pixelSize + 3 : pixelSize,
+      color: ROUTE_COLOR.withAlpha(alpha),
+      outlineColor: Cesium.Color.WHITE.withAlpha(alpha),
+      outlineWidth: 1,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+    label: {
+      text: String(index + 1),
+      font: "700 10px sans-serif",
+      fillColor: Cesium.Color.WHITE.withAlpha(alpha),
+      pixelOffset: new Cesium.Cartesian2(0, -14),
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+  });
+
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = [];
@@ -59,34 +83,40 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
         },
       }));
     }
-    points.forEach((p, i) => entities.push(viewer.entities.add({
-      position: latLngToCartesian(p),
-      point: { pixelSize: i === 0 ? 10 : 7, color: ROUTE_COLOR, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND },
-    })));
+    points.forEach((p, i) => entities.push(viewer.entities.add(numberedPoint(latLngToCartesian(p), i))));
     return () => entities.forEach(e => viewer.entities.remove(e));
   }, [viewer, active, points]);
 
   // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.
   // clampToGround: true — bkz. ZoneDrawLayer.jsx'in CLAMP_TO_GROUND yorumu,
   // aynı height:0/derinlik-testi görünmezliği rotalarda da geçerliydi.
+  // Her köşe kendi numaralı noktasıyla da render edilir (çizim önizlemesiyle
+  // AYNI numaralandırma) — kaydedilmiş bir rotanın waypoint sırası, sadece
+  // isim etiketine bakarak değil haritanın kendisinden de doğrulanabilsin.
   useEffect(() => {
     if (!viewer) return;
-    const entities = routes.map(r => viewer.entities.add({
-      id: `route-${r.id}`,
-      polyline: {
-        positions: r.coordinates.map(p => latLngToCartesian(p)),
-        width: 3,
-        clampToGround: true,
-        material: ROUTE_COLOR.withAlpha(0.6),
-      },
-    }));
+    const entities = [];
+    routes.forEach(r => {
+      entities.push(viewer.entities.add({
+        id: `route-${r.id}`,
+        polyline: {
+          positions: r.coordinates.map(p => latLngToCartesian(p)),
+          width: 3,
+          clampToGround: true,
+          material: ROUTE_COLOR.withAlpha(0.6),
+        },
+      }));
+      r.coordinates.forEach((p, i) => entities.push(viewer.entities.add(
+        numberedPoint(latLngToCartesian(p), i, { pixelSize: 6, alpha: 0.75 })
+      )));
+    });
     return () => entities.forEach(e => viewer.entities.remove(e));
   }, [viewer, routes]);
 
   const labelItems = routes.map(r => ({
     id: r.id,
     anchor: r.coordinates[0],
-    label: r.properties.name || "Rota",
+    label: r.properties.name || "Route",
     className: "cesium-target-label",
   }));
 

@@ -8,6 +8,7 @@
     "build": "vite build",
     "lint": "oxlint",
     "preview": "vite preview",
+    "start": "vite preview",
     "mock-ws": "node scripts/mockWsServer.mjs",
     "test": "vitest run",
     "test:watch": "vitest"

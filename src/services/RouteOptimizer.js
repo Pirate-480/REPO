@@ -36,8 +36,8 @@ export function inGeofence(coord, origin) {
   );
 }
 
-// Rüzgar yönleri
-const WIND_DIRS = ["K","KD","D","GD","G","GB","B","KB"];
+// Wind directions
+const WIND_DIRS = ["N","NE","E","SE","S","SW","W","NW"];
 export function randomWind() {
   return {
     dir:   WIND_DIRS[Math.floor(Math.random() * 8)],

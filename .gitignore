@@ -47,3 +47,6 @@ kinematik/path_*.csv
 kinematik/roadmap_*.pkl
 kinematik/restricted_*.geojson
 kinematik/missions/
+
+.claude
+.agents

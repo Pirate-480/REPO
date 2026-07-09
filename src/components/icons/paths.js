@@ -28,6 +28,17 @@ export const ICON_PATHS = {
     { t: "path", d: "M4 20 L4 16.2 L15.8 4.4 L19.6 8.2 L7.8 20 Z" },
     { t: "line", x1: 13.4, y1: 6.8, x2: 17.2, y2: 10.6, fill: false },
   ]},
+  expand: { shapes: [
+    { t: "polyline", points: "9,4 4,4 4,9" },
+    { t: "polyline", points: "15,4 20,4 20,9" },
+    { t: "polyline", points: "4,15 4,20 9,20" },
+    { t: "polyline", points: "20,15 20,20 15,20" },
+  ]},
+  more: { filled: true, shapes: [
+    { t: "circle", cx: 5, cy: 12, r: 1.8 },
+    { t: "circle", cx: 12, cy: 12, r: 1.8 },
+    { t: "circle", cx: 19, cy: 12, r: 1.8 },
+  ]},
   route: { shapes: [
     { t: "polyline", points: "3,19 9,9 15,15 21,5" },
     { t: "circle", cx: 3, cy: 19, r: 1.5, fill: true },

@@ -104,7 +104,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
     return (
       <button
         onClick={() => setVisible(true)}
-        title="Kamera görüntüsünü aç"
+        title="Open camera feed"
         style={{
           position:    "fixed",
           bottom:      50,
@@ -181,7 +181,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
         {!imgError ? (
           <img
             src={displayUrl}
-            alt="Uydu görüntüsü"
+            alt="Satellite imagery"
             onError={handleImgError}
             style={{
               width:      "100%",
@@ -249,31 +249,31 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
 
         {/* ── Sağ üst: kontroller ────────────────────────── */}
         <div style={{ position:"absolute", top:7, right:7, display:"flex", gap:4, zIndex:10 }}>
-          <CamBtn title="Önceki" onClick={e => { e.stopPropagation(); goPrev(); }}>◀</CamBtn>
-          <CamBtn title="Sonraki" onClick={e => { e.stopPropagation(); goNext(); }}>▶</CamBtn>
+          <CamBtn title="Previous" onClick={e => { e.stopPropagation(); goPrev(); }}>◀</CamBtn>
+          <CamBtn title="Next" onClick={e => { e.stopPropagation(); goNext(); }}>▶</CamBtn>
           <CamBtn
-            title={big ? "Haritayla yer değiştir" : "Haritayla yer değiştir (büyüt)"}
+            title={big ? "Swap with map" : "Swap with map (enlarge)"}
             onClick={e => { e.stopPropagation(); onSwap(); }}
           >
             <Icon name="swap" size={14}/>
           </CamBtn>
           <CamBtn
-            title={isFullscreen ? "Küçült (ESC)" : "Tam ekran"}
+            title={isFullscreen ? "Exit fullscreen (ESC)" : "Fullscreen"}
             onClick={e => { e.stopPropagation(); setIsFullscreen(f => !f); }}
           >
             {isFullscreen ? "⊡" : "⊞"}
           </CamBtn>
           <CamBtn
-            title="Kamerayı kapat"
+            title="Close camera"
             onClick={e => { e.stopPropagation(); setIsFullscreen(false); setVisible(false); if (big) onSwap(); }}
           >
             <Icon name="close" size={14}/>
           </CamBtn>
         </div>
 
-        {/* ── Alt şerit ──────────────────────────────────── */}
+        {/* ── Bottom strip ──────────────────────────────────── */}
         <div style={bottomBarStyle}>
-          <span>SAĞ TIK → sonraki &nbsp;•&nbsp; ÇİFT TIK → tam ekran</span>
+          <span>RIGHT-CLICK → next &nbsp;•&nbsp; DOUBLE-CLICK → fullscreen</span>
           <span style={{ opacity:.5 }}>{currentIdx+1}/{aircraft.length}</span>
         </div>
       </div>
@@ -300,13 +300,13 @@ function HudOverlay({ ac, isFullscreen }) {
       {/* Sol üst — telemetri */}
       <div style={{ ...s, top: isFullscreen?40:30, left:8 }}>
         <div>ALT: {ac.altitude.toLocaleString()} FT</div>
-        <div>SPD: {ac.speed} KM/S</div>
-        <div>UYDU: {ac.currentCoords[0].toFixed(4)}, {ac.currentCoords[1].toFixed(4)}</div>
+        <div>SPD: {ac.speed} KM/H</div>
+        <div>SAT: {ac.currentCoords[0].toFixed(4)}, {ac.currentCoords[1].toFixed(4)}</div>
       </div>
-      {/* Sağ alt — saat */}
+      {/* Bottom right — clock */}
       <div style={{ ...s, bottom: isFullscreen?24:20, right:8, textAlign:"right" }}>
-        <div>{time.toLocaleTimeString("tr-TR")}</div>
-        <div style={{ opacity:.6 }}>{time.toLocaleDateString("tr-TR")}</div>
+        <div>{time.toLocaleTimeString("en-GB", { hour12: false })}</div>
+        <div style={{ opacity:.6 }}>{time.toLocaleDateString("en-GB")}</div>
       </div>
       {/* Merkez reticle */}
       <svg style={{ position:"absolute", inset:0, width:"100%", height:"100%", pointerEvents:"none" }}>
@@ -334,7 +334,7 @@ function FallbackCanvas({ aircraftId }) {
       for(let x=0;x<w;x+=20){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
       for(let y=0;y<h;y+=20){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}
       ctx.fillStyle="rgba(0,255,80,0.7)"; ctx.font="bold 9px monospace";
-      ctx.fillText("UYDU GÖRÜNTÜSÜ ALINAMADI", w/2-70, h/2);
+      ctx.fillText("SATELLITE IMAGE UNAVAILABLE", w/2-70, h/2);
       id = requestAnimationFrame(draw);
     };
     draw();

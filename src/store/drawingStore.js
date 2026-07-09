@@ -92,13 +92,13 @@ export function createDrawingStore(initial = []) {
     try {
       parsed = typeof json === "string" ? JSON.parse(json) : json;
     } catch {
-      throw new Error("Dosya geçerli bir JSON değil — bozuk veya eksik olabilir.");
+      throw new Error("File is not valid JSON — it may be corrupted or incomplete.");
     }
     if (!Array.isArray(parsed)) {
-      throw new Error("Geçersiz çizim dosyası: en üst seviyede bir dizi bekleniyor.");
+      throw new Error("Invalid drawing file: expected an array at the top level.");
     }
     if (!parsed.every(isValidDrawing)) {
-      throw new Error("Geçersiz çizim dosyası: bir veya daha fazla kayıtta id/type/coordinates alanları eksik veya hatalı.");
+      throw new Error("Invalid drawing file: one or more records have missing/invalid id/type/coordinates fields.");
     }
     drawings = parsed;
     counter = computeStartCounter(drawings);

@@ -3,8 +3,8 @@ import { getFormationOffsets, generateInitialAircraftData, makeAircraftName } fr
 
 describe("makeAircraftName", () => {
   it("0-tabanlı index'i 1-tabanlı, 3 haneli bir isme çevirir", () => {
-    expect(makeAircraftName(0)).toBe("SÜRÜ-001");
-    expect(makeAircraftName(41)).toBe("SÜRÜ-042");
+    expect(makeAircraftName(0)).toBe("UNIT-001");
+    expect(makeAircraftName(41)).toBe("UNIT-042");
   });
 });
 

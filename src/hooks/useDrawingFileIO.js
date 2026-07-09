@@ -26,11 +26,11 @@ export function useDrawingFileIO({ drawingStore }) {
     reader.onload = () => {
       try { drawingStore.loadJSON(reader.result); }
       catch (err) {
-        console.error("Çizim dosyası yüklenemedi:", err);
-        setLoadError(err.message || "Çizim dosyası yüklenemedi.");
+        console.error("Failed to load drawing file:", err);
+        setLoadError(err.message || "Failed to load drawing file.");
       }
     };
-    reader.onerror = () => setLoadError("Dosya okunamadı.");
+    reader.onerror = () => setLoadError("Could not read the file.");
     reader.readAsText(file);
   };
 

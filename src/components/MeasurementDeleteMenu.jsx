@@ -29,10 +29,10 @@ export default function MeasurementDeleteMenu({ x, y, onDelete, onClose }) {
       onMouseDown={e => e.stopPropagation()}
     >
       <button className="context-menu__item" onClick={onDelete}>
-        <Icon name="trash" size={14}/> Ölçümü Sil
+        <Icon name="trash" size={14}/> Delete Measurement
       </button>
       <button className="context-menu__item context-menu__item--cancel" onClick={onClose}>
-        <Icon name="close" size={14}/> İptal
+        <Icon name="close" size={14}/> Cancel
       </button>
     </div>
   );
