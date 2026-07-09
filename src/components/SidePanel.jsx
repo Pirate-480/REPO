@@ -1,35 +1,66 @@
 // components/SidePanel.jsx
-import { useState, useEffect } from "react";
-import UnitDetailsPanel from "./UnitDetailsPanel.jsx";
+import { useState, useEffect, useRef } from "react";
+import { createPortal } from "react-dom";
+import SidebarPopup from "./SidebarPopup.jsx";
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import Icon from "./icons/Icon.jsx";
 
 const MEASURE_MODES = [
-  { id:"LINEAR", label:"Doğrusal", icon:"measure-linear" },
-  { id:"AREA",   label:"Alan",     icon:"measure-area" },
-  { id:"CIRCLE", label:"Daire",    icon:"measure-circle" },
-];
-
-// TELEMETRİ ve ALARM sekmeleri şimdilik kaldırıldı (kullanıcı isteği) — geri
-// eklenmesi gerekirse buraya {key:"TELEMETRI",...}/{key:"ALARM",...} eklemek yeterli.
-const TABS = [
-  { key:"SURU", label:"SÜRÜ" },
+  { id:"LINEAR", label:"Linear", icon:"measure-linear" },
+  { id:"AREA",   label:"Area",   icon:"measure-area" },
+  { id:"CIRCLE", label:"Circle", icon:"measure-circle" },
 ];
 
 const DATA_SOURCES = [
-  { id:"SIM", label:"Simülasyon" },
-  { id:"WS",  label:"Canlı (WS)" },
+  { id:"SIM", label:"Simulation" },
+  { id:"WS",  label:"Live (WS)" },
 ];
 
 const WS_STATUS_META = {
-  IDLE:         { color:"#5b6472", label:"Beklemede" },
-  CONNECTING:   { color:"#f5a623", label:"Bağlanıyor…" },
-  OPEN:         { color:"#3ddc84", label:"Bağlı" },
-  RECONNECTING: { color:"#f5a623", label:"Yeniden bağlanıyor…" },
-  CLOSED:       { color:"#ff3b55", label:"Bağlantı yok" },
-  // useHybridEngine.js — gerçek backend mission planlaması/beklemesi başarısız olduğunda.
-  FAILED:       { color:"#ff3b55", label:"Görev başarısız" },
+  IDLE:         { color:"#5b6472", label:"Idle" },
+  CONNECTING:   { color:"#f5a623", label:"Connecting…" },
+  OPEN:         { color:"#3ddc84", label:"Connected" },
+  RECONNECTING: { color:"#f5a623", label:"Reconnecting…" },
+  CLOSED:       { color:"#ff3b55", label:"Disconnected" },
+  FAILED:       { color:"#ff3b55", label:"Mission failed" },
+};
+
+const DENSITY_OPTIONS = [
+  { id:"compact",     label:"Compact",     hint:"Tighter spacing, smaller fonts" },
+  { id:"comfortable", label:"Comfortable", hint:"Larger touch targets" },
+];
+const ACCENT_OPTIONS = [
+  { id:"cyan",  color:"#00CCE0" },
+  { id:"amber", color:"#E8A830" },
+  { id:"green", color:"#4ADE80" },
+];
+
+// Category buttons under the "Assets" section — each opens a portal popup
+// (SidebarPopup) listing that category's items. Icon-only in collapsed mode.
+const ASSET_CATEGORIES = [
+  { id:"ZONES",        label:"Zones",        icon:"poly-shape" },
+  { id:"ROUTES",       label:"Routes",       icon:"route" },
+  { id:"TARGETS",      label:"Targets",      icon:"target" },
+  { id:"MEASUREMENTS", label:"Measurements", icon:"ruler" },
+  { id:"MARKERS",      label:"Markers",      icon:"marker-pin" },
+  { id:"MISSIONS",     label:"Missions",     icon:"list" },
+];
+const SYSTEM_CATEGORIES = [
+  { id:"ALERTS",  label:"Alerts",  icon:"warning" },
+  { id:"ACTIONS", label:"Actions", icon:"more" },
+  { id:"FLEET",   label:"Fleet",   icon:"hash" },
+];
+
+const SIDEBAR_WIDTH = { expanded: 228, collapsed: 38 };
+
+const DEFAULT_HUD_CONFIG = {
+  density: "compact",
+  accent: "cyan",
+  showSwarmSummary: true,
+  showCommandHint: true,
+  showBottomHint: true,
+  alertFilter: { info: true, warning: true, danger: true },
 };
 
 export default function SidePanel({
@@ -55,15 +86,12 @@ export default function SidePanel({
   markerTool = {},
   expanderOpen = false,
   onToggleExpander = () => {},
-  weatherRef,
   centerOfMassRef = null,
-  onCenterAircraft = () => {},
-  followAircraftId = null,
-  onToggleFollow = () => {},
-  onOpenSwapModal = () => {},
+  hudConfig = DEFAULT_HUD_CONFIG,
+  onHudConfigChange = () => {},
 }) {
-  // Her araç hook'unun (useZoneTool, useRouteTool, ...) döndürdüğü kohezif
-  // obje burada, JSX gövdesini değiştirmeden eski düz değişken adlarına açılır.
+  // Each tool hook (useZoneTool, useRouteTool, ...) returns a cohesive object;
+  // unpacked here to the old flat names so the JSX below stays readable.
   const { active: selectToolActive = false, toggle: onToggleSelectTool = () => {} } = selectTool;
   const {
     items: zones = [], remove: onRemoveZone = () => {}, edit: onEditZone = () => {},
@@ -83,76 +111,128 @@ export default function SidePanel({
   } = measureTool;
   const { items: markers = [], remove: onRemoveMarker = () => {} } = markerTool;
 
-  const [tab, setTab] = useState("SURU");
-  // Ana araç ikonlarından (Cetvel/Çiz) hangisinin alt-mod satırı açık —
-  // null | "CETVEL" | "CIZ". Sadece görsel bir açılır-satır durumu, gerçek
-  // aktif mod zoneDrawActive/routeDrawActive/measureActive prop'larından okunur.
-  const [openFlyout, setOpenFlyout] = useState(null);
-  // İkincil bilgi panelleri (Uçak Sayısı / Bilgiler) — hangisi açık: null | "COUNT" | "INFO"
-  const [openPanel, setOpenPanel] = useState(null);
+  const activeMissions = missions.filter(m => m.status === "ACTIVE");
+  const alarmedCount = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
+  const lowBatCount = acs.filter(a => a.battery < 20).length;
 
-  // interactionMode DIŞARIDAN (sağ-tık iptal, başka bir aracın toggle'ı, vb.)
-  // NORMAL'e dönerse — yani ne bölge/rota çizimi ne de cetvel aktifken — açık
-  // kalmış bir flyout artık YANLIŞ bir izlenim verir (kullanıcı "Çiz" alt-modu
-  // görünüyor ama hiçbir çizim aracı aktif değil sanır). Bu, tek gerçek
-  // aktiflik kaynağı (useInteractionMode) ile bu panelin salt-görsel
-  // openFlyout state'i arasındaki TEK eşitsizlik noktasıydı (bkz. eksikler.md
-  // #9 / proje raporu) — kullanıcının kendi tıklamasıyla kapatma zaten çalışıyordu,
-  // bu sadece DIŞARIDAN gelen mod değişikliklerini yakalıyor.
+  // Inline sub-mode row for the Ruler/Draw tools — null | "RULER" | "DRAW".
+  const [openFlyout, setOpenFlyout] = useState(null);
+  // Every currently-open popup — [{ id, pinned, z }]. More than one can be
+  // open at once; pinned ones survive other popups opening/closing and
+  // outside clicks (see SidebarPopup.jsx). `z` controls stacking order —
+  // bumped on open/click so the most recently touched popup renders on top.
+  // All popups default to the SAME fixed spot (POPUP_TOP_OFFSET below,
+  // slightly cascaded per stack index) rather than the position of whichever
+  // button opened them — predictable beats "clever", and drag covers the
+  // rest. HUD CFG is NOT part of this system — see hudCfgOpen below.
+  const [openPopups, setOpenPopups] = useState([]);
+  const zCounterRef = useRef(1000); // matches --z-context-menu base in index.css
+  // HUD CFG renders as a dedicated full-height overlay over the sidebar
+  // itself (see the JSX near the bottom), not a SidebarPopup instance — it's
+  // a settings screen, not a contextual item list.
+  const [hudCfgOpen, setHudCfgOpen] = useState(false);
+
+  // If interaction mode resets to NORMAL from outside this panel (right-click
+  // cancel, another tool's toggle, etc.), a still-open sub-mode row would show
+  // a stale state (e.g. "Draw" sub-modes visible while no draw tool is active).
   useEffect(() => {
     if (!zoneDrawActive && !routeDrawActive && !measureActive) setOpenFlyout(null);
   }, [zoneDrawActive, routeDrawActive, measureActive]);
 
-  const handleSelectAll   = () => onSelectMany(acs.map(a => a.id));
-  const handleSelectAlarm = () => onSelectMany(acs.filter(a => a.geofenceAlert || a.collisionAlert).map(a => a.id));
+  const handleSelectAll    = () => onSelectMany(acs.map(a => a.id));
+  const handleSelectAlarm  = () => onSelectMany(acs.filter(a => a.geofenceAlert || a.collisionAlert).map(a => a.id));
   const handleSelectLowBat = () => onSelectMany(acs.filter(a => a.battery < 20).map(a => a.id));
 
-  // Daraltılmışken (collapsed) bir araç ikonuna basmak paneli de otomatik
-  // genişletir — flyout/panel içeriği gerçek genişlik/okunur metin gerektirir,
-  // 44px'lik dar rayda sıkışıp görünmez/okunmaz hale gelmemeli.
+  // Ruler/Draw sub-mode rows render INLINE (not in a portal popup), so unlike
+  // the category buttons below, they need the sidebar's real expanded width
+  // to stay legible — auto-expand first if the rail is collapsed.
   const expandIfCollapsed = () => { if (collapsed) onToggleCollapse(); };
 
   const handleSelectToolClick = () => { setOpenFlyout(null); onToggleSelectTool(); };
-  const handleCetvelMainClick = () => { expandIfCollapsed(); setOpenFlyout(f => f === "CETVEL" ? null : "CETVEL"); };
-  const handleCizMainClick    = () => { expandIfCollapsed(); setOpenFlyout(f => f === "CIZ" ? null : "CIZ"); };
-  const handleHedefClick      = () => { setOpenFlyout(null); onToggleTargetDraw(); };
-  const handleExpanderClick   = () => { expandIfCollapsed(); setOpenFlyout(null); onToggleExpander(); };
+  const handleRulerMainClick  = () => { expandIfCollapsed(); setOpenFlyout(f => f === "RULER" ? null : "RULER"); };
+  const handleDrawMainClick   = () => { expandIfCollapsed(); setOpenFlyout(f => f === "DRAW" ? null : "DRAW"); };
+  const handleTargetClick     = () => { setOpenFlyout(null); onToggleTargetDraw(); };
+  const handleExpanderClick   = () => { setOpenFlyout(null); onToggleExpander(); };
   const handleMeasureSubClick = (id) => { setOpenFlyout(null); onToggleMeasure(id); };
   const handleZoneSubClick    = () => { setOpenFlyout(null); onToggleZoneDraw(); };
   const handleRouteSubClick   = () => { setOpenFlyout(null); onToggleRouteDraw(); };
-  const handleOpenCount       = () => { expandIfCollapsed(); setOpenPanel(p => p === "COUNT" ? null : "COUNT"); };
-  const handleOpenInfo        = () => { expandIfCollapsed(); setOpenPanel(p => p === "INFO" ? null : "INFO"); };
 
-  // Daraltılmışken ikon+tooltip (kompakt ray, referans görseldeki gibi);
-  // genişletilmişken ikon+PARLAK GÖRÜNÜR METİN (tooltip'e güvenmeden okunur).
+  // Opening a popup keeps any PINNED popups around and drops the rest — pin
+  // is the escape hatch for "let me compare two of these side by side".
+  const openPopup = (id) => {
+    zCounterRef.current += 1;
+    const z = zCounterRef.current;
+    setOpenPopups(prev => {
+      if (prev.some(p => p.id === id)) return prev.filter(p => p.id !== id);
+      const kept = prev.filter(p => p.pinned);
+      return [...kept, { id, pinned: false, z }];
+    });
+  };
+  const closePopup = (id) => setOpenPopups(prev => prev.filter(p => p.id !== id));
+  const togglePin = (id) => setOpenPopups(prev => prev.map(p => p.id === id ? { ...p, pinned: !p.pinned } : p));
+  const focusPopup = (id) => {
+    zCounterRef.current += 1;
+    const z = zCounterRef.current;
+    setOpenPopups(prev => prev.map(p => p.id === id ? { ...p, z } : p));
+  };
+  const runAction = (id, fn) => { fn(); closePopup(id); };
+  // Accepts a plain patch object OR an updater `(prevHudConfig) => patch` for
+  // fields that need to merge against the LATEST config (e.g. alertFilter) —
+  // using the `hudConfig` prop directly here would read a stale snapshot if
+  // two changes land in the same React batch (e.g. two quick toggle clicks).
+  const setHudConfig = (patch) => onHudConfigChange(prev => ({
+    ...prev, ...(typeof patch === "function" ? patch(prev) : patch),
+  }));
+
+  // Collapsed (44px) rail: icon only. Expanded: icon + visible label text
+  // (not relying on hover tooltips to stay legible outdoors).
   const btnCls = (extra = "") => `tool-icon-btn ${!collapsed ? "tool-icon-btn--labeled" : ""} ${extra}`.trim();
   const Label = ({ children }) => !collapsed && <span className="tool-icon-btn__label">{children}</span>;
 
-  // Ana araç rayı (Seç/Cetvel/Hedef/Çiz/Expander + ikincil ikonlar + alt-mod
-  // flyout'ları) — daraltılmış (collapsed) haldeyken de görünür/tıklanabilir
-  // olmalı; sadece liste/panel gövdeleri (bölgeler, hedefler, stat kartları vb.)
-  // daraltılmışken gizlenir, çünkü onlar için gerçek genişlik gerekir.
+  const categoryCount = (id) => ({
+    ZONES: zones.length, ROUTES: routes.length, TARGETS: targets.length,
+    MEASUREMENTS: measurements.length, MARKERS: markers.length,
+    MISSIONS: activeMissions.length, ALERTS: alertCount, FLEET: acs.length,
+  }[id] ?? null);
+
+  const categoryRow = (items) => (
+    <div className="category-row">
+      {items.map(c => (
+        <button
+          key={c.id}
+          className={`category-btn ${openPopups.some(p => p.id === c.id) ? "active" : ""}`}
+          onClick={() => openPopup(c.id)}
+          title={c.label}
+        >
+          <Icon name={c.icon} size={12}/>
+          <span className="category-btn__label">{c.label}</span>
+          {categoryCount(c.id) != null && <span className="category-btn__count">{categoryCount(c.id)}</span>}
+        </button>
+      ))}
+    </div>
+  );
+
   const toolIconRail = (
     <>
       <div className="tool-icon-row">
-        <button className={btnCls(selectToolActive ? "active" : "")} data-tool="select" onClick={handleSelectToolClick} title="Seç">
-          <Icon name="select"/><Label>Seç</Label>
+        <button className={btnCls(selectToolActive ? "active" : "")} data-tool="select" onClick={handleSelectToolClick} title="Select">
+          <Icon name="select" size={13}/><Label>Select</Label>
         </button>
-        <button className={btnCls(measureActive ? "active" : "")} data-tool="ruler" onClick={handleCetvelMainClick} title="Cetvel">
-          <Icon name="ruler"/><Label>Cetvel</Label>
+        <button className={btnCls(measureActive ? "active" : "")} data-tool="ruler" onClick={handleRulerMainClick} title="Ruler">
+          <Icon name="ruler" size={13}/><Label>Ruler</Label>
         </button>
-        <button className={btnCls(targetDrawActive ? "active" : "")} data-tool="target" onClick={handleHedefClick} title="Hedef">
-          <Icon name="target"/><Label>Hedef</Label>
+        <button className={btnCls(targetDrawActive ? "active" : "")} data-tool="target" onClick={handleTargetClick} title="Target">
+          <Icon name="target" size={13}/><Label>Target</Label>
         </button>
-        <button className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")} data-tool={zoneDrawActive ? "zone" : "route"} onClick={handleCizMainClick} title="Çiz">
-          <Icon name="draw"/><Label>Çiz</Label>
+        <button className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")} data-tool={zoneDrawActive ? "zone" : "route"} onClick={handleDrawMainClick} title="Draw">
+          <Icon name="draw" size={13}/><Label>Draw</Label>
         </button>
-        <button className={btnCls(expanderOpen ? "active" : "")} data-tool="expander" onClick={handleExpanderClick} title="Expander — Zaman Çizelgesi">
-          <Icon name="expander"/><Label>Expander</Label>
+        <button className={btnCls(expanderOpen ? "active" : "")} data-tool="expander" onClick={handleExpanderClick} title="Expander — Timeline">
+          <Icon name="expander" size={13}/><Label>Expander</Label>
         </button>
       </div>
 
-      {openFlyout === "CETVEL" && (
+      {openFlyout === "RULER" && (
         <div className="tool-flyout-row">
           {MEASURE_MODES.map(mm => (
             <button
@@ -162,263 +242,395 @@ export default function SidePanel({
               onClick={() => handleMeasureSubClick(mm.id)}
               title={mm.label}
             >
-              <Icon name={mm.icon}/><Label>{mm.label}</Label>
+              <Icon name={mm.icon} size={12}/><Label>{mm.label}</Label>
             </button>
           ))}
         </div>
       )}
 
-      {openFlyout === "CIZ" && (
+      {openFlyout === "DRAW" && (
         <div className="tool-flyout-row">
-          <button className={btnCls(zoneDrawActive ? "active" : "")} data-tool="zone" onClick={handleZoneSubClick} title="Yasak Bölge Çiz">
-            <Icon name="poly-shape"/><Label>Yasak Bölge</Label>
+          <button className={btnCls(zoneDrawActive ? "active" : "")} data-tool="zone" onClick={handleZoneSubClick} title="Draw No-Fly Zone">
+            <Icon name="poly-shape" size={12}/><Label>No-Fly Zone</Label>
           </button>
           <button
             className={btnCls(routeDrawActive ? "active" : "")}
             data-tool="route"
             onClick={handleRouteSubClick}
-            title={selCount === 0 ? "Rota çiz (seçim yokken de kaydedilir, sonra atanabilir)" : "Özel Rota Çiz"}
+            title={selCount === 0 ? "Draw route (saved even without a selection, assign it later)" : "Draw Custom Route"}
           >
-            <Icon name="route"/><Label>Özel Rota</Label>
+            <Icon name="route" size={12}/><Label>Custom Route</Label>
           </button>
         </div>
-      )}
-
-      {/* ── İkincil işlemler — ikon + (genişkende) görünür metin ── */}
-      <div className="tool-icon-row">
-        <button className={btnCls()} onClick={handleSelectAll} title="Tümünü Seç"><Icon name="checkall"/><Label>Tümünü Seç</Label></button>
-        <button className={btnCls()} onClick={handleSelectAlarm} title="Alarmlıları Seç"><Icon name="warning"/><Label>Alarmlıları Seç</Label></button>
-        <button className={btnCls()} onClick={handleSelectLowBat} title="Düşük Bataryalıları Seç"><Icon name="battery-low"/><Label>Düşük Batarya</Label></button>
-        <button className={btnCls()} onClick={onOpenReport} title="Kara Kutu Raporu"><Icon name="blackbox"/><Label>Kara Kutu</Label></button>
-        <button className={btnCls()} onClick={onSaveDrawings} title="Çizimleri Kaydet"><Icon name="save"/><Label>Kaydet</Label></button>
-        <button className={btnCls()} onClick={onLoadDrawings} title="Çizimleri Yükle"><Icon name="load"/><Label>Yükle</Label></button>
-        <button className={btnCls(openPanel === "COUNT" ? "active" : "")} onClick={handleOpenCount} title="Uçak Sayısı">
-          <Icon name="hash"/><Label>Uçak Sayısı</Label>
-        </button>
-        <button className={btnCls(openPanel === "INFO" ? "active" : "")} onClick={handleOpenInfo} title="Bilgiler">
-          <Icon name="chart"/><Label>Bilgiler</Label>
-        </button>
-      </div>
-
-      {/* COUNT/INFO gövdeleri gerçek genişlik gerektirir — daraltılmış (44px)
-          rayda göstermek yerine, kullanıcı önce paneli açmalı. */}
-      {openPanel === "COUNT" && !collapsed && (
-        <div className="count-selector" style={dataSource === "WS" ? { opacity: 0.45, pointerEvents: "none" } : undefined}>
-          <div className="count-selector__label">
-            Uçak Sayısı {dataSource === "WS" && "(sunucu tarafından belirlenir)"}
-          </div>
-          <div className="count-selector__buttons">
-            {aircraftCountOptions.map(count => (
-              <button key={count}
-                className={`count-selector-btn ${aircraftCount === count ? "active" : ""}`}
-                onClick={() => onAircraftCountChange(count)}
-                disabled={dataSource === "WS"}>
-                {count}
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {openPanel === "INFO" && !collapsed && (
-        <>
-          <div className="stat-grid">
-            <div className="stat-card">
-              <div className="stat-card__label">Toplam</div>
-              <div className="stat-card__value accent">{acs.length}</div>
-            </div>
-            <div className={`stat-card ${selCount > 0 ? "danger" : ""}`}>
-              <div className="stat-card__label">Seçili</div>
-              <div className={`stat-card__value ${selCount > 0 ? "danger" : ""}`}>{selCount}</div>
-            </div>
-            <div className={`stat-card ${movingCount > 0 ? "warning" : "success"}`}>
-              <div className="stat-card__label">İntikalde</div>
-              <div className={`stat-card__value ${movingCount > 0 ? "warning" : "success"}`}>{movingCount}</div>
-            </div>
-            <div className={`stat-card ${alertCount > 0 ? "danger" : ""}`}>
-              <div className="stat-card__label">Alarm</div>
-              <div className={`stat-card__value ${alertCount > 0 ? "danger" : ""}`}>{alertCount}</div>
-            </div>
-          </div>
-
-          <div className="count-selector">
-            <div className="count-selector__label">
-              Veri Kaynağı
-              {dataSource === "WS" && (
-                <span style={{ marginLeft: 8, fontSize: 10, opacity: 0.85 }}>
-                  <span style={{
-                    display: "inline-block", width: 7, height: 7, borderRadius: "50%",
-                    background: (WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).color,
-                    marginRight: 4,
-                  }}/>
-                  {(WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).label}
-                </span>
-              )}
-            </div>
-            <div className="count-selector__buttons">
-              {DATA_SOURCES.map(src => (
-                <button key={src.id}
-                  className={`count-selector-btn ${dataSource === src.id ? "active" : ""}`}
-                  onClick={() => onDataSourceChange(src.id)}>
-                  {src.label}
-                </button>
-              ))}
-            </div>
-          </div>
-
-          <CenterOfMassStat acs={acs} centerOfMassRef={centerOfMassRef}/>
-        </>
       )}
     </>
   );
 
-  if (collapsed) {
-    return (
-      <aside className="side-panel side-panel--collapsed">
-        <div className="side-panel__header">
-          <button className="side-panel__toggle" onClick={onToggleCollapse} title="Paneli Aç">▶</button>
-        </div>
-        {toolIconRail}
-      </aside>
-    );
-  }
+  const assetList = (items, render, emptyMsg) => (
+    items.length === 0
+      ? <div className="flyout-empty">{emptyMsg}</div>
+      : <div className="flyout-list">{items.map(render)}</div>
+  );
+
+  // Returns { title, body } for a given popup id — separate from the open/
+  // close state so several of these can be rendered at once (openPopups.map).
+  const getPopupContent = (id) => {
+    switch (id) {
+      case "ZONES":
+        return { title: "Zones", body: assetList(zones, z => (
+          <AssetRow key={z.id}
+            swatch={z.properties.color}
+            title={z.properties.name || z.id.replace("zone-", "ZONE-")}
+            meta={`${z.coordinates.length} pts`}
+            onClick={() => onEditZone(z.id)}
+            onDelete={() => onRemoveZone(z.id)}
+          />
+        ), "No zones drawn yet.") };
+      case "ROUTES":
+        return { title: "Routes", body: assetList(routes, r => (
+          <AssetRow key={r.id}
+            title={r.properties.name || r.id.replace("route-", "ROUTE-")}
+            meta={`${r.coordinates.length} pts`}
+            onClick={() => onEditRoute(r.id)}
+            onDelete={() => onRemoveRoute(r.id)}
+          />
+        ), "No routes drawn yet.") };
+      case "TARGETS":
+        return { title: "Targets", body: assetList(targets, t => {
+          const level = TARGET_IMPORTANCE_LEVELS.find(l => l.id === t.properties.importance);
+          return (
+            <AssetRow key={t.id}
+              swatch={t.properties.color}
+              title={t.properties.name || t.id}
+              meta={level?.label ?? "—"}
+              onDelete={() => onRemoveTarget(t.id)}
+            />
+          );
+        }, "No targets marked yet.") };
+      case "MEASUREMENTS":
+        return { title: "Measurements", body: assetList(measurements, m => (
+          <AssetRow key={m.id}
+            title={m.id.replace("measurement-", "MEASURE-")}
+            meta={measurementLabel(m)}
+            onDelete={() => onRemoveMeasurement(m.id)}
+          />
+        ), "No measurements yet.") };
+      case "MARKERS":
+        return { title: "Markers", body: assetList(markers, mk => (
+          <AssetRow key={mk.id}
+            title={mk.properties.label || mk.id.replace("marker-", "MARKER-")}
+            onDelete={() => onRemoveMarker(mk.id)}
+          />
+        ), "No markers placed yet.") };
+      case "MISSIONS":
+        return { title: "Missions", body: assetList(activeMissions, m => (
+          <div key={m.id} className="mission-item">
+            <div className="mission-item__header">
+              <span className="mission-item__name">MISSION-{m.id}</span>
+              <span className="mission-item__count">{m.aircraftCount} aircraft</span>
+            </div>
+            <div className="mission-item__sub">{m.target[0].toFixed(4)}, {m.target[1].toFixed(4)}</div>
+            <div className="mission-item__progress-bar">
+              <div className="mission-item__progress-fill" style={{ width:`${Math.round(m.progress * 100)}%` }}/>
+            </div>
+            <div className="mission-item__footer">
+              <span>{Math.round(m.progress * 100)}%</span>
+              <span>ETA: {formatEta(m.etaSeconds)}</span>
+            </div>
+          </div>
+        ), "No active missions.") };
+      case "ALERTS":
+        return { title: "Alerts", body: <AlertStrip logRef={alertLogRef} full max={50} filter={hudConfig.alertFilter}/> };
+      case "ACTIONS":
+        return { title: "Actions", body: (
+          <div className="flyout-list" style={{ padding: 4 }}>
+            <button className="sidebar-popup__item" onClick={() => runAction("ACTIONS", handleSelectAll)}>
+              <Icon name="checkall" size={12}/> Select All <span className="sidebar-popup__meta">{acs.length}</span>
+            </button>
+            <button className="sidebar-popup__item" onClick={() => runAction("ACTIONS", handleSelectAlarm)}>
+              <Icon name="warning" size={12}/> Select Alarmed <span className="sidebar-popup__meta">{alarmedCount}</span>
+            </button>
+            <button className="sidebar-popup__item" onClick={() => runAction("ACTIONS", handleSelectLowBat)}>
+              <Icon name="battery-low" size={12}/> Select Low Battery <span className="sidebar-popup__meta">{lowBatCount}</span>
+            </button>
+            <div className="sidebar-popup__divider"/>
+            <button className="sidebar-popup__item" onClick={() => runAction("ACTIONS", onOpenReport)}>
+              <Icon name="blackbox" size={12}/> Black Box Report
+            </button>
+            <button className="sidebar-popup__item" onClick={() => runAction("ACTIONS", onSaveDrawings)}>
+              <Icon name="save" size={12}/> Save Drawings
+            </button>
+            <button className="sidebar-popup__item" onClick={() => runAction("ACTIONS", onLoadDrawings)}>
+              <Icon name="load" size={12}/> Load Drawings
+            </button>
+          </div>
+        ) };
+      case "FLEET":
+        return { title: "Fleet", body: (
+          <div className="flyout-list">
+            <div className="count-selector" style={dataSource === "WS" ? { opacity: 0.45, pointerEvents: "none" } : undefined}>
+              <div className="count-selector__label">
+                Aircraft Count {dataSource === "WS" && "(server-controlled)"}
+              </div>
+              <div className="count-selector__buttons">
+                {aircraftCountOptions.map(count => (
+                  <button key={count}
+                    className={`count-selector-btn ${aircraftCount === count ? "active" : ""}`}
+                    onClick={() => onAircraftCountChange(count)}
+                    disabled={dataSource === "WS"}>
+                    {count}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="count-selector">
+              <div className="count-selector__label">
+                Data Source
+                {dataSource === "WS" && (
+                  <span className="source-status">
+                    <span className="source-status__dot" style={{ background: (WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).color }}/>
+                    {(WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).label}
+                  </span>
+                )}
+              </div>
+              <div className="count-selector__buttons">
+                {DATA_SOURCES.map(src => (
+                  <button key={src.id}
+                    className={`count-selector-btn ${dataSource === src.id ? "active" : ""}`}
+                    onClick={() => onDataSourceChange(src.id)}>
+                    {src.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            <div className="stat-grid stat-grid--flyout">
+              <div className="stat-card">
+                <div className="stat-card__label">Total</div>
+                <div className="stat-card__value accent">{acs.length}</div>
+              </div>
+              <div className={`stat-card ${selCount > 0 ? "danger" : ""}`}>
+                <div className="stat-card__label">Selected</div>
+                <div className={`stat-card__value ${selCount > 0 ? "danger" : ""}`}>{selCount}</div>
+              </div>
+              <div className={`stat-card ${movingCount > 0 ? "warning" : "success"}`}>
+                <div className="stat-card__label">En Route</div>
+                <div className={`stat-card__value ${movingCount > 0 ? "warning" : "success"}`}>{movingCount}</div>
+              </div>
+              <div className={`stat-card ${alertCount > 0 ? "danger" : ""}`}>
+                <div className="stat-card__label">Alerts</div>
+                <div className={`stat-card__value ${alertCount > 0 ? "danger" : ""}`}>{alertCount}</div>
+              </div>
+            </div>
+
+            <CenterOfMassStat acs={acs} centerOfMassRef={centerOfMassRef}/>
+          </div>
+        ) };
+      default:
+        return { title: "", body: null };
+    }
+  };
 
   return (
-    <aside className="side-panel">
-
-      {/* ── Başlık ──────────────────────────────────────── */}
+    <aside className={`side-panel ${collapsed ? "side-panel--collapsed" : ""}`}>
       <div className="side-panel__header">
-        <div>
-          <div className="side-panel__logo">GCS — v4.0</div>
-          <div className="side-panel__title">Taktik Sürü Yönetimi</div>
-        </div>
-        <button className="side-panel__toggle" onClick={onToggleCollapse} title="Paneli Kapat">◀</button>
+        {!collapsed && (
+          <div>
+            <div className="side-panel__logo">GCS — v4.0</div>
+            <div className="side-panel__title">Tactical Swarm Command</div>
+          </div>
+        )}
+        <button className="side-panel__toggle" onClick={onToggleCollapse} title={collapsed ? "Expand Panel" : "Collapse Panel"}>
+          {collapsed ? "▶" : "◀"}
+        </button>
       </div>
 
-      {/* ── Sekmeler ─────────────────────────────────────── */}
-      <div className="side-tabs">
-        {TABS.map(t => (
-          <button key={t.key}
-            className={`side-tab-btn ${tab === t.key ? "active" : ""}`}
-            onClick={() => setTab(t.key)}>
-            {t.label}
-            {t.key === "ALARM" && alertCount > 0 && (
-              <span className="side-tab-btn__badge">({alertCount})</span>
-            )}
-          </button>
-        ))}
-      </div>
-
-      {tab === "SURU" && (
-        <div className="side-tab-body">
+      <div className="side-panel__body">
+        <div className="sidebar-section">
           {toolIconRail}
-
-          {/* ── Yasak Bölgeler ───────────────────────────── */}
-          {zones.length > 0 && (
-            <div className="mission-list" style={{ flex:"0 0 auto", maxHeight:140 }}>
-              <div className="mission-list__title">Yasak Bölgeler</div>
-              {zones.map(z => (
-                <div key={z.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:6, cursor:"pointer" }}
-                  onClick={() => onEditZone(z.id)}>
-                  <span className="color-swatch" style={{ background:z.properties.color }}/>
-                  <span className="mission-item__name" style={{ flex:1 }}>{z.properties.name || z.id.replace("zone-", "BÖLGE-")}</span>
-                  <span className="mission-item__count">{z.coordinates.length} nokta</span>
-                  <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={(e) => { e.stopPropagation(); onRemoveZone(z.id); }}>Sil</button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* ── Rotalar ──────────────────────────────────── */}
-          {routes.length > 0 && (
-            <div className="mission-list" style={{ flex:"0 0 auto", maxHeight:140 }}>
-              <div className="mission-list__title">Rotalar</div>
-              {routes.map(r => (
-                <div key={r.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:6, cursor:"pointer" }}
-                  onClick={() => onEditRoute(r.id)}>
-                  <span className="mission-item__name" style={{ flex:1 }}>{r.properties.name || r.id.replace("route-", "ROTA-")}</span>
-                  <span className="mission-item__count">{r.coordinates.length} nokta</span>
-                  <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={(e) => { e.stopPropagation(); onRemoveRoute(r.id); }}>Sil</button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* ── Hedefler ──────────────────────────────────── */}
-          {targets.length > 0 && (
-            <div className="mission-list" style={{ flex:"0 0 auto", maxHeight:140 }}>
-              <div className="mission-list__title">Hedefler</div>
-              {targets.map(t => {
-                const level = TARGET_IMPORTANCE_LEVELS.find(l => l.id === t.properties.importance);
-                return (
-                  <div key={t.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between", gap:6 }}>
-                    <span className="color-swatch" style={{ background:t.properties.color }}/>
-                    <span className="mission-item__name" style={{ flex:1 }}>{t.properties.name || t.id}</span>
-                    <span className="mission-item__count">{level?.label ?? "—"}</span>
-                    <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={() => onRemoveTarget(t.id)}>Sil</button>
-                  </div>
-                );
-              })}
-            </div>
-          )}
-
-          {/* ── Ölçümler ──────────────────────────────────── */}
-          {measurements.length > 0 && (
-            <div className="mission-list" style={{ flex:"0 0 auto", maxHeight:140 }}>
-              <div className="mission-list__title">Ölçümler</div>
-              {measurements.map(m => (
-                <div key={m.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
-                  <span className="mission-item__name">{m.id.replace("measurement-", "ÖLÇÜM-")}</span>
-                  <span className="mission-item__count">{measurementLabel(m)}</span>
-                  <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={() => onRemoveMeasurement(m.id)}>Sil</button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* ── Yer İşaretleri ────────────────────────────── */}
-          {markers.length > 0 && (
-            <div className="mission-list" style={{ flex:"0 0 auto", maxHeight:140 }}>
-              <div className="mission-list__title">Yer İşaretleri</div>
-              {markers.map(mk => (
-                <div key={mk.id} className="mission-item" style={{ display:"flex", alignItems:"center", justifyContent:"space-between" }}>
-                  <span className="mission-item__name">{mk.properties.label || mk.id.replace("marker-", "İŞARET-")}</span>
-                  <button className="quick-select-btn" style={{ padding:"2px 7px" }} onClick={() => onRemoveMarker(mk.id)}>Sil</button>
-                </div>
-              ))}
-            </div>
-          )}
-
-          {/* ── Aktif Görevler ─────────────────────────── */}
-          <MissionList missions={missions} />
-
-          {/* ── Seçili unsur(lar)ın detay paneli — TELEMETRİ sekmesi
-              kaldırıldığından (bkz. TABS yorumu) burada, seçim varken
-              doğrudan SÜRÜ sekmesinin altında gösterilir. ── */}
-          {selCount > 0 && (
-            <UnitDetailsPanel
-              displayData={acs} missions={missions} targets={targets} markers={markers}
-              weatherRef={weatherRef} onCenterAircraft={onCenterAircraft} onOpenSwapModal={onOpenSwapModal}
-              followAircraftId={followAircraftId} onToggleFollow={onToggleFollow}
-            />
-          )}
         </div>
-      )}
 
-      {tab === "ALARM" && (
-        <div className="side-tab-body">
-          <AlertStrip logRef={alertLogRef} full max={50} />
+        <div className="sidebar-section">
+          {!collapsed && <div className="sidebar-section__title">Assets</div>}
+          {categoryRow(ASSET_CATEGORIES)}
         </div>
+
+        <div className="sidebar-section">
+          {!collapsed && <div className="sidebar-section__title">System</div>}
+          {categoryRow(SYSTEM_CATEGORIES)}
+        </div>
+      </div>
+
+      <div className="side-panel__footer">
+        <button
+          className={`category-btn ${hudCfgOpen ? "active" : ""}`}
+          onClick={() => setHudCfgOpen(o => !o)}
+          title="HUD Configuration"
+        >
+          <Icon name="settings" size={12}/>
+          <span className="category-btn__label">HUD CFG</span>
+        </button>
+      </div>
+
+      {openPopups.map((p, i) => {
+        const { title, body } = getPopupContent(p.id);
+        return (
+          <SidebarPopup
+            key={p.id}
+            sidebarWidth={collapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
+            stackIndex={i}
+            title={title}
+            pinned={p.pinned}
+            onTogglePin={() => togglePin(p.id)}
+            onClose={() => closePopup(p.id)}
+            onFocus={() => focusPopup(p.id)}
+            zIndexBoost={p.z}
+          >
+            {body}
+          </SidebarPopup>
+        );
+      })}
+
+      {hudCfgOpen && (
+        <HudConfigOverlay
+          hudConfig={hudConfig}
+          setHudConfig={setHudConfig}
+          onClose={() => setHudCfgOpen(false)}
+        />
       )}
     </aside>
   );
 }
 
-// ── Aktif Görevler ─────────────────────────────────────────────
-// HA ağırlık merkezi — WS modunda backend'in kendi (main.py#environment_payload)
-// hesapladığı gerçek ağırlık merkezini gösterir; SIM modunda (ya da mission
-// henüz canlı telemetri göndermiyorken) filodaki uçakların basit ortalama
-// konumu client-side hesaplanır, böylece gösterge her iki modda da dolu kalır.
+function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
+  useEffect(() => {
+    const onKey = (e) => { if (e.key === "Escape") onClose(); };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [onClose]);
+
+  if (typeof document === "undefined") return null;
+
+  // Portal to <body> (position:fixed in CSS) rather than rendering inline —
+  // .side-panel has overflow:hidden for its own scroll area, which would
+  // clip this overlay's right edge whenever it's wider than a COLLAPSED
+  // sidebar (it deliberately always opens at a comfortable 300px regardless
+  // of the rail's current collapsed/expanded width).
+  return createPortal(
+    <div className="hud-cfg-overlay">
+      <div className="hud-cfg-overlay__header">
+        <span className="hud-cfg-overlay__title">
+          <Icon name="settings" size={13}/> HUD Configuration
+        </span>
+        <button className="hud-cfg-overlay__close" onClick={onClose} title="Close (Esc)">
+          <Icon name="close" size={13}/>
+        </button>
+      </div>
+
+      <div className="hud-cfg-overlay__body">
+        <div className="hud-cfg-block">
+          <div className="hud-cfg-block__title">Display Density</div>
+          <div className="hud-density-grid">
+            {DENSITY_OPTIONS.map(o => (
+              <button key={o.id} type="button"
+                className={`hud-density-option ${hudConfig.density === o.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ density: o.id })}
+              >
+                <span className="hud-density-option__label">{o.label}</span>
+                <span className="hud-density-option__hint">{o.hint}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="hud-cfg-block">
+          <div className="hud-cfg-block__title">Accent Color</div>
+          <div className="hud-accent-row">
+            {ACCENT_OPTIONS.map(o => (
+              <button key={o.id} type="button"
+                className={`hud-accent-option ${hudConfig.accent === o.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ accent: o.id })}
+              >
+                <span className="hud-accent-option__swatch" style={{ "--swatch-color": o.color }}/>
+                <span className="hud-accent-option__label">{o.id}</span>
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <div className="hud-cfg-block">
+          <div className="hud-cfg-block__title">Panel Visibility</div>
+          <ToggleRow label="Swarm Summary" hint="Top-right fleet roster card"
+            checked={hudConfig.showSwarmSummary} onChange={v => setHudConfig({ showSwarmSummary: v })}/>
+          <ToggleRow label="Command Bar Hint" hint="Middle-click hint in the top bar"
+            checked={hudConfig.showCommandHint} onChange={v => setHudConfig({ showCommandHint: v })}/>
+          <ToggleRow label="Bottom Bar Hint" hint="Interaction hint in the footer"
+            checked={hudConfig.showBottomHint} onChange={v => setHudConfig({ showBottomHint: v })}/>
+        </div>
+
+        <div className="hud-cfg-block">
+          <div className="hud-cfg-block__title">Alert Filters</div>
+          <ToggleRow label="Info"
+            checked={hudConfig.alertFilter.info} onChange={v => setHudConfig(prev => ({ alertFilter: { ...prev.alertFilter, info: v } }))}/>
+          <ToggleRow label="Warning"
+            checked={hudConfig.alertFilter.warning} onChange={v => setHudConfig(prev => ({ alertFilter: { ...prev.alertFilter, warning: v } }))}/>
+          <ToggleRow label="Critical"
+            checked={hudConfig.alertFilter.danger} onChange={v => setHudConfig(prev => ({ alertFilter: { ...prev.alertFilter, danger: v } }))}/>
+        </div>
+      </div>
+    </div>,
+    document.body
+  );
+}
+
+function ToggleRow({ label, hint, checked, onChange }) {
+  return (
+    <div className="hud-toggle-row">
+      <div className="hud-toggle-row__text">
+        <div className="hud-toggle-row__label">{label}</div>
+        {hint && <div className="hud-toggle-row__hint">{hint}</div>}
+      </div>
+      <button
+        type="button"
+        className={`toggle-switch ${checked ? "on" : ""}`}
+        role="switch"
+        aria-checked={checked}
+        onClick={() => onChange(!checked)}
+      >
+        <span className="toggle-switch__knob"/>
+      </button>
+    </div>
+  );
+}
+
+function AssetRow({ swatch, title, meta, onClick, onDelete }) {
+  return (
+    <div className="asset-row">
+      <div className={`asset-row__body ${onClick ? "asset-row__body--clickable" : ""}`} onClick={onClick}>
+        {swatch && <span className="color-swatch" style={{ background: swatch }}/>}
+        <span className="asset-row__main">
+          <span className="asset-row__title">{title}</span>
+          {meta != null && <span className="asset-row__meta">{meta}</span>}
+        </span>
+      </div>
+      <button
+        type="button"
+        className="asset-row__delete"
+        style={{ display: "flex", alignItems: "center", justifyContent: "center" }}
+        onClick={onDelete}
+        title="Delete"
+      >
+        <Icon name="trash" size={12}/>
+      </button>
+    </div>
+  );
+}
+
+// Live Center-of-Mass — in WS mode, shows the backend's own computed swarm
+// centroid (main.py#environment_payload); in SIM mode (or before the mission
+// starts streaming live telemetry), a simple client-side average keeps the
+// readout populated in both modes.
 function CenterOfMassStat({ acs, centerOfMassRef }) {
   const live = centerOfMassRef?.current;
   let lat, lon, source;
@@ -427,16 +639,16 @@ function CenterOfMassStat({ acs, centerOfMassRef }) {
   } else if (acs.length > 0) {
     lat = acs.reduce((s, a) => s + a.currentCoords[0], 0) / acs.length;
     lon = acs.reduce((s, a) => s + a.currentCoords[1], 0) / acs.length;
-    source = "yerel";
+    source = "local";
   }
 
   return (
     <div className="count-selector" style={{ marginTop: 8 }}>
       <div className="count-selector__label">
-        HA Ağırlık Merkezi
+        Fleet Center of Mass
         {lat != null && (
           <span style={{ marginLeft: 8, fontSize: 10, opacity: 0.7 }}>
-            ({source === "backend" ? "backend" : "yerel ortalama"})
+            ({source === "backend" ? "backend" : "local average"})
           </span>
         )}
       </div>
@@ -445,7 +657,7 @@ function CenterOfMassStat({ acs, centerOfMassRef }) {
           {lat.toFixed(4)}, {lon.toFixed(4)}
         </div>
       ) : (
-        <div style={{ fontSize: 11, color: "var(--c-muted)", marginTop: 4 }}>Filo yok</div>
+        <div style={{ fontSize: 11, color: "var(--c-muted)", marginTop: 4 }}>No fleet</div>
       )}
     </div>
   );
@@ -455,53 +667,21 @@ function formatEta(seconds) {
   if (!seconds || seconds <= 0 || !isFinite(seconds)) return "—";
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds % 60);
-  return m > 0 ? `${m}dk ${s}sn` : `${s}sn`;
+  return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
-function MissionList({ missions }) {
-  const active = missions.filter(m => m.status === "ACTIVE");
-
-  if (active.length === 0) {
-    return <div className="tab-empty-msg">Aktif görev yok</div>;
-  }
-
-  return (
-    <div className="mission-list">
-      <div className="mission-list__title">Aktif Görevler</div>
-      {active.map(m => (
-        <div key={m.id} className="mission-item">
-          <div className="mission-item__header">
-            <span className="mission-item__name">GÖREV-{m.id}</span>
-            <span className="mission-item__count">{m.aircraftCount} uçak</span>
-          </div>
-          <div className="mission-item__sub">
-            {m.target[0].toFixed(4)}, {m.target[1].toFixed(4)}
-          </div>
-          <div className="mission-item__progress-bar">
-            <div className="mission-item__progress-fill" style={{ width:`${Math.round(m.progress * 100)}%` }}/>
-          </div>
-          <div className="mission-item__footer">
-            <span>%{Math.round(m.progress * 100)}</span>
-            <span>ETA: {formatEta(m.etaSeconds)}</span>
-          </div>
-        </div>
-      ))}
-    </div>
-  );
-}
-
-
-function AlertStrip({ logRef, full = false, max = 6 }) {
+function AlertStrip({ logRef, full = false, max = 6, filter }) {
   const [items, setItems] = useState([]);
   useEffect(() => {
-    const t = setInterval(
-      () => setItems([...(logRef.current || [])].slice(-max).reverse()), 500
-    );
+    const t = setInterval(() => {
+      const all = (logRef.current || []).filter(a => !filter || filter[a.type] !== false);
+      setItems(all.slice(-max).reverse());
+    }, 500);
     return () => clearInterval(t);
-  }, [logRef, max]);
+  }, [logRef, max, filter]);
 
   if (!items.length) {
-    return full ? <div className="tab-empty-msg">Aktif alarm yok</div> : null;
+    return full ? <div className="flyout-empty">No active alerts.</div> : null;
   }
   return (
     <div className={`alert-strip ${full ? "alert-strip--full" : ""}`}>

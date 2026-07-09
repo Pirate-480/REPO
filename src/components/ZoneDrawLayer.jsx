@@ -17,6 +17,18 @@ import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 const CLOSE_HIT_PX = 16;
 const ZONE_COLOR = Cesium.Color.fromCssColorString("#ff3b55"); // çizim önizlemesi için sabit renk
 
+// At least 3 geometrically distinct points (a real triangle-or-bigger ring) —
+// see the CLAMP_TO_GROUND comment where this is used.
+function hasValidRing(coords) {
+  if (!coords || coords.length < 3) return false;
+  let distinct = 0, prev = null;
+  for (const p of coords) {
+    if (!prev || Math.abs(p[0] - prev[0]) > 1e-9 || Math.abs(p[1] - prev[1]) > 1e-9) distinct++;
+    prev = p;
+  }
+  return distinct >= 3;
+}
+
 export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
@@ -83,7 +95,12 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
   // Kalıcı bölgeler — mod ne olursa olsun her zaman render edilir
   useEffect(() => {
     if (!viewer) return;
-    const entities = zones.map(z => {
+    // CLAMP_TO_GROUND polygons crash Cesium's TerrainOffsetProperty with a
+    // "cartesian has a NaN component" error when the ring has fewer than 3
+    // geometrically distinct points (zero-area/degenerate) — guard against
+    // it here rather than trusting every caller of drawingStore.add to only
+    // ever produce valid rings.
+    const entities = zones.filter(z => hasValidRing(z.coordinates)).map(z => {
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");
       return viewer.entities.add({
         id: `zone-${z.id}`,

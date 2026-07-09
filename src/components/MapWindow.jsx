@@ -30,6 +30,7 @@ import { useDrawingFileIO } from "../hooks/useDrawingFileIO.js";
 
 import FormationBar   from "./FormationBar.jsx";
 import SidePanel      from "./SidePanel.jsx";
+import UnitDetailsPanel from "./UnitDetailsPanel.jsx";
 import CameraFeed     from "./CameraFeed.jsx";
 import BlackboxReport from "./BlackboxReport.jsx";
 import AircraftLayer  from "./AircraftLayer.jsx";
@@ -95,6 +96,18 @@ export default function MapWindow() {
   const [swarmCreateOpen, setSwarmCreateOpen] = useState(false);
   const [swarmNames, setSwarmNames] = useState({});
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  // HUD CFG (SidePanel footer) — display density/accent theme + optional-
+  // panel visibility + alert severity filter. Density/accent apply as
+  // modifier classes on .gcs-root (see index.css); the rest are read
+  // directly where they're consumed below.
+  const [hudConfig, setHudConfig] = useState({
+    density: "compact",
+    accent: "cyan",
+    showSwarmSummary: true,
+    showCommandHint: true,
+    showBottomHint: true,
+    alertFilter: { info: true, warning: true, danger: true },
+  });
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
   const [expanderOpen, setExpanderOpen] = useState(false);
@@ -209,19 +222,16 @@ export default function MapWindow() {
     setFollowAircraftId(current => current === aircraftId ? null : aircraftId);
   };
 
-  // Takip aktifken kamerayı HER TICK'te (33ms) değil ~1sn'de bir yeniden
-  // ortalar — AircraftLayer.jsx'teki "throttle'sız yüksek frekanslı state
-  // güncellemesi ana-thread'i render döngüsüyle rekabete sokup titremeye yol
-  // açar" bulgusuyla AYNI gerekçe (bkz. useMapInteractions.js'in MOUSE_MOVE
-  // yorumu) — burada da her karede lookAt çağırmak aynı sınıf soruna yol açardı.
-  const FOLLOW_UPDATE_MS = 1000;
+  // Re-centers EVERY engine tick (33ms/~30Hz) — the same rate AircraftLayer.jsx
+  // already moves the billboards at with no throttle, so the aircraft and the
+  // camera move in lockstep. An earlier version throttled this to 1/sec, which
+  // looked like a hard jump-cut every second (the camera sat still while the
+  // aircraft visually drifted away, then snapped back) — matching the tick
+  // rate instead turns that into a continuous, smooth chase instead of discrete
+  // jumps.
   useEffect(() => {
     if (!followAircraftId || !viewer) return;
-    let lastAt = 0;
     return engine.subscribe(() => {
-      const now = performance.now();
-      if (now - lastAt < FOLLOW_UPDATE_MS) return;
-      lastAt = now;
       const ac = engine.acRef.current.find(a => a?.id === followAircraftId);
       if (!ac || !ac.currentCoords) { setFollowAircraftId(null); return; }
       focusCameraOnPoint(ac.currentCoords);
@@ -278,7 +288,7 @@ export default function MapWindow() {
   const singleAc    = selCount === 1 ? acs.find(a => a.selected) : null;
 
   return (
-    <div className={`gcs-root ${selCount > 0 ? "has-command-bar" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${gcsClass}`}>
+    <div className={`gcs-root ${selCount > 0 ? "has-command-bar has-right-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} density-${hudConfig.density} accent-${hudConfig.accent} ${gcsClass}`}>
 
       <FormationBar
         selectedIds={selection.selectedIds}
@@ -291,6 +301,7 @@ export default function MapWindow() {
         onOpenSwarmCreate={() => setSwarmCreateOpen(true)}
         diveEnabled={diveEnabled}
         onToggleDive={handleToggleDive}
+        showHint={hudConfig.showCommandHint}
       />
 
       <SidePanel
@@ -320,13 +331,30 @@ export default function MapWindow() {
         markerTool={{ items: markers, remove: drawingStore.remove }}
         expanderOpen={expanderOpen}
         onToggleExpander={() => setExpanderOpen(o => !o)}
-        weatherRef={engine.weatherRef}
         centerOfMassRef={engine.centerOfMassRef}
-        onCenterAircraft={handleCenterAircraft}
-        followAircraftId={followAircraftId}
-        onToggleFollow={handleToggleFollow}
-        onOpenSwapModal={handleOpenSwapModal}
+        hudConfig={hudConfig}
+        onHudConfigChange={setHudConfig}
       />
+
+      {selCount > 0 && (
+        <aside className="side-panel-right">
+          <div className="side-panel-right__header">
+            <span className="side-panel-right__title">
+              {selCount === 1 ? "Unit Details" : `Unit Details (${selCount})`}
+            </span>
+            <button className="side-panel-right__close" onClick={selection.clearSelection} title="Clear Selection">
+              <Icon name="close" size={12}/>
+            </button>
+          </div>
+          <div className="side-panel-right__body">
+            <UnitDetailsPanel
+              displayData={acs} missions={missions} targets={targetTool.items} markers={markers}
+              weatherRef={engine.weatherRef} onCenterAircraft={handleCenterAircraft} onOpenSwapModal={handleOpenSwapModal}
+              followAircraftId={followAircraftId} onToggleFollow={handleToggleFollow}
+            />
+          </div>
+        </aside>
+      )}
 
       <div className={`map-container ${mainView === "CAMERA" ? "map-container--mini" : ""}`}>
         <div ref={mapDivRef} className="cesium-mount"/>
@@ -415,11 +443,11 @@ export default function MapWindow() {
           onEditTarget={targetTool.edit}
           onDrawPolygonZone={() => {
             zoneTool.toggleDraw();
-            routeNotice.show("Yasak bölge çizimi aktif — köşe noktalarına tıklayın, bitirmek için çift tıklayın.");
+            routeNotice.show("No-fly zone drawing active — click to add corner points, double-click to finish.");
           }}
         />
 
-        <SwarmSummary acs={acs} swarmNames={swarmNames}/>
+        {hudConfig.showSwarmSummary && <SwarmSummary acs={acs} swarmNames={swarmNames}/>}
       </div>
 
       {swarmCreateOpen && (
@@ -432,9 +460,9 @@ export default function MapWindow() {
 
       <div className="bottom-bar">
         <div className="bottom-bar__item">
-          <div className="bottom-bar__live-dot"/> CANLI
+          <div className="bottom-bar__live-dot"/> LIVE
         </div>
-        <div className="bottom-bar__item">SAAT: <span>{clock.toLocaleTimeString("tr-TR")}</span></div>
+        <div className="bottom-bar__item">TIME: <span>{clock.toLocaleTimeString("en-US")}</span></div>
         <div className="bottom-bar__item">
           RTB: <span style={{color:rtbCount>0?"#f5a623":undefined}}>{rtbCount}</span>
         </div>
@@ -448,23 +476,29 @@ export default function MapWindow() {
             ALT: <span>{mouseElevation != null ? `${Math.round(mouseElevation)} m` : "—"}</span>
           </div>
         )}
-        <div className="bottom-bar__item" style={{marginLeft:"auto",opacity:0.65,fontSize:"10px"}}>
-          {interactionMode === "DRAW_ZONE"
-            ? "BÖLGE ÇİZİMİ: Nokta eklemek için tıkla · İlk noktaya tıkla veya çift tıkla ile kapat · ESC: İptal"
+        {(() => {
+          // Active-drawing hints stay visible regardless of the HUD CFG toggle
+          // (they're functional guidance, not decorative chrome) — only the
+          // idle SELECT/pan hint respects "Bottom Bar Hint" visibility.
+          const isDrawHint = ["DRAW_ZONE", "DRAW_ROUTE", "DRAW_TARGET", "DRAW_MEASURE"].includes(interactionMode);
+          if (!isDrawHint && !hudConfig.showBottomHint) return null;
+          const hint = interactionMode === "DRAW_ZONE"
+            ? "ZONE DRAWING: Click to add a point · Click the first point or double-click to close · ESC: Cancel"
             : interactionMode === "DRAW_ROUTE"
-            ? "ROTA ÇİZİMİ: Waypoint eklemek için tıkla · Çift tıkla ile bitir · ESC: İptal"
+            ? "ROUTE DRAWING: Click to add a waypoint · Double-click to finish · ESC: Cancel"
             : interactionMode === "DRAW_TARGET"
-            ? "HEDEF EKLE: Haritada bir noktaya tıkla · ESC: İptal"
+            ? "ADD TARGET: Click a point on the map · ESC: Cancel"
             : interactionMode === "DRAW_MEASURE"
             ? measureMode === "CIRCLE"
-              ? "CETVEL (DAİRE): Merkeze, sonra kenara tıkla · ESC: İptal"
+              ? "RULER (CIRCLE): Click the center, then the edge · ESC: Cancel"
               : measureMode === "AREA"
-              ? "CETVEL (ALAN): Nokta eklemek için tıkla · İlk noktaya tıkla veya çift tıkla ile kapat · ESC: İptal"
-              : "CETVEL (DOĞRUSAL): Nokta eklemek için tıkla · Çift tıkla ile bitir · ESC: İptal"
+              ? "RULER (AREA): Click to add a point · Click the first point or double-click to close · ESC: Cancel"
+              : "RULER (LINEAR): Click to add a point · Double-click to finish · ESC: Cancel"
             : interactionMode === "SELECT"
-            ? "SOL TIK: Seç │ SOL BASILI + SÜRÜKLE: Kutu İçindekileri Ekle │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ SAĞ TIK: Seçimi/Aracı İptal Et"
-            : "ORTA BASILI + SÜRÜKLE: Haritayı Kaydır │ ORTA TIK: Hedefe Gönder │ ORTA ÇİFT TIK: Menü │ SEÇMEK İÇİN: \"Seç\" aracını aç"}
-        </div>
+            ? "LEFT-CLICK: Select │ LEFT-HOLD + DRAG: Box-Select │ MIDDLE-CLICK: Send to Point │ MIDDLE DOUBLE-CLICK: Menu │ RIGHT-CLICK: Cancel Selection/Aircraft"
+            : "MIDDLE-HOLD + DRAG: Pan Map │ MIDDLE-CLICK: Send to Point │ MIDDLE DOUBLE-CLICK: Menu │ TO SELECT: open the \"Select\" tool";
+          return <div className="bottom-bar__item" style={{marginLeft:"auto",opacity:0.65,fontSize:"10px"}}>{hint}</div>;
+        })()}
 
       </div>
 

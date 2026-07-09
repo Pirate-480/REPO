@@ -1,7 +1,7 @@
 // components/FormationBar.jsx
-// Üst komut çubuğu — sadece bir seçim varken görünür.
-// Tekil seçim: uçak adı + telemetri özeti.
-// Çoklu seçim: + formasyon modları.
+// Top command bar — only visible while a selection exists.
+// Single selection: aircraft name + telemetry summary.
+// Multi selection: + formation modes.
 
 import { FORMATION_MODES } from "../services/TelemetryData.js";
 import Icon from "./icons/Icon.jsx";
@@ -17,6 +17,7 @@ export default function FormationBar({
   onOpenSwarmCreate,// () => void — opens SwarmCreateModal.jsx
   diveEnabled,      // boolean
   onToggleDive,     // () => void
+  showHint = true,  // HUD CFG — "Command Bar Hint" visibility toggle
 }) {
   const count = selectedIds.size;
   if (count === 0) return null;
@@ -28,7 +29,7 @@ export default function FormationBar({
       <div className="command-bar__info">
         <span className="command-bar__swatch" style={{ background:"var(--c-accent)" }}/>
         <span className="command-bar__label">
-          {singleAc ? singleAc.name : `${count} Birim Seçili`}
+          {singleAc ? singleAc.name : `${count} Units Selected`}
         </span>
         {singleAc && (
           <span className={`command-bar__count ${singleAc.battery < 20 ? "warn" : ""}`}>
@@ -43,7 +44,7 @@ export default function FormationBar({
       {/* Center: formation — shown at 2+ selected */}
       {count > 1 && (
         <div className="command-bar__formations">
-          <span className="command-bar__section-label">FORMASYON</span>
+          <span className="command-bar__section-label">FORMATION</span>
           {FORMATION_MODES.map(fm => (
             <button
               key={fm.id}
@@ -58,35 +59,34 @@ export default function FormationBar({
         </div>
       )}
 
-      {/* Sağ: eylem butonları — 2+ İHA'yı birlikte göndermek dispatchRoute
-          üzerinden zaten otomatik bir sürü kurar (bkz. useSimulationEngine.js),
-          ama "Sürü Oluştur" kullanıcının uçakları hareket etmeden ÖNCE
-          (hâlâ parktayken) açıkça gruplamasını sağlar — dispatchRoute daha
-          sonra o grubun swarmId'sini ÜZERİNE YAZMADAN korur. */}
+      {/* dispatchRoute already auto-groups 2+ dispatched aircraft into a swarm
+          (see useSimulationEngine.js) — "Create Swarm" lets the user group
+          units explicitly BEFORE they move (still parked); dispatchRoute
+          later preserves that swarmId instead of overwriting it. */}
       <div className="command-bar__actions">
         <button
           className="cmd-btn ghost"
           onClick={onOpenSwarmCreate}
           disabled={count < 2}
-          title={count < 2 ? "En az 2 birim seçin" : "Seçili birimleri bir sürüye grupla"}
+          title={count < 2 ? "Select at least 2 units" : "Group the selected units into a swarm"}
         >
-          <Icon name="plus" size={13}/> Sürü Oluştur
+          <Icon name="plus" size={11}/> Create Swarm
         </button>
-        <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Seçili İHA'ları sürülerinden çıkar ve nötrle">
-          <Icon name="hexagon-outline" size={13}/> Sürüyü Dağıt
+        <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Remove the selected aircraft from their swarms and neutralize">
+          <Icon name="hexagon-outline" size={11}/> Disband Swarm
         </button>
         <button
           className={`cmd-btn ghost ${diveEnabled ? "active" : ""}`}
           onClick={onToggleDive}
-          title="Seçili birim(ler) şimdi 25°'de dalışa geçerse nereye/ne zaman çarpacağını göster/gizle"
+          title="Show/hide where and when the selected unit(s) would impact if they dove at 25° now"
         >
-          <Icon name="dive" size={13}/> Dalış Tahmini
+          <Icon name="dive" size={11}/> Dive Prediction
         </button>
-        <button className="cmd-btn warn" onClick={onRTB}><Icon name="rtb" size={13}/> Üsse Dön</button>
-        <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={13}/> Temizle</button>
+        <button className="cmd-btn warn" onClick={onRTB}><Icon name="rtb" size={11}/> RTB</button>
+        <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={11}/> Clear</button>
       </div>
 
-      <div className="command-bar__hint">ORTA TIK → Noktaya Gönder</div>
+      {showHint && <div className="command-bar__hint">MIDDLE-CLICK → Send to Point</div>}
     </div>
   );
 }

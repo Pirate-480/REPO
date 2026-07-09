@@ -1,7 +1,7 @@
 // components/UnitDetailsPanel.jsx
-// Sol panelin alt kısmı — seçili birim(ler)in detay verisi
-// Tekil: detaylı metrikler
-// Çoklu: özet tablo
+// Right-side panel content — telemetry for the selected unit(s).
+// Single selection: full metric card.
+// Multi selection: swarm summary + a picker into one full card at a time.
 
 import { useState } from "react";
 import {
@@ -11,16 +11,16 @@ import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/
 import { getSwarmColor } from "../engine/swarmColors.js";
 import Icon from "./icons/Icon.jsx";
 
-// targets/markers: drawingStore'daki type==="target"/"marker" çizimleri —
-// "Yer İşareti/Hedef Mesafesi" dropdown'unu besler.
-// weatherRef: useSimulationEngine/useTelemetrySocket'ın döndürdüğü rüzgar ref'i.
-// onCenterAircraft([lat,lng]) / onOpenSwapModal(aircraftId): MapWindow'dan gelen eylemler.
+// targets/markers: drawingStore's type==="target"/"marker" drawings — feed the
+// "Marker/Target Distance" dropdown.
+// weatherRef: the wind ref returned by useSimulationEngine/useTelemetrySocket.
+// onCenterAircraft([lat,lng]) / onOpenSwapModal(aircraftId): actions from MapWindow.
 export default function UnitDetailsPanel({
   displayData, missions = [], targets = [], markers = [],
   weatherRef, onCenterAircraft = () => {}, onOpenSwapModal = () => {},
   followAircraftId = null, onToggleFollow = () => {},
 }) {
-  // displayData'dan doğrudan ac.selected oku — Set eşleşme gecikmesi olmaz
+  // Read ac.selected directly from displayData — avoids a Set-lookup lag.
   const selected = displayData.filter(a => a.selected);
   const count    = selected.length;
   if (count === 0) return null;
@@ -42,7 +42,7 @@ export default function UnitDetailsPanel({
   );
 }
 
-// Öklid derece mesafesini kabaca km'ye çevirir (1° ≈ 111km) — geoDist ile aynı formül
+// Rough euclidean-degree distance converted to km (1° ≈ 111km) — same formula as geoDist
 function distKm(a, b) {
   const dl = a[0] - b[0], dn = a[1] - b[1];
   return Math.sqrt(dl * dl + dn * dn) * 111;
@@ -52,7 +52,8 @@ function originBaseCoords(origin) {
   return origin === "ADANA" ? ADANA_COORDS : ATATURK_COORDS;
 }
 
-// RTB eşiğine kadar kalan tahmini süre (dk) — gerçek tükenme hızından (BATTERY_DRAIN_PER_TICK) hesaplanır
+// Estimated minutes remaining until the RTB threshold — derived from the real
+// drain rate (BATTERY_DRAIN_PER_TICK).
 function estimateBatteryMinutes(battery) {
   const remaining = battery - RTB_BATTERY_THRESHOLD;
   if (remaining <= 0) return 0;
@@ -60,9 +61,9 @@ function estimateBatteryMinutes(battery) {
   return (ticksLeft * TICK_MS) / 1000 / 60;
 }
 
-// Mevcut yakıt + hızla (sabit kabul edilerek) alınabilecek tahmini menzil (km) —
-// estimateBatteryMinutes ile AYNI desen, sadece eşiksiz (yakıt RTB tetiklemiyor,
-// bkz. simulationEngine.js'in FUEL_DRAIN_PER_TICK yorumu) — süre yakıt sıfırlanana kadar hesaplanır.
+// Estimated range (km) at current fuel + speed (assumed constant) — same
+// pattern as estimateBatteryMinutes, just no threshold (fuel doesn't trigger
+// RTB, see simulationEngine.js's FUEL_DRAIN_PER_TICK comment) — runs until fuel hits zero.
 function estimateFuelRangeKm(fuel, speed) {
   if (fuel <= 0) return 0;
   const ticksLeft = fuel / FUEL_DRAIN_PER_TICK;
@@ -70,23 +71,24 @@ function estimateFuelRangeKm(fuel, speed) {
   return secondsLeft * (speed / 3600);
 }
 
-// Saniyeyi "Xdk Ysn" biçimine çevirir — DivePredictionLayer.jsx'teki AYNI
-// mantık, iki dosya arasında paylaşılacak kadar büyük olmadığından yerel.
+// Formats seconds as "Xm Ys" — same logic as DivePredictionLayer.jsx, kept
+// local since it's not large enough to warrant sharing between the two files.
 function formatEta(seconds) {
   const s = Math.round(seconds);
-  return s >= 60 ? `${Math.floor(s / 60)}dk ${s % 60}sn` : `${s}sn`;
+  return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 }
 
-// RouteOptimizer.js'in WIND_DIRS sırasıyla AYNI (K=0°'den saat yönünde 45°'lik adımlar)
+// Same order as RouteOptimizer.js's WIND_DIRS (N=0°, clockwise in 45° steps)
 const WIND_DIR_DEGREES = { K: 0, KD: 45, D: 90, GD: 135, G: 180, GB: 225, B: 270, KB: 315 };
+const WIND_DIR_LABELS = { K: "N", KD: "NE", D: "E", GD: "SE", G: "S", GB: "SW", B: "W", KB: "NW" };
 
-// ── Tek uçak için tam telemetri kartı ─────────────────────────
-// Hem tekil seçimde hem çoklu seçimin her satırında (aynı, eksiksiz veriyle)
-// kullanılır — "seçilen tüm uçakların verisine erişilebilmeli" isteği burada
-// karşılanıyor: özet tablo değil, her uçak için tam kart.
+// ── Full telemetry card for one aircraft ──────────────────────
+// Used both for a single selection and for each row of a multi-selection
+// (same complete data either way) — every selected aircraft's data stays
+// reachable, not flattened into a summary table.
 function AircraftCard({
   ac, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
-  followAircraftId = null, onToggleFollow = () => {}, title = "Aktif Telemetri",
+  followAircraftId = null, onToggleFollow = () => {}, title = "Active Telemetry",
 }) {
   const [distTargetKey, setDistTargetKey] = useState("");
 
@@ -94,33 +96,33 @@ function AircraftCard({
   const fuelClass = ac.fuel < 15 ? "crit" : ac.fuel < 30 ? "warn" : "";
   const sigClass = ac.signalStrength < LOW_SIGNAL_THRESHOLD ? "crit"
                  : ac.signalStrength < 50 ? "warn" : "good";
-  const status   = ac.geofenceAlert  ? "SINIR İHLALİ"
-                 : ac.collisionAlert ? "ÇARPIŞMA RİSKİ"
-                 : ac.rtb            ? "ÜSSE DÖNÜYOR"
-                 : ac.moving         ? "ROTADA"
-                 :                     "BEKLEMEDE";
+  const status   = ac.geofenceAlert  ? "GEOFENCE BREACH"
+                 : ac.collisionAlert ? "COLLISION RISK"
+                 : ac.rtb            ? "RETURNING TO BASE"
+                 : ac.moving         ? "EN ROUTE"
+                 :                     "IDLE";
 
   const activeMission = missions.find(m => m.status === "ACTIVE" && m.aircraftIds.includes(ac.id));
 
   const distanceOptions = [
-    ...targets.map(t => ({ key: `target-${t.id}`, label: t.properties?.name || "Hedef", coordinates: t.coordinates })),
-    ...markers.map(m => ({ key: `marker-${m.id}`, label: m.properties?.label || "İşaret", coordinates: m.coordinates })),
+    ...targets.map(t => ({ key: `target-${t.id}`, label: t.properties?.name || "Target", coordinates: t.coordinates })),
+    ...markers.map(m => ({ key: `marker-${m.id}`, label: m.properties?.label || "Marker", coordinates: m.coordinates })),
   ];
   const selectedDistTarget = distanceOptions.find(o => o.key === distTargetKey) || null;
 
   const wind = weatherRef?.current;
-  // wind.degree: gerçek backend'den (WS modu) gelen hassas derece — SIM
-  // modunda yok, 8 yönlü pusula koduna (WIND_DIR_DEGREES) düşülür.
+  // wind.degree: precise degree from the real backend (WS mode) — absent in
+  // SIM mode, falls back to the 8-point compass code (WIND_DIR_DEGREES).
   const windDeg = wind ? (wind.degree ?? (wind.dir != null ? WIND_DIR_DEGREES[wind.dir] : null)) : null;
-  const windDirLabel = wind?.dir ?? null;
+  const windDirLabel = wind?.dir ? (WIND_DIR_LABELS[wind.dir] ?? wind.dir) : null;
 
   const riskScore = ac.riskScore ?? 0;
   const riskLevel = RISK_LEVELS[ac.riskLevel] ?? RISK_LEVELS.NONE;
 
   const hasAlert = ac.geofenceAlert || ac.collisionAlert;
   const alertParts = [];
-  if (ac.geofenceAlert) alertParts.push("Sınır İhlali");
-  if (ac.collisionAlert) alertParts.push("Çarpışma Riski");
+  if (ac.geofenceAlert) alertParts.push("Geofence Breach");
+  if (ac.collisionAlert) alertParts.push("Collision Risk");
 
   return (
     <>
@@ -136,21 +138,21 @@ function AircraftCard({
       </div>
 
       <div className="telemetry-panel__grid">
-        <Metric label="Hız"    value={ac.speed}                  unit=" km/h"/>
-        <Metric label="İrtifa" value={ac.altitude.toLocaleString()} unit=" FT"/>
-        <Metric label="Batarya" value={`${ac.battery.toFixed(0)}`} unit="%" cls={batClass}/>
-        <Metric label="Yakıt" value={`${ac.fuel.toFixed(0)}`} unit="%" cls={fuelClass}/>
-        <Metric label="Menzil" value={estimateFuelRangeKm(ac.fuel, ac.speed).toFixed(0)} unit=" km"/>
-        <Metric label="Yön" value={`${ac.heading}`}           unit="°"/>
-        <Metric label="Sinyal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
-        <Metric label="Menşei"   value={ac.origin}                  unit="" small/>
+        <Metric label="Speed"    value={ac.speed}                  unit=" km/h"/>
+        <Metric label="Altitude" value={ac.altitude.toLocaleString()} unit=" FT"/>
+        <Metric label="Battery" value={`${ac.battery.toFixed(0)}`} unit="%" cls={batClass}/>
+        <Metric label="Fuel" value={`${ac.fuel.toFixed(0)}`} unit="%" cls={fuelClass}/>
+        <Metric label="Range" value={estimateFuelRangeKm(ac.fuel, ac.speed).toFixed(0)} unit=" km"/>
+        <Metric label="Heading" value={`${ac.heading}`}           unit="°"/>
+        <Metric label="Signal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
+        <Metric label="Origin"   value={ac.origin}                  unit="" small/>
       </div>
 
-      {/* Risk skoru — backend'deki (kinematik/main.py#_compute_risk) ile AYNI
-          skala; SIM modunda client-side eşleniği (computeFuelBatteryRisk) kullanılır. */}
+      {/* Risk score — same scale as the backend's (kinematik/main.py#_compute_risk);
+          SIM mode uses the client-side equivalent (computeFuelBatteryRisk). */}
       <div style={{marginTop:8}}>
         <div className="sparkline-label" style={{display:"flex",justifyContent:"space-between"}}>
-          <span>RİSK SKORU</span>
+          <span>RISK SCORE</span>
           <span style={{ fontFamily:"monospace", fontWeight:700, color: riskLevel.color }}>
             {riskScore.toFixed(0)} — {riskLevel.label}
           </span>
@@ -160,10 +162,10 @@ function AircraftCard({
         </div>
       </div>
 
-      {/* Sinyal çubuğu */}
+      {/* Signal bar */}
       <div style={{marginTop:6}}>
         <div className="sparkline-label" style={{display:"flex",justifyContent:"space-between"}}>
-          <span>SİNYAL (RSSI)</span>
+          <span>SIGNAL (RSSI)</span>
           <span style={{
             fontFamily:"monospace", fontWeight:700,
             color: sigClass==="crit"?"#ff3b55":sigClass==="warn"?"#f5a623":"#00e676"
@@ -173,95 +175,95 @@ function AircraftCard({
           <div className={`signal-bar__fill ${sigClass}`} style={{width:`${ac.signalStrength}%`}}/>
         </div>
         {ac.signalStrength < LOW_SIGNAL_THRESHOLD && (
-          <div className="link-warn"><Icon name="warning" size={12}/> Link Kesintisi Riski</div>
+          <div className="link-warn"><Icon name="warning" size={12}/> Link Loss Risk</div>
         )}
       </div>
 
-      {/* Konum / rota bilgisi */}
-      <div className="telemetry-panel__title" style={{marginTop:12}}>Konum &amp; Rota</div>
+      {/* Position / route info */}
+      <div className="telemetry-panel__title" style={{marginTop:12}}>Position &amp; Route</div>
       <div className="telemetry-panel__grid">
-        <Metric label="Mevcut Konum"
+        <Metric label="Current Position"
           value={`${ac.currentCoords[0].toFixed(4)}`}
           unit={`, ${ac.currentCoords[1].toFixed(4)}`}
           small/>
         {ac.moving ? (
           <>
-            <Metric label="Hedef Konum"
+            <Metric label="Target Position"
               value={`${ac.targetCoords[0].toFixed(4)}`}
               unit={`, ${ac.targetCoords[1].toFixed(4)}`}
               small/>
-            <Metric label="Hedefe Mesafe" value={distKm(ac.currentCoords, ac.targetCoords).toFixed(1)} unit=" km"/>
-            <Metric label="Hedefe Varış Süresi"
+            <Metric label="Distance to Target" value={distKm(ac.currentCoords, ac.targetCoords).toFixed(1)} unit=" km"/>
+            <Metric label="ETA to Target"
               value={formatEta(distKm(ac.currentCoords, ac.targetCoords) / Math.max(1, ac.speed) * 3600)}
               unit=""/>
           </>
         ) : (
-          <Metric label="Durum" value="Konumda bekliyor" unit="" small/>
+          <Metric label="Status" value="Holding position" unit="" small/>
         )}
       </div>
 
-      {/* Uçuş durumu — güvenlik, batarya ömrü, üsse mesafe */}
-      <div className="telemetry-panel__title" style={{marginTop:12}}>Uçuş Durumu</div>
+      {/* Flight status — safety, battery life left, distance to base */}
+      <div className="telemetry-panel__title" style={{marginTop:12}}>Flight Status</div>
       <div className="telemetry-panel__grid">
-        <Metric label="Piste Mesafe"
+        <Metric label="Distance to Base"
           value={distKm(ac.currentCoords, originBaseCoords(ac.origin)).toFixed(1)} unit=" km"/>
-        <Metric label="Kalan Batarya Ömrü"
-          value={ac.rtb ? "Dönüyor" : ac.battery <= RTB_BATTERY_THRESHOLD ? "Eşikte" : Math.round(estimateBatteryMinutes(ac.battery))}
-          unit={ac.rtb || ac.battery <= RTB_BATTERY_THRESHOLD ? "" : " dk"}
+        <Metric label="Battery Life Left"
+          value={ac.rtb ? "Returning" : ac.battery <= RTB_BATTERY_THRESHOLD ? "At Threshold" : Math.round(estimateBatteryMinutes(ac.battery))}
+          unit={ac.rtb || ac.battery <= RTB_BATTERY_THRESHOLD ? "" : " min"}
           cls={batClass}/>
-        <Metric label="Kayıtlı İz Noktası" value={ac.trail?.length ?? 0} unit=""/>
-        <Metric label="Filo No." value={ac.id} unit=""/>
+        <Metric label="Logged Trail Points" value={ac.trail?.length ?? 0} unit=""/>
+        <Metric label="Fleet No." value={ac.id} unit=""/>
       </div>
 
-      {/* Alarm/arıza — İKİ ayrıntılı metrik kutusu yerine TEK kompakt satır.
-          "alert-strip" sınıf adı BİLEREK kullanılmadı — AlertStrip.jsx'in
-          kaydırılabilir alarm-log kutusu sınıfıyla çakışırdı. */}
+      {/* Alert/fault — one compact line instead of two detailed metric boxes.
+          The "alert-strip" class name was deliberately NOT reused here — it
+          would collide with AlertStrip.jsx's scrollable alert-log box. */}
       <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`} style={{ display:"flex", alignItems:"center", gap:5 }}>
         <Icon name={hasAlert ? "warning" : "check"} size={12}/>
-        {hasAlert ? alertParts.join(" · ") : "Alarm Yok"}
+        {hasAlert ? alertParts.join(" · ") : "No Alerts"}
       </div>
 
-      {/* Rüzgar */}
-      <div className="telemetry-panel__title" style={{marginTop:12}}>Rüzgar</div>
+      {/* Wind */}
+      <div className="telemetry-panel__title" style={{marginTop:12}}>Wind</div>
       {windDeg != null ? (
         <div className="telemetry-panel__grid">
-          <Metric label="Yön" value={`${Math.round(windDeg)}°`} unit={windDirLabel ? ` (${windDirLabel})` : ""} small/>
-          <Metric label="Kuvvet" value={wind.speed} unit=" km/h"/>
+          <Metric label="Direction" value={`${Math.round(windDeg)}°`} unit={windDirLabel ? ` (${windDirLabel})` : ""} small/>
+          <Metric label="Strength" value={wind.speed} unit=" km/h"/>
         </div>
       ) : (
-        <div style={{ fontSize:11, color:"var(--c-muted)" }}>Rüzgar verisi yok</div>
+        <div style={{ fontSize:11, color:"var(--c-muted)" }}>No wind data</div>
       )}
 
-      {/* Yer işareti/hedef mesafesi — serbest seçim açılır menüsü */}
+      {/* Marker/target distance — free-pick dropdown */}
       {distanceOptions.length > 0 && (
         <div style={{ marginTop:12 }}>
-          <div className="telemetry-panel__title">Yer İşareti/Hedef Mesafesi</div>
+          <div className="telemetry-panel__title">Marker/Target Distance</div>
           <select
             value={distTargetKey}
             onChange={e => setDistTargetKey(e.target.value)}
             style={selectStyle}
           >
-            <option value="" style={{ background:"#080b10" }}>— Seç —</option>
+            <option value="" style={{ background:"#080b10" }}>— Select —</option>
             {distanceOptions.map(o => (
               <option key={o.key} value={o.key} style={{ background:"#080b10" }}>{o.label}</option>
             ))}
           </select>
           {selectedDistTarget && (
             <div style={{ marginTop:4 }}>
-              <Metric label="Mesafe" value={distKm(ac.currentCoords, selectedDistTarget.coordinates).toFixed(1)} unit=" km"/>
+              <Metric label="Distance" value={distKm(ac.currentCoords, selectedDistTarget.coordinates).toFixed(1)} unit=" km"/>
             </div>
           )}
         </div>
       )}
 
-      {/* Görev bilgisi */}
+      {/* Mission info */}
       {activeMission && (
         <div style={{ marginTop:10 }}>
-          <div className="telemetry-panel__title">Atanan Görev</div>
+          <div className="telemetry-panel__title">Assigned Mission</div>
           <div className="mission-item" style={{ marginBottom:0 }}>
             <div className="mission-item__header">
-              <span className="mission-item__name">GÖREV-{activeMission.id}</span>
-              <span className="mission-item__count">{activeMission.aircraftCount} uçak</span>
+              <span className="mission-item__name">MISSION-{activeMission.id}</span>
+              <span className="mission-item__count">{activeMission.aircraftCount} aircraft</span>
             </div>
             <div className="mission-item__progress-bar">
               <div className="mission-item__progress-fill" style={{ width:`${Math.round(activeMission.progress*100)}%` }}/>
@@ -273,22 +275,22 @@ function AircraftCard({
         </div>
       )}
 
-      {/* Eylemler */}
+      {/* Actions */}
       <div style={{ display:"flex", gap:6, marginTop:12 }}>
         <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onCenterAircraft(ac.currentCoords)}>
-          <Icon name="locate" size={13}/> Ortala
+          <Icon name="locate" size={13}/> Center
         </button>
         <button
           className={`cmd-btn ghost ${followAircraftId === ac.id ? "active" : ""}`}
           style={{ flex:1 }}
           onClick={() => onToggleFollow(ac.id)}
-          title="Uçak hareket ederken haritayı bu uçağa kilitli tut"
+          title="Keep the map locked onto this aircraft while it moves"
         >
-          <Icon name="locate" size={13}/> {followAircraftId === ac.id ? "Takip Ediliyor" : "Takip Et"}
+          <Icon name="locate" size={13}/> {followAircraftId === ac.id ? "Following" : "Follow"}
         </button>
         {ac.swarmId != null && (
           <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onOpenSwapModal(ac.id)}>
-            <Icon name="swap" size={13}/> Sürü Değiştir
+            <Icon name="swap" size={13}/> Swap Swarm
           </button>
         )}
       </div>
@@ -296,9 +298,9 @@ function AircraftCard({
   );
 }
 
-// ── Çoklu seçim ──────────────────────────────────────────────
-// Üstte kısa bir sürü özeti, altında TEK bir uçağın tam kartı — ◀/▶ ve
-// açılır seçici ile seçili uçaklar arasında istediğin an geçiş yapılır.
+// ── Multi selection ──────────────────────────────────────────
+// A short swarm summary up top, a single full aircraft card below — the
+// ◀/▶ controls and dropdown switch between selected aircraft at any time.
 function MultiSummary({
   aircraft, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
   followAircraftId = null, onToggleFollow = () => {},
@@ -317,23 +319,23 @@ function MultiSummary({
 
   return (
     <>
-      <div className="telemetry-panel__title">Sürü Özeti ({aircraft.length} uçak)</div>
+      <div className="telemetry-panel__title">Swarm Summary ({aircraft.length} aircraft)</div>
       <div className="telemetry-panel__grid">
-        <Metric label="Birim"     value={aircraft.length} unit=""/>
-        <Metric label="Rotada" value={moving}          unit=""/>
-        <Metric label="Ort. Batarya"  value={avgBat}          unit="%" cls={avgBat<20?"crit":avgBat<30?"warn":""}/>
-        <Metric label="Ort. Hız"   value={avgSpd}          unit=" km/h"/>
-        {alerts > 0 && <Metric label="Alarmlar" value={alerts} unit="" cls="crit"/>}
+        <Metric label="Units"     value={aircraft.length} unit=""/>
+        <Metric label="En Route" value={moving}          unit=""/>
+        <Metric label="Avg. Battery"  value={avgBat}          unit="%" cls={avgBat<20?"crit":avgBat<30?"warn":""}/>
+        <Metric label="Avg. Speed"   value={avgSpd}          unit=" km/h"/>
+        {alerts > 0 && <Metric label="Alerts" value={alerts} unit="" cls="crit"/>}
       </div>
 
-      {/* Seçili uçak bir sürüye aitse haritada SEÇİM renginde (camgöbeği —
-          bkz. AircraftLayer.jsx'in sürü rengini geçersiz kılan SELECTED_COLOR
-          önceliği) işaretlenir, kendi sürü renginde DEĞİL; gerçek sürüsü
-          burada ayrıca kendi rengiyle gösterilir. */}
+      {/* If the selected aircraft belongs to a swarm, it's marked on the map in
+          the SELECTION color (cyan — see AircraftLayer.jsx's SELECTED_COLOR
+          priority, which overrides the swarm color), not its own swarm color;
+          its actual swarm is shown here separately, in its own color. */}
       {current?.swarmId != null && (
         <div style={{ display:"flex", alignItems:"center", gap:6, margin:"6px 0 0", fontSize:10, color:"var(--c-muted)" }}>
           <span className="color-swatch" style={{ background: getSwarmColor(current.swarmId) }}/>
-          <span>SÜRÜ-{current.swarmId} içinde — haritada seçim renginde (camgöbeği) işaretli</span>
+          <span>In SWARM-{current.swarmId} — marked on the map in the selection color (cyan)</span>
         </div>
       )}
 
@@ -383,7 +385,7 @@ const selectStyle = {
   padding:"3px 6px", letterSpacing:"0.04em", cursor:"pointer", appearance:"none",
 };
 
-// ── Yardımcı metrik kutusu ────────────────────────────────────
+// ── Metric box helper ──────────────────────────────────────────
 function Metric({ label, value, unit, cls="", small=false }) {
   return (
     <div className="tel-metric">

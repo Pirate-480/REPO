@@ -24,10 +24,10 @@ export const LOW_BATTERY_RISK_THRESHOLD = 20;   // % — risk skoru için (RTB_B
 export const RISK_WARNING_SCORE = 50;
 export const RISK_ALARM_SCORE   = 80;
 export const RISK_LEVELS = {
-  NONE:     { label: "Yok",    color: "#00e676" },
-  CAUTION:  { label: "Dikkat", color: "#f5a623" },
-  WARNING:  { label: "Uyarı",  color: "#ff8a3d" },
-  CRITICAL: { label: "Kritik", color: "#ff3b55" },
+  NONE:     { label: "None",     color: "#00e676" },
+  CAUTION:  { label: "Caution",  color: "#f5a623" },
+  WARNING:  { label: "Warning",  color: "#ff8a3d" },
+  CRITICAL: { label: "Critical", color: "#ff3b55" },
 };
 
 export function riskLevelFromScore(score) {
@@ -71,40 +71,40 @@ export const GEOFENCE_BOUNDS_BY_ORIGIN = {
 // (bkz. MapWindow.jsx'in "NONE" varsayılan durumu — hiçbir buton seçili
 // değilken getFormationOffsets'in switch'i sessizce ızgara dağılımına düşer).
 export const FORMATION_MODES = [
-  { id:"ECHELON_RIGHT", label:"Sağ Kademe", icon:"◢" },
-  { id:"COLUMN",        label:"Çizgi",      icon:"⋮" },
-  { id:"V",             label:"V-Dizili",   icon:"V" },
-  { id:"CRESCENT",      label:"Turan",      icon:"☾" },
-  { id:"WALL",          label:"Duvar",      icon:"≡" },
+  { id:"ECHELON_RIGHT", label:"Echelon Right", icon:"◢" },
+  { id:"COLUMN",        label:"Column",        icon:"⋮" },
+  { id:"V",             label:"V-Formation",   icon:"V" },
+  { id:"CRESCENT",      label:"Crescent",      icon:"☾" },
+  { id:"WALL",          label:"Wall",          icon:"≡" },
 ];
 
 // Week 4 mission types — a UAV's current task (currentTask) takes its value
 // from this set.
 export const TASK_TYPES = [
-  { id:"TAKSI",         label:"Taksi" },
-  { id:"KALKIS",        label:"Kalkış" },
-  { id:"TIRMAN",        label:"Tırmanış" },
-  { id:"ROTA_TAKIP",    label:"Rota Takibi" },
-  { id:"SURUYE_KATIL",  label:"Sürüye Katıl" },
-  { id:"SURUDEN_AYRIL", label:"Sürüden Ayrıl" },
-  { id:"NOKTAYA_GIT",   label:"Noktaya Git" },
-  { id:"HEDEFE_GIT",    label:"Hedefe Git" },
-  { id:"HEMEN_DAL",     label:"Hemen Dal" },
-  { id:"PISTE_DON",     label:"Piste Dön" },
+  { id:"TAKSI",         label:"Taxi" },
+  { id:"KALKIS",        label:"Takeoff" },
+  { id:"TIRMAN",        label:"Climb" },
+  { id:"ROTA_TAKIP",    label:"Route Following" },
+  { id:"SURUYE_KATIL",  label:"Joining Swarm" },
+  { id:"SURUDEN_AYRIL", label:"Leaving Swarm" },
+  { id:"NOKTAYA_GIT",   label:"Going to Point" },
+  { id:"HEDEFE_GIT",    label:"Going to Target" },
+  { id:"HEMEN_DAL",     label:"Diving Now" },
+  { id:"PISTE_DON",     label:"Returning to Base" },
   // hooks/useHybridEngine.js — until a real backend mission POSTed to /plan
   // becomes "READY" (roadmap/route planning takes time), the aircraft is
   // still visible/parked but no longer "idle" either; this intermediate
   // state gets its own label (otherwise it would fall back to "Idle").
-  { id:"GOREV_PLANLANIYOR", label:"Görev Planlanıyor" },
+  { id:"GOREV_PLANLANIYOR", label:"Planning Mission" },
 ];
 export const IDLE_TASK = "IDLE";
 
 // "Target" tool — three priority levels, each with a default color (the user
 // can change it from the Target Details screen).
 export const TARGET_IMPORTANCE_LEVELS = [
-  { id:"AZ_ONEMLI", label:"Az Önemli", color:"#7fa8c9" },
-  { id:"ONEMLI",    label:"Önemli",    color:"#f5a623" },
-  { id:"KRITIK",    label:"Kritik",    color:"#ff3b55" },
+  { id:"AZ_ONEMLI", label:"Low Priority",  color:"#7fa8c9" },
+  { id:"ONEMLI",    label:"Important",     color:"#f5a623" },
+  { id:"KRITIK",    label:"Critical",      color:"#ff3b55" },
 ];
 
 // Formasyon ofset dizisi → [lat, lng] çiftleri. Sabit yön kuralı: negatif dLat

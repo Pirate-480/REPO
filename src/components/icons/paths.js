@@ -39,6 +39,32 @@ export const ICON_PATHS = {
     { t: "circle", cx: 12, cy: 12, r: 1.8 },
     { t: "circle", cx: 19, cy: 12, r: 1.8 },
   ]},
+  list: { shapes: [
+    { t: "line", x1: 9, y1: 6, x2: 21, y2: 6 },
+    { t: "line", x1: 9, y1: 12, x2: 21, y2: 12 },
+    { t: "line", x1: 9, y1: 18, x2: 21, y2: 18 },
+    { t: "circle", cx: 4, cy: 6, r: 1.3, fill: true },
+    { t: "circle", cx: 4, cy: 12, r: 1.3, fill: true },
+    { t: "circle", cx: 4, cy: 18, r: 1.3, fill: true },
+  ]},
+  settings: { shapes: [
+    { t: "circle", cx: 12, cy: 12, r: 3 },
+    { t: "path", d: "M12 3.5 L13.4 3.5 L14 6 L16.3 7 L18.5 5.6 L19.9 7 L18.5 9.2 L19.5 11.5 L22 12 L22 13.4 L19.5 14 L18.5 16.3 L19.9 18.5 L18.5 19.9 L16.3 18.5 L14 19.5 L13.4 22 L12 22 L11.5 19.5 L9.2 18.5 L7 19.9 L5.6 18.5 L7 16.3 L6 14 L3.5 13.4 L3.5 12 L6 11.5 L7 9.2 L5.6 7 L7 5.6 L9.2 7 L11.5 6 Z", fill: false },
+  ]},
+  pin: { filled: true, shapes: [
+    { t: "path", d: "M13 3 L18.5 8.5 L15.8 11.2 L16.6 14 L14 14.8 L12 21 L10.4 14.8 L7.2 15.4 L8.6 12 L6 9.4 Z" },
+  ]},
+  "pin-off": { shapes: [
+    { t: "path", d: "M13 3 L18.5 8.5 L15.8 11.2 L16.6 14 L14 14.8 L12 21 L10.4 14.8 L7.2 15.4 L8.6 12 L6 9.4 Z" },
+  ]},
+  move: { shapes: [
+    { t: "polyline", points: "12,3 9,6.5 15,6.5" },
+    { t: "polyline", points: "12,21 9,17.5 15,17.5" },
+    { t: "polyline", points: "3,12 6.5,9 6.5,15" },
+    { t: "polyline", points: "21,12 17.5,9 17.5,15" },
+    { t: "line", x1: 12, y1: 4.5, x2: 12, y2: 19.5 },
+    { t: "line", x1: 4.5, y1: 12, x2: 19.5, y2: 12 },
+  ]},
   route: { shapes: [
     { t: "polyline", points: "3,19 9,9 15,15 21,5" },
     { t: "circle", cx: 3, cy: 19, r: 1.5, fill: true },

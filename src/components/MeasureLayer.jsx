@@ -16,6 +16,20 @@ import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 const CLOSE_HIT_PX = 16;
 const MEASURE_COLOR = Cesium.Color.fromCssColorString("#00e676");
 
+// At least 3 geometrically distinct points — a CLAMP_TO_GROUND polygon with
+// fewer than that (zero-area/degenerate) crashes Cesium's TerrainOffsetProperty
+// with a "cartesian has a NaN component" error (see ZoneDrawLayer.jsx's
+// hasValidRing, same fix, not shared since it's a few lines).
+function hasValidRing(coords) {
+  if (!coords || coords.length < 3) return false;
+  let distinct = 0, prev = null;
+  for (const p of coords) {
+    if (!prev || Math.abs(p[0] - prev[0]) > 1e-9 || Math.abs(p[1] - prev[1]) > 1e-9) distinct++;
+    prev = p;
+  }
+  return distinct >= 3;
+}
+
 // SidePanel'deki ölçüm listesi de aynı etiketi kullanır — tek kaynak.
 export function measurementLabel(m) {
   if (m.properties.kind === "AREA") return formatAreaM2(polygonAreaM2(m.coordinates));
@@ -112,7 +126,7 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
   // Kalıcı ölçümler
   useEffect(() => {
     if (!viewer) return;
-    const entities = measurements.map(m => addMeasurementEntity(viewer, m));
+    const entities = measurements.map(m => addMeasurementEntity(viewer, m)).filter(Boolean);
     return () => entities.forEach(e => viewer.entities.remove(e));
   }, [viewer, measurements]);
 
@@ -201,6 +215,7 @@ function addMeasurementEntity(viewer, m) {
   // height:0'da kalan bir dolgu, arazinin gerçek yüksekliği 0'ın üstünde
   // olduğu HER yerde derinlik testiyle tamamen gizleniyordu.
   if (kind === "AREA") {
+    if (!hasValidRing(m.coordinates)) return null;
     return viewer.entities.add({
       id,
       polygon: {
