@@ -12,7 +12,7 @@ from shapely.geometry import LineString, shape
 from shapely.ops import transform as shapely_transform, unary_union
 from TerrainMap3D import TerrainMap3D
 from global_array_graph import ArrayGraph
-from global_corridor_loader import load_corridor_graph
+from global_corridor_loader import load_corridor_graph, load_moving_window_graph
 from global_terrain import GlobalTerrainMosaic
 from hierarchical_roadmap import (
     build_macro_hub_labels,
@@ -1697,7 +1697,19 @@ def _ensure_global_sqlite_corridor_loaded(terrain_map, start_coord, goal_coord):
     if not os.path.exists(store_path):
         raise FileNotFoundError(f"Global roadmap store bulunamadi: {store_path}")
 
-    loaded = load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, CONFIG)
+    if bool(getattr(CONFIG, "moving_window_enabled", False)):
+        loaded = load_moving_window_graph(
+            store_path,
+            terrain_map,
+            start_coord,
+            goal_coord=goal_coord,
+            speed_mps=float(getattr(CONFIG, "v_cruise", 40.0)),
+            config=CONFIG,
+        )
+        source_label = "global_sqlite_moving_window"
+    else:
+        loaded = load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, CONFIG)
+        source_label = "global_sqlite_corridor"
 
     # Check if the currently built graph matches these selected tiles
     if (GLOBAL_SQLITE_ROUTE_GRAPH is not None and 
@@ -1713,7 +1725,7 @@ def _ensure_global_sqlite_corridor_loaded(terrain_map, start_coord, goal_coord):
     GLOBAL_BLOCKED_NODES = set()
     GLOBAL_BLOCKED_EDGES = set()
     ROADMAP_METADATA = {
-        "source": "global_sqlite_corridor",
+        "source": source_label,
         "store_path": store_path,
         "tile_path": loaded["tile_path"],
         "selected_tile_ids": loaded["selected_tile_ids"],
@@ -1750,10 +1762,11 @@ def _ensure_global_sqlite_corridor_loaded(terrain_map, start_coord, goal_coord):
         "terrain_crs": terrain_crs,
         "selected_tile_ids": loaded["selected_tile_ids"],
         "tile_path": loaded["tile_path"],
+        "source": source_label,
     }
 
     print(
-        f"--> Global corridor RAM'de: tile_path={len(loaded['tile_path'])}, "
+        f"--> Global {source_label} RAM'de: tile_path={len(loaded['tile_path'])}, "
         f"selected_tiles={len(loaded['selected_tile_ids'])}, "
         f"{GLOBAL_GRAPH.number_of_nodes()} dugum, {GLOBAL_GRAPH.number_of_edges()} kenar "
         f"(skipped_nodes={loaded['skipped_nodes']}, skipped_edges={loaded['skipped_edges']}, "

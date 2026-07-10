@@ -4,6 +4,7 @@ import heapq
 import math
 import sqlite3
 import time
+from dataclasses import dataclass, field
 from contextlib import closing
 from pathlib import Path
 
@@ -211,6 +212,85 @@ def _restricted_geometry(path):
 # RAM caching mechanism at tile level
 LOADED_TILES_CACHE = OrderedDict()
 COMBINED_GRAPH_CACHE = None
+MOVING_WINDOW_STATE = None
+LOADED_TILES_STORE_PATH = None
+
+
+@dataclass
+class MovingWindow:
+    """Heading-aligned rectangular tile prefetch window in metric coordinates."""
+
+    position_xy: tuple[float, float]
+    heading_rad: float
+    speed_mps: float
+    lookahead_seconds: float = 1200.0
+    lateral_margin_m: float = 20_000.0
+    trailing_margin_m: float = 10_000.0
+    min_lookahead_m: float = 20_000.0
+    max_lookahead_m: float | None = None
+
+    @property
+    def lookahead_m(self) -> float:
+        distance = max(float(self.min_lookahead_m), float(self.speed_mps) * float(self.lookahead_seconds))
+        if self.max_lookahead_m is not None:
+            distance = min(distance, float(self.max_lookahead_m))
+        return distance
+
+    @property
+    def forward(self) -> np.ndarray:
+        return np.asarray([math.cos(float(self.heading_rad)), math.sin(float(self.heading_rad))], dtype=float)
+
+    @property
+    def right(self) -> np.ndarray:
+        fwd = self.forward
+        return np.asarray([-fwd[1], fwd[0]], dtype=float)
+
+    def corners(self) -> np.ndarray:
+        origin = np.asarray(self.position_xy, dtype=float)
+        fwd = self.forward
+        right = self.right
+        ahead = self.lookahead_m
+        behind = float(self.trailing_margin_m)
+        lateral = float(self.lateral_margin_m)
+        return np.asarray(
+            [
+                origin - fwd * behind - right * lateral,
+                origin + fwd * ahead - right * lateral,
+                origin + fwd * ahead + right * lateral,
+                origin - fwd * behind + right * lateral,
+            ],
+            dtype=float,
+        )
+
+    def contains_xy(self, xy) -> bool:
+        delta = np.asarray(xy, dtype=float) - np.asarray(self.position_xy, dtype=float)
+        along = float(np.dot(delta, self.forward))
+        lateral = float(np.dot(delta, self.right))
+        return (
+            -float(self.trailing_margin_m) <= along <= self.lookahead_m
+            and abs(lateral) <= float(self.lateral_margin_m)
+        )
+
+
+@dataclass
+class MovingWindowState:
+    pinned_tile_ids: set[str] = field(default_factory=set)
+    last_window: MovingWindow | None = None
+    update_count: int = 0
+
+    def update(self, new_tile_ids: set[str], window: MovingWindow) -> dict:
+        new_tile_ids = set(str(tile_id) for tile_id in new_tile_ids)
+        to_pin = sorted(new_tile_ids - self.pinned_tile_ids)
+        to_unpin = sorted(self.pinned_tile_ids - new_tile_ids)
+        self.pinned_tile_ids = new_tile_ids
+        self.last_window = window
+        self.update_count += 1
+        return {
+            "to_pin": to_pin,
+            "to_unpin": to_unpin,
+            "pinned_tile_ids": sorted(self.pinned_tile_ids),
+            "update_count": self.update_count,
+        }
 
 
 class CSRCorridorGraph:
@@ -400,6 +480,326 @@ def _compute_stitch_weight(a, b, config):
     energy_c_induced = float(getattr(config, "energy_c_induced", 693.37))
     p_induced_min = energy_c_induced / max(vh, 0.5)
     return p_induced_min * t
+
+
+def _heading_from_coords(start_coord, goal_coord) -> float:
+    dx = float(goal_coord[0]) - float(start_coord[0])
+    dy = float(goal_coord[1]) - float(start_coord[1])
+    if abs(dx) < 1e-9 and abs(dy) < 1e-9:
+        return 0.0
+    return math.atan2(dy, dx)
+
+
+def _polygon_axes(poly):
+    axes = []
+    for i in range(len(poly)):
+        edge = poly[(i + 1) % len(poly)] - poly[i]
+        norm = math.hypot(float(edge[0]), float(edge[1]))
+        if norm < 1e-9:
+            continue
+        axes.append(np.asarray([-edge[1] / norm, edge[0] / norm], dtype=float))
+    return axes
+
+
+def _project_polygon(poly, axis):
+    dots = poly @ axis
+    return float(np.min(dots)), float(np.max(dots))
+
+
+def _polygons_intersect(a, b) -> bool:
+    for axis in _polygon_axes(a) + _polygon_axes(b):
+        amin, amax = _project_polygon(a, axis)
+        bmin, bmax = _project_polygon(b, axis)
+        if amax < bmin or bmax < amin:
+            return False
+    return True
+
+
+def _tile_metric_polygon(tile, to_metric: Transformer) -> np.ndarray:
+    corners_lonlat = [
+        (float(tile["west"]), float(tile["south"])),
+        (float(tile["east"]), float(tile["south"])),
+        (float(tile["east"]), float(tile["north"])),
+        (float(tile["west"]), float(tile["north"])),
+    ]
+    points = []
+    for lon, lat in corners_lonlat:
+        x, y = to_metric.transform(lon, lat)
+        points.append((float(x), float(y)))
+    return np.asarray(points, dtype=float)
+
+
+def tiles_for_moving_window(tiles, terrain_map, window: MovingWindow) -> list[str]:
+    to_metric = Transformer.from_crs("EPSG:4326", terrain_map.dst_crs, always_xy=True)
+    window_poly = window.corners()
+    selected = []
+    for tile in tiles:
+        tile_poly = _tile_metric_polygon(tile, to_metric)
+        if _polygons_intersect(window_poly, tile_poly):
+            selected.append(str(tile["tile_id"]))
+    return sorted(selected)
+
+
+def make_moving_window(position_coord, heading_rad=None, goal_coord=None, speed_mps=None, config=None) -> MovingWindow:
+    if heading_rad is None:
+        if goal_coord is not None:
+            heading_rad = _heading_from_coords(position_coord, goal_coord)
+        else:
+            heading_rad = 0.0
+    if speed_mps is None:
+        speed_mps = float(getattr(config, "v_cruise", 40.0)) if config is not None else 40.0
+    return MovingWindow(
+        position_xy=(float(position_coord[0]), float(position_coord[1])),
+        heading_rad=float(heading_rad),
+        speed_mps=float(speed_mps),
+        lookahead_seconds=float(getattr(config, "moving_window_lookahead_seconds", 1200.0)),
+        lateral_margin_m=float(getattr(config, "moving_window_lateral_margin_m", 20_000.0)),
+        trailing_margin_m=float(getattr(config, "moving_window_trailing_margin_m", 10_000.0)),
+        min_lookahead_m=float(getattr(config, "moving_window_min_lookahead_m", 20_000.0)),
+        max_lookahead_m=getattr(config, "moving_window_max_lookahead_m", None),
+    )
+
+
+def reset_runtime_caches():
+    global COMBINED_GRAPH_CACHE, MOVING_WINDOW_STATE, LOADED_TILES_STORE_PATH
+    LOADED_TILES_CACHE.clear()
+    COMBINED_GRAPH_CACHE = None
+    MOVING_WINDOW_STATE = None
+    LOADED_TILES_STORE_PATH = None
+
+
+def tile_cache_stats():
+    decoded_bytes = sum(int(item.get("decoded_bytes", 0)) for item in LOADED_TILES_CACHE.values())
+    blob_bytes = sum(int(item.get("blob_bytes", 0)) for item in LOADED_TILES_CACHE.values())
+    return {
+        "cached_tiles": len(LOADED_TILES_CACHE),
+        "decoded_bytes": decoded_bytes,
+        "blob_bytes": blob_bytes,
+        "tile_ids": list(LOADED_TILES_CACHE.keys()),
+    }
+
+
+def _load_tiles_into_cache(store_path, tile_ids):
+    global COMBINED_GRAPH_CACHE, MOVING_WINDOW_STATE, LOADED_TILES_STORE_PATH
+    resolved_store = str(Path(store_path).resolve())
+    if LOADED_TILES_STORE_PATH is not None and LOADED_TILES_STORE_PATH != resolved_store:
+        reset_runtime_caches()
+    LOADED_TILES_STORE_PATH = resolved_store
+    tile_ids = [str(tile_id) for tile_id in tile_ids]
+    for tid in tile_ids:
+        if tid in LOADED_TILES_CACHE:
+            LOADED_TILES_CACHE.move_to_end(tid)
+
+    missing_tile_ids = [tid for tid in tile_ids if tid not in LOADED_TILES_CACHE]
+    if missing_tile_ids:
+        print(f"[CACHE] {len(missing_tile_ids)} adet yeni tile SQLite'dan RAM onbellegine yukleniyor...")
+        with closing(sqlite3.connect(store_path)) as conn:
+            for tid in missing_tile_ids:
+                row = conn.execute(
+                    "SELECT tile_graph FROM tile_graphs WHERE tile_id = ?",
+                    (tid,),
+                ).fetchone()
+                if not row:
+                    raise ValueError(f"Tile {tid} graph BLOB not found in database.")
+                node_ids, node_coords, node_lons, node_lats, csr_offsets, csr_targets, csr_weights, border_u, border_v, border_w = unpack_csr(row[0])
+                decoded_bytes = sum(
+                    int(value.nbytes)
+                    for value in (
+                        node_ids,
+                        node_coords,
+                        node_lons,
+                        node_lats,
+                        csr_offsets,
+                        csr_targets,
+                        csr_weights,
+                        border_u,
+                        border_v,
+                        border_w,
+                    )
+                )
+                LOADED_TILES_CACHE[tid] = {
+                    "node_ids": node_ids,
+                    "nodes": node_coords,
+                    "lons": node_lons,
+                    "lats": node_lats,
+                    "csr_offsets": csr_offsets,
+                    "csr_targets": csr_targets,
+                    "csr_weights": csr_weights,
+                    "border_u": border_u,
+                    "border_v": border_v,
+                    "border_w": border_w,
+                    "blob_bytes": len(row[0]),
+                    "decoded_bytes": decoded_bytes,
+                }
+    return missing_tile_ids
+
+
+def _enforce_tile_cache_limit(active_tile_ids, config):
+    active = set(str(tile_id) for tile_id in active_tile_ids)
+    cache_limit = max(len(active), int(getattr(config, "tile_roadmap_cache_size", 12)))
+    evicted_tile_ids = []
+    while len(LOADED_TILES_CACHE) > cache_limit:
+        evicted = False
+        for key in list(LOADED_TILES_CACHE.keys()):
+            if key not in active:
+                LOADED_TILES_CACHE.pop(key)
+                evicted_tile_ids.append(key)
+                evicted = True
+                break
+        if not evicted:
+            break
+    return evicted_tile_ids
+
+
+def _merge_cached_tiles(selected_tile_ids, tiles, config):
+    selected_tile_ids = sorted(str(tile_id) for tile_id in selected_tile_ids)
+
+    max_pinned = getattr(config, "moving_window_max_pinned_tiles", None)
+    if max_pinned is not None and len(selected_tile_ids) > int(max_pinned):
+        raise MemoryError(
+            f"Moving window selected {len(selected_tile_ids)} tiles; configured limit is {int(max_pinned)}"
+        )
+    if not selected_tile_ids:
+        raise ValueError("No selected tiles to merge.")
+    tile_bounds = {str(t["tile_id"]): t for t in tiles}
+    tile_data_list = [LOADED_TILES_CACHE[tid] for tid in selected_tile_ids]
+
+    tile_node_counts = [len(t["node_ids"]) for t in tile_data_list]
+    tile_offsets = np.zeros(len(tile_data_list) + 1, dtype=np.int32)
+    np.cumsum(tile_node_counts, out=tile_offsets[1:])
+
+    all_ids = np.concatenate([t["node_ids"] for t in tile_data_list])
+    all_coords = np.vstack([t["nodes"] for t in tile_data_list])
+    all_lons = np.concatenate([t["lons"] for t in tile_data_list])
+    all_lats = np.concatenate([t["lats"] for t in tile_data_list])
+
+    combined_node_ids = all_ids
+    N_combined = len(combined_node_ids)
+    combined_coords = all_coords
+    combined_lons = all_lons
+    combined_lats = all_lats
+
+    all_edge_u_list = []
+    all_edge_v_list = []
+    all_edge_w_list = []
+
+    for i, t in enumerate(tile_data_list):
+        N_tile = len(t["node_ids"])
+        offset = tile_offsets[i]
+        tile_edge_u_local = np.repeat(np.arange(N_tile, dtype=np.int32), np.diff(t["csr_offsets"]))
+        combined_u = tile_edge_u_local + offset
+        combined_v = t["csr_targets"] + offset
+        all_edge_u_list.append(combined_u)
+        all_edge_v_list.append(combined_v)
+        all_edge_w_list.append(t["csr_weights"])
+
+        if len(t["border_u"]) > 0:
+            b_u_local = np.searchsorted(combined_node_ids, t["border_u"])
+            b_v_local = np.searchsorted(combined_node_ids, t["border_v"])
+            valid_b = (b_u_local < N_combined) & (b_v_local < N_combined)
+            if not np.all(valid_b):
+                b_u_local = b_u_local[valid_b]
+                b_v_local = b_v_local[valid_b]
+                b_w = t["border_w"][valid_b]
+                b_u_orig = t["border_u"][valid_b]
+                b_v_orig = t["border_v"][valid_b]
+            else:
+                b_w = t["border_w"]
+                b_u_orig = t["border_u"]
+                b_v_orig = t["border_v"]
+            valid_b2 = (combined_node_ids[b_u_local] == b_u_orig) & (combined_node_ids[b_v_local] == b_v_orig)
+            b_u_local = b_u_local[valid_b2]
+            b_v_local = b_v_local[valid_b2]
+            b_w = b_w[valid_b2]
+            if len(b_u_local) > 0:
+                all_edge_u_list.append(b_u_local)
+                all_edge_v_list.append(b_v_local)
+                all_edge_w_list.append(b_w)
+                all_edge_u_list.append(b_v_local)
+                all_edge_v_list.append(b_u_local)
+                all_edge_w_list.append(b_w)
+
+    margin = 0.03
+    stitch_u_list = []
+    stitch_v_list = []
+    stitch_w_list = []
+    for i in range(len(selected_tile_ids)):
+        tid1 = selected_tile_ids[i]
+        t1 = LOADED_TILES_CACHE[tid1]
+        bounds1 = tile_bounds[tid1]
+        offset1 = tile_offsets[i]
+        idx1 = np.where(
+            (t1["lons"] < bounds1["west"] + margin)
+            | (t1["lons"] > bounds1["east"] - margin)
+            | (t1["lats"] < bounds1["south"] + margin)
+            | (t1["lats"] > bounds1["north"] - margin)
+        )[0]
+        if len(idx1) == 0:
+            continue
+        tree1 = KDTree(t1["nodes"][idx1])
+        for j in range(i + 1, len(selected_tile_ids)):
+            tid2 = selected_tile_ids[j]
+            t2 = LOADED_TILES_CACHE[tid2]
+            bounds2 = tile_bounds[tid2]
+            offset2 = tile_offsets[j]
+            if not _tiles_touch(bounds1, bounds2):
+                continue
+            idx2 = np.where(
+                (t2["lons"] < bounds2["west"] + margin)
+                | (t2["lons"] > bounds2["east"] - margin)
+                | (t2["lats"] < bounds2["south"] + margin)
+                | (t2["lats"] > bounds2["north"] - margin)
+            )[0]
+            if len(idx2) == 0:
+                continue
+            tree2 = KDTree(t2["nodes"][idx2])
+            pairs = tree1.query_ball_tree(tree2, r=2500.0)
+            for u_idx, nbrs in enumerate(pairs):
+                for v_idx in nbrs:
+                    u_tile_local = idx1[u_idx]
+                    v_tile_local = idx2[v_idx]
+                    u_comb = u_tile_local + offset1
+                    v_comb = v_tile_local + offset2
+                    weight = _compute_stitch_weight(t1["nodes"][u_tile_local], t2["nodes"][v_tile_local], config)
+                    stitch_u_list.extend([u_comb, v_comb])
+                    stitch_v_list.extend([v_comb, u_comb])
+                    stitch_w_list.extend([weight, weight])
+
+    if stitch_u_list:
+        all_edge_u_list.append(np.asarray(stitch_u_list, dtype=np.int32))
+        all_edge_v_list.append(np.asarray(stitch_v_list, dtype=np.int32))
+        all_edge_w_list.append(np.asarray(stitch_w_list, dtype=np.float32))
+
+    all_edge_u = np.concatenate(all_edge_u_list)
+    all_edge_v = np.concatenate(all_edge_v_list)
+    all_edge_w = np.concatenate(all_edge_w_list)
+
+    from scipy.sparse import coo_matrix
+
+    csr = coo_matrix((all_edge_w, (all_edge_u, all_edge_v)), shape=(N_combined, N_combined)).tocsr()
+    csr_cnt = coo_matrix((np.ones_like(all_edge_w), (all_edge_u, all_edge_v)), shape=(N_combined, N_combined)).tocsr()
+    csr.data /= csr_cnt.data
+
+    csr_offsets = csr.indptr
+    csr_targets = csr.indices.astype(np.int32)
+    csr_weights = csr.data.astype(np.float32)
+    spatial_index = KDTree(combined_coords.astype(float))
+    csr_graph = CSRCorridorGraph(
+        node_ids=combined_node_ids,
+        coords=combined_coords,
+        csr_offsets=csr_offsets,
+        csr_targets=csr_targets,
+        csr_weights=csr_weights,
+        lons=combined_lons,
+        lats=combined_lats,
+        spatial_index=spatial_index,
+    )
+    return {
+        "nodes": combined_coords,
+        "graph": csr_graph,
+        "spatial_index": spatial_index,
+        "stitch_edges": len(stitch_u_list) // 2,
+    }
 
 
 def load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, config):
@@ -661,5 +1061,100 @@ def load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, config
     COMBINED_GRAPH_CACHE = {
         "cache_key": cache_key,
         "data": result
+    }
+    return result
+
+
+def load_moving_window_graph(
+    store_path,
+    terrain_map,
+    position_coord,
+    heading_rad=None,
+    goal_coord=None,
+    speed_mps=None,
+    config=None,
+):
+    """Load and merge CSR tiles intersecting a heading-aligned moving window.
+
+    This is an additive runtime path: it reuses the tile-level CSR cache and LRU,
+    pins the current window's tile set, and lets old unpinned tiles fall out via
+    normal cache eviction. The tile decode step is delta-based; the merged graph
+    is rebuilt for the active window to keep boundary stitching simple and exact.
+    """
+    global MOVING_WINDOW_STATE, COMBINED_GRAPH_CACHE
+
+    t0 = time.perf_counter()
+    if config is None:
+        import pipeline_config
+
+        config = pipeline_config.CONFIG
+    store_path = str(Path(store_path).resolve())
+    tiles = _load_built_tiles(store_path)
+    if not tiles:
+        raise ValueError(f"Global roadmap store icinde built tile yok: {store_path}")
+
+    window = make_moving_window(
+        position_coord,
+        heading_rad=heading_rad,
+        goal_coord=goal_coord,
+        speed_mps=speed_mps,
+        config=config,
+    )
+    selected_tile_ids = tiles_for_moving_window(tiles, terrain_map, window)
+    if not selected_tile_ids:
+        to_lonlat = Transformer.from_crs(terrain_map.dst_crs, "EPSG:4326", always_xy=True)
+        lon, lat = to_lonlat.transform(float(position_coord[0]), float(position_coord[1]))
+        selected_tile_ids = [str(_nearest_tile(tiles, lon, lat)["tile_id"])]
+    selected_tile_ids = sorted(str(tile_id) for tile_id in selected_tile_ids)
+
+    if MOVING_WINDOW_STATE is None:
+        MOVING_WINDOW_STATE = MovingWindowState()
+    pin_update = MOVING_WINDOW_STATE.update(set(selected_tile_ids), window)
+
+    cache_key = ("moving_window", tuple(selected_tile_ids))
+    if COMBINED_GRAPH_CACHE is not None and COMBINED_GRAPH_CACHE.get("cache_key") == cache_key:
+        data = dict(COMBINED_GRAPH_CACHE["data"])
+        data["pin_update"] = pin_update
+        data["newly_loaded_tile_ids"] = []
+        data["evicted_tile_ids"] = []
+        data["cache_stats"] = tile_cache_stats()
+        data["tile_load_s"] = 0.0
+        data["merge_s"] = 0.0
+        data["load_s"] = time.perf_counter() - t0
+        return data
+
+    load_t0 = time.perf_counter()
+    missing_tile_ids = _load_tiles_into_cache(store_path, selected_tile_ids)
+    tile_load_s = time.perf_counter() - load_t0
+    evicted_tile_ids = _enforce_tile_cache_limit(MOVING_WINDOW_STATE.pinned_tile_ids, config)
+    merge_t0 = time.perf_counter()
+    merged = _merge_cached_tiles(selected_tile_ids, tiles, config)
+    merge_s = time.perf_counter() - merge_t0
+
+    result = {
+        "nodes": merged["nodes"],
+        "graph": merged["graph"],
+        "spatial_index": merged["spatial_index"],
+        "tile_path": selected_tile_ids,
+        "selected_tile_ids": selected_tile_ids,
+        "start_tile_id": selected_tile_ids[0],
+        "goal_tile_id": selected_tile_ids[-1],
+        "moving_window": window,
+        "pin_update": pin_update,
+        "newly_loaded_tile_ids": missing_tile_ids,
+        "evicted_tile_ids": evicted_tile_ids,
+        "cache_stats": tile_cache_stats(),
+        "tile_load_s": tile_load_s,
+        "merge_s": merge_s,
+        "stitch_edges": merged["stitch_edges"],
+        "skipped_nodes": 0,
+        "skipped_edges": 0,
+        "restricted_edges": 0,
+        "rejected_edges": 0,
+        "load_s": time.perf_counter() - t0,
+    }
+    COMBINED_GRAPH_CACHE = {
+        "cache_key": cache_key,
+        "data": result,
     }
     return result

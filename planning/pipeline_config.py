@@ -57,6 +57,13 @@ class PipelineConfig:
     global_restricted_edge_mask_enabled: bool = True
     global_terrain_cache_size: int = 32
     global_query_backend: str = "array_astar"  # "array_astar", "array_dijkstra", or "networkx_astar"
+    moving_window_enabled: bool = False
+    moving_window_lookahead_seconds: float = 1200.0
+    moving_window_min_lookahead_m: float = 20_000.0
+    moving_window_max_lookahead_m: float | None = None
+    moving_window_lateral_margin_m: float = 20_000.0
+    moving_window_trailing_margin_m: float = 10_000.0
+    moving_window_max_pinned_tiles: int | None = None
 
     # Hierarchical global-local planning
     hierarchical_planning_enabled: bool = True
@@ -67,6 +74,8 @@ class PipelineConfig:
     macro_hub_labels_enabled: bool = True
     macro_hub_count: int = 24
     macro_hub_min_cell_separation: int = 3
+    macro_hub_all_pairs_enabled: bool = True
+    macro_hub_all_pairs_max_nodes: int = 2000
 
     shortcut_max_passes: int = 2
     shortcut_enable_climb_over: bool = True
@@ -194,6 +203,8 @@ def roadmap_metadata(terrain_map, config=CONFIG):
             "macro_hub_labels_enabled": bool(config.macro_hub_labels_enabled),
             "macro_hub_count": int(config.macro_hub_count),
             "macro_hub_min_cell_separation": int(config.macro_hub_min_cell_separation),
+            "macro_hub_all_pairs_enabled": bool(config.macro_hub_all_pairs_enabled),
+            "macro_hub_all_pairs_max_nodes": int(config.macro_hub_all_pairs_max_nodes),
         },
         "settings": {
             "num_samples": int(settings["num_samples"]),

@@ -9,10 +9,31 @@ import pipeline_config
 class ArrayGraph:
     """Compact adjacency-list search backend for the global PRM graph."""
 
-    def __init__(self, graph, coords=None, config=None, node_to_cell=None, hub_labels=None):
+    def __init__(
+        self,
+        graph,
+        coords=None,
+        config=None,
+        node_to_cell=None,
+        hub_labels=None,
+        landmark_distances=None,
+        landmark_reverse_distances=None,
+    ):
         self.config = config if config is not None else pipeline_config.CONFIG
         self.node_to_cell = node_to_cell
         self.hub_labels = hub_labels
+        self.landmark_distances = None
+        if landmark_distances is not None:
+            distances = np.asarray(landmark_distances, dtype=np.float64)
+            if distances.ndim != 2:
+                raise ValueError("landmark_distances must have shape (landmarks, nodes)")
+            self.landmark_distances = distances
+        self.landmark_reverse_distances = None
+        if landmark_reverse_distances is not None:
+            reverse_distances = np.asarray(landmark_reverse_distances, dtype=np.float64)
+            if self.landmark_distances is None or reverse_distances.shape != self.landmark_distances.shape:
+                raise ValueError("landmark_reverse_distances must match landmark_distances")
+            self.landmark_reverse_distances = reverse_distances
         self.last_stats = {}
 
         # Duck-typing check for CSRCorridorGraph
@@ -26,6 +47,8 @@ class ArrayGraph:
             self.csr_weights = graph.csr_weights
             self.virtual_adj = graph.virtual_adj
             self.virtual_coords = graph.virtual_coords
+            if self.landmark_distances is not None and self.landmark_distances.shape[1] != len(self.node_ids):
+                raise ValueError("landmark_distances node dimension does not match CSR graph")
             return
 
         self.is_csr = False
@@ -37,6 +60,9 @@ class ArrayGraph:
         # Virtual placeholder maps for compatibility
         self.virtual_adj = {}
         self.virtual_coords = {}
+
+        if self.landmark_distances is not None and self.landmark_distances.shape[1] != len(self.node_ids):
+            raise ValueError("landmark_distances node dimension does not match graph")
 
         for u, v, data in graph.edges(data=True):
             if not isinstance(u, (int, np.integer)) or not isinstance(v, (int, np.integer)):
@@ -212,6 +238,12 @@ class ArrayGraph:
         if source_cell is None or source_cell == goal_cell:
             return 0.0
 
+        all_pairs = self.hub_labels.get("all_pairs")
+        if all_pairs:
+            dist = all_pairs.get(source_cell)
+            if dist is not None and goal_cell in dist:
+                return float(dist[goal_cell])
+
         best = 0.0
         for dist in self.hub_labels.get("distances", {}).values():
             da = dist.get(source_cell)
@@ -257,6 +289,21 @@ class ArrayGraph:
             if local is not None:
                 goal_cost[local] = min(float(cost), goal_cost.get(local, math.inf))
 
+        landmark_goal_distances = None
+        landmark_reverse_goal_distances = None
+        if self.landmark_distances is not None and goal_cost:
+            landmark_goal_distances = np.full(self.landmark_distances.shape[0], np.inf, dtype=np.float64)
+            if self.landmark_reverse_distances is not None:
+                landmark_reverse_goal_distances = np.full(self.landmark_distances.shape[0], np.inf, dtype=np.float64)
+            for local, connector_cost in goal_cost.items():
+                if not isinstance(local, int):
+                    continue
+                candidate = self.landmark_distances[:, local].astype(np.float64) + float(connector_cost)
+                landmark_goal_distances = np.minimum(landmark_goal_distances, candidate)
+                if landmark_reverse_goal_distances is not None:
+                    reverse_candidate = self.landmark_reverse_distances[:, local] + float(connector_cost)
+                    landmark_reverse_goal_distances = np.minimum(landmark_reverse_goal_distances, reverse_candidate)
+
         goal_coord = np.asarray(goal_coord, dtype=float)
 
         def heuristic(local):
@@ -266,7 +313,25 @@ class ArrayGraph:
                 node_coord = self.virtual_coords[local]
             energy_lb = self._energy_lower_bound(node_coord, goal_coord)
             hub_lb = self._macro_hub_lower_bound(local, goal_cell) if isinstance(local, int) else 0.0
-            return max(energy_lb, hub_lb)
+            alt_lb = 0.0
+            if isinstance(local, int) and landmark_goal_distances is not None:
+                node_distances = self.landmark_distances[:, local]
+                if self.landmark_reverse_distances is None:
+                    finite = np.isfinite(node_distances) & np.isfinite(landmark_goal_distances)
+                    if np.any(finite):
+                        alt_lb = float(np.max(np.abs(node_distances[finite] - landmark_goal_distances[finite])))
+                else:
+                    reverse_node_distances = self.landmark_reverse_distances[:, local]
+                    for idx in range(len(landmark_goal_distances)):
+                        forward_goal = landmark_goal_distances[idx]
+                        forward_node = node_distances[idx]
+                        if math.isfinite(forward_goal) and math.isfinite(forward_node):
+                            alt_lb = max(alt_lb, float(forward_goal - forward_node))
+                        reverse_node = reverse_node_distances[idx]
+                        reverse_goal = landmark_reverse_goal_distances[idx]
+                        if math.isfinite(reverse_node) and math.isfinite(reverse_goal):
+                            alt_lb = max(alt_lb, float(reverse_node - reverse_goal))
+            return max(energy_lb, hub_lb, alt_lb)
 
         heap = []
         dist = {}

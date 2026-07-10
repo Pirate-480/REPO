@@ -39,7 +39,7 @@ ROUTES = {
 }
 
 
-def configure(store: str, tile_cache_size: int, hub_labels: bool):
+def configure(store: str, tile_cache_size: int, hub_labels: bool, all_pairs: bool = True):
     return replace(
         pipeline_config.CONFIG,
         global_planning_enabled=True,
@@ -48,6 +48,7 @@ def configure(store: str, tile_cache_size: int, hub_labels: bool):
         global_roadmap_store=store,
         tile_roadmap_cache_size=int(tile_cache_size),
         macro_hub_labels_enabled=bool(hub_labels),
+        macro_hub_all_pairs_enabled=bool(all_pairs),
         launch_visualizer=False,
     )
 
@@ -101,6 +102,7 @@ def macro_context(config, graph, coords, terrain, start, goal, radius):
         "build_ms": macro_ms,
         "start_cell": start_cell,
         "goal_cell": goal_cell,
+        "macro_path": path or [],
         "macro_path_cells": 0 if not path else len(path),
         "corridor_cells": len(corridor_cells),
         "allowed_ids": allowed_ids,
@@ -184,6 +186,59 @@ def hub_heuristic(array_graph, local, goal_cell):
     return array_graph._macro_hub_lower_bound(int(local), goal_cell)
 
 
+def alt_hub_heuristic(hub_labels, source_cell, goal_cell):
+    if not hub_labels or source_cell is None or goal_cell is None or source_cell == goal_cell:
+        return 0.0
+    best = 0.0
+    for dist in hub_labels.get("distances", {}).values():
+        da = dist.get(source_cell)
+        db = dist.get(goal_cell)
+        if da is None or db is None:
+            continue
+        best = max(best, abs(float(da) - float(db)))
+    return best
+
+
+def exact_macro_heuristic(hub_labels, source_cell, goal_cell):
+    if not hub_labels or source_cell is None or goal_cell is None or source_cell == goal_cell:
+        return 0.0
+    all_pairs = hub_labels.get("all_pairs")
+    if not all_pairs:
+        return 0.0
+    dist = all_pairs.get(source_cell)
+    if dist is None or goal_cell not in dist:
+        return 0.0
+    return float(dist[goal_cell])
+
+
+def source_cell_for_local(array_graph, local):
+    local = int(local)
+    if not array_graph.node_to_cell:
+        return None
+    if array_graph.is_csr and len(array_graph.node_to_cell) == len(array_graph.node_ids):
+        return array_graph.node_to_cell[local]
+    node_id = int(array_graph.node_ids[local])
+    if node_id < 0 or node_id >= len(array_graph.node_to_cell):
+        return None
+    return array_graph.node_to_cell[node_id]
+
+
+def unweighted_macro_hops(macro_graph, goal_cell):
+    if goal_cell is None or goal_cell not in macro_graph:
+        return {}
+    lengths = {}
+    queue = [(goal_cell, 0)]
+    seen = {goal_cell}
+    for cell, depth in queue:
+        lengths[cell] = depth
+        for nbr in macro_graph.neighbors(cell):
+            if nbr in seen:
+                continue
+            seen.add(nbr)
+            queue.append((nbr, depth + 1))
+    return lengths
+
+
 def record_allowed_hub_astar(config, array_graph, start_edges, goal_edges, goal, allowed_ids, goal_cell):
     allowed = set(int(v) for v in allowed_ids)
     goal_cost = local_goal_costs(array_graph, goal_edges)
@@ -256,7 +311,18 @@ def summarize_gap(rows):
     }
 
 
-def sample_expanded_heuristics(config, array_graph, start_edges, goal_edges, goal, allowed_ids, goal_cell, sample_count):
+def sample_expanded_heuristics(
+    config,
+    array_graph,
+    start_edges,
+    goal_edges,
+    goal,
+    allowed_ids,
+    goal_cell,
+    sample_count,
+    macro_graph=None,
+    macro_path=None,
+):
     trace = record_allowed_hub_astar(config, array_graph, start_edges, goal_edges, goal, allowed_ids, goal_cell)
     expanded = trace["expanded_nodes"]
     remaining = reverse_dijkstra_remaining(array_graph, goal_edges, allowed_ids=allowed_ids)
@@ -264,12 +330,17 @@ def sample_expanded_heuristics(config, array_graph, start_edges, goal_edges, goa
         return [], {}
     positions = np.linspace(0, len(expanded) - 1, min(sample_count, len(expanded)), dtype=int)
     sampled_nodes = [expanded[int(pos)] for pos in positions]
+    hop_to_goal = unweighted_macro_hops(macro_graph, goal_cell) if macro_graph is not None else {}
+    macro_path_index = {cell: idx for idx, cell in enumerate(macro_path or [])}
     rows = []
     all_gap_rows = []
     for order, node in enumerate(expanded):
         true_remaining = remaining.get(node, math.inf)
         e_h = energy_heuristic(config, array_graph.coords, node, goal)
         h_h = hub_heuristic(array_graph, node, goal_cell)
+        source_cell = source_cell_for_local(array_graph, node)
+        alt_h = alt_hub_heuristic(array_graph.hub_labels, source_cell, goal_cell)
+        exact_h = exact_macro_heuristic(array_graph.hub_labels, source_cell, goal_cell)
         best_h = max(e_h, h_h)
         if math.isfinite(true_remaining):
             all_gap_rows.append(
@@ -284,15 +355,22 @@ def sample_expanded_heuristics(config, array_graph, start_edges, goal_edges, goa
                 {
                     "expand_order": order,
                     "node": int(node),
+                    "source_cell": "" if source_cell is None else str(source_cell),
+                    "macro_remaining_hops": hop_to_goal.get(source_cell),
+                    "macro_path_index": macro_path_index.get(source_cell),
                     "distance_to_goal_m": float(np.linalg.norm(array_graph.coords[node] - np.asarray(goal, dtype=float))),
                     "true_remaining_cost": float(true_remaining),
                     "energy_h": float(e_h),
                     "hub_h": float(h_h),
+                    "alt_hub_h": float(alt_h),
+                    "exact_macro_h": float(exact_h),
                     "best_h": float(best_h),
                     "energy_gap": float(true_remaining - e_h) if math.isfinite(true_remaining) else math.inf,
                     "hub_gap": float(true_remaining - h_h) if math.isfinite(true_remaining) else math.inf,
                     "best_gap": float(true_remaining - best_h) if math.isfinite(true_remaining) else math.inf,
                     "hub_over_energy": float(h_h - e_h),
+                    "alt_over_energy": float(alt_h - e_h),
+                    "exact_over_energy": float(exact_h - e_h),
                     "hub_wins": bool(h_h > e_h),
                     "g_cost": float(trace["dist"].get(node, math.inf)),
                 }
@@ -350,7 +428,12 @@ def write_csv(path, rows):
 def run(args):
     store = str(Path(args.store).resolve())
     global_graph_store.init_global_graph_store = lambda _path: None
-    config = configure(store, args.tile_cache_size, hub_labels=not args.no_hub_labels)
+    config = configure(
+        store,
+        args.tile_cache_size,
+        hub_labels=not args.no_hub_labels,
+        all_pairs=not args.no_all_pairs,
+    )
     terrain = GlobalTerrainMosaic(store, clearance_margin=float(args.clearance_margin))
     start_lon, start_lat, goal_lon, goal_lat = ROUTES[args.route]
     start = metric_coord(terrain, start_lon, start_lat)
@@ -404,7 +487,20 @@ def run(args):
             allowed_ids,
             context["goal_cell"],
             int(args.sample_nodes),
+            macro_graph=context["macro"]["graph"],
+            macro_path=context["macro_path"],
         )
+
+    macro_graph = context["macro"]["graph"]
+    hub_labels = context["hub_labels"] or {}
+    macro_edge_weights = [
+        float(data.get("weight", 0.0))
+        for _, _, data in macro_graph.edges(data=True)
+    ]
+    macro_micro_support = [
+        int(data.get("micro_edges", 0))
+        for _, _, data in macro_graph.edges(data=True)
+    ]
 
     summary = {
         "store": store,
@@ -417,8 +513,24 @@ def run(args):
         "edges": graph.number_of_edges(),
         "corridor_load_ms": load_ms,
         "macro_build_ms": context["build_ms"],
+        "macro_nodes": macro_graph.number_of_nodes(),
+        "macro_edges": macro_graph.number_of_edges(),
         "macro_path_cells": context["macro_path_cells"],
+        "macro_path_hops": max(0, context["macro_path_cells"] - 1),
         "corridor_cells": context["corridor_cells"],
+        "macro_hub_count": int(hub_labels.get("hub_count", 0)),
+        "macro_all_pairs_node_count": int(hub_labels.get("all_pairs_node_count", 0)),
+        "macro_all_pairs_available": bool(hub_labels.get("all_pairs")),
+        "macro_hub_distances_ms": float(hub_labels.get("hub_distances_ms", 0.0)),
+        "macro_all_pairs_ms": float(hub_labels.get("all_pairs_ms", 0.0)),
+        "macro_edge_weight_summary": {
+            "count": len(macro_edge_weights),
+            "min": None if not macro_edge_weights else float(np.min(macro_edge_weights)),
+            "median": None if not macro_edge_weights else float(np.median(macro_edge_weights)),
+            "max": None if not macro_edge_weights else float(np.max(macro_edge_weights)),
+            "micro_edges_per_macro_median": None if not macro_micro_support else float(np.median(macro_micro_support)),
+            "micro_edges_per_macro_max": None if not macro_micro_support else int(np.max(macro_micro_support)),
+        },
         "allowed_nodes": None if allowed_ids is None else len(allowed_ids),
         "results": rows,
         "heuristic_samples": heuristic_samples,
@@ -495,6 +607,7 @@ def main():
     parser.add_argument("--endpoint-k", type=int, default=48)
     parser.add_argument("--radius", type=int, default=1)
     parser.add_argument("--no-hub-labels", action="store_true")
+    parser.add_argument("--no-all-pairs", action="store_true", help="Disable exact all-pairs macro distances and use ALT hub labels only.")
     parser.add_argument("--deep", action="store_true", help="Record raw energy/hub heuristic values and admissibility gaps for expanded nodes.")
     parser.add_argument("--sample-nodes", type=int, default=30)
     parser.add_argument("--sweep", action="store_true", help="Run 100/200/300/400/516km distance sweep.")

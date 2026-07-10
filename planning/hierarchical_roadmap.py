@@ -1,4 +1,5 @@
 import math
+import time
 from collections import defaultdict
 
 import networkx as nx
@@ -191,15 +192,34 @@ def build_macro_hub_labels(macro_roadmap, config):
         int(config.macro_hub_min_cell_separation),
     )
     distances = {}
+    hub_t0 = time.perf_counter()
     for hub in hubs:
         distances[hub] = nx.single_source_dijkstra_path_length(graph, hub, weight="weight")
+    hub_distances_ms = (time.perf_counter() - hub_t0) * 1000.0
 
-    return {
+    all_pairs = None
+    all_pairs_ms = 0.0
+    if bool(getattr(config, "macro_hub_all_pairs_enabled", True)):
+        max_nodes = int(getattr(config, "macro_hub_all_pairs_max_nodes", 5000))
+        if graph.number_of_nodes() <= max_nodes:
+            all_pairs_t0 = time.perf_counter()
+            all_pairs = {
+                source: dict(lengths)
+                for source, lengths in nx.all_pairs_dijkstra_path_length(graph, weight="weight")
+            }
+            all_pairs_ms = (time.perf_counter() - all_pairs_t0) * 1000.0
+
+    labels = {
         "version": 1,
         "hub_count": len(hubs),
         "hubs": hubs,
         "distances": distances,
+        "all_pairs": all_pairs,
+        "all_pairs_node_count": graph.number_of_nodes() if all_pairs is not None else 0,
+        "hub_distances_ms": hub_distances_ms,
+        "all_pairs_ms": all_pairs_ms,
     }
+    return labels
 
 
 def macro_hub_labels_are_compatible(macro_roadmap, config):
@@ -216,6 +236,12 @@ def macro_hub_lower_bound(hub_labels, source_cell, target_cell):
         return 0.0
     if source_cell == target_cell:
         return 0.0
+
+    all_pairs = hub_labels.get("all_pairs")
+    if all_pairs:
+        dist = all_pairs.get(source_cell)
+        if dist is not None and target_cell in dist:
+            return float(dist[target_cell])
 
     best = 0.0
     for dist in hub_labels.get("distances", {}).values():
