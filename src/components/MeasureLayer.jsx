@@ -14,7 +14,7 @@ import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const CLOSE_HIT_PX = 16;
-const MEASURE_COLOR = Cesium.Color.fromCssColorString("#00e676");
+const MEASURE_COLOR = Cesium.Color.fromCssColorString("#ff9d00");
 
 // At least 3 geometrically distinct points — a CLAMP_TO_GROUND polygon with
 // fewer than that (zero-area/degenerate) crashes Cesium's TerrainOffsetProperty
@@ -141,21 +141,35 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
         entities.push(viewer.entities.add({
           polyline: {
             positions: linePoints.map(p => latLngToCartesian(p)),
-            width: 2,
+            width: 2.2,
             clampToGround: true,
-            material: new Cesium.PolylineDashMaterialProperty({ color: MEASURE_COLOR, dashLength: 8 }),
+            material: new Cesium.PolylineDashMaterialProperty({ color: MEASURE_COLOR.withAlpha(0.92), dashLength: 8 }),
           },
         }));
       }
       points.forEach((p, i) => entities.push(viewer.entities.add({
         position: latLngToCartesian(p),
-        point: { pixelSize: i === 0 ? 10 : 7, color: MEASURE_COLOR, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND },
+        point: {
+          pixelSize: i === 0 ? 13 : 10,
+          color: i === points.length - 1 ? Cesium.Color.WHITE.withAlpha(0.9) : MEASURE_COLOR,
+          outlineColor: MEASURE_COLOR,
+          outlineWidth: i === points.length - 1 ? 3 : 1,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
       })));
     } else {
       if (points.length === 1) {
         entities.push(viewer.entities.add({
           position: latLngToCartesian(points[0]),
-          point: { pixelSize: 10, color: MEASURE_COLOR, heightReference: Cesium.HeightReference.CLAMP_TO_GROUND },
+          point: {
+            pixelSize: 13,
+            color: Cesium.Color.WHITE.withAlpha(0.9),
+            outlineColor: MEASURE_COLOR,
+            outlineWidth: 3,
+            heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          },
         }));
         if (hoverPoint) {
           const radius = haversineMeters(points[0], hoverPoint);
@@ -167,7 +181,7 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
             ellipse: {
               semiMajorAxis: radius, semiMinorAxis: radius,
               heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-              material: MEASURE_COLOR.withAlpha(0.08),
+              material: MEASURE_COLOR.withAlpha(0.1),
               outline: true, outlineColor: MEASURE_COLOR,
             },
           }));
@@ -224,7 +238,7 @@ function addMeasurementEntity(viewer, m) {
       polygon: {
         hierarchy: m.coordinates.map(p => latLngToCartesian(p)),
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-        material: MEASURE_COLOR.withAlpha(0.12),
+        material: MEASURE_COLOR.withAlpha(0.1),
         outline: true,
         outlineColor: MEASURE_COLOR,
       },
@@ -253,13 +267,9 @@ function addMeasurementEntity(viewer, m) {
     id,
     polyline: {
       positions: m.coordinates.map(p => latLngToCartesian(p)),
-      width: 6,
+      width: 4,
       clampToGround: true,
-      material: new Cesium.PolylineGlowMaterialProperty({
-        glowPower: 0.25,
-        taperPower: 1,
-        color: MEASURE_COLOR,
-      }),
+      material: new Cesium.PolylineDashMaterialProperty({ color: MEASURE_COLOR.withAlpha(0.9), dashLength: 10 }),
     },
   });
 }

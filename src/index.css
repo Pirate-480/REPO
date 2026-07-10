@@ -135,7 +135,8 @@ html, body, #root {
   letter-spacing: .02em;
 }
 .cesium-target-label { transform: translate(10px, -50%); border-color: color-mix(in srgb, var(--c-gold) 45%, var(--c-border)); }
-.cesium-measure-label { transform: translate(-50%, -50%); color: var(--c-success); border-color: color-mix(in srgb, var(--c-success) 45%, var(--c-border)); }
+.cesium-zone-label { transform: translate(-50%, -50%); color: var(--c-danger); border-color: color-mix(in srgb, var(--c-danger) 55%, var(--c-border)); background: rgba(12, 5, 7, .78); }
+.cesium-measure-label { transform: translate(-50%, -50%); color: var(--c-warning); border-color: color-mix(in srgb, var(--c-warning) 48%, var(--c-border)); background: rgba(12, 8, 3, .78); }
 /* Henüz kaydedilmemiş, imleçle birlikte hareket eden canlı ölçüm — bitmiş
    ölçüm etiketlerinden ayırt edilsin diye imlecin yanına ofsetlenir ve
    soluk/italik gösterilir. */

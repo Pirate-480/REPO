@@ -18,6 +18,7 @@ const ROUTE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 
 export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
+  const [hoverPoint, setHoverPoint] = useState(null);
   const pointsRef = useRef([]);
 
   const onFinishRef = useRef(onFinish);
@@ -25,12 +26,27 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
 
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
+    setHoverPoint(null);
   }, [active]);
+
+  useEffect(() => {
+    if (!viewer || !active) return;
+    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    let lastHoverAt = 0;
+    handler.setInputAction((e) => {
+      const now = performance.now();
+      if (now - lastHoverAt < 50) return;
+      lastHoverAt = now;
+      setHoverPoint(pickGroundLatLng(viewer, e.endPosition));
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+    return () => handler.destroy();
+  }, [viewer, active]);
 
   const finish = () => {
     const finished = pointsRef.current;
     pointsRef.current = [];
     setPoints([]);
+    setHoverPoint(null);
     if (finished.length >= 2) onFinishRef.current(finished);
   };
 
@@ -51,41 +67,66 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
   // point = path vertex" convention (precision mission-planning needs to see
   // vertex ORDER, not just position — bkz. design.md "Route/Path Drafting:
   // Show numbered points").
-  const numberedPoint = (position, index, { pixelSize = 9, alpha = 1 } = {}) => ({
+  const numberedPoint = (position, index, { pixelSize = 16, alpha = 1, activeVertex = false } = {}) => {
+    const markerSize = activeVertex ? pixelSize + 4 : (index === 0 ? pixelSize + 2 : pixelSize);
+    return {
     position,
     point: {
-      pixelSize: index === 0 ? pixelSize + 3 : pixelSize,
-      color: ROUTE_COLOR.withAlpha(alpha),
-      outlineColor: Cesium.Color.WHITE.withAlpha(alpha),
-      outlineWidth: 1,
+      pixelSize: markerSize,
+      color: activeVertex ? Cesium.Color.WHITE.withAlpha(0.92) : ROUTE_COLOR.withAlpha(0.28 * alpha),
+      outlineColor: ROUTE_COLOR.withAlpha(alpha),
+      outlineWidth: activeVertex ? 3 : 2,
       heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
       disableDepthTestDistance: Number.POSITIVE_INFINITY,
     },
     label: {
       text: String(index + 1),
-      font: "700 10px sans-serif",
-      fillColor: Cesium.Color.WHITE.withAlpha(alpha),
-      pixelOffset: new Cesium.Cartesian2(0, -14),
+      font: `800 ${markerSize >= 18 ? 11 : 10}px monospace`,
+      fillColor: activeVertex ? ROUTE_COLOR : Cesium.Color.WHITE.withAlpha(alpha),
+      outlineColor: Cesium.Color.BLACK.withAlpha(0.75),
+      outlineWidth: 2,
+      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+      horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+      verticalOrigin: Cesium.VerticalOrigin.CENTER,
+      pixelOffset: new Cesium.Cartesian2(0, 0),
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+  };
+  };
+
+  const previewPoint = (position) => ({
+    position,
+    point: {
+      pixelSize: 14,
+      color: Cesium.Color.WHITE.withAlpha(0.88),
+      outlineColor: ROUTE_COLOR,
+      outlineWidth: 2,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
       disableDepthTestDistance: Number.POSITIVE_INFINITY,
     },
   });
 
   useEffect(() => {
-    if (!viewer || !active || points.length === 0) return;
+    if (!viewer || !active || (points.length === 0 && !hoverPoint)) return;
     const entities = [];
-    if (points.length > 1) {
+    const linePoints = hoverPoint && points.length > 0 ? [...points, hoverPoint] : points;
+    if (linePoints.length > 1) {
       entities.push(viewer.entities.add({
         polyline: {
-          positions: points.map(p => latLngToCartesian(p)),
-          width: 3,
+          positions: linePoints.map(p => latLngToCartesian(p)),
+          width: 2.5,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.85), dashLength: 16 }),
+          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.82), dashLength: 18 }),
         },
       }));
     }
-    points.forEach((p, i) => entities.push(viewer.entities.add(numberedPoint(latLngToCartesian(p), i))));
+    points.forEach((p, i) => entities.push(viewer.entities.add(
+      numberedPoint(latLngToCartesian(p), i, { activeVertex: i === points.length - 1 })
+    )));
+    if (hoverPoint && points.length > 0) entities.push(viewer.entities.add(previewPoint(latLngToCartesian(hoverPoint))));
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points]);
+  }, [viewer, active, points, hoverPoint]);
 
   // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.
   // clampToGround: true — bkz. ZoneDrawLayer.jsx'in CLAMP_TO_GROUND yorumu,
@@ -101,13 +142,13 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
         id: `route-${r.id}`,
         polyline: {
           positions: r.coordinates.map(p => latLngToCartesian(p)),
-          width: 3,
+          width: 2.5,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.75), dashLength: 16 }),
+          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.78), dashLength: 18 }),
         },
       }));
       r.coordinates.forEach((p, i) => entities.push(viewer.entities.add(
-        numberedPoint(latLngToCartesian(p), i, { pixelSize: 6, alpha: 0.75 })
+        numberedPoint(latLngToCartesian(p), i, { pixelSize: 15, alpha: 0.9 })
       )));
     });
     return () => removeCesiumEntities(viewer, entities);

@@ -16,6 +16,7 @@ import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const CLOSE_HIT_PX = 16;
 const ZONE_COLOR = Cesium.Color.fromCssColorString("#ff3b55"); // çizim önizlemesi için sabit renk
+const ZONE_CLOSE_COLOR = Cesium.Color.fromCssColorString("#4ade80");
 
 // At least 3 geometrically distinct points (a real triangle-or-bigger ring) —
 // see the CLAMP_TO_GROUND comment where this is used.
@@ -123,9 +124,9 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
           // (0.2 sabit alfa, taralı modda da ortalama benzer yoğunluk).
           material: z.properties.hatch
             ? Cesium.Material.fromType("Stripe", {
-                evenColor: color.withAlpha(0.3), oddColor: color.withAlpha(0.1), repeat: 12,
+                evenColor: color.withAlpha(0.26), oddColor: color.withAlpha(0.08), repeat: 12,
               })
-            : color.withAlpha(0.2),
+            : color.withAlpha(0.16),
           // NOT: Cesium'da yer-yüzeyine yapıştırılmış (CLAMP_TO_GROUND) çokgenlerde
           // outline desteklenmiyor (sessizce yok sayılır) — `polygon.outline`
           // is a silent no-op here, so the crisp dashed border is drawn as a
@@ -139,9 +140,9 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
       const border = viewer.entities.add({
         polyline: {
           positions: ring,
-          width: 2,
+          width: 2.2,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color, dashLength: 12 }),
+          material: color.withAlpha(0.92),
         },
       });
       return [fill, border];
@@ -165,9 +166,9 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
       entities.push(viewer.entities.add({
         polyline: {
           positions: linePoints.map(p => latLngToCartesian(p)),
-          width: 2,
+          width: 2.2,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: ZONE_COLOR, dashLength: 8 }),
+          material: new Cesium.PolylineDashMaterialProperty({ color: ZONE_COLOR.withAlpha(0.95), dashLength: 8 }),
         },
       }));
     }
@@ -178,9 +179,9 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
       entities.push(viewer.entities.add({
         polyline: {
           positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
-          width: 2,
+          width: 2.4,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: Cesium.Color.fromCssColorString("#4ade80"), dashLength: 8 }),
+          material: new Cesium.PolylineDashMaterialProperty({ color: ZONE_CLOSE_COLOR, dashLength: 8 }),
         },
       }));
     }
@@ -190,10 +191,10 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
         // İlk köşe HER ZAMAN biraz büyük (kapanış noktası olduğu belli olsun);
         // imleç kapatma mesafesindeyken YEŞİLE dönüp daha da büyür — "buraya
         // tıklarsan biter" sinyalini tıklamadan ÖNCE, açıkça verir.
-        pixelSize: i === 0 ? (nearClose ? 15 : 10) : 7,
-        color: i === 0 && nearClose ? Cesium.Color.fromCssColorString("#4ade80") : ZONE_COLOR,
-        outlineColor: Cesium.Color.WHITE,
-        outlineWidth: i === 0 && nearClose ? 2 : 0,
+        pixelSize: i === 0 ? (nearClose ? 16 : 12) : 10,
+        color: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : ZONE_COLOR,
+        outlineColor: i === 0 && nearClose ? ZONE_CLOSE_COLOR : Cesium.Color.WHITE.withAlpha(0.9),
+        outlineWidth: i === 0 && nearClose ? 3 : 1,
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
@@ -204,8 +205,8 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
   const labelItems = zones.map(z => ({
     id: z.id,
     anchor: centroid(z.coordinates),
-    label: `${z.properties.icon || "🚫"} ${z.properties.name || ""}`.trim(),
-    className: "cesium-target-label",
+    label: z.properties.name || z.id.replace("zone-", "ZONE-"),
+    className: "cesium-zone-label",
   }));
 
   return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;

@@ -55,7 +55,7 @@ export default function TargetLayer({ viewer, targets, active, onMapClick, onCan
   const labelItems = targets.map(t => ({
     id: t.id,
     anchor: t.coordinates,
-    label: t.properties.name || "Target",
+    label: t.properties.name ? `TARGET: ${t.properties.name}` : "TARGET",
     className: "cesium-target-label",
   }));
 
