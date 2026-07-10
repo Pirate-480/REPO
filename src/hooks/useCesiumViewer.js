@@ -13,22 +13,38 @@ import {
 } from "../engine/cesiumProviders.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 
+function isFiniteBounds(b) {
+  return b &&
+    Number.isFinite(b.west) && Number.isFinite(b.south) &&
+    Number.isFinite(b.east) && Number.isFinite(b.north) &&
+    b.west < b.east && b.south < b.north;
+}
+
+function isFiniteCartesian(c) {
+  return c && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z);
+}
+
 function addGeofenceEntities(viewer, b) {
+  if (!isFiniteBounds(b)) return [];
   const color = Cesium.Color.fromCssColorString("#ff3b55");
+  const rectangle = Cesium.Rectangle.fromDegrees(b.west, b.south, b.east, b.north);
+  const positions = [
+    latLngToCartesian([b.south, b.west]), latLngToCartesian([b.south, b.east]),
+    latLngToCartesian([b.north, b.east]), latLngToCartesian([b.north, b.west]),
+    latLngToCartesian([b.south, b.west]),
+  ];
+  if (!positions.every(isFiniteCartesian)) return [];
+
   const fill = viewer.entities.add({
     rectangle: {
-      coordinates: Cesium.Rectangle.fromDegrees(b.west, b.south, b.east, b.north),
+      coordinates: rectangle,
       height: 0,
       material: color.withAlpha(0.03),
     },
   });
   const outline = viewer.entities.add({
     polyline: {
-      positions: [
-        latLngToCartesian([b.south, b.west]), latLngToCartesian([b.south, b.east]),
-        latLngToCartesian([b.north, b.east]), latLngToCartesian([b.north, b.west]),
-        latLngToCartesian([b.south, b.west]),
-      ],
+      positions,
       width: 1.5,
       material: new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(0.5), dashLength: 12 }),
     },
@@ -44,6 +60,8 @@ export function useCesiumViewer(mapDivRef) {
     // token'ı/isteği yok — tüm harita/arazi verisi projenin kendi yerel
     // sunucusundan (bkz. engine/cesiumProviders.js) geliyor.
     let cancelled = false;
+    let geofenceRaf = null;
+    let geofenceEntities = [];
 
     const v = new Cesium.Viewer(mapDivRef.current, {
       baseLayer: false,
@@ -71,6 +89,14 @@ export function useCesiumViewer(mapDivRef) {
     createLocalTerrainProvider().then((terrainProvider) => {
       if (cancelled) return;
       v.terrainProvider = terrainProvider;
+      geofenceRaf = requestAnimationFrame(() => {
+        if (cancelled || v.isDestroyed()) return;
+        geofenceEntities = [
+          ...addGeofenceEntities(v, GEOFENCE_BOUNDS),
+          ...addGeofenceEntities(v, GEOFENCE_BOUNDS_ADANA),
+        ];
+        v.scene.requestRender();
+      });
     });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
@@ -145,15 +171,11 @@ export function useCesiumViewer(mapDivRef) {
     // kimliğe (Identity) sıfırlamak — Cesium'un kendi dokümante ettiği desen.
     v.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 
-    const geofenceEntities = [
-      ...addGeofenceEntities(v, GEOFENCE_BOUNDS),
-      ...addGeofenceEntities(v, GEOFENCE_BOUNDS_ADANA),
-    ];
-
     setViewer(v);
 
     return () => {
       cancelled = true;
+      if (geofenceRaf != null) cancelAnimationFrame(geofenceRaf);
       geofenceEntities.forEach(e => v.entities.remove(e));
       v.destroy();
       setViewer(null);

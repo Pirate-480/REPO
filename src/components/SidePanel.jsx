@@ -52,7 +52,8 @@ const SYSTEM_CATEGORIES = [
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
 ];
 
-const SIDEBAR_WIDTH = { expanded: 228, collapsed: 38 };
+const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
+const HUD_CFG_WIDTH = 300;
 
 const DEFAULT_HUD_CONFIG = {
   density: "compact",
@@ -115,18 +116,12 @@ export default function SidePanel({
   const alarmedCount = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
   const lowBatCount = acs.filter(a => a.battery < 20).length;
 
-  // Inline sub-mode row for the Ruler/Draw tools — null | "RULER" | "DRAW".
+  // Inline sub-mode row for the Ruler/Draw tools: null | "RULER" | "DRAW".
   const [openFlyout, setOpenFlyout] = useState(null);
-  // Every currently-open popup — [{ id, pinned, z }]. More than one can be
-  // open at once; pinned ones survive other popups opening/closing and
-  // outside clicks (see SidebarPopup.jsx). `z` controls stacking order —
-  // bumped on open/click so the most recently touched popup renders on top.
-  // All popups default to the SAME fixed spot (POPUP_TOP_OFFSET below,
-  // slightly cascaded per stack index) rather than the position of whichever
-  // button opened them — predictable beats "clever", and drag covers the
-  // rest. HUD CFG is NOT part of this system — see hudCfgOpen below.
+  // Several category popups can coexist when pinned. Unpinned popups stay
+  // transient so the sidebar does not turn into accidental window clutter.
   const [openPopups, setOpenPopups] = useState([]);
-  const zCounterRef = useRef(1000); // matches --z-context-menu base in index.css
+  const zCounterRef = useRef(0);
   // HUD CFG renders as a dedicated full-height overlay over the sidebar
   // itself (see the JSX near the bottom), not a SidebarPopup instance — it's
   // a settings screen, not a contextual item list.
@@ -148,11 +143,16 @@ export default function SidePanel({
   // to stay legible — auto-expand first if the rail is collapsed.
   const expandIfCollapsed = () => { if (collapsed) onToggleCollapse(); };
 
-  const handleSelectToolClick = () => { setOpenFlyout(null); onToggleSelectTool(); };
-  const handleRulerMainClick  = () => { expandIfCollapsed(); setOpenFlyout(f => f === "RULER" ? null : "RULER"); };
-  const handleDrawMainClick   = () => { expandIfCollapsed(); setOpenFlyout(f => f === "DRAW" ? null : "DRAW"); };
-  const handleTargetClick     = () => { setOpenFlyout(null); onToggleTargetDraw(); };
-  const handleExpanderClick   = () => { setOpenFlyout(null); onToggleExpander(); };
+  const closeTransientOverlays = () => {
+    setOpenPopups(prev => prev.filter(p => p.pinned));
+    setHudCfgOpen(false);
+  };
+
+  const handleSelectToolClick = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleSelectTool(); };
+  const handleRulerMainClick  = () => { closeTransientOverlays(); expandIfCollapsed(); setOpenFlyout(f => f === "RULER" ? null : "RULER"); };
+  const handleDrawMainClick   = () => { closeTransientOverlays(); expandIfCollapsed(); setOpenFlyout(f => f === "DRAW" ? null : "DRAW"); };
+  const handleTargetClick     = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleTargetDraw(); };
+  const handleExpanderClick   = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleExpander(); };
   const handleMeasureSubClick = (id) => { setOpenFlyout(null); onToggleMeasure(id); };
   const handleZoneSubClick    = () => { setOpenFlyout(null); onToggleZoneDraw(); };
   const handleRouteSubClick   = () => { setOpenFlyout(null); onToggleRouteDraw(); };
@@ -160,12 +160,13 @@ export default function SidePanel({
   // Opening a popup keeps any PINNED popups around and drops the rest — pin
   // is the escape hatch for "let me compare two of these side by side".
   const openPopup = (id) => {
+    setHudCfgOpen(false);
+    setOpenFlyout(null);
     zCounterRef.current += 1;
     const z = zCounterRef.current;
     setOpenPopups(prev => {
       if (prev.some(p => p.id === id)) return prev.filter(p => p.id !== id);
-      const kept = prev.filter(p => p.pinned);
-      return [...kept, { id, pinned: false, z }];
+      return [...prev.filter(p => p.pinned), { id, pinned: false, z }];
     });
   };
   const closePopup = (id) => setOpenPopups(prev => prev.filter(p => p.id !== id));
@@ -174,6 +175,11 @@ export default function SidePanel({
     zCounterRef.current += 1;
     const z = zCounterRef.current;
     setOpenPopups(prev => prev.map(p => p.id === id ? { ...p, z } : p));
+  };
+  const toggleHudConfig = () => {
+    setOpenPopups(prev => prev.filter(p => p.pinned));
+    setOpenFlyout(null);
+    setHudCfgOpen(open => !open);
   };
   const runAction = (id, fn) => { fn(); closePopup(id); };
   // Accepts a plain patch object OR an updater `(prevHudConfig) => patch` for
@@ -188,6 +194,8 @@ export default function SidePanel({
   // (not relying on hover tooltips to stay legible outdoors).
   const btnCls = (extra = "") => `tool-icon-btn ${!collapsed ? "tool-icon-btn--labeled" : ""} ${extra}`.trim();
   const Label = ({ children }) => !collapsed && <span className="tool-icon-btn__label">{children}</span>;
+  const subBtnCls = (active = false) => `subtool-btn ${active ? "active" : ""}`.trim();
+  const SubLabel = ({ children }) => !collapsed && <span className="subtool-btn__label">{children}</span>;
 
   const categoryCount = (id) => ({
     ZONES: zones.length, ROUTES: routes.length, TARGETS: targets.length,
@@ -218,51 +226,64 @@ export default function SidePanel({
         <button className={btnCls(selectToolActive ? "active" : "")} data-tool="select" onClick={handleSelectToolClick} title="Select">
           <Icon name="select" size={13}/><Label>Select</Label>
         </button>
-        <button className={btnCls(measureActive ? "active" : "")} data-tool="ruler" onClick={handleRulerMainClick} title="Ruler">
+        <button
+          className={btnCls(measureActive ? "active" : "")}
+          data-tool="ruler"
+          onClick={handleRulerMainClick}
+          title="Ruler"
+          aria-expanded={openFlyout === "RULER"}
+          aria-controls="ruler-subtools"
+        >
           <Icon name="ruler" size={13}/><Label>Ruler</Label>
         </button>
+        {openFlyout === "RULER" && (
+          <div id="ruler-subtools" className="subtool-group" data-tool="ruler">
+            {MEASURE_MODES.map(mm => (
+              <button
+                key={mm.id}
+                className={subBtnCls(measureActive && measureMode === mm.id)}
+                data-tool="ruler"
+                onClick={() => handleMeasureSubClick(mm.id)}
+                title={mm.label}
+              >
+                <Icon name={mm.icon} size={12}/><SubLabel>{mm.label}</SubLabel>
+              </button>
+            ))}
+          </div>
+        )}
         <button className={btnCls(targetDrawActive ? "active" : "")} data-tool="target" onClick={handleTargetClick} title="Target">
           <Icon name="target" size={13}/><Label>Target</Label>
         </button>
-        <button className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")} data-tool={zoneDrawActive ? "zone" : "route"} onClick={handleDrawMainClick} title="Draw">
+        <button
+          className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")}
+          data-tool={zoneDrawActive ? "zone" : "route"}
+          onClick={handleDrawMainClick}
+          title="Draw"
+          aria-expanded={openFlyout === "DRAW"}
+          aria-controls="draw-subtools"
+        >
           <Icon name="draw" size={13}/><Label>Draw</Label>
         </button>
+        {openFlyout === "DRAW" && (
+          <div id="draw-subtools" className="subtool-group" data-tool={routeDrawActive ? "route" : "zone"}>
+            <button className={subBtnCls(zoneDrawActive)} data-tool="zone" onClick={handleZoneSubClick} title="Draw No-Fly Zone">
+              <Icon name="poly-shape" size={12}/><SubLabel>No-Fly Zone</SubLabel>
+            </button>
+            <button
+              className={subBtnCls(routeDrawActive)}
+              data-tool="route"
+              onClick={handleRouteSubClick}
+              title={selCount === 0 ? "Draw route (saved even without a selection, assign it later)" : "Draw Custom Route"}
+            >
+              <Icon name="route" size={12}/><SubLabel>Custom Route</SubLabel>
+            </button>
+          </div>
+        )}
         <button className={btnCls(expanderOpen ? "active" : "")} data-tool="expander" onClick={handleExpanderClick} title="Expander — Timeline">
           <Icon name="expander" size={13}/><Label>Expander</Label>
         </button>
       </div>
 
-      {openFlyout === "RULER" && (
-        <div className="tool-flyout-row">
-          {MEASURE_MODES.map(mm => (
-            <button
-              key={mm.id}
-              className={btnCls(measureActive && measureMode === mm.id ? "active" : "")}
-              data-tool="ruler"
-              onClick={() => handleMeasureSubClick(mm.id)}
-              title={mm.label}
-            >
-              <Icon name={mm.icon} size={12}/><Label>{mm.label}</Label>
-            </button>
-          ))}
-        </div>
-      )}
-
-      {openFlyout === "DRAW" && (
-        <div className="tool-flyout-row">
-          <button className={btnCls(zoneDrawActive ? "active" : "")} data-tool="zone" onClick={handleZoneSubClick} title="Draw No-Fly Zone">
-            <Icon name="poly-shape" size={12}/><Label>No-Fly Zone</Label>
-          </button>
-          <button
-            className={btnCls(routeDrawActive ? "active" : "")}
-            data-tool="route"
-            onClick={handleRouteSubClick}
-            title={selCount === 0 ? "Draw route (saved even without a selection, assign it later)" : "Draw Custom Route"}
-          >
-            <Icon name="route" size={12}/><Label>Custom Route</Label>
-          </button>
-        </div>
-      )}
     </>
   );
 
@@ -272,8 +293,7 @@ export default function SidePanel({
       : <div className="flyout-list">{items.map(render)}</div>
   );
 
-  // Returns { title, body } for a given popup id — separate from the open/
-  // close state so several of these can be rendered at once (openPopups.map).
+  // Returns { title, body } for the active popup id.
   const getPopupContent = (id) => {
     switch (id) {
       case "ZONES":
@@ -465,7 +485,7 @@ export default function SidePanel({
       <div className="side-panel__footer">
         <button
           className={`category-btn ${hudCfgOpen ? "active" : ""}`}
-          onClick={() => setHudCfgOpen(o => !o)}
+          onClick={toggleHudConfig}
           title="HUD Configuration"
         >
           <Icon name="settings" size={12}/>
@@ -478,7 +498,7 @@ export default function SidePanel({
         return (
           <SidebarPopup
             key={p.id}
-            sidebarWidth={collapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
+            sidebarWidth={hudCfgOpen ? HUD_CFG_WIDTH : collapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
             stackIndex={i}
             title={title}
             pinned={p.pinned}

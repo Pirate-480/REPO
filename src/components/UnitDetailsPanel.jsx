@@ -126,15 +126,15 @@ function AircraftCard({
 
   return (
     <>
-      {title && <div className="telemetry-panel__title">{title}</div>}
-      <div style={{ display:"flex", alignItems:"center", gap:8, marginBottom:2 }}>
-        <div className="telemetry-panel__name">{ac.name}</div>
+      {title && <div className="telemetry-panel__title telemetry-panel__title--root">{title}</div>}
+      <div className="unit-identity">
+        <div className="unit-identity__main">
+          <div className="telemetry-panel__name">{ac.name}</div>
+          <div className="unit-identity__tail">{ac.tailNumber}</div>
+        </div>
         <span className={`popup-badge ${ac.rtb?"rtb":ac.moving?"moving":"idle"}`}>
           {status}
         </span>
-      </div>
-      <div style={{ fontSize:10, color:"var(--c-muted)", fontFamily:"var(--font-mono)", marginBottom:8 }}>
-        {ac.tailNumber}
       </div>
 
       <div className="telemetry-panel__grid">
@@ -150,98 +150,89 @@ function AircraftCard({
 
       {/* Risk score — same scale as the backend's (kinematik/main.py#_compute_risk);
           SIM mode uses the client-side equivalent (computeFuelBatteryRisk). */}
-      <div style={{marginTop:8}}>
-        <div className="sparkline-label" style={{display:"flex",justifyContent:"space-between"}}>
-          <span>RISK SCORE</span>
-          <span style={{ fontFamily:"monospace", fontWeight:700, color: riskLevel.color }}>
-            {riskScore.toFixed(0)} — {riskLevel.label}
-          </span>
-        </div>
-        <div className="signal-bar">
-          <div className="signal-bar__fill" style={{width:`${riskScore}%`, background: riskLevel.color}}/>
-        </div>
-      </div>
+      <TelemetryMeter
+        label="Risk Score"
+        value={`${riskScore.toFixed(0)} - ${riskLevel.label}`}
+        width={riskScore}
+        color={riskLevel.color}
+      />
 
       {/* Signal bar */}
-      <div style={{marginTop:6}}>
-        <div className="sparkline-label" style={{display:"flex",justifyContent:"space-between"}}>
-          <span>SIGNAL (RSSI)</span>
-          <span style={{
-            fontFamily:"monospace", fontWeight:700,
-            color: sigClass==="crit"?"#ff3b55":sigClass==="warn"?"#f5a623":"#00e676"
-          }}>{ac.signalStrength}</span>
-        </div>
-        <div className="signal-bar">
-          <div className={`signal-bar__fill ${sigClass}`} style={{width:`${ac.signalStrength}%`}}/>
-        </div>
-        {ac.signalStrength < LOW_SIGNAL_THRESHOLD && (
-          <div className="link-warn"><Icon name="warning" size={12}/> Link Loss Risk</div>
-        )}
-      </div>
+      <TelemetryMeter
+        label="Signal (RSSI)"
+        value={ac.signalStrength}
+        width={ac.signalStrength}
+        fillClass={sigClass}
+      />
+      {ac.signalStrength < LOW_SIGNAL_THRESHOLD && (
+        <div className="link-warn"><Icon name="warning" size={12}/> Link Loss Risk</div>
+      )}
 
       {/* Position / route info */}
-      <div className="telemetry-panel__title" style={{marginTop:12}}>Position &amp; Route</div>
-      <div className="telemetry-panel__grid">
-        <Metric label="Current Position"
-          value={`${ac.currentCoords[0].toFixed(4)}`}
-          unit={`, ${ac.currentCoords[1].toFixed(4)}`}
-          small/>
-        {ac.moving ? (
-          <>
-            <Metric label="Target Position"
-              value={`${ac.targetCoords[0].toFixed(4)}`}
-              unit={`, ${ac.targetCoords[1].toFixed(4)}`}
-              small/>
-            <Metric label="Distance to Target" value={distKm(ac.currentCoords, ac.targetCoords).toFixed(1)} unit=" km"/>
-            <Metric label="ETA to Target"
-              value={formatEta(distKm(ac.currentCoords, ac.targetCoords) / Math.max(1, ac.speed) * 3600)}
-              unit=""/>
-          </>
-        ) : (
-          <Metric label="Status" value="Holding position" unit="" small/>
-        )}
-      </div>
+      <TelemetrySection title="Position & Route">
+        <div className="telemetry-panel__grid">
+          <Metric label="Current Position"
+            value={`${ac.currentCoords[0].toFixed(4)}`}
+            unit={`, ${ac.currentCoords[1].toFixed(4)}`}
+            small/>
+          {ac.moving ? (
+            <>
+              <Metric label="Target Position"
+                value={`${ac.targetCoords[0].toFixed(4)}`}
+                unit={`, ${ac.targetCoords[1].toFixed(4)}`}
+                small/>
+              <Metric label="Distance to Target" value={distKm(ac.currentCoords, ac.targetCoords).toFixed(1)} unit=" km"/>
+              <Metric label="ETA to Target"
+                value={formatEta(distKm(ac.currentCoords, ac.targetCoords) / Math.max(1, ac.speed) * 3600)}
+                unit=""/>
+            </>
+          ) : (
+            <Metric label="Status" value="Holding position" unit="" small/>
+          )}
+        </div>
+      </TelemetrySection>
 
       {/* Flight status — safety, battery life left, distance to base */}
-      <div className="telemetry-panel__title" style={{marginTop:12}}>Flight Status</div>
-      <div className="telemetry-panel__grid">
-        <Metric label="Distance to Base"
-          value={distKm(ac.currentCoords, originBaseCoords(ac.origin)).toFixed(1)} unit=" km"/>
-        <Metric label="Battery Life Left"
-          value={ac.rtb ? "Returning" : ac.battery <= RTB_BATTERY_THRESHOLD ? "At Threshold" : Math.round(estimateBatteryMinutes(ac.battery))}
-          unit={ac.rtb || ac.battery <= RTB_BATTERY_THRESHOLD ? "" : " min"}
-          cls={batClass}/>
-        <Metric label="Logged Trail Points" value={ac.trail?.length ?? 0} unit=""/>
-        <Metric label="Fleet No." value={ac.id} unit=""/>
-      </div>
+      <TelemetrySection title="Flight Status">
+        <div className="telemetry-panel__grid">
+          <Metric label="Distance to Base"
+            value={distKm(ac.currentCoords, originBaseCoords(ac.origin)).toFixed(1)} unit=" km"/>
+          <Metric label="Battery Life Left"
+            value={ac.rtb ? "Returning" : ac.battery <= RTB_BATTERY_THRESHOLD ? "At Threshold" : Math.round(estimateBatteryMinutes(ac.battery))}
+            unit={ac.rtb || ac.battery <= RTB_BATTERY_THRESHOLD ? "" : " min"}
+            cls={batClass}/>
+          <Metric label="Logged Trail Points" value={ac.trail?.length ?? 0} unit=""/>
+          <Metric label="Fleet No." value={ac.id} unit=""/>
+        </div>
+      </TelemetrySection>
 
       {/* Alert/fault — one compact line instead of two detailed metric boxes.
           The "alert-strip" class name was deliberately NOT reused here — it
           would collide with AlertStrip.jsx's scrollable alert-log box. */}
-      <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`} style={{ display:"flex", alignItems:"center", gap:5 }}>
+      <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`}>
         <Icon name={hasAlert ? "warning" : "check"} size={12}/>
         {hasAlert ? alertParts.join(" · ") : "No Alerts"}
       </div>
 
       {/* Wind */}
-      <div className="telemetry-panel__title" style={{marginTop:12}}>Wind</div>
-      {windDeg != null ? (
-        <div className="telemetry-panel__grid">
-          <Metric label="Direction" value={`${Math.round(windDeg)}°`} unit={windDirLabel ? ` (${windDirLabel})` : ""} small/>
-          <Metric label="Strength" value={wind.speed} unit=" km/h"/>
-        </div>
-      ) : (
-        <div style={{ fontSize:11, color:"var(--c-muted)" }}>No wind data</div>
-      )}
+      <TelemetrySection title="Wind">
+        {windDeg != null ? (
+          <div className="telemetry-panel__grid">
+            <Metric label="Direction" value={`${Math.round(windDeg)}°`} unit={windDirLabel ? ` (${windDirLabel})` : ""} small/>
+            <Metric label="Strength" value={wind.speed} unit=" km/h"/>
+          </div>
+        ) : (
+          <div className="telemetry-empty">No wind data</div>
+        )}
+      </TelemetrySection>
 
       {/* Marker/target distance — free-pick dropdown */}
       {distanceOptions.length > 0 && (
-        <div style={{ marginTop:12 }}>
-          <div className="telemetry-panel__title">Marker/Target Distance</div>
+        <TelemetrySection title="Marker/Target Distance">
           <select
             value={distTargetKey}
             onChange={e => setDistTargetKey(e.target.value)}
-            style={selectStyle}
+            className="telemetry-select"
           >
             <option value="" style={{ background:"#080b10" }}>— Select —</option>
             {distanceOptions.map(o => (
@@ -249,18 +240,17 @@ function AircraftCard({
             ))}
           </select>
           {selectedDistTarget && (
-            <div style={{ marginTop:4 }}>
+            <div className="telemetry-distance-result">
               <Metric label="Distance" value={distKm(ac.currentCoords, selectedDistTarget.coordinates).toFixed(1)} unit=" km"/>
             </div>
           )}
-        </div>
+        </TelemetrySection>
       )}
 
       {/* Mission info */}
       {activeMission && (
-        <div style={{ marginTop:10 }}>
-          <div className="telemetry-panel__title">Assigned Mission</div>
-          <div className="mission-item" style={{ marginBottom:0 }}>
+        <TelemetrySection title="Assigned Mission">
+          <div className="mission-item telemetry-mission">
             <div className="mission-item__header">
               <span className="mission-item__name">MISSION-{activeMission.id}</span>
               <span className="mission-item__count">{activeMission.aircraftCount} aircraft</span>
@@ -272,24 +262,23 @@ function AircraftCard({
               <span>{Math.round(activeMission.progress * 100)}%</span>
             </div>
           </div>
-        </div>
+        </TelemetrySection>
       )}
 
       {/* Actions */}
-      <div style={{ display:"flex", gap:6, marginTop:12 }}>
-        <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onCenterAircraft(ac.currentCoords)}>
+      <div className="telemetry-actions">
+        <button className="cmd-btn ghost" onClick={() => onCenterAircraft(ac.currentCoords)}>
           <Icon name="locate" size={13}/> Center
         </button>
         <button
           className={`cmd-btn ghost ${followAircraftId === ac.id ? "active" : ""}`}
-          style={{ flex:1 }}
           onClick={() => onToggleFollow(ac.id)}
           title="Keep the map locked onto this aircraft while it moves"
         >
           <Icon name="locate" size={13}/> {followAircraftId === ac.id ? "Following" : "Follow"}
         </button>
         {ac.swarmId != null && (
-          <button className="cmd-btn ghost" style={{ flex:1 }} onClick={() => onOpenSwapModal(ac.id)}>
+          <button className="cmd-btn ghost" onClick={() => onOpenSwapModal(ac.id)}>
             <Icon name="swap" size={13}/> Swap Swarm
           </button>
         )}
@@ -319,33 +308,34 @@ function MultiSummary({
 
   return (
     <>
-      <div className="telemetry-panel__title">Swarm Summary ({aircraft.length} aircraft)</div>
-      <div className="telemetry-panel__grid">
-        <Metric label="Units"     value={aircraft.length} unit=""/>
-        <Metric label="En Route" value={moving}          unit=""/>
-        <Metric label="Avg. Battery"  value={avgBat}          unit="%" cls={avgBat<20?"crit":avgBat<30?"warn":""}/>
-        <Metric label="Avg. Speed"   value={avgSpd}          unit=" km/h"/>
-        {alerts > 0 && <Metric label="Alerts" value={alerts} unit="" cls="crit"/>}
-      </div>
+      <TelemetrySection title={`Swarm Summary (${aircraft.length} aircraft)`} compact>
+        <div className="telemetry-panel__grid telemetry-panel__grid--summary">
+          <Metric label="Units"     value={aircraft.length} unit=""/>
+          <Metric label="En Route" value={moving}          unit=""/>
+          <Metric label="Avg. Battery"  value={avgBat}          unit="%" cls={avgBat<20?"crit":avgBat<30?"warn":""}/>
+          <Metric label="Avg. Speed"   value={avgSpd}          unit=" km/h"/>
+          {alerts > 0 && <Metric label="Alerts" value={alerts} unit="" cls="crit"/>}
+        </div>
+      </TelemetrySection>
 
       {/* If the selected aircraft belongs to a swarm, it's marked on the map in
           the SELECTION color (cyan — see AircraftLayer.jsx's SELECTED_COLOR
           priority, which overrides the swarm color), not its own swarm color;
           its actual swarm is shown here separately, in its own color. */}
       {current?.swarmId != null && (
-        <div style={{ display:"flex", alignItems:"center", gap:6, margin:"6px 0 0", fontSize:10, color:"var(--c-muted)" }}>
+        <div className="swarm-membership">
           <span className="color-swatch" style={{ background: getSwarmColor(current.swarmId) }}/>
-          <span>In SWARM-{current.swarmId} — marked on the map in the selection color (cyan)</span>
+          <span>In SWARM-{current.swarmId} - marked on the map in the selection color (cyan)</span>
         </div>
       )}
 
-      {/* ── Aircraft picker — ◀/▶ and a dropdown to jump to the one you want ── */}
-      <div style={{ display:"flex", alignItems:"center", gap:6, margin:"10px 0 8px" }}>
-        <button onClick={goPrev} style={navBtnStyle}>◀</button>
+      {/* Aircraft picker: previous/next controls and a dropdown jump list. */}
+      <div className="telemetry-picker">
+        <button className="telemetry-picker__nav" onClick={goPrev} title="Previous aircraft">&lt;</button>
         <select
+          className="telemetry-picker__select"
           value={safeIdx}
           onChange={e => setIdx(Number(e.target.value))}
-          style={selectStyle}
         >
           {aircraft.map((a, i) => (
             <option key={a.id} value={i} style={{ background:"#080b10" }}>
@@ -354,8 +344,8 @@ function MultiSummary({
             </option>
           ))}
         </select>
-        <button onClick={goNext} style={navBtnStyle}>▶</button>
-        <span style={{ fontSize:9, color:"var(--c-muted)", fontFamily:"var(--font-mono)", whiteSpace:"nowrap" }}>
+        <button className="telemetry-picker__nav" onClick={goNext} title="Next aircraft">&gt;</button>
+        <span className="telemetry-picker__count">
           {safeIdx + 1}/{aircraft.length}
         </span>
       </div>
@@ -372,25 +362,38 @@ function MultiSummary({
   );
 }
 
-const navBtnStyle = {
-  width:22, height:22, flexShrink:0,
-  display:"flex", alignItems:"center", justifyContent:"center",
-  background:"rgba(0,15,40,0.8)", border:"1px solid var(--c-border)", borderRadius:3,
-  color:"var(--c-accent)", fontSize:10, cursor:"pointer",
-  fontFamily:"var(--font-mono)", padding:0,
-};
-const selectStyle = {
-  flex:1, background:"rgba(0,15,40,0.8)", border:"1px solid var(--c-border)", borderRadius:4,
-  color:"var(--c-accent)", fontSize:10, fontFamily:"var(--font-mono)", fontWeight:700,
-  padding:"3px 6px", letterSpacing:"0.04em", cursor:"pointer", appearance:"none",
-};
+function TelemetrySection({ title, children, compact = false }) {
+  return (
+    <section className={`telemetry-section ${compact ? "telemetry-section--compact" : ""}`}>
+      <div className="telemetry-panel__title">{title}</div>
+      {children}
+    </section>
+  );
+}
+
+function TelemetryMeter({ label, value, width, color = null, fillClass = "" }) {
+  return (
+    <div className="telemetry-meter">
+      <div className="telemetry-meter__label">
+        <span>{label}</span>
+        <span className="telemetry-meter__value" style={color ? { color } : undefined}>{value}</span>
+      </div>
+      <div className="signal-bar">
+        <div
+          className={`signal-bar__fill ${fillClass}`}
+          style={{ width:`${width}%`, ...(color ? { background: color } : {}) }}
+        />
+      </div>
+    </div>
+  );
+}
 
 // ── Metric box helper ──────────────────────────────────────────
 function Metric({ label, value, unit, cls="", small=false }) {
   return (
     <div className="tel-metric">
       <span className="tel-metric__label">{label}</span>
-      <span className={`tel-metric__val ${cls}`} style={small?{fontSize:11}:{}}>
+      <span className={`tel-metric__val ${cls} ${small ? "small" : ""}`}>
         {value}<span className="tel-metric__unit">{unit}</span>
       </span>
     </div>

@@ -36,9 +36,8 @@ export function inGeofence(coord, origin) {
   );
 }
 
-// Rüzgar yönleri — K=0°'den saat yönünde 45°'lik adımlar (UnitDetailsPanel.jsx'in
-// WIND_DIR_DEGREES'iyle AYNI sıra)
-const WIND_DIRS = ["K","KD","D","GD","G","GB","B","KB"];
+// Wind directions: N=0°, clockwise in 45° steps.
+const WIND_DIRS = ["N","NE","E","SE","S","SW","W","NW"];
 export function randomWind() {
   return {
     dir:   WIND_DIRS[Math.floor(Math.random() * 8)],

@@ -1,39 +1,12 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
-import { MavLinkProtocolV2 } from "node-mavlink";
-import { common } from "mavlink-mappings";
 import { useHybridEngine } from "./useHybridEngine.js";
-
-const { GlobalPositionInt } = common;
 
 class FakeWebSocket {
   constructor(url) { this.url = url; FakeWebSocket.instances.push(this); }
   close() { this.onclose?.(); }
 }
 FakeWebSocket.instances = [];
-
-// Gerçek backend'in /ws/telemetry/{id} uç noktasının gönderdiğiyle AYNI
-// çerçeveleme/kütüphaneyi (node-mavlink'in MavLinkProtocolV2'si) kullanarak
-// test verisi üretir — artık sahte bir JSON string DEĞİL, gerçek MAVLink v2
-// baytları. records[i] -> sysid (i+1) (bkz. main.py'nin sysid=i+1 ataması ve
-// useHybridEngine.js#handleMavlinkMessages'ın aynı 1-tabanlı varsayımı).
-function encodeTestMavlinkBatch(records) {
-  const frames = records.map(({ lat, lon, alt, heading, speedKmh }, idx) => {
-    const msg = new GlobalPositionInt();
-    Object.assign(msg, {
-      timeBootMs: 0,
-      lat: Math.round(lat * 1e7),
-      lon: Math.round(lon * 1e7),
-      alt: Math.round(alt * 1000),
-      relativeAlt: Math.round(alt * 1000),
-      vx: Math.round((speedKmh / 3.6) * 100), vy: 0, vz: 0,
-      hdg: Math.round(heading * 100),
-    });
-    const protocol = new MavLinkProtocolV2(idx + 1, 1);
-    return protocol.serialize(msg, 0);
-  });
-  return Buffer.concat(frames.map(f => Buffer.from(f)));
-}
 
 function mockFetchSequence({ planOk = true, planDetail = "Gecersiz formasyon", statusSequence = ["READY"] } = {}) {
   let statusIdx = 0;
@@ -113,10 +86,12 @@ describe("useHybridEngine", () => {
     expect(ws.url).toContain("mission-1");
 
     act(() => {
-      ws.onmessage({ data: encodeTestMavlinkBatch([
-        { lat: 41.001, lon: 30.001, alt: 2000, heading: 90, speedKmh: 150 },
-        { lat: 41.002, lon: 30.002, alt: 2000, heading: 91, speedKmh: 151 },
-      ]) });
+      ws.onmessage({ data: JSON.stringify({
+        rows: [
+          [1, "V", 41.001, 30.001, 2000, 90, 150, 95, 0],
+          [2, "V", 41.002, 30.002, 2000, 91, 151, 94, 0],
+        ],
+      }) });
     });
 
     const combined = result.current.acRef.current;

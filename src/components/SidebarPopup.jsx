@@ -1,32 +1,33 @@
 // components/SidebarPopup.jsx
-// Portal-based popout panel used by SidePanel's category buttons — renders
-// directly under <body> via createPortal so it is never clipped by the
-// sidebar's own scrolling area, and always stacks above the rest of the app
-// through a fixed, explicit z-index (see .sidebar-flyout in index.css).
-//
-// Multiple instances can be open at once (see SidePanel's openPopups array) —
-// each opens at the same predictable default spot (topOffset, fixed — NOT
-// anchored to whichever button triggered it, that made popups from buttons
-// near the bottom of the list open cramped near the screen edge), can be
-// dragged anywhere by its header, and can be pinned so opening/closing other
-// popups doesn't touch it.
+// Portal flyout for SidePanel category buttons with pin, drag, and maximize.
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "./icons/Icon.jsx";
 
 const POPUP_WIDTH = 300;
 const EDGE_MARGIN = 10;
+const MIN_VISIBLE_HEIGHT = 180;
+
+function clamp(value, min, max) {
+  return Math.min(Math.max(value, min), max);
+}
 
 export default function SidebarPopup({
-  sidebarWidth, topOffset = 58, stackIndex = 0, title, pinned = false,
-  onTogglePin, onClose, onFocus, children, width = POPUP_WIDTH, zIndexBoost = 0,
+  sidebarWidth,
+  topOffset = 58,
+  stackIndex = 0,
+  title,
+  pinned = false,
+  onTogglePin,
+  onClose,
+  onFocus,
+  children,
+  width = POPUP_WIDTH,
+  zIndexBoost = 0,
 }) {
   const rootRef = useRef(null);
   const [maximized, setMaximized] = useState(false);
   const [mounted, setMounted] = useState(false);
-  // Drag offset relative to the computed anchor position — null until the
-  // user first drags, so the popup still tracks its anchor/cascade position
-  // (e.g. a fresh open) up until that point.
   const [dragOffset, setDragOffset] = useState(null);
   const dragStateRef = useRef(null);
 
@@ -41,35 +42,49 @@ export default function SidebarPopup({
       if (maximized) setMaximized(false);
       else onClose();
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
   }, [onClose, maximized]);
 
   useEffect(() => {
     if (maximized || pinned) return;
     const onDown = (e) => {
-      if (rootRef.current && !rootRef.current.contains(e.target)) onClose();
+      if (rootRef.current?.contains(e.target)) return;
+      onClose();
     };
-    // Delayed so the same click that opened the popup (via the category
-    // button) doesn't immediately bubble into this listener and close it.
-    const id = setTimeout(() => document.addEventListener("mousedown", onDown), 150);
-    return () => { clearTimeout(id); document.removeEventListener("mousedown", onDown); };
+    const id = setTimeout(() => document.addEventListener("mousedown", onDown), 180);
+    return () => {
+      clearTimeout(id);
+      document.removeEventListener("mousedown", onDown);
+    };
   }, [onClose, maximized, pinned]);
 
+  const viewportWidth = typeof window === "undefined" ? 1024 : window.innerWidth;
+  const viewportHeight = typeof window === "undefined" ? 768 : window.innerHeight;
+  const popupWidth = Math.min(width, viewportWidth - EDGE_MARGIN * 2);
   const baseLeft = sidebarWidth + stackIndex * 18;
   const baseTop = Math.max(topOffset, EDGE_MARGIN) + stackIndex * 18;
-  const left = baseLeft + (dragOffset?.x ?? 0);
-  const top = baseTop + (dragOffset?.y ?? 0);
+  const rawLeft = baseLeft + (dragOffset?.x ?? 0);
+  const rawTop = baseTop + (dragOffset?.y ?? 0);
+  const left = clamp(rawLeft, EDGE_MARGIN, Math.max(EDGE_MARGIN, viewportWidth - popupWidth - EDGE_MARGIN));
+  const top = clamp(rawTop, EDGE_MARGIN, Math.max(EDGE_MARGIN, viewportHeight - MIN_VISIBLE_HEIGHT));
 
   const startDrag = (e) => {
-    if (maximized) return;
-    if (e.target.closest("button")) return; // header action buttons handle their own clicks
+    if (maximized || e.target.closest("button")) return;
+    e.preventDefault();
     onFocus?.();
-    dragStateRef.current = { startX: e.clientX, startY: e.clientY, origin: dragOffset ?? { x: 0, y: 0 } };
+    dragStateRef.current = {
+      startX: e.clientX,
+      startY: e.clientY,
+      origin: dragOffset ?? { x: 0, y: 0 },
+    };
     const onMove = (ev) => {
-      const st = dragStateRef.current;
-      if (!st) return;
-      setDragOffset({ x: st.origin.x + (ev.clientX - st.startX), y: st.origin.y + (ev.clientY - st.startY) });
+      const dragState = dragStateRef.current;
+      if (!dragState) return;
+      setDragOffset({
+        x: dragState.origin.x + (ev.clientX - dragState.startX),
+        y: dragState.origin.y + (ev.clientY - dragState.startY),
+      });
     };
     const onUp = () => {
       dragStateRef.current = null;
@@ -81,11 +96,22 @@ export default function SidebarPopup({
   };
 
   const normalStyle = {
-    left, top, width,
+    left,
+    top,
+    width: popupWidth,
     maxHeight: `calc(100vh - ${top + EDGE_MARGIN}px)`,
-    zIndex: 1000 + zIndexBoost, // 1000 == --z-context-menu (see index.css)
+    zIndex: Math.min(1400, 1000 + zIndexBoost),
+    opacity: mounted ? 1 : 0,
+    transform: mounted ? "translateX(0)" : "translateX(-8px)",
   };
-  const maxStyle = { top: 16, right: 16, bottom: 16, left: sidebarWidth + 16 };
+  const maxStyle = {
+    top: 16,
+    right: 16,
+    bottom: 16,
+    left: sidebarWidth + 16,
+    opacity: mounted ? 1 : 0,
+    transform: "none",
+  };
 
   if (typeof document === "undefined") return null;
 
@@ -93,7 +119,7 @@ export default function SidebarPopup({
     <div
       ref={rootRef}
       className={`sidebar-flyout ${maximized ? "sidebar-flyout--maximized" : ""} ${pinned ? "sidebar-flyout--pinned" : ""}`}
-      style={{ ...(maximized ? maxStyle : normalStyle), opacity: mounted ? 1 : 0 }}
+      style={maximized ? maxStyle : normalStyle}
       onMouseDown={onFocus}
     >
       <div className="sidebar-flyout__header" onMouseDown={startDrag}>
@@ -105,24 +131,28 @@ export default function SidebarPopup({
           <button
             className={`sidebar-flyout__iconbtn ${pinned ? "sidebar-flyout__iconbtn--pinned" : ""}`}
             onClick={onTogglePin}
-            title={pinned ? "Unpin" : "Pin — stay open while other popups open/close"}
+            title={pinned ? "Unpin" : "Pin popup"}
           >
             <Icon name={pinned ? "pin" : "pin-off"} size={11}/>
           </button>
           <button
             className="sidebar-flyout__iconbtn"
-            onClick={() => setMaximized(m => !m)}
+            onClick={() => setMaximized(isMaximized => !isMaximized)}
             title={maximized ? "Restore (Esc)" : "Expand to full screen"}
           >
             <Icon name={maximized ? "rect-shape" : "expand"} size={11}/>
           </button>
-          <button className="sidebar-flyout__iconbtn sidebar-flyout__iconbtn--close" onClick={onClose} title="Close (Esc)">
+          <button
+            className="sidebar-flyout__iconbtn sidebar-flyout__iconbtn--close"
+            onClick={onClose}
+            title="Close (Esc)"
+          >
             <Icon name="close" size={11}/>
           </button>
         </div>
       </div>
       <div className="sidebar-flyout__body">{children}</div>
     </div>,
-    document.body
+    document.body,
   );
 }
