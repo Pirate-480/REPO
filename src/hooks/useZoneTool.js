@@ -3,12 +3,20 @@
 // olunca drawingStore'a kaydetme, ve panelden düzenlenen bölgenin (editingId)
 // kendi state'i. drawingStore'daki "zone" tipi kayıtların TEK sahibi bu hook.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 export function useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode }) {
   const [editingId, setEditingId] = useState(null);
 
-  const items = drawingStore.drawings.filter(d => d.type === "zone");
+  // .filter() always returns a new array reference — memoized against the
+  // (otherwise stable) drawings array so ZoneDrawLayer's effect doesn't see
+  // a "changed" items list, and re-create every zone entity, on every ~200ms
+  // telemetry tick (bkz. useThrottledSnapshot) even when nothing was drawn.
+  // That was the map's visible zone/route flicker.
+  const items = useMemo(
+    () => drawingStore.drawings.filter(d => d.type === "zone"),
+    [drawingStore.drawings],
+  );
 
   const onFinish = (points) => {
     if (points && points.length >= 3) {

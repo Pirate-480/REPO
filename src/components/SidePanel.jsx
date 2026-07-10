@@ -125,6 +125,9 @@ export default function SidePanel({
   // transient so the sidebar does not turn into accidental window clutter.
   const [openPopups, setOpenPopups] = useState([]);
   const zCounterRef = useRef(0);
+  const rulerButtonRef = useRef(null);
+  const drawButtonRef = useRef(null);
+  const [collapsedFlyoutTop, setCollapsedFlyoutTop] = useState(null);
   // HUD CFG renders as a dedicated full-height overlay over the sidebar
   // itself (see the JSX near the bottom), not a SidebarPopup instance — it's
   // a settings screen, not a contextual item list.
@@ -137,23 +140,34 @@ export default function SidePanel({
     if (!zoneDrawActive && !routeDrawActive && !measureActive) setOpenFlyout(null);
   }, [zoneDrawActive, routeDrawActive, measureActive]);
 
+  useEffect(() => {
+    if (!collapsed) setCollapsedFlyoutTop(null);
+  }, [collapsed]);
+
   const handleSelectAll    = () => onSelectMany(acs.map(a => a.id));
   const handleSelectAlarm  = () => onSelectMany(acs.filter(a => a.geofenceAlert || a.collisionAlert).map(a => a.id));
   const handleSelectLowBat = () => onSelectMany(acs.filter(a => a.battery < 20).map(a => a.id));
-
-  // Ruler/Draw sub-mode rows render INLINE (not in a portal popup), so unlike
-  // the category buttons below, they need the sidebar's real expanded width
-  // to stay legible — auto-expand first if the rail is collapsed.
-  const expandIfCollapsed = () => { if (collapsed) onToggleCollapse(); };
 
   const closeTransientOverlays = () => {
     setOpenPopups(prev => prev.filter(p => p.pinned));
     setHudCfgOpen(false);
   };
 
+  const updateCollapsedFlyoutAnchor = (anchorRef) => {
+    if (!collapsed || !anchorRef.current || typeof window === "undefined") return;
+    const rect = anchorRef.current.getBoundingClientRect();
+    setCollapsedFlyoutTop(rect.top + rect.height / 2);
+  };
+
+  const toggleSubtoolFlyout = (id, anchorRef) => {
+    closeTransientOverlays();
+    updateCollapsedFlyoutAnchor(anchorRef);
+    setOpenFlyout(f => f === id ? null : id);
+  };
+
   const handleSelectToolClick = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleSelectTool(); };
-  const handleRulerMainClick  = () => { closeTransientOverlays(); expandIfCollapsed(); setOpenFlyout(f => f === "RULER" ? null : "RULER"); };
-  const handleDrawMainClick   = () => { closeTransientOverlays(); expandIfCollapsed(); setOpenFlyout(f => f === "DRAW" ? null : "DRAW"); };
+  const handleRulerMainClick  = () => toggleSubtoolFlyout("RULER", rulerButtonRef);
+  const handleDrawMainClick   = () => toggleSubtoolFlyout("DRAW", drawButtonRef);
   const handleTargetClick     = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleTargetDraw(); };
   const handleExpanderClick   = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleExpander(); };
   const handleMeasureSubClick = (id) => { setOpenFlyout(null); onToggleMeasure(id); };
@@ -230,6 +244,7 @@ export default function SidePanel({
           <Icon name="select" size={13}/><Label>Select</Label>
         </button>
         <button
+          ref={rulerButtonRef}
           className={btnCls(measureActive ? "active" : "")}
           data-tool="ruler"
           onClick={handleRulerMainClick}
@@ -239,7 +254,7 @@ export default function SidePanel({
         >
           <Icon name="ruler" size={13}/><Label>Ruler</Label>
         </button>
-        {openFlyout === "RULER" && (
+        {openFlyout === "RULER" && !collapsed && (
           <div id="ruler-subtools" className="subtool-group" data-tool="ruler">
             {MEASURE_MODES.map(mm => (
               <button
@@ -258,6 +273,7 @@ export default function SidePanel({
           <Icon name="target" size={13}/><Label>Target</Label>
         </button>
         <button
+          ref={drawButtonRef}
           className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")}
           data-tool={zoneDrawActive ? "zone" : "route"}
           onClick={handleDrawMainClick}
@@ -267,7 +283,7 @@ export default function SidePanel({
         >
           <Icon name="draw" size={13}/><Label>Draw</Label>
         </button>
-        {openFlyout === "DRAW" && (
+        {openFlyout === "DRAW" && !collapsed && (
           <div id="draw-subtools" className="subtool-group" data-tool={routeDrawActive ? "route" : "zone"}>
             <button className={subBtnCls(zoneDrawActive)} data-tool="zone" onClick={handleZoneSubClick} title="Draw No-Fly Zone">
               <Icon name="poly-shape" size={12}/><SubLabel>No-Fly Zone</SubLabel>
@@ -467,6 +483,56 @@ export default function SidePanel({
     }
   };
 
+  const collapsedSubtools = collapsed && openFlyout && typeof document !== "undefined"
+    ? createPortal(
+      <div
+        className={`collapsed-subtools collapsed-subtools--${openFlyout.toLowerCase()}`}
+        style={{
+          left: SIDEBAR_WIDTH.collapsed + 6,
+          top: Math.max(48, collapsedFlyoutTop ?? 96),
+        }}
+        role="toolbar"
+        aria-label={`${openFlyout === "RULER" ? "Ruler" : "Draw"} subtools`}
+      >
+        {openFlyout === "RULER" && MEASURE_MODES.map(mm => (
+          <button
+            key={mm.id}
+            className={`collapsed-subtool-btn ${measureActive && measureMode === mm.id ? "active" : ""}`.trim()}
+            data-tool="ruler"
+            onClick={() => handleMeasureSubClick(mm.id)}
+            title={mm.label}
+            aria-label={mm.label}
+          >
+            <Icon name={mm.icon} size={13}/>
+          </button>
+        ))}
+        {openFlyout === "DRAW" && (
+          <>
+            <button
+              className={`collapsed-subtool-btn ${zoneDrawActive ? "active" : ""}`.trim()}
+              data-tool="zone"
+              onClick={handleZoneSubClick}
+              title="Draw No-Fly Zone"
+              aria-label="Draw No-Fly Zone"
+            >
+              <Icon name="poly-shape" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${routeDrawActive ? "active" : ""}`.trim()}
+              data-tool="route"
+              onClick={handleRouteSubClick}
+              title={selCount === 0 ? "Draw route (saved even without a selection, assign it later)" : "Draw Custom Route"}
+              aria-label="Draw Custom Route"
+            >
+              <Icon name="route" size={13}/>
+            </button>
+          </>
+        )}
+      </div>,
+      document.body
+    )
+    : null;
+
   return (
     <aside className={`side-panel ${collapsed ? "side-panel--collapsed" : ""}`}>
       <div className="side-panel__header">
@@ -534,6 +600,8 @@ export default function SidePanel({
           onClose={() => setHudCfgOpen(false)}
         />
       )}
+
+      {collapsedSubtools}
     </aside>
   );
 }

@@ -14,7 +14,7 @@
 
 import { useEffect } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
@@ -49,7 +49,7 @@ export default function TargetLayer({ viewer, targets, active, onMapClick, onCan
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
       },
     }));
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, targets]);
 
   const labelItems = targets.map(t => ({

@@ -9,7 +9,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, pixelDistance, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { centroid } from "../engine/geometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -146,7 +146,7 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
       });
       return [fill, border];
     });
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, zones]);
 
   // Devam eden çizim önizlemesi — çizgi son yerleştirilen noktadan İMLECE
@@ -198,7 +198,7 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     })));
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points, hoverPoint, nearClose]);
 
   const labelItems = zones.map(z => ({

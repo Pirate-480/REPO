@@ -98,11 +98,10 @@ export function pixelDistance(viewer, latlng, screenPosition) {
   return Math.hypot(p.x - screenPosition.x, p.y - screenPosition.y);
 }
 
-// ac.altitude gerçek metre değeridir (300-15000) — 6km menzilden izlenen bu
-// eğik kamerada ham değer uçakları çerçevenin çok üstüne fırlatır (irtifa,
-// filonun birkaç yüz metrelik yatay yayılımına kıyasla orantısız büyük).
-// Göreli irtifa farkını yine de görünür kılmak için ölçeklenerek kullanılır —
-// simülasyon verisini değil sadece görüntülemeyi etkiler.
+// ac.altitude is stored in feet across the simulator/UI. Cesium heights are
+// meters, so convert first and then compress the visual height. The scale value
+// preserves the previous on-map appearance while making the unit boundary
+// explicit; it affects only rendering/hit-testing, not telemetry values.
 //
 // TEK KAYNAK: AircraftLayer.jsx billboard'ları TAM OLARAK bu yükseklikte
 // render eder; MapLasso.jsx'in bounding-box/tıklama hit-test'i de AYNI
@@ -111,9 +110,22 @@ export function pixelDistance(viewer, latlng, screenPosition) {
 // piksel konumunda değerlendirir; bu sapma özellikle eğik kamerada belirgindir
 // ve bounding-box seçiminin kutunun içindeki uçakları kaçırmasına/kutunun
 // dışındaki bir uçağı yanlışlıkla eşleştirmesine yol açar.
-export const AIRCRAFT_ALTITUDE_DISPLAY_SCALE = 0.05;
+const FEET_TO_METERS = 0.3048;
+export const AIRCRAFT_ALTITUDE_DISPLAY_SCALE = 0.16404199475;
 export function aircraftDisplayHeight(ac) {
-  return (ac?.altitude || 0) * AIRCRAFT_ALTITUDE_DISPLAY_SCALE;
+  return (ac?.altitude || 0) * FEET_TO_METERS * AIRCRAFT_ALTITUDE_DISPLAY_SCALE;
+}
+
+export function safeViewerCleanup(viewer, cleanup) {
+  if (!viewer) return;
+  if (typeof viewer.isDestroyed === "function" && viewer.isDestroyed()) return;
+  cleanup();
+}
+
+export function removeCesiumEntities(viewer, entities) {
+  safeViewerCleanup(viewer, () => {
+    entities.forEach(entity => { if (entity) viewer.entities.remove(entity); });
+  });
 }
 
 // Cesium entity id'lerindeki "tür-" önekini ayrıştırır — zone/route/measurement/

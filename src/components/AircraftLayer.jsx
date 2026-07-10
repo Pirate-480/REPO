@@ -10,7 +10,7 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
-import { worldToWindowPx, aircraftDisplayHeight } from "../engine/cesiumInteraction.js";
+import { worldToWindowPx, aircraftDisplayHeight, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
 
 // İz her tick'te (33ms) değil, uçak başına ~200ms'de bir güncellenir — bir iz
@@ -107,6 +107,31 @@ function colorForStateSelected(ac, isSelected) {
 const scratchBillboardPos = new Cesium.Cartesian3();
 const scratchClusterPos = new Cesium.Cartesian3();
 
+function createClusterSlot(clusterBillboards, clusterBadges) {
+  const billboard = clusterBillboards.add({
+    position: Cesium.Cartesian3.ZERO,
+    width: 34,
+    height: 34,
+    image: AIRCRAFT_ICON_CANVASES.idle,
+    color: CLUSTER_COLOR,
+    disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    show: false,
+  });
+  const badge = clusterBadges.add({
+    position: Cesium.Cartesian3.ZERO,
+    text: "",
+    font: "700 12px monospace",
+    pixelOffset: CLUSTER_BADGE_OFFSET,
+    showBackground: true,
+    backgroundColor: CLUSTER_COLOR.withAlpha(0.95),
+    backgroundPadding: new Cesium.Cartesian2(4, 2),
+    fillColor: Cesium.Color.WHITE,
+    disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    show: false,
+  });
+  return { billboard, badge };
+}
+
 // trail bazen (WS bağlantısı henüz ilk kareyi tamamlamamışken/geç gelen
 // telemetri) boş ya da undefined gelebilir — savunmacı kontrol olmadan
 // .map çağrısı tüm katmanı çökertip haritayı beyaz ekrana düşürürdü.
@@ -143,6 +168,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
   const stateKeyByIdRef  = useRef(new Map());
   const clusterBillboardsRef = useRef(null);
   const clusterBadgesRef = useRef(null);
+  const clusterSlotsRef = useRef([]);
   const lastClusteredIdsRef = useRef(new Set());
   const clusterStickyKeyRef = useRef(new Map()); // bkz. clustering.js'in stickyKeyById yorumu
   const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
@@ -162,6 +188,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
     viewer.scene.primitives.add(clusterBadges);
     clusterBillboardsRef.current = clusterBillboards;
     clusterBadgesRef.current = clusterBadges;
+    clusterSlotsRef.current = [];
     billboardByIdRef.current.clear();
     polylineByIdRef.current.clear();
     stateKeyByIdRef.current.clear();
@@ -198,12 +225,15 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
     });
 
     return () => {
-      viewer.scene.primitives.remove(billboards);
-      viewer.scene.primitives.remove(polylines);
-      viewer.scene.primitives.remove(clusterBillboards);
-      viewer.scene.primitives.remove(clusterBadges);
+      safeViewerCleanup(viewer, () => {
+        viewer.scene.primitives.remove(billboards);
+        viewer.scene.primitives.remove(polylines);
+        viewer.scene.primitives.remove(clusterBillboards);
+        viewer.scene.primitives.remove(clusterBadges);
+      });
       clusterBillboardsRef.current = null;
       clusterBadgesRef.current = null;
+      clusterSlotsRef.current = [];
     };
     // engine.fleetVersion: WS motorunda veri asenkron geldiğinden (mount anında
     // acRef boş olabilir), aircraftCount tek başına yeterli değil — filo BÜYÜKLÜĞÜ
@@ -254,8 +284,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
         // Düzeltme: kümeli sayılma kararı VE rozet render'ı AYNI döngüde, AYNI
         // veriden yapılır — ikisi hiçbir zaman birbirinden sapamaz.
         const rawClustered = new Set();
-        clusterBillboardsRef.current.removeAll();
-        clusterBadgesRef.current.removeAll();
+        let visibleClusterCount = 0;
         for (const g of groups) {
           // Schmitt-trigger: yeni bir küme CLUSTER_MIN_COUNT ister, ama bir
           // önceki turda zaten kümeli olan üyeler içeren bir grup, sınırda bir
@@ -270,23 +299,21 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
           const avgLng = g.reduce((s, m) => s + m.ac.currentCoords[1], 0) / g.length;
           const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, 0, undefined, scratchClusterPos);
 
-          clusterBillboardsRef.current.add({
-            position, width: 34, height: 34,
-            image: AIRCRAFT_ICON_CANVASES.idle,
-            color: CLUSTER_COLOR, // tek/tutarlı küme rengi — içindeki uçakların karışık sürü renkleri DEĞİL
-            disableDepthTestDistance: Number.POSITIVE_INFINITY,
-          });
-          clusterBadgesRef.current.add({
-            position,
-            text: `${g.length}`,
-            font: "700 12px monospace",
-            pixelOffset: CLUSTER_BADGE_OFFSET,
-            showBackground: true,
-            backgroundColor: CLUSTER_COLOR.withAlpha(0.95),
-            backgroundPadding: new Cesium.Cartesian2(4, 2),
-            fillColor: Cesium.Color.WHITE,
-            disableDepthTestDistance: Number.POSITIVE_INFINITY,
-          });
+          let slot = clusterSlotsRef.current[visibleClusterCount];
+          if (!slot) {
+            slot = createClusterSlot(clusterBillboardsRef.current, clusterBadgesRef.current);
+            clusterSlotsRef.current[visibleClusterCount] = slot;
+          }
+          slot.billboard.position = position;
+          slot.billboard.show = true;
+          slot.badge.position = position;
+          slot.badge.text = `${g.length}`;
+          slot.badge.show = true;
+          visibleClusterCount++;
+        }
+        for (let i = visibleClusterCount; i < clusterSlotsRef.current.length; i++) {
+          clusterSlotsRef.current[i].billboard.show = false;
+          clusterSlotsRef.current[i].badge.show = false;
         }
         lastClusteredIdsRef.current = rawClustered;
       }

@@ -9,7 +9,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2, centroid } from "../engine/geometry.js";
 import { formatDistanceMeters, formatAreaM2 } from "../engine/formatters.js";
-import { pickGroundLatLng, pixelDistance, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
@@ -127,7 +127,7 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
   useEffect(() => {
     if (!viewer) return;
     const entities = measurements.map(m => addMeasurementEntity(viewer, m)).filter(Boolean);
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, measurements]);
 
   // Devam eden çizim önizlemesi — çizgi/çokgen son tıklanan noktadan İMLECE
@@ -174,7 +174,7 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
         }
       }
     }
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, mode, points, hoverPoint]);
 
   const labelItems = measurements.map(m => ({

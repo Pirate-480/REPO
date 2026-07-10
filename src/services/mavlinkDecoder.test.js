@@ -131,7 +131,7 @@ describe("mavlinkMessagesToWireRows", () => {
     expect(swarmId).toBe(7);
     expect(lat).toBeCloseTo(40.9769, 6);
     expect(lon).toBeCloseTo(28.8146, 6);
-    expect(alt).toBeCloseTo(2500, 6);
+    expect(alt).toBeCloseTo(8202.0997375, 6); // mm MSL -> meters -> feet
     expect(heading).toBeCloseTo(90, 6);
     expect(speed).toBeCloseTo(Math.hypot(300, 400) / 100 * 3.6, 6); // cm/s -> km/h
   });

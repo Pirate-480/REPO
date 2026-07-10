@@ -4,12 +4,18 @@
 // çizilen bir rota da kaydedilir (sonra atanmak üzere), sadece hiçbir İHA'ya
 // gönderilmez ve bu durum `notify` ile kullanıcıya bildirilir.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 export function useRouteTool({ drawingStore, interactionMode, toggle, setInteractionMode, engine, selection, formationRef, notify }) {
   const [editingId, setEditingId] = useState(null);
 
-  const items = drawingStore.drawings.filter(d => d.type === "route");
+  // Memoized against the stable `drawings` array — see useZoneTool.js's
+  // comment on the same pattern (fixes RouteDrawLayer re-creating every
+  // route entity on every ~200ms telemetry tick).
+  const items = useMemo(
+    () => drawingStore.drawings.filter(d => d.type === "route"),
+    [drawingStore.drawings],
+  );
 
   const onFinish = (waypoints) => {
     if (waypoints && waypoints.length >= 2) {

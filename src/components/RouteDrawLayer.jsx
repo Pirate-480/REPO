@@ -10,7 +10,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
@@ -84,7 +84,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
       }));
     }
     points.forEach((p, i) => entities.push(viewer.entities.add(numberedPoint(latLngToCartesian(p), i))));
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points]);
 
   // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.
@@ -110,7 +110,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
         numberedPoint(latLngToCartesian(p), i, { pixelSize: 6, alpha: 0.75 })
       )));
     });
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, routes]);
 
   const labelItems = routes.map(r => ({

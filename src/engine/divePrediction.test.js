@@ -23,7 +23,7 @@ describe("computeDivePoint", () => {
 
   it("yatay mesafe = irtifa / tan(25°) formülüyle eşleşmeli", () => {
     const res = computeDivePoint(ac({ altitude: 1000 }));
-    const expected = 1000 / Math.tan((DIVE_ANGLE_DEG * Math.PI) / 180);
+    const expected = (1000 * 0.3048) / Math.tan((DIVE_ANGLE_DEG * Math.PI) / 180);
     expect(res.horizontalDistanceM).toBeCloseTo(expected, 3);
   });
 

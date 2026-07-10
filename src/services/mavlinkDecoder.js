@@ -66,6 +66,7 @@ const V2_START_BYTE = 0xfd;
 // STX(1)+LEN(1)+INCOMPAT(1)+COMPAT(1)+SEQ(1)+SYSID(1)+COMPID(1)+MSGID(3) — MAVLink v2 spesifikasyonu.
 const HEADER_SIZE = 10;
 const CRC_SIZE = 2;
+const METERS_TO_FEET = 3.280839895;
 
 // Şu an tüketilen mesaj tipleri — HEARTBEAT gibi diğer tanınan (CRC'si geçerli)
 // mesajlar başarıyla ayrıştırılıp akıştan doğru şekilde atlanır ama listeye
@@ -152,8 +153,10 @@ export function decodeMavlinkBatch(arrayBuffer) {
 }
 
 // `GlobalPositionInt` mesajlarını mevcut iç "wire row" şekline
-// ([aircraftId, swarmId, lat, lon, alt, heading, speed] — bkz.
-// telemetryReconciler.js#mergeFrame) çevirir; bu sayede mergeFrame HİÇ
+// ([aircraftId, swarmId, lat, lon, altFt, heading, speed] — bkz.
+// telemetryReconciler.js#mergeFrame) çevirir; UI/simülasyon tarafında uçak
+// irtifası feet olarak tutulur, MAVLink GLOBAL_POSITION_INT.alt ise mm MSL'dir.
+// Bu sayede mergeFrame HİÇ
 // DEĞİŞTİRİLMEDEN yeniden kullanılabiliyor. Attitude gibi diğer çözülmüş
 // mesajlar bu adaptörden geçmez (şu anki şema roll/pitch taşımıyor —
 // bkz. mergeFrame'deki placeholder alanlar).
@@ -168,7 +171,7 @@ export function mavlinkMessagesToWireRows(messages, sysidToAircraftId, swarmId) 
       swarmId,
       message.lat / 1e7,
       message.lon / 1e7,
-      message.alt / 1000,
+      (message.alt / 1000) * METERS_TO_FEET,
       message.hdg / 100,
       Math.hypot(message.vx, message.vy) / 100 * 3.6,
     ]);

@@ -7,7 +7,7 @@
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
-import { latLngToCartesian, groundElevationMeters } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, groundElevationMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 
 // items: [{ id, anchor:[lat,lng], label, className }]
 export default function CesiumLabelOverlay({ viewer, items }) {
@@ -37,7 +37,7 @@ export default function CesiumLabelOverlay({ viewer, items }) {
     };
     viewer.scene.postRender.addEventListener(update);
     update();
-    return () => viewer.scene.postRender.removeEventListener(update);
+    return () => safeViewerCleanup(viewer, () => viewer.scene.postRender.removeEventListener(update));
   }, [viewer]);
 
   return (

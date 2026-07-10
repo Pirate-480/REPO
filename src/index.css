@@ -655,6 +655,60 @@ html, body, #root {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.collapsed-subtools {
+  --collapsed-subtool-color: var(--c-accent);
+  position: fixed;
+  z-index: calc(var(--z-sidebar) + 12);
+  transform: translateY(-50%);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 5px;
+  border: 1px solid color-mix(in srgb, var(--collapsed-subtool-color) 46%, var(--c-border));
+  background:
+    linear-gradient(90deg, color-mix(in srgb, var(--collapsed-subtool-color) 10%, transparent), transparent 72%),
+    var(--c-panel-2);
+  box-shadow: 0 10px 28px rgba(0,0,0,.52), inset 0 0 14px color-mix(in srgb, var(--collapsed-subtool-color) 10%, transparent);
+  backdrop-filter: var(--blur);
+}
+.collapsed-subtools::before {
+  content: "";
+  position: absolute;
+  left: -7px;
+  top: 50%;
+  width: 7px;
+  height: 1px;
+  background: color-mix(in srgb, var(--collapsed-subtool-color) 54%, transparent);
+}
+.collapsed-subtools--ruler { --collapsed-subtool-color: var(--tool-ruler); }
+.collapsed-subtools--draw { --collapsed-subtool-color: var(--tool-zone); }
+.collapsed-subtool-btn {
+  --collapsed-subtool-color: var(--c-accent);
+  width: 28px;
+  height: 28px;
+  display: grid;
+  place-items: center;
+  border: 1px solid color-mix(in srgb, var(--collapsed-subtool-color) 24%, transparent);
+  background: rgba(0,0,0,.28);
+  color: var(--c-muted);
+  cursor: pointer;
+  transition: transform .12s ease-out, border-color .12s, background-color .12s, color .12s;
+}
+.collapsed-subtool-btn:hover {
+  transform: translateX(1px);
+  border-color: color-mix(in srgb, var(--collapsed-subtool-color) 62%, transparent);
+  background: color-mix(in srgb, var(--collapsed-subtool-color) 12%, rgba(0,0,0,.22));
+  color: var(--c-text);
+}
+.collapsed-subtool-btn.active {
+  border-color: var(--collapsed-subtool-color);
+  background: color-mix(in srgb, var(--collapsed-subtool-color) 22%, transparent);
+  color: var(--collapsed-subtool-color);
+  box-shadow: inset 0 0 10px color-mix(in srgb, var(--collapsed-subtool-color) 24%, transparent);
+}
+.collapsed-subtool-btn[data-tool="ruler"] { --collapsed-subtool-color: var(--tool-ruler); }
+.collapsed-subtool-btn[data-tool="zone"] { --collapsed-subtool-color: var(--tool-zone); }
+.collapsed-subtool-btn[data-tool="route"] { --collapsed-subtool-color: var(--tool-route); }
 .side-panel--collapsed .subtool-group { display: none; }
 
 /* Panel genişletilmişken: ikon + PARLAK, görünür metin (tooltip'e güvenmeden

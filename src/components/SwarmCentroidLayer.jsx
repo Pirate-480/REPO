@@ -9,7 +9,7 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { computeSwarmCentroid } from "../engine/swarmMath.js";
-import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 
 const CENTROID_COLOR = Cesium.Color.fromCssColorString("#ffd23f");
 
@@ -22,7 +22,7 @@ export default function SwarmCentroidLayer({ viewer, engine, selection }) {
     const removeEntity = (swarmId) => {
       const entity = entitiesBySwarmRef.current.get(swarmId);
       if (!entity) return;
-      viewer.entities.remove(entity);
+      safeViewerCleanup(viewer, () => viewer.entities.remove(entity));
       entitiesBySwarmRef.current.delete(swarmId);
     };
 

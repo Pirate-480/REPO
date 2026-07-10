@@ -14,7 +14,7 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { computeDivePoint } from "../engine/divePrediction.js";
-import { latLngToCartesian, aircraftDisplayHeight } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, aircraftDisplayHeight, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 
 const DIVE_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
 
@@ -34,7 +34,7 @@ export default function DivePredictionLayer({ viewer, engine, selection, enabled
     const removeEntity = (id) => {
       const entity = entitiesByIdRef.current.get(id);
       if (!entity) return;
-      viewer.entities.remove(entity);
+      safeViewerCleanup(viewer, () => viewer.entities.remove(entity));
       entitiesByIdRef.current.delete(id);
     };
     const clearAll = () => {

@@ -8,7 +8,7 @@
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
-import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
 export default function TargetGoToButton({ viewer, targets, hoveredTargetId, hasSelection, onGoTo }) {
@@ -30,7 +30,7 @@ export default function TargetGoToButton({ viewer, targets, hoveredTargetId, has
     };
     viewer.scene.postRender.addEventListener(update);
     update();
-    return () => viewer.scene.postRender.removeEventListener(update);
+    return () => safeViewerCleanup(viewer, () => viewer.scene.postRender.removeEventListener(update));
   }, [viewer, target]);
 
   if (!target) return null;

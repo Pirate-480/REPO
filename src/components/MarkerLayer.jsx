@@ -6,7 +6,7 @@
 
 import { useEffect } from "react";
 import * as Cesium from "cesium";
-import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const MARKER_COLOR = Cesium.Color.fromCssColorString("#00e676");
@@ -28,7 +28,7 @@ export default function MarkerLayer({ viewer, markers }) {
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
       },
     }));
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, markers]);
 
   const labelItems = markers.map(m => ({

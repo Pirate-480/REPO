@@ -6,7 +6,7 @@
 // useRouteTool, useTargetTool, useMeasureTool). Cesium viewer'ın kurulumu
 // useCesiumViewer'da, tick döngüsü/çarpışma tespiti/marker render'ı ve fare
 // yönetimi kendi modüllerinde (engine/, AircraftLayer, MapLasso) yaşıyor.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import { latLngToCartesian, groundElevationMeters } from "../engine/cesiumInteraction.js";
@@ -69,7 +69,14 @@ export default function MapWindow() {
   const engine    = dataSource === "SIM" ? simEngine : wsEngine;
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
-  const markers = drawingStore.drawings.filter(d => d.type === "marker");
+  // Memoized against the stable `drawings` array — see useZoneTool.js's
+  // comment on the same pattern (fixes MarkerLayer re-creating every marker
+  // entity on every ~200ms telemetry tick, the source of the map's visible
+  // zone/route/target/marker flicker).
+  const markers = useMemo(
+    () => drawingStore.drawings.filter(d => d.type === "marker"),
+    [drawingStore.drawings],
+  );
 
   const [targetCoord, setTargetCoord] = useState(null);
   const [clock,       setClock]       = useState(new Date());

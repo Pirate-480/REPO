@@ -3,13 +3,19 @@
 // hedefi drawingStore'a ekleyip düzenleme panelini otomatik açması, ve
 // drawingStore'daki "target" tipi kayıtların düzenleme/silme akışı.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 
 export function useTargetTool({ drawingStore, interactionMode, toggle, setInteractionMode }) {
   const [editingId, setEditingId] = useState(null);
 
-  const items = drawingStore.drawings.filter(d => d.type === "target");
+  // Memoized against the stable `drawings` array — see useZoneTool.js's
+  // comment on the same pattern (fixes TargetLayer re-creating every target
+  // entity on every ~200ms telemetry tick).
+  const items = useMemo(
+    () => drawingStore.drawings.filter(d => d.type === "target"),
+    [drawingStore.drawings],
+  );
 
   const onMapClick = (latlng) => {
     const preset = TARGET_IMPORTANCE_LEVELS[0];
