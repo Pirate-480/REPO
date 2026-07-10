@@ -70,29 +70,29 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
   const numberedPoint = (position, index, { pixelSize = 16, alpha = 1, activeVertex = false } = {}) => {
     const markerSize = activeVertex ? pixelSize + 4 : (index === 0 ? pixelSize + 2 : pixelSize);
     return {
-    position,
-    point: {
-      pixelSize: markerSize,
-      color: activeVertex ? Cesium.Color.WHITE.withAlpha(0.92) : ROUTE_COLOR.withAlpha(0.28 * alpha),
-      outlineColor: ROUTE_COLOR.withAlpha(alpha),
-      outlineWidth: activeVertex ? 3 : 2,
-      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-      disableDepthTestDistance: Number.POSITIVE_INFINITY,
-    },
-    label: {
-      text: String(index + 1),
-      font: `800 ${markerSize >= 18 ? 11 : 10}px monospace`,
-      fillColor: activeVertex ? ROUTE_COLOR : Cesium.Color.WHITE.withAlpha(alpha),
-      outlineColor: Cesium.Color.BLACK.withAlpha(0.75),
-      outlineWidth: 2,
-      style: Cesium.LabelStyle.FILL_AND_OUTLINE,
-      horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
-      verticalOrigin: Cesium.VerticalOrigin.CENTER,
-      pixelOffset: new Cesium.Cartesian2(0, 0),
-      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-      disableDepthTestDistance: Number.POSITIVE_INFINITY,
-    },
-  };
+      position,
+      point: {
+        pixelSize: markerSize,
+        color: activeVertex ? Cesium.Color.WHITE.withAlpha(0.92) : ROUTE_COLOR.withAlpha(0.28 * alpha),
+        outlineColor: ROUTE_COLOR.withAlpha(alpha),
+        outlineWidth: activeVertex ? 3 : 2,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+      label: {
+        text: String(index + 1),
+        font: `800 ${markerSize >= 18 ? 11 : 10}px monospace`,
+        fillColor: activeVertex ? ROUTE_COLOR : Cesium.Color.WHITE.withAlpha(alpha),
+        outlineColor: Cesium.Color.BLACK.withAlpha(0.75),
+        outlineWidth: 2,
+        style: Cesium.LabelStyle.FILL_AND_OUTLINE,
+        horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
+        verticalOrigin: Cesium.VerticalOrigin.CENTER,
+        pixelOffset: new Cesium.Cartesian2(0, 0),
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+    };
   };
 
   const previewPoint = (position) => ({
@@ -108,7 +108,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
   });
 
   useEffect(() => {
-    if (!viewer || !active || (points.length === 0 && !hoverPoint)) return;
+    if (!viewer || !active || points.length === 0) return;
     const entities = [];
     const linePoints = hoverPoint && points.length > 0 ? [...points, hoverPoint] : points;
     if (linePoints.length > 1) {
@@ -157,8 +157,8 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
   const labelItems = routes.map(r => ({
     id: r.id,
     anchor: r.coordinates[0],
-    label: r.properties.name || "Route",
-    className: "cesium-target-label",
+    label: r.properties.name ? `ROUTE: ${r.properties.name}` : "ROUTE",
+    className: "cesium-route-label",
   }));
 
   return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;

@@ -135,6 +135,7 @@ html, body, #root {
   letter-spacing: .02em;
 }
 .cesium-target-label { transform: translate(10px, -50%); border-color: color-mix(in srgb, var(--c-gold) 45%, var(--c-border)); }
+.cesium-route-label { transform: translate(10px, -50%); color: var(--c-accent); border-color: color-mix(in srgb, var(--c-accent) 48%, var(--c-border)); background: rgba(4, 13, 15, .78); }
 .cesium-zone-label { transform: translate(-50%, -50%); color: var(--c-danger); border-color: color-mix(in srgb, var(--c-danger) 55%, var(--c-border)); background: rgba(12, 5, 7, .78); }
 .cesium-measure-label { transform: translate(-50%, -50%); color: var(--c-warning); border-color: color-mix(in srgb, var(--c-warning) 48%, var(--c-border)); background: rgba(12, 8, 3, .78); }
 /* Henüz kaydedilmemiş, imleçle birlikte hareket eden canlı ölçüm — bitmiş
@@ -672,6 +673,7 @@ html, body, #root {
   box-shadow: 0 10px 28px rgba(0,0,0,.52), inset 0 0 14px color-mix(in srgb, var(--collapsed-subtool-color) 10%, transparent);
   backdrop-filter: var(--blur);
 }
+.collapsed-subtools--priority { z-index: calc(var(--z-modal) - 20); }
 .collapsed-subtools::before {
   content: "";
   position: absolute;

@@ -74,6 +74,8 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
     const finished = pointsRef.current;
     pointsRef.current = [];
     setPoints([]);
+    setHoverPoint(null);
+    setNearClose(false);
     onFinishRef.current(finished);
   };
 
@@ -155,7 +157,7 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
   // sadece YERLEŞTİRİLMİŞ noktalar arasında çizgi vardı, kullanıcı bir
   // sonraki tıkın nereye denk geleceğini önceden GÖREMİYORDU.
   useEffect(() => {
-    if (!viewer || !active || (points.length === 0 && !hoverPoint)) return;
+    if (!viewer || !active || points.length === 0) return;
     const entities = [];
     // Çizim önizlemesi (hem çizgi hem noktalar) de aynı height:0/derinlik-testi
     // sorunundan etkileniyordu — kullanıcı gerçek arazi üzerinde çokgen
@@ -199,6 +201,19 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     })));
+    if (hoverPoint && points.length > 0 && !nearClose) {
+      entities.push(viewer.entities.add({
+        position: latLngToCartesian(hoverPoint),
+        point: {
+          pixelSize: 11,
+          color: Cesium.Color.WHITE.withAlpha(0.9),
+          outlineColor: ZONE_COLOR,
+          outlineWidth: 3,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+      }));
+    }
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points, hoverPoint, nearClose]);
 

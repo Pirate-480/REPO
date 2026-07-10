@@ -55,6 +55,10 @@ const SYSTEM_CATEGORIES = [
 
 const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
 const HUD_CFG_WIDTH = 300;
+const COLLAPSED_SUBTOOL_BUTTON_SIZE = 28;
+const COLLAPSED_SUBTOOL_GAP = 4;
+const COLLAPSED_SUBTOOL_PADDING_Y = 10;
+const COLLAPSED_SUBTOOL_EDGE_MARGIN = 8;
 
 const DEFAULT_HUD_CONFIG = {
   density: "compact",
@@ -144,6 +148,18 @@ export default function SidePanel({
     if (!collapsed) setCollapsedFlyoutTop(null);
   }, [collapsed]);
 
+  useEffect(() => {
+    if (!collapsed || !openFlyout || typeof window === "undefined") return;
+    const anchorRef = openFlyout === "RULER" ? rulerButtonRef : drawButtonRef;
+    const updateAnchor = () => {
+      const rect = anchorRef.current?.getBoundingClientRect();
+      if (rect) setCollapsedFlyoutTop(rect.top + rect.height / 2);
+    };
+    updateAnchor();
+    window.addEventListener("resize", updateAnchor);
+    return () => window.removeEventListener("resize", updateAnchor);
+  }, [collapsed, openFlyout]);
+
   const handleSelectAll    = () => onSelectMany(acs.map(a => a.id));
   const handleSelectAlarm  = () => onSelectMany(acs.filter(a => a.geofenceAlert || a.collisionAlert).map(a => a.id));
   const handleSelectLowBat = () => onSelectMany(acs.filter(a => a.battery < 20).map(a => a.id));
@@ -219,6 +235,19 @@ export default function SidePanel({
     MEASUREMENTS: measurements.length, MARKERS: markers.length,
     MISSIONS: activeMissions.length, ALERTS: alertCount, FLEET: acs.length,
   }[id] ?? null);
+
+  const collapsedSubtoolCount = openFlyout === "RULER" ? MEASURE_MODES.length : 2;
+  const collapsedSubtoolHeight =
+    COLLAPSED_SUBTOOL_PADDING_Y +
+    collapsedSubtoolCount * COLLAPSED_SUBTOOL_BUTTON_SIZE +
+    Math.max(0, collapsedSubtoolCount - 1) * COLLAPSED_SUBTOOL_GAP;
+  const collapsedSubtoolTop = (() => {
+    const fallbackTop = collapsedFlyoutTop ?? 96;
+    if (typeof window === "undefined") return Math.max(48, fallbackTop);
+    const minTop = COLLAPSED_SUBTOOL_EDGE_MARGIN + collapsedSubtoolHeight / 2;
+    const maxTop = Math.max(minTop, window.innerHeight - COLLAPSED_SUBTOOL_EDGE_MARGIN - collapsedSubtoolHeight / 2);
+    return Math.min(Math.max(fallbackTop, minTop), maxTop);
+  })();
 
   const categoryRow = (items) => (
     <div className="category-row">
@@ -486,10 +515,10 @@ export default function SidePanel({
   const collapsedSubtools = collapsed && openFlyout && typeof document !== "undefined"
     ? createPortal(
       <div
-        className={`collapsed-subtools collapsed-subtools--${openFlyout.toLowerCase()}`}
+        className={`collapsed-subtools collapsed-subtools--${openFlyout.toLowerCase()} ${openPopups.some(p => p.pinned) ? "collapsed-subtools--priority" : ""}`}
         style={{
           left: SIDEBAR_WIDTH.collapsed + 6,
-          top: Math.max(48, collapsedFlyoutTop ?? 96),
+          top: collapsedSubtoolTop,
         }}
         role="toolbar"
         aria-label={`${openFlyout === "RULER" ? "Ruler" : "Draw"} subtools`}

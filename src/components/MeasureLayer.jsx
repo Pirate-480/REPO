@@ -43,6 +43,27 @@ function anchorFor(m) {
   return m.properties.kind === "CIRCLE" ? m.coordinates[0] : centroid(m.coordinates);
 }
 
+function measurementVertexEntity(viewer, coordinate, index, count, emphasizeEndpoint = true) {
+  const isEndpoint = emphasizeEndpoint && (index === 0 || index === count - 1);
+  return viewer.entities.add({
+    position: latLngToCartesian(coordinate),
+    point: {
+      pixelSize: isEndpoint ? 12 : 9,
+      color: isEndpoint ? Cesium.Color.WHITE.withAlpha(0.9) : MEASURE_COLOR.withAlpha(0.92),
+      outlineColor: MEASURE_COLOR,
+      outlineWidth: isEndpoint ? 3 : 1,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+  });
+}
+
+function measurementVertexEntities(viewer, coordinates, emphasizeEndpoints = true) {
+  return coordinates.map((coordinate, index) => (
+    measurementVertexEntity(viewer, coordinate, index, coordinates.length, emphasizeEndpoints)
+  ));
+}
+
 export default function MeasureLayer({ viewer, measurements, active, mode, onFinish, onCancel }) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]);
@@ -86,6 +107,7 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
   const finish = (finalPoints) => {
     pointsRef.current = [];
     setPoints([]);
+    setHoverPoint(null);
     if (mode === "CIRCLE" && finalPoints.length === 2) {
       const radius = haversineMeters(finalPoints[0], finalPoints[1]);
       onFinishRef.current("CIRCLE", [finalPoints[0]], { radiusMeters: radius });
@@ -126,7 +148,7 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
   // Kalıcı ölçümler
   useEffect(() => {
     if (!viewer) return;
-    const entities = measurements.map(m => addMeasurementEntity(viewer, m)).filter(Boolean);
+    const entities = measurements.flatMap(m => addMeasurementEntities(viewer, m));
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, measurements]);
 
@@ -158,6 +180,9 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
         },
       })));
+      if (hoverPoint && points.length > 0) {
+        entities.push(measurementVertexEntity(viewer, hoverPoint, points.length, points.length + 1, true));
+      }
     } else {
       if (points.length === 1) {
         entities.push(viewer.entities.add({
@@ -176,15 +201,18 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
           // A zero-radius ellipse (mouse hasn't moved off the center point
           // yet) crashes Cesium's EllipseGeometry with "normalized result is
           // not a number" — skip the preview until there's an actual radius.
-          if (radius > 0) entities.push(viewer.entities.add({
-            position: latLngToCartesian(points[0]),
-            ellipse: {
-              semiMajorAxis: radius, semiMinorAxis: radius,
-              heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-              material: MEASURE_COLOR.withAlpha(0.1),
-              outline: true, outlineColor: MEASURE_COLOR,
-            },
-          }));
+          if (radius > 0) {
+            entities.push(viewer.entities.add({
+              position: latLngToCartesian(points[0]),
+              ellipse: {
+                semiMajorAxis: radius, semiMinorAxis: radius,
+                heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+                material: MEASURE_COLOR.withAlpha(0.1),
+                outline: true, outlineColor: MEASURE_COLOR,
+              },
+            }));
+            entities.push(measurementVertexEntity(viewer, hoverPoint, 1, 2, true));
+          }
         }
       }
     }
@@ -224,7 +252,7 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
   return <CesiumLabelOverlay viewer={viewer} items={[...labelItems, ...liveLabelItems]} />;
 }
 
-function addMeasurementEntity(viewer, m) {
+function addMeasurementEntities(viewer, m) {
   const { kind } = m.properties;
   const id = `measurement-${m.id}`;
   // height:0 yerine CLAMP_TO_GROUND — bkz. ZoneDrawLayer.jsx'in aynı konudaki
@@ -232,8 +260,8 @@ function addMeasurementEntity(viewer, m) {
   // height:0'da kalan bir dolgu, arazinin gerçek yüksekliği 0'ın üstünde
   // olduğu HER yerde derinlik testiyle tamamen gizleniyordu.
   if (kind === "AREA") {
-    if (!hasValidRing(m.coordinates)) return null;
-    return viewer.entities.add({
+    if (!hasValidRing(m.coordinates)) return [];
+    const polygon = viewer.entities.add({
       id,
       polygon: {
         hierarchy: m.coordinates.map(p => latLngToCartesian(p)),
@@ -243,10 +271,11 @@ function addMeasurementEntity(viewer, m) {
         outlineColor: MEASURE_COLOR,
       },
     });
+    return [polygon, ...measurementVertexEntities(viewer, m.coordinates, false)];
   }
   if (kind === "CIRCLE") {
-    if (!(m.properties.radiusMeters > 0)) return null;
-    return viewer.entities.add({
+    if (!(m.properties.radiusMeters > 0)) return [];
+    const circle = viewer.entities.add({
       id,
       position: latLngToCartesian(m.coordinates[0]),
       ellipse: {
@@ -258,12 +287,12 @@ function addMeasurementEntity(viewer, m) {
         outlineColor: MEASURE_COLOR,
       },
     });
+    return [circle, measurementVertexEntity(viewer, m.coordinates[0], 0, 1, true)];
   }
-  // Doğrusal ölçüm bitince "neon glow" ile parlar (PolylineGlowMaterial) —
-  // devam eden çizim önizlemesindeki sade kesikli çizgiden görsel olarak
-  // ayrışsın diye; toplam mesafe zaten labelItems/measurementLabel üzerinden
-  // çizginin ortasına (centroid — 2 noktalık doğruda tam orta) sabit etiket olarak basılıyor.
-  return viewer.entities.add({
+  if (!m.coordinates || m.coordinates.length < 2) return [];
+  // Finished linear measurements keep the same amber tactical language as the
+  // live preview, with permanent vertex anchors for start/end/intermediate points.
+  const line = viewer.entities.add({
     id,
     polyline: {
       positions: m.coordinates.map(p => latLngToCartesian(p)),
@@ -272,4 +301,5 @@ function addMeasurementEntity(viewer, m) {
       material: new Cesium.PolylineDashMaterialProperty({ color: MEASURE_COLOR.withAlpha(0.9), dashLength: 10 }),
     },
   });
+  return [line, ...measurementVertexEntities(viewer, m.coordinates)];
 }

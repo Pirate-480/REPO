@@ -229,6 +229,11 @@ export default function MapWindow() {
     setFollowAircraftId(current => current === aircraftId ? null : aircraftId);
   };
 
+  const suppressBrowserContextMenu = (event) => {
+    if (typeof event.target?.closest === "function" && event.target.closest("input, textarea, select, [contenteditable='true']")) return;
+    event.preventDefault();
+  };
+
   // Re-centers EVERY engine tick (33ms/~30Hz) — the same rate AircraftLayer.jsx
   // already moves the billboards at with no throttle, so the aircraft and the
   // camera move in lockstep. An earlier version throttled this to 1/sec, which
@@ -295,7 +300,10 @@ export default function MapWindow() {
   const singleAc    = selCount === 1 ? acs.find(a => a.selected) : null;
 
   return (
-    <div className={`gcs-root ${selCount > 0 ? "has-command-bar has-right-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} density-${hudConfig.density} accent-${hudConfig.accent} ${gcsClass}`}>
+    <div
+      className={`gcs-root ${selCount > 0 ? "has-command-bar has-right-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} density-${hudConfig.density} accent-${hudConfig.accent} ${gcsClass}`}
+      onContextMenu={suppressBrowserContextMenu}
+    >
 
       <FormationBar
         selectedIds={selection.selectedIds}
@@ -589,7 +597,7 @@ export default function MapWindow() {
       {routeNotice.message && (
         <div className="error-toast error-toast--info">
           <span className="error-toast__msg">ℹ {routeNotice.message}</span>
-          <button className="error-toast__close" onClick={routeNotice.clear}>KAPAT</button>
+          <button className="error-toast__close" onClick={routeNotice.clear}>CLOSE</button>
         </div>
       )}
     </div>
