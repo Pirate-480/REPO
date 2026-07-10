@@ -47,6 +47,11 @@ export const ICON_PATHS = {
     { t: "circle", cx: 4, cy: 12, r: 1.3, fill: true },
     { t: "circle", cx: 4, cy: 18, r: 1.3, fill: true },
   ]},
+  layers: { shapes: [
+    { t: "path", d: "M12 3.5 L21 8.2 L12 12.8 L3 8.2 Z" },
+    { t: "path", d: "M5.5 11.1 L12 14.5 L18.5 11.1" },
+    { t: "path", d: "M5.5 14.8 L12 18.2 L18.5 14.8" },
+  ]},
   settings: { shapes: [
     { t: "circle", cx: 12, cy: 12, r: 3 },
     { t: "path", d: "M12 3.5 L13.4 3.5 L14 6 L16.3 7 L18.5 5.6 L19.9 7 L18.5 9.2 L19.5 11.5 L22 12 L22 13.4 L19.5 14 L18.5 16.3 L19.9 18.5 L18.5 19.9 L16.3 18.5 L14 19.5 L13.4 22 L12 22 L11.5 19.5 L9.2 18.5 L7 19.9 L5.6 18.5 L7 16.3 L6 14 L3.5 13.4 L3.5 12 L6 11.5 L7 9.2 L5.6 7 L7 5.6 L9.2 7 L11.5 6 Z", fill: false },

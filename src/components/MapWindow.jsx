@@ -27,6 +27,8 @@ import { useTargetTool } from "../hooks/useTargetTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
 import { useBlackboxReport } from "../hooks/useBlackboxReport.js";
 import { useDrawingFileIO } from "../hooks/useDrawingFileIO.js";
+import { collectSnapCandidates } from "../engine/snapGeometry.js";
+import { analyzeRoutePreflight } from "../engine/routePreflight.js";
 
 import FormationBar   from "./FormationBar.jsx";
 import SidePanel      from "./SidePanel.jsx";
@@ -50,10 +52,20 @@ import ExpanderPanel  from "./ExpanderPanel.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
+import DrawingEditHandlesLayer from "./DrawingEditHandlesLayer.jsx";
 import SwarmSwapModal from "./SwarmSwapModal.jsx";
 import SwarmCreateModal from "./SwarmCreateModal.jsx";
 
 const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
+const DEFAULT_LAYER_VISIBILITY = {
+  zones: true,
+  routes: true,
+  targets: true,
+  measurements: true,
+  markers: true,
+  labels: true,
+  trails: true,
+};
 
 export default function MapWindow() {
   //Sistem ayaga kalktiginda kac adet ucan arac olacagini belirler.
@@ -114,6 +126,8 @@ export default function MapWindow() {
     showCommandHint: true,
     showBottomHint: true,
     alertFilter: { info: true, warning: true, danger: true },
+    layerVisibility: DEFAULT_LAYER_VISIBILITY,
+    snapToGeometry: false,
   });
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
@@ -138,11 +152,35 @@ export default function MapWindow() {
     drawingStore, interactionMode, toggle, setInteractionMode,
     engine, selection, formationRef, notify: routeNotice.show,
   });
-
+  const layerVisibility = useMemo(
+    () => ({ ...DEFAULT_LAYER_VISIBILITY, ...(hudConfig.layerVisibility ?? {}) }),
+    [hudConfig.layerVisibility],
+  );
+  const snapToGeometry = hudConfig.snapToGeometry === true;
+  const visibleZones = layerVisibility.zones ? zoneTool.items : [];
+  const visibleRoutes = layerVisibility.routes ? routeTool.items : [];
+  const visibleTargets = layerVisibility.targets ? targetTool.items : [];
+  const snapCandidates = useMemo(
+    () => collectSnapCandidates({
+      routes: routeTool.items,
+      zones: zoneTool.items,
+      targets: targetTool.items,
+      markers,
+      measurements: measureTool.items,
+    }),
+    [routeTool.items, zoneTool.items, targetTool.items, markers, measureTool.items],
+  );
   const blackbox = useBlackboxReport({ engine });
   const fileIO   = useDrawingFileIO({ drawingStore });
   const mapDivRef = useRef(null);
   const viewer = useCesiumViewer(mapDivRef);
+  const routePreflightById = useMemo(() => {
+    const entries = routeTool.items.map(route => [
+      route.id,
+      analyzeRoutePreflight(route, zoneTool.items, viewer),
+    ]);
+    return Object.fromEntries(entries);
+  }, [routeTool.items, zoneTool.items, viewer]);
 
   // ── Harita etkileşim ref'leri (MapLasso) + orta çift-tık/ölçüm menüsü state'i —
   // bkz. hooks/useMapInteractions.js
@@ -349,6 +387,12 @@ export default function MapWindow() {
         centerOfMassRef={engine.centerOfMassRef}
         hudConfig={hudConfig}
         onHudConfigChange={setHudConfig}
+        layerVisibility={layerVisibility}
+        onLayerVisibilityChange={(nextVisibility) => setHudConfig(prev => ({ ...prev, layerVisibility: nextVisibility }))}
+        onApplyLayerPreset={(nextVisibility) => setHudConfig(prev => ({ ...prev, layerVisibility: nextVisibility }))}
+        snapToGeometry={snapToGeometry}
+        onSnapToGeometryChange={(value) => setHudConfig(prev => ({ ...prev, snapToGeometry: value }))}
+        routePreflightById={routePreflightById}
         onGoToLocation={focusCameraOnPoint}
         onSendRouteToSelection={routeTool.sendToSelection}
       />
@@ -391,9 +435,9 @@ export default function MapWindow() {
               onOpenContextMenuRef={onOpenContextMenuRef}
               onTargetHoverRef={onTargetHoverRef}
               acRef={engine.acRef}
-              targets={targetTool.items}
-              zones={zoneTool.items}
-              routes={routeTool.items}
+              targets={visibleTargets}
+              zones={visibleZones}
+              routes={visibleRoutes}
               setGcsClass={setGcsClass}
               mode={interactionMode}
             />
@@ -404,6 +448,10 @@ export default function MapWindow() {
               active={zoneTool.active}
               onFinish={zoneTool.onFinish}
               onCancel={zoneTool.onCancel}
+              visible={layerVisibility.zones}
+              showLabels={layerVisibility.labels}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -411,6 +459,10 @@ export default function MapWindow() {
               active={routeTool.active}
               onFinish={routeTool.onFinish}
               onCancel={routeTool.onCancel}
+              visible={layerVisibility.routes}
+              showLabels={layerVisibility.labels}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
             />
             <TargetLayer
               viewer={viewer}
@@ -418,6 +470,8 @@ export default function MapWindow() {
               active={targetTool.active}
               onMapClick={targetTool.onMapClick}
               onCancel={targetTool.onCancel}
+              visible={layerVisibility.targets}
+              showLabels={layerVisibility.labels}
             />
             <MeasureLayer
               viewer={viewer}
@@ -426,11 +480,25 @@ export default function MapWindow() {
               mode={measureTool.mode}
               onFinish={measureTool.onFinish}
               onCancel={measureTool.onCancel}
+              visible={layerVisibility.measurements}
+              showLabels={layerVisibility.labels}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
             />
 
-            <MarkerLayer viewer={viewer} markers={markers}/>
+            <MarkerLayer viewer={viewer} markers={markers} visible={layerVisibility.markers} showLabels={layerVisibility.labels}/>
 
-            <AircraftLayer viewer={viewer} engine={engine} selection={selection} aircraftCount={aircraftCount} swapPreviewIds={swapPreviewIds}/>
+            <DrawingEditHandlesLayer
+              viewer={viewer}
+              route={layerVisibility.routes ? routeTool.editing : null}
+              zone={layerVisibility.zones ? zoneTool.editing : null}
+              onUpdateRoute={(id, coordinates) => routeTool.save(id, { coordinates })}
+              onUpdateZone={(id, coordinates) => zoneTool.save(id, { coordinates })}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
+            />
+
+            <AircraftLayer viewer={viewer} engine={engine} selection={selection} aircraftCount={aircraftCount} swapPreviewIds={swapPreviewIds} showTrails={layerVisibility.trails}/>
 
             <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
 
@@ -440,7 +508,7 @@ export default function MapWindow() {
 
             <TargetGoToButton
               viewer={viewer}
-              targets={targetTool.items}
+              targets={visibleTargets}
               hoveredTargetId={hoveredTargetId}
               hasSelection={selCount > 0}
               onGoTo={(latlng) => onTargetRef.current(latlng)}
@@ -491,6 +559,11 @@ export default function MapWindow() {
         {mouseCoord && (
           <div className="bottom-bar__item">
             ALT: <span>{mouseElevation != null ? `${Math.round(mouseElevation)} m` : "—"}</span>
+          </div>
+        )}
+        {snapToGeometry && (
+          <div className="bottom-bar__item">
+            SNAP: <span>ON</span>
           </div>
         )}
         {(() => {

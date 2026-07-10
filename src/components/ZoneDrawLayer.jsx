@@ -11,6 +11,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { centroid } from "../engine/geometry.js";
+import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
@@ -30,7 +31,17 @@ function hasValidRing(coords) {
   return distinct >= 3;
 }
 
-export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCancel }) {
+export default function ZoneDrawLayer({
+  viewer,
+  zones,
+  active,
+  onFinish,
+  onCancel,
+  visible = true,
+  showLabels = true,
+  snapEnabled = false,
+  snapCandidates = [],
+}) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
   // Fare imlecinin ANLIK konumu — MeasureLayer.jsx'in hoverPoint'iyle AYNI amaç
@@ -61,14 +72,15 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
       const now = performance.now();
       if (now - lastHoverAt < 50) return;
       lastHoverAt = now;
-      setHoverPoint(pickGroundLatLng(viewer, e.endPosition));
+      const picked = pickGroundLatLng(viewer, e.endPosition);
+      setHoverPoint(resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled));
       setNearClose(
         pointsRef.current.length >= 3 &&
         pixelDistance(viewer, pointsRef.current[0], e.endPosition) < CLOSE_HIT_PX
       );
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
-  }, [viewer, active]);
+  }, [viewer, active, snapEnabled, snapCandidates]);
 
   const finish = () => {
     const finished = pointsRef.current;
@@ -81,7 +93,8 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
 
   useScreenSpaceClickHandler(viewer, active, {
     onClick: (e) => {
-      const ll = pickGroundLatLng(viewer, e.position);
+      const picked = pickGroundLatLng(viewer, e.position);
+      const ll = resolveSnapPointFromScreen(viewer, picked, e.position, snapCandidates, snapEnabled);
       if (!ll) return;
       if (pointsRef.current.length >= 3 && pixelDistance(viewer, pointsRef.current[0], e.position) < CLOSE_HIT_PX) {
         finish();
@@ -97,7 +110,7 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
 
   // Kalıcı bölgeler — mod ne olursa olsun her zaman render edilir
   useEffect(() => {
-    if (!viewer) return;
+    if (!viewer || !visible) return;
     // CLAMP_TO_GROUND polygons crash Cesium's TerrainOffsetProperty with a
     // "cartesian has a NaN component" error when the ring has fewer than 3
     // geometrically distinct points (zero-area/degenerate) — guard against
@@ -150,7 +163,7 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
       return [fill, border];
     });
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, zones]);
+  }, [viewer, zones, visible]);
 
   // Devam eden çizim önizlemesi — çizgi son yerleştirilen noktadan İMLECE
   // kadar uzatılır (rubber-band, MeasureLayer.jsx'teki AYNI teknik) — önceden
@@ -217,12 +230,12 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points, hoverPoint, nearClose]);
 
-  const labelItems = zones.map(z => ({
+  const labelItems = visible && showLabels ? zones.map(z => ({
     id: z.id,
     anchor: centroid(z.coordinates),
     label: z.properties.name || z.id.replace("zone-", "ZONE-"),
     className: "cesium-zone-label",
-  }));
+  })) : [];
 
   return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }

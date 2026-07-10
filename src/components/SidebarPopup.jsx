@@ -24,12 +24,21 @@ export default function SidebarPopup({
   children,
   width = POPUP_WIDTH,
   zIndexBoost = 0,
+  layout = null,
+  onLayoutChange,
 }) {
   const rootRef = useRef(null);
   const [maximized, setMaximized] = useState(false);
   const [mounted, setMounted] = useState(false);
-  const [dragOffset, setDragOffset] = useState(null);
+  const [dragOffset, setDragOffset] = useState(layout?.dragOffset ?? null);
+  const [popupWidthState, setPopupWidthState] = useState(layout?.width ?? width);
   const dragStateRef = useRef(null);
+  const pendingLayoutRef = useRef(null);
+
+  useEffect(() => {
+    setDragOffset(layout?.dragOffset ?? null);
+    setPopupWidthState(layout?.width ?? width);
+  }, [layout, width]);
 
   useEffect(() => {
     const id = requestAnimationFrame(() => setMounted(true));
@@ -61,7 +70,7 @@ export default function SidebarPopup({
 
   const viewportWidth = typeof window === "undefined" ? 1024 : window.innerWidth;
   const viewportHeight = typeof window === "undefined" ? 768 : window.innerHeight;
-  const popupWidth = Math.min(width, viewportWidth - EDGE_MARGIN * 2);
+  const popupWidth = clamp(popupWidthState, 240, Math.max(240, viewportWidth - EDGE_MARGIN * 2));
   const baseLeft = sidebarWidth + stackIndex * 18;
   const baseTop = Math.max(topOffset, EDGE_MARGIN) + stackIndex * 18;
   const rawLeft = baseLeft + (dragOffset?.x ?? 0);
@@ -81,13 +90,40 @@ export default function SidebarPopup({
     const onMove = (ev) => {
       const dragState = dragStateRef.current;
       if (!dragState) return;
-      setDragOffset({
+      const nextOffset = {
         x: dragState.origin.x + (ev.clientX - dragState.startX),
         y: dragState.origin.y + (ev.clientY - dragState.startY),
-      });
+      };
+      pendingLayoutRef.current = { dragOffset: nextOffset, width: popupWidthState };
+      setDragOffset(nextOffset);
     };
     const onUp = () => {
+      if (pendingLayoutRef.current) onLayoutChange?.(pendingLayoutRef.current);
       dragStateRef.current = null;
+      pendingLayoutRef.current = null;
+      window.removeEventListener("mousemove", onMove);
+      window.removeEventListener("mouseup", onUp);
+    };
+    window.addEventListener("mousemove", onMove);
+    window.addEventListener("mouseup", onUp);
+  };
+
+  const startResize = (e) => {
+    if (maximized) return;
+    e.preventDefault();
+    e.stopPropagation();
+    onFocus?.();
+    const startX = e.clientX;
+    const startWidth = popupWidth;
+    const maxWidth = Math.max(240, viewportWidth - EDGE_MARGIN * 2);
+    const onMove = (ev) => {
+      const nextWidth = clamp(startWidth + (ev.clientX - startX), 240, maxWidth);
+      pendingLayoutRef.current = { dragOffset: dragOffset ?? { x: 0, y: 0 }, width: nextWidth };
+      setPopupWidthState(nextWidth);
+    };
+    const onUp = () => {
+      if (pendingLayoutRef.current) onLayoutChange?.(pendingLayoutRef.current);
+      pendingLayoutRef.current = null;
       window.removeEventListener("mousemove", onMove);
       window.removeEventListener("mouseup", onUp);
     };
@@ -152,6 +188,7 @@ export default function SidebarPopup({
         </div>
       </div>
       <div className="sidebar-flyout__body">{children}</div>
+      {!maximized && <div className="sidebar-flyout__resize-grip" onMouseDown={startResize} title="Resize popup"/>}
     </div>,
     document.body,
   );

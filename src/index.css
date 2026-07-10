@@ -230,6 +230,25 @@ html, body, #root {
 .sidebar-flyout__iconbtn--pinned { color: var(--c-accent); border-color: color-mix(in srgb, var(--c-accent) 36%, transparent); background: color-mix(in srgb, var(--c-accent) 10%, transparent); }
 .sidebar-flyout__body { flex: 1; min-height: 0; overflow-y: auto; }
 .sidebar-flyout--maximized .sidebar-flyout__body { display: flex; flex-direction: column; }
+.sidebar-flyout__resize-grip {
+  position: absolute;
+  right: 0;
+  bottom: 0;
+  width: 15px;
+  height: 15px;
+  cursor: nwse-resize;
+}
+.sidebar-flyout__resize-grip::before {
+  content: "";
+  position: absolute;
+  right: 3px;
+  bottom: 3px;
+  width: 7px;
+  height: 7px;
+  border-right: 1px solid color-mix(in srgb, var(--c-accent) 65%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--c-accent) 65%, transparent);
+  opacity: .65;
+}
 
 /* ── Kategori rayı — Zones/Routes/Targets/Measurements/Markers gibi popup
    tetikleyicileri, sayı rozetiyle (K2'nin sol/sağ panel popup satırlarıyla
@@ -319,6 +338,40 @@ html, body, #root {
   font-weight: 800;
 }
 .asset-row__delete:hover { background: color-mix(in srgb, var(--c-danger) 18%, transparent); border-color: var(--c-danger); }
+
+.layer-manager { padding: 8px 10px 10px; }
+.layer-manager__presets {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-bottom: 7px;
+}
+.layer-preset-btn {
+  min-width: 0;
+  padding: 7px 6px;
+  border: 1px solid color-mix(in srgb, var(--c-accent) 24%, transparent);
+  background: rgba(0,0,0,.26);
+  color: var(--c-text);
+  cursor: pointer;
+  text-align: left;
+  transition: border-color .12s, background-color .12s, transform .12s ease-out;
+}
+.layer-preset-btn:hover {
+  transform: translateY(-1px);
+  border-color: color-mix(in srgb, var(--c-accent) 58%, transparent);
+  background: color-mix(in srgb, var(--c-accent) 10%, rgba(0,0,0,.2));
+}
+.layer-preset-btn span {
+  display: block;
+  color: var(--c-accent);
+  font: 800 10px/1.15 var(--font-ui);
+}
+.layer-preset-btn small {
+  display: block;
+  margin-top: 3px;
+  color: var(--c-muted);
+  font: 700 8px/1.25 var(--font-ui);
+}
 
 /* ── Komut çubuğu ── */
 .command-bar {

@@ -48,6 +48,7 @@ const ASSET_CATEGORIES = [
   { id:"MISSIONS",     label:"Missions",     icon:"list" },
 ];
 const SYSTEM_CATEGORIES = [
+  { id:"LAYERS",  label:"Layers",  icon:"layers" },
   { id:"ALERTS",  label:"Alerts",  icon:"warning" },
   { id:"ACTIONS", label:"Actions", icon:"more" },
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
@@ -68,6 +69,37 @@ const DEFAULT_HUD_CONFIG = {
   showBottomHint: true,
   alertFilter: { info: true, warning: true, danger: true },
 };
+
+const DEFAULT_LAYER_VISIBILITY = {
+  zones: true,
+  routes: true,
+  targets: true,
+  measurements: true,
+  markers: true,
+  labels: true,
+  trails: true,
+};
+
+const LAYER_PRESETS = [
+  {
+    id: "planning",
+    label: "Planning",
+    hint: "Routes, zones, labels, measurements",
+    visibility: { zones: true, routes: true, targets: true, measurements: true, markers: true, labels: true, trails: false },
+  },
+  {
+    id: "operations",
+    label: "Ops",
+    hint: "Live aircraft context and essential geometry",
+    visibility: { zones: true, routes: true, targets: true, measurements: false, markers: true, labels: true, trails: true },
+  },
+  {
+    id: "clean",
+    label: "Clean",
+    hint: "Minimal map for navigation",
+    visibility: { zones: false, routes: true, targets: true, measurements: false, markers: false, labels: false, trails: false },
+  },
+];
 
 export default function SidePanel({
   acs, missions = [],
@@ -95,6 +127,12 @@ export default function SidePanel({
   centerOfMassRef = null,
   hudConfig = DEFAULT_HUD_CONFIG,
   onHudConfigChange = () => {},
+  layerVisibility = DEFAULT_LAYER_VISIBILITY,
+  onLayerVisibilityChange = () => {},
+  onApplyLayerPreset = () => {},
+  snapToGeometry = false,
+  onSnapToGeometryChange = () => {},
+  routePreflightById = {},
   onGoToLocation = () => {},
   onSendRouteToSelection = () => {},
 }) {
@@ -128,6 +166,7 @@ export default function SidePanel({
   // Several category popups can coexist when pinned. Unpinned popups stay
   // transient so the sidebar does not turn into accidental window clutter.
   const [openPopups, setOpenPopups] = useState([]);
+  const [popupLayouts, setPopupLayouts] = useState({});
   const zCounterRef = useRef(0);
   const rulerButtonRef = useRef(null);
   const drawButtonRef = useRef(null);
@@ -215,6 +254,9 @@ export default function SidePanel({
     setHudCfgOpen(open => !open);
   };
   const runAction = (id, fn) => { fn(); closePopup(id); };
+  const rememberPopupLayout = (id, layout) => {
+    setPopupLayouts(prev => ({ ...prev, [id]: { ...prev[id], ...layout } }));
+  };
   // Accepts a plain patch object OR an updater `(prevHudConfig) => patch` for
   // fields that need to merge against the LATEST config (e.g. alertFilter) —
   // using the `hudConfig` prop directly here would read a stale snapshot if
@@ -230,10 +272,12 @@ export default function SidePanel({
   const subBtnCls = (active = false) => `subtool-btn ${active ? "active" : ""}`.trim();
   const SubLabel = ({ children }) => !collapsed && <span className="subtool-btn__label">{children}</span>;
 
+  const effectiveLayerVisibility = { ...DEFAULT_LAYER_VISIBILITY, ...layerVisibility };
+  const enabledLayerCount = Object.values(effectiveLayerVisibility).filter(Boolean).length;
   const categoryCount = (id) => ({
     ZONES: zones.length, ROUTES: routes.length, TARGETS: targets.length,
     MEASUREMENTS: measurements.length, MARKERS: markers.length,
-    MISSIONS: activeMissions.length, ALERTS: alertCount, FLEET: acs.length,
+    MISSIONS: activeMissions.length, LAYERS: enabledLayerCount, ALERTS: alertCount, FLEET: acs.length,
   }[id] ?? null);
 
   const collapsedSubtoolCount = openFlyout === "RULER" ? MEASURE_MODES.length : 2;
@@ -357,9 +401,14 @@ export default function SidePanel({
         ), "No zones drawn yet.") };
       case "ROUTES":
         return { title: "Routes", body: assetList(routes, r => (
+          (() => {
+            const preflight = routePreflightById[r.id];
+            const warningCount = preflight?.warnings?.length ?? 0;
+            const meta = `${r.coordinates.length} pts${warningCount ? ` · ${warningCount} warning${warningCount > 1 ? "s" : ""}` : ""}`;
+            return (
           <AssetRow key={r.id}
             title={r.properties.name || r.id.replace("route-", "ROUTE-")}
-            meta={`${r.coordinates.length} pts`}
+            meta={meta}
             onClick={() => onEditRoute(r.id)}
             onDelete={() => onRemoveRoute(r.id)}
             actions={[
@@ -371,7 +420,20 @@ export default function SidePanel({
               },
             ].filter(Boolean)}
           />
+            );
+          })()
         ), "No routes drawn yet.") };
+      case "LAYERS":
+        return { title: "Layers", body: (
+          <LayerManager
+            visibility={effectiveLayerVisibility}
+            onChange={(key, value) => onLayerVisibilityChange({ ...effectiveLayerVisibility, [key]: value })}
+            presets={LAYER_PRESETS}
+            onApplyPreset={(preset) => onApplyLayerPreset({ ...DEFAULT_LAYER_VISIBILITY, ...preset.visibility })}
+            snapToGeometry={snapToGeometry}
+            onSnapToGeometryChange={onSnapToGeometryChange}
+          />
+        ) };
       case "TARGETS":
         return { title: "Targets", body: assetList(targets, t => {
           const level = TARGET_IMPORTANCE_LEVELS.find(l => l.id === t.properties.importance);
@@ -616,6 +678,8 @@ export default function SidePanel({
             onClose={() => closePopup(p.id)}
             onFocus={() => focusPopup(p.id)}
             zIndexBoost={p.z}
+            layout={popupLayouts[p.id]}
+            onLayoutChange={(layout) => rememberPopupLayout(p.id, layout)}
           >
             {body}
           </SidebarPopup>
@@ -732,6 +796,65 @@ function ToggleRow({ label, hint, checked, onChange }) {
       >
         <span className="toggle-switch__knob"/>
       </button>
+    </div>
+  );
+}
+
+function LayerManager({
+  visibility,
+  onChange,
+  presets,
+  onApplyPreset,
+  snapToGeometry,
+  onSnapToGeometryChange,
+}) {
+  const layerRows = [
+    ["zones", "Zones", "No-fly and restricted polygons"],
+    ["routes", "Routes", "Saved route paths and waypoint circles"],
+    ["targets", "Targets", "Target points and names"],
+    ["measurements", "Measurements", "Ruler lines, areas, circles, and anchors"],
+    ["markers", "Markers", "Operator map notes"],
+    ["labels", "Labels", "Route, zone, target, marker, and measurement text"],
+    ["trails", "Aircraft Trails", "Recent aircraft path traces"],
+  ];
+
+  return (
+    <div className="layer-manager">
+      <div className="layer-manager__presets">
+        {presets.map(preset => (
+          <button
+            key={preset.id}
+            type="button"
+            className="layer-preset-btn"
+            onClick={() => onApplyPreset(preset)}
+            title={preset.hint}
+          >
+            <span>{preset.label}</span>
+            <small>{preset.hint}</small>
+          </button>
+        ))}
+      </div>
+
+      <div className="sidebar-popup__divider"/>
+
+      {layerRows.map(([key, label, hint]) => (
+        <ToggleRow
+          key={key}
+          label={label}
+          hint={hint}
+          checked={visibility[key] !== false}
+          onChange={(value) => onChange(key, value)}
+        />
+      ))}
+
+      <div className="sidebar-popup__divider"/>
+
+      <ToggleRow
+        label="Snap Mode"
+        hint="Snap ruler, route, zone, and edit handles to existing vertices"
+        checked={snapToGeometry}
+        onChange={onSnapToGeometryChange}
+      />
     </div>
   );
 }

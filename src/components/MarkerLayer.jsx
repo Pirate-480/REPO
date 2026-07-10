@@ -11,9 +11,9 @@ import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const MARKER_COLOR = Cesium.Color.fromCssColorString("#00e676");
 
-export default function MarkerLayer({ viewer, markers }) {
+export default function MarkerLayer({ viewer, markers, visible = true, showLabels = true }) {
   useEffect(() => {
-    if (!viewer) return;
+    if (!viewer || !visible) return;
     const entities = markers.map(m => viewer.entities.add({
       position: latLngToCartesian(m.coordinates),
       point: {
@@ -29,11 +29,11 @@ export default function MarkerLayer({ viewer, markers }) {
       },
     }));
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, markers]);
+  }, [viewer, markers, visible]);
 
-  const labelItems = markers.map(m => ({
+  const labelItems = visible && showLabels ? markers.map(m => ({
     id: m.id, anchor: m.coordinates, label: m.properties.label || "Marker", className: "cesium-marker-label",
-  }));
+  })) : [];
 
   return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }

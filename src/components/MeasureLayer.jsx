@@ -10,6 +10,7 @@ import * as Cesium from "cesium";
 import { haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2, centroid } from "../engine/geometry.js";
 import { formatDistanceMeters, formatAreaM2 } from "../engine/formatters.js";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
@@ -64,7 +65,18 @@ function measurementVertexEntities(viewer, coordinates, emphasizeEndpoints = tru
   ));
 }
 
-export default function MeasureLayer({ viewer, measurements, active, mode, onFinish, onCancel }) {
+export default function MeasureLayer({
+  viewer,
+  measurements,
+  active,
+  mode,
+  onFinish,
+  onCancel,
+  visible = true,
+  showLabels = true,
+  snapEnabled = false,
+  snapCandidates = [],
+}) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]);
   // Fare imlecinin ANLIK konumu — henüz tıklanmamış "canlı" son nokta. Bu
@@ -99,10 +111,11 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
       const now = performance.now();
       if (now - lastHoverAt < 50) return;
       lastHoverAt = now;
-      setHoverPoint(pickGroundLatLng(viewer, e.endPosition));
+      const picked = pickGroundLatLng(viewer, e.endPosition);
+      setHoverPoint(resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled));
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
-  }, [viewer, active]);
+  }, [viewer, active, snapEnabled, snapCandidates]);
 
   const finish = (finalPoints) => {
     pointsRef.current = [];
@@ -120,7 +133,8 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
 
   useScreenSpaceClickHandler(viewer, active, {
     onClick: (e) => {
-      const ll = pickGroundLatLng(viewer, e.position);
+      const picked = pickGroundLatLng(viewer, e.position);
+      const ll = resolveSnapPointFromScreen(viewer, picked, e.position, snapCandidates, snapEnabled);
       if (!ll) return;
 
       if (mode === "CIRCLE") {
@@ -147,10 +161,10 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
 
   // Kalıcı ölçümler
   useEffect(() => {
-    if (!viewer) return;
+    if (!viewer || !visible) return;
     const entities = measurements.flatMap(m => addMeasurementEntities(viewer, m));
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, measurements]);
+  }, [viewer, measurements, visible]);
 
   // Devam eden çizim önizlemesi — çizgi/çokgen son tıklanan noktadan İMLECE
   // kadar uzatılır (rubber-band), sadece placed noktalar arasında değil.
@@ -219,9 +233,9 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, mode, points, hoverPoint]);
 
-  const labelItems = measurements.map(m => ({
+  const labelItems = visible && showLabels ? measurements.map(m => ({
     id: m.id, anchor: anchorFor(m), label: measurementLabel(m), className: "cesium-measure-label",
-  }));
+  })) : [];
 
   // Canlı (henüz kaydedilmemiş) ölçüm etiketi — imleç son noktaya bağlı
   // olarak mesafe/alan/yarıçapı ANLIK gösterir.

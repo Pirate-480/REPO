@@ -162,7 +162,7 @@ function trailPositions(trail, height, scratchPool, aircraftId) {
 // yüksek öncelik), yeni bir ikon canvas'ı GEREKMEZ, sadece renk override.
 const SWAP_PREVIEW_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
 
-export default function AircraftLayer({ viewer, engine, selection, aircraftCount, swapPreviewIds }) {
+export default function AircraftLayer({ viewer, engine, selection, aircraftCount, swapPreviewIds, showTrails = true }) {
   const billboardByIdRef = useRef(new Map());
   const polylineByIdRef  = useRef(new Map());
   const stateKeyByIdRef  = useRef(new Map());
@@ -172,7 +172,12 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
   const lastClusteredIdsRef = useRef(new Set());
   const clusterStickyKeyRef = useRef(new Map()); // bkz. clustering.js'in stickyKeyById yorumu
   const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
+  const showTrailsRef = useRef(showTrails); showTrailsRef.current = showTrails;
   const trailScratchPoolRef = useRef(new Map());
+
+  useEffect(() => {
+    polylineByIdRef.current.forEach(line => { line.show = showTrails; });
+  }, [showTrails]);
 
   // ── Billboard/polyline kurulumu — SADECE filo değiştiğinde (uçak sayısı/reset) ──
   useEffect(() => {
@@ -203,6 +208,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
       const line = polylines.add({
         positions: trailPositions(ac.trail, displayHeight(ac), trailScratchPoolRef.current, ac.id),
         width: 1.2,
+        show: showTrailsRef.current,
         material: Cesium.Material.fromType(Cesium.Material.PolylineDashType, {
           color: colorForState(ac).withAlpha(0.3),
           dashLength: 8,
@@ -347,8 +353,11 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
         if (frame % TRAIL_UPDATE_EVERY_N_TICKS === ac.id % TRAIL_UPDATE_EVERY_N_TICKS) {
           const line = polylineByIdRef.current.get(ac.id);
           if (line) {
-            line.positions = trailPositions(ac.trail, displayHeight(ac), trailScratchPoolRef.current, ac.id);
-            line.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.3);
+            line.show = showTrailsRef.current;
+            if (showTrailsRef.current) {
+              line.positions = trailPositions(ac.trail, displayHeight(ac), trailScratchPoolRef.current, ac.id);
+              line.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.3);
+            }
           }
         }
       }

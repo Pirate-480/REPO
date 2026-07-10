@@ -18,7 +18,7 @@ import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../en
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
-export default function TargetLayer({ viewer, targets, active, onMapClick, onCancel }) {
+export default function TargetLayer({ viewer, targets, active, onMapClick, onCancel, visible = true, showLabels = true }) {
   useScreenSpaceClickHandler(viewer, active, {
     onClick: (e) => {
       const ll = pickGroundLatLng(viewer, e.position);
@@ -30,7 +30,7 @@ export default function TargetLayer({ viewer, targets, active, onMapClick, onCan
   // Kalıcı hedef noktaları — id'ler "target-" önekiyle etiketlenir, MapLasso
   // bu öneki tıklama yönlendirmesinde tanır.
   useEffect(() => {
-    if (!viewer) return;
+    if (!viewer || !visible) return;
     const entities = targets.map(t => viewer.entities.add({
       id: `target-${t.id}`,
       position: latLngToCartesian(t.coordinates),
@@ -50,14 +50,14 @@ export default function TargetLayer({ viewer, targets, active, onMapClick, onCan
       },
     }));
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, targets]);
+  }, [viewer, targets, visible]);
 
-  const labelItems = targets.map(t => ({
+  const labelItems = visible && showLabels ? targets.map(t => ({
     id: t.id,
     anchor: t.coordinates,
     label: t.properties.name ? `TARGET: ${t.properties.name}` : "TARGET",
     className: "cesium-target-label",
-  }));
+  })) : [];
 
   return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }

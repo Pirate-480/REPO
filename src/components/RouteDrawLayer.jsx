@@ -11,12 +11,23 @@
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const ROUTE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 
-export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, onCancel }) {
+export default function RouteDrawLayer({
+  viewer,
+  routes = [],
+  active,
+  onFinish,
+  onCancel,
+  visible = true,
+  showLabels = true,
+  snapEnabled = false,
+  snapCandidates = [],
+}) {
   const [points, setPoints] = useState([]);
   const [hoverPoint, setHoverPoint] = useState(null);
   const pointsRef = useRef([]);
@@ -37,10 +48,11 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
       const now = performance.now();
       if (now - lastHoverAt < 50) return;
       lastHoverAt = now;
-      setHoverPoint(pickGroundLatLng(viewer, e.endPosition));
+      const picked = pickGroundLatLng(viewer, e.endPosition);
+      setHoverPoint(resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled));
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
-  }, [viewer, active]);
+  }, [viewer, active, snapEnabled, snapCandidates]);
 
   const finish = () => {
     const finished = pointsRef.current;
@@ -52,7 +64,8 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
 
   useScreenSpaceClickHandler(viewer, active, {
     onClick: (e) => {
-      const ll = pickGroundLatLng(viewer, e.position);
+      const picked = pickGroundLatLng(viewer, e.position);
+      const ll = resolveSnapPointFromScreen(viewer, picked, e.position, snapCandidates, snapEnabled);
       if (!ll) return;
       const next = [...pointsRef.current, ll];
       pointsRef.current = next;
@@ -135,7 +148,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
   // AYNI numaralandırma) — kaydedilmiş bir rotanın waypoint sırası, sadece
   // isim etiketine bakarak değil haritanın kendisinden de doğrulanabilsin.
   useEffect(() => {
-    if (!viewer) return;
+    if (!viewer || !visible) return;
     const entities = [];
     routes.forEach(r => {
       entities.push(viewer.entities.add({
@@ -152,14 +165,14 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
       )));
     });
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, routes]);
+  }, [viewer, routes, visible]);
 
-  const labelItems = routes.map(r => ({
+  const labelItems = visible && showLabels ? routes.map(r => ({
     id: r.id,
     anchor: r.coordinates[0],
     label: r.properties.name ? `ROUTE: ${r.properties.name}` : "ROUTE",
     className: "cesium-route-label",
-  }));
+  })) : [];
 
   return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }

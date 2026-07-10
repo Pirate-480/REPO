@@ -1,0 +1,78 @@
+import { polylineLengthMeters, segmentIntersectsPolygon } from "./geometry.js";
+import { groundElevationMeters } from "./cesiumInteraction.js";
+
+const MIN_CLEARANCE_M = 60;
+
+function routeAltitudes(route) {
+  const altitudes = route?.properties?.altitudesM;
+  return Array.isArray(altitudes) ? altitudes : [];
+}
+
+function warn(severity, label, detail) {
+  return { severity, label, detail };
+}
+
+export function analyzeRoutePreflight(route, zones = [], viewer = null) {
+  const coordinates = route?.coordinates ?? [];
+  const altitudes = routeAltitudes(route);
+  const totalDistanceMeters = polylineLengthMeters(coordinates);
+  const warnings = [];
+
+  const crossingZones = zones.filter(zone => {
+    const zoneCoords = zone.coordinates ?? [];
+    if (zoneCoords.length < 3 || coordinates.length < 2) return false;
+    for (let i = 1; i < coordinates.length; i++) {
+      if (segmentIntersectsPolygon(coordinates[i - 1], coordinates[i], zoneCoords)) return true;
+    }
+    return false;
+  });
+
+  if (crossingZones.length > 0) {
+    warnings.push(warn(
+      "danger",
+      "No-fly crossing",
+      `${crossingZones.length} zone${crossingZones.length > 1 ? "s" : ""} intersect this route`,
+    ));
+  }
+
+  const hasAltitudeProfile = coordinates.length > 0 &&
+    coordinates.every((_, index) => Number.isFinite(Number(altitudes[index])));
+
+  let minClearanceMeters = null;
+  if (!hasAltitudeProfile) {
+    warnings.push(warn("warning", "Missing altitude profile", "Add waypoint altitudes before dispatch"));
+  } else if (viewer) {
+    const clearanceSamples = coordinates
+      .map((coord, index) => {
+        const terrain = groundElevationMeters(viewer, coord);
+        const altitude = Number(altitudes[index]);
+        return Number.isFinite(terrain) ? altitude - terrain : null;
+      })
+      .filter(value => Number.isFinite(value));
+
+    if (clearanceSamples.length > 0) {
+      minClearanceMeters = Math.min(...clearanceSamples);
+      if (minClearanceMeters < MIN_CLEARANCE_M) {
+        warnings.push(warn(
+          "danger",
+          "Low terrain clearance",
+          `Minimum sampled clearance is ${Math.round(minClearanceMeters)} m`,
+        ));
+      }
+    } else {
+      warnings.push(warn("warning", "Terrain pending", "Terrain tiles are not sampled for this route yet"));
+    }
+  }
+
+  if (coordinates.length < 2) {
+    warnings.push(warn("warning", "Incomplete route", "At least two waypoints are required"));
+  }
+
+  return {
+    totalDistanceMeters,
+    crossingZones,
+    minClearanceMeters,
+    warnings,
+    ok: warnings.every(item => item.severity !== "danger"),
+  };
+}
