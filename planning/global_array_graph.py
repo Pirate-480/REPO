@@ -2,9 +2,7 @@ from __future__ import annotations
 
 import heapq
 import math
-
 import numpy as np
-
 import pipeline_config
 
 
@@ -13,13 +11,33 @@ class ArrayGraph:
 
     def __init__(self, graph, coords=None, config=None, node_to_cell=None, hub_labels=None):
         self.config = config if config is not None else pipeline_config.CONFIG
+        self.node_to_cell = node_to_cell
+        self.hub_labels = hub_labels
+        self.last_stats = {}
+
+        # Duck-typing check for CSRCorridorGraph
+        if hasattr(graph, "csr_offsets"):
+            self.is_csr = True
+            self.node_ids = graph.node_ids
+            self.node_to_local = graph.node_to_local
+            self.coords = graph.coords
+            self.csr_offsets = graph.csr_offsets
+            self.csr_targets = graph.csr_targets
+            self.csr_weights = graph.csr_weights
+            self.virtual_adj = graph.virtual_adj
+            self.virtual_coords = graph.virtual_coords
+            return
+
+        self.is_csr = False
         self.node_ids = sorted(int(node) for node in graph.nodes if isinstance(node, (int, np.integer)))
         self.node_to_local = {node_id: idx for idx, node_id in enumerate(self.node_ids)}
         self.coords = None if coords is None else np.asarray([coords[node_id] for node_id in self.node_ids], dtype=float)
-        self.node_to_cell = node_to_cell
-        self.hub_labels = hub_labels
         self.adj = [[] for _ in self.node_ids]
-        self.last_stats = {}
+        
+        # Virtual placeholder maps for compatibility
+        self.virtual_adj = {}
+        self.virtual_coords = {}
+
         for u, v, data in graph.edges(data=True):
             if not isinstance(u, (int, np.integer)) or not isinstance(v, (int, np.integer)):
                 continue
@@ -119,11 +137,32 @@ class ArrayGraph:
                     best_node = node
                 if cost >= best_total:
                     break
-            for nbr, weight in self.adj[node]:
+            
+            # Fetch neighbors from either CSR or adj list
+            neighbors_list = []
+            if self.is_csr and isinstance(node, int):
+                start_idx = self.csr_offsets[node]
+                end_idx = self.csr_offsets[node + 1]
+                for idx in range(start_idx, end_idx):
+                    neighbors_list.append((int(self.csr_targets[idx]), float(self.csr_weights[idx])))
+            elif not self.is_csr:
+                neighbors_list = self.adj[node]
+                
+            # Add virtual neighbors if any
+            if node in self.virtual_adj:
+                for nbr_id, weight in self.virtual_adj[node]:
+                    if isinstance(nbr_id, (int, np.integer)):
+                        nbr_val = self.node_to_local.get(int(nbr_id))
+                        if nbr_val is not None:
+                            neighbors_list.append((nbr_val, weight))
+                    else:
+                        neighbors_list.append((nbr_id, weight))
+
+            for nbr, weight in neighbors_list:
                 if nbr in blocked_local_nodes:
                     continue
-                edge_key = (min(node, nbr), max(node, nbr))
-                if edge_key in blocked_local_edges:
+                edge_key = (min(node, nbr), max(node, nbr)) if isinstance(node, int) and isinstance(nbr, int) else None
+                if edge_key is not None and edge_key in blocked_local_edges:
                     continue
                 if allowed is not None and nbr not in allowed and nbr not in targets:
                     continue
@@ -140,7 +179,7 @@ class ArrayGraph:
         path = []
         node = best_node
         while node is not None:
-            path.append(self.node_ids[node])
+            path.append(node)
             node = parent[node]
         path.reverse()
         return path, best_total
@@ -162,10 +201,14 @@ class ArrayGraph:
     def _macro_hub_lower_bound(self, local, goal_cell):
         if not self.hub_labels or goal_cell is None or not self.node_to_cell:
             return 0.0
-        node_id = self.node_ids[int(local)]
-        if node_id < 0 or node_id >= len(self.node_to_cell):
-            return 0.0
-        source_cell = self.node_to_cell[node_id]
+        local = int(local)
+        if self.is_csr and len(self.node_to_cell) == len(self.node_ids):
+            source_cell = self.node_to_cell[local]
+        else:
+            node_id = self.node_ids[local]
+            if node_id < 0 or node_id >= len(self.node_to_cell):
+                return 0.0
+            source_cell = self.node_to_cell[node_id]
         if source_cell is None or source_cell == goal_cell:
             return 0.0
 
@@ -193,6 +236,11 @@ class ArrayGraph:
             return None, math.inf
 
         targets = {self.node_to_local[int(node_id)] for node_id, _ in goal_edges if int(node_id) in self.node_to_local}
+        # Include virtual target IDs directly
+        for node_id, _ in goal_edges:
+            if not isinstance(node_id, (int, np.integer)):
+                targets.add(node_id)
+
         if not targets:
             return None, math.inf
         blocked_local_nodes, blocked_local_edges = self._blocked_sets(blocked_nodes, blocked_edges)
@@ -205,22 +253,26 @@ class ArrayGraph:
 
         goal_cost = {}
         for node_id, cost in goal_edges:
-            local = self.node_to_local.get(int(node_id))
+            local = self.node_to_local.get(int(node_id)) if isinstance(node_id, (int, np.integer)) else node_id
             if local is not None:
                 goal_cost[local] = min(float(cost), goal_cost.get(local, math.inf))
 
         goal_coord = np.asarray(goal_coord, dtype=float)
 
         def heuristic(local):
-            energy_lb = self._energy_lower_bound(self.coords[local], goal_coord)
-            hub_lb = self._macro_hub_lower_bound(local, goal_cell)
+            if isinstance(local, int):
+                node_coord = self.coords[local]
+            else:
+                node_coord = self.virtual_coords[local]
+            energy_lb = self._energy_lower_bound(node_coord, goal_coord)
+            hub_lb = self._macro_hub_lower_bound(local, goal_cell) if isinstance(local, int) else 0.0
             return max(energy_lb, hub_lb)
 
         heap = []
         dist = {}
         parent = {}
         for node_id, cost in start_edges:
-            local = self.node_to_local.get(int(node_id))
+            local = self.node_to_local.get(int(node_id)) if isinstance(node_id, (int, np.integer)) else node_id
             if local is None:
                 continue
             if local in blocked_local_nodes:
@@ -249,11 +301,30 @@ class ArrayGraph:
                     best_total = total
                     best_node = node
                 continue
-            for nbr, weight in self.adj[node]:
+
+            # Fetch neighbors from either CSR or adj list
+            neighbors_list = []
+            if self.is_csr and isinstance(node, int):
+                start_idx = self.csr_offsets[node]
+                end_idx = self.csr_offsets[node + 1]
+                for idx in range(start_idx, end_idx):
+                    neighbors_list.append((int(self.csr_targets[idx]), float(self.csr_weights[idx])))
+            elif not self.is_csr:
+                neighbors_list = self.adj[node]
+                
+            # Add virtual neighbors if any
+            if node in self.virtual_adj:
+                for nbr_id, weight in self.virtual_adj[node]:
+                    if isinstance(nbr_id, (int, np.integer)):
+                        nbr_val = self.node_to_local.get(int(nbr_id))
+                        if nbr_val is not None:
+                            neighbors_list.append((nbr_val, weight))
+
+            for nbr, weight in neighbors_list:
                 if nbr in blocked_local_nodes:
                     continue
-                edge_key = (min(node, nbr), max(node, nbr))
-                if edge_key in blocked_local_edges:
+                edge_key = (min(node, nbr), max(node, nbr)) if isinstance(node, int) and isinstance(nbr, int) else None
+                if edge_key is not None and edge_key in blocked_local_edges:
                     continue
                 if allowed is not None and nbr not in allowed and nbr not in targets:
                     continue
@@ -270,7 +341,7 @@ class ArrayGraph:
         path = []
         node = best_node
         while node is not None:
-            path.append(self.node_ids[node])
+            path.append(node)
             node = parent[node]
         path.reverse()
         return path, best_total

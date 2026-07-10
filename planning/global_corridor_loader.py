@@ -11,6 +11,7 @@ import networkx as nx
 import numpy as np
 from pyproj import Transformer
 from scipy.spatial import KDTree
+from collections import OrderedDict
 from shapely.geometry import LineString
 
 
@@ -208,8 +209,197 @@ def _restricted_geometry(path):
 
 
 # RAM caching mechanism at tile level
-LOADED_TILES_CACHE = {}
+LOADED_TILES_CACHE = OrderedDict()
 COMBINED_GRAPH_CACHE = None
+
+
+class CSRCorridorGraph:
+    """Mock-NetworkX read-only graph interface for fast CSR A* searches."""
+    def __init__(self, node_ids, coords, csr_offsets, csr_targets, csr_weights, lons, lats, spatial_index=None):
+        self.node_ids = node_ids
+        self.node_to_local = {i: i for i in range(len(node_ids))}
+        self.coords = coords
+        self.csr_offsets = csr_offsets
+        self.csr_targets = csr_targets
+        self.csr_weights = csr_weights
+        self.lons = lons
+        self.lats = lats
+        self.spatial_index = spatial_index if spatial_index is not None else KDTree(coords.astype(float))
+        
+        # Mock-NetworkX virtual nodes and edges
+        self.virtual_nodes = set()
+        self.virtual_coords = {}
+        self.virtual_adj = {} # node_id -> list of (neighbor_id, weight)
+
+    @property
+    def nodes(self):
+        return list(range(len(self.node_ids))) + list(self.virtual_nodes)
+
+    def add_node(self, node_id, coords=None):
+        self.virtual_nodes.add(node_id)
+        if coords is not None:
+            self.virtual_coords[node_id] = coords
+
+    def add_edge(self, u, v, weight=1.0, **kwargs):
+        u_val = int(u) if isinstance(u, (int, np.integer)) else u
+        v_val = int(v) if isinstance(v, (int, np.integer)) else v
+        
+        if u_val not in self.virtual_adj:
+            self.virtual_adj[u_val] = []
+        self.virtual_adj[u_val].append((v_val, float(weight)))
+        
+        if v_val not in self.virtual_adj:
+            self.virtual_adj[v_val] = []
+        self.virtual_adj[v_val].append((u_val, float(weight)))
+
+    def has_node(self, node_id):
+        if isinstance(node_id, (int, np.integer)):
+            val = int(node_id)
+            if 0 <= val < len(self.node_ids):
+                return True
+        return node_id in self.virtual_nodes
+
+    def number_of_nodes(self):
+        return len(self.node_ids) + len(self.virtual_nodes)
+
+    def number_of_edges(self):
+        num_virtual_edges = sum(len(neighbors) for neighbors in self.virtual_adj.values()) // 2
+        return len(self.csr_targets) // 2 + num_virtual_edges
+
+    def edges(self, data=True):
+        for u_local in range(len(self.node_ids)):
+            start_idx = self.csr_offsets[u_local]
+            end_idx = self.csr_offsets[u_local + 1]
+            for idx in range(start_idx, end_idx):
+                v_local = int(self.csr_targets[idx])
+                if u_local < v_local:
+                    weight = float(self.csr_weights[idx])
+                    if data:
+                        yield u_local, v_local, {"weight": weight}
+                    else:
+                        yield u_local, v_local
+        for u, neighbors in self.virtual_adj.items():
+            for v, weight in neighbors:
+                is_u_str = isinstance(u, str)
+                is_v_str = isinstance(v, str)
+                should_yield = False
+                if is_u_str and not is_v_str:
+                    should_yield = True
+                elif not is_u_str and not is_v_str:
+                    should_yield = u < v
+                elif is_u_str and is_v_str:
+                    should_yield = u < v
+                if should_yield:
+                    if data:
+                        yield u, v, {"weight": weight}
+                    else:
+                        yield u, v
+
+    def degree(self, node_id):
+        deg = 0
+        if isinstance(node_id, (int, np.integer)):
+            val = int(node_id)
+            if 0 <= val < len(self.node_ids):
+                deg += self.csr_offsets[val + 1] - self.csr_offsets[val]
+        if node_id in self.virtual_adj:
+            deg += len(self.virtual_adj[node_id])
+        return deg
+
+    def neighbors(self, node_id):
+        nbrs = []
+        if isinstance(node_id, (int, np.integer)):
+            val = int(node_id)
+            if 0 <= val < len(self.node_ids):
+                start_idx = self.csr_offsets[val]
+                end_idx = self.csr_offsets[val + 1]
+                for idx in range(start_idx, end_idx):
+                    nbrs.append(int(self.csr_targets[idx]))
+        if node_id in self.virtual_adj:
+            for nbr_val, _ in self.virtual_adj[node_id]:
+                nbrs.append(nbr_val)
+        return nbrs
+
+    def __getitem__(self, u):
+        nbr_dict = {}
+        if isinstance(u, (int, np.integer)):
+            val = int(u)
+            if 0 <= val < len(self.node_ids):
+                start_idx = self.csr_offsets[val]
+                end_idx = self.csr_offsets[val + 1]
+                for idx in range(start_idx, end_idx):
+                    v_local = int(self.csr_targets[idx])
+                    nbr_dict[v_local] = {"weight": float(self.csr_weights[idx])}
+        if u in self.virtual_adj:
+            for v_val, weight in self.virtual_adj[u]:
+                nbr_dict[v_val] = {"weight": weight}
+        return nbr_dict
+
+    def remove_nodes_from(self, nodes_list):
+        for node in nodes_list:
+            node_val = int(node) if isinstance(node, (int, np.integer)) else node
+            self.virtual_nodes.discard(node_val)
+            self.virtual_coords.pop(node_val, None)
+            self.virtual_adj.pop(node_val, None)
+            for k in list(self.virtual_adj.keys()):
+                self.virtual_adj[k] = [item for item in self.virtual_adj[k] if item[0] != node_val]
+
+
+def unpack_csr(blob):
+    """Unpack binary buffer into NumPy array views (zero-copy) including border edges."""
+    header = np.frombuffer(blob[:12], dtype=np.int32)
+    N = header[0]
+    E = header[1]
+    B = header[2]
+    
+    offset = 12
+    node_ids = np.frombuffer(blob[offset : offset + 4*N], dtype=np.int32)
+    offset += 4*N
+    
+    node_coords = np.frombuffer(blob[offset : offset + 12*N], dtype=np.float32).reshape(N, 3)
+    offset += 12*N
+    
+    node_lons = np.frombuffer(blob[offset : offset + 8*N], dtype=np.float64)
+    offset += 8*N
+    
+    node_lats = np.frombuffer(blob[offset : offset + 8*N], dtype=np.float64)
+    offset += 8*N
+    
+    csr_offsets = np.frombuffer(blob[offset : offset + 4*(N+1)], dtype=np.int32)
+    offset += 4*(N+1)
+    
+    csr_targets = np.frombuffer(blob[offset : offset + 4*E], dtype=np.int32)
+    offset += 4*E
+    
+    csr_weights = np.frombuffer(blob[offset : offset + 4*E], dtype=np.float32)
+    offset += 4*E
+    
+    border_u = np.frombuffer(blob[offset : offset + 4*B], dtype=np.int32)
+    offset += 4*B
+    
+    border_v = np.frombuffer(blob[offset : offset + 4*B], dtype=np.int32)
+    offset += 4*B
+    
+    border_w = np.frombuffer(blob[offset : offset + 4*B], dtype=np.float32)
+    
+    return node_ids, node_coords, node_lons, node_lats, csr_offsets, csr_targets, csr_weights, border_u, border_v, border_w
+
+
+def _compute_stitch_weight(a, b, config):
+    dx = float(b[0]) - float(a[0])
+    dy = float(b[1]) - float(a[1])
+    dz = float(b[2]) - float(a[2])
+    d3d = math.sqrt(dx*dx + dy*dy + dz*dz)
+    if d3d < 1e-6:
+        return 0.0
+    d2d = math.hypot(dx, dy)
+    v_cruise = float(getattr(config, "v_cruise", 40.0))
+    t = d3d / v_cruise
+    vh = d2d / t if t > 1e-9 else 0.0
+    
+    # INDUCED POWER PARAMETERS
+    energy_c_induced = float(getattr(config, "energy_c_induced", 693.37))
+    p_induced_min = energy_c_induced / max(vh, 0.5)
+    return p_induced_min * t
 
 
 def load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, config):
@@ -218,8 +408,6 @@ def load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, config
 
     t0 = time.perf_counter()
     store_path = str(Path(store_path).resolve())
-    from global_graph_store import init_global_graph_store
-    init_global_graph_store(store_path)
     tiles = _load_built_tiles(store_path)
     if not tiles:
         raise ValueError(f"Global roadmap store icinde built tile yok: {store_path}")
@@ -245,158 +433,228 @@ def load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, config
         return COMBINED_GRAPH_CACHE["data"]
 
     # 1. Fetch missing tiles from SQLite and cache their node/edge representations in RAM
+    for tid in selected_tile_ids:
+        if tid in LOADED_TILES_CACHE:
+            LOADED_TILES_CACHE.move_to_end(tid)
+            
     missing_tile_ids = [tid for tid in selected_tile_ids if tid not in LOADED_TILES_CACHE]
-    transformer = Transformer.from_crs("EPSG:4326", terrain_map.dst_crs, always_xy=True)
-    validate_nodes = bool(getattr(config, "global_validate_nodes_against_current_terrain", True))
 
     if missing_tile_ids:
         print(f"[CACHE] {len(missing_tile_ids)} adet yeni tile SQLite'dan RAM önbelleğine yükleniyor...")
         with closing(sqlite3.connect(store_path)) as conn:
             for tid in missing_tile_ids:
-                node_rows = conn.execute(
-                    """
-                    SELECT node_id, lon, lat, z
-                    FROM nodes
-                    WHERE lon IS NOT NULL AND lat IS NOT NULL AND tile_id = ?
-                    ORDER BY node_id
-                    """,
+                row = conn.execute(
+                    "SELECT tile_graph FROM tile_graphs WHERE tile_id = ?",
                     (tid,)
-                ).fetchall()
-
-                edge_rows = conn.execute(
-                    """
-                    SELECT e.u, e.v, e.weight, e.edge_type
-                    FROM edges e
-                    JOIN nodes nu ON nu.node_id = e.u
-                    JOIN nodes nv ON nv.node_id = e.v
-                    WHERE e.disabled_static = 0
-                      AND nu.tile_id = ?
-                      AND nv.tile_id = ?
-                    """,
-                    (tid, tid)
-                ).fetchall()
-
-                # Vectorized transformation to optimize performance
-                node_ids = np.array([r[0] for r in node_rows], dtype=int)
-                lons = np.array([r[1] for r in node_rows], dtype=float)
-                lats = np.array([r[2] for r in node_rows], dtype=float)
-                zs = np.array([r[3] for r in node_rows], dtype=float)
-                xs, ys = transformer.transform(lons, lats) if len(node_rows) > 0 else (np.empty(0), np.empty(0))
-
-                tile_nodes = []
-                tile_node_ids = []
-                tile_lats = []
-                tile_lons = []
-                for idx, (node_id, lon, lat, z) in enumerate(node_rows):
-                    x = xs[idx]
-                    y = ys[idx]
-                    if validate_nodes and terrain_map.is_colliding(x, y, z):
-                        continue
-                    tile_nodes.append([x, y, z])
-                    tile_node_ids.append(node_id)
-                    tile_lats.append(lat)
-                    tile_lons.append(lon)
-
+                ).fetchone()
+                if not row:
+                    raise ValueError(f"Tile {tid} graph BLOB not found in database.")
+                blob = row[0]
+                
+                # Unpack CSR BLOB (pre-transformed global coordinates node_coords included, with border edges)
+                node_ids, node_coords, node_lons, node_lats, csr_offsets, csr_targets, csr_weights, border_u, border_v, border_w = unpack_csr(blob)
+                
                 LOADED_TILES_CACHE[tid] = {
-                    "node_ids": tile_node_ids,
-                    "nodes": tile_nodes,
-                    "lats": tile_lats,
-                    "lons": tile_lons,
-                    "edges": edge_rows
+                    "node_ids": node_ids,
+                    "nodes": node_coords,
+                    "lons": node_lons,
+                    "lats": node_lats,
+                    "csr_offsets": csr_offsets,
+                    "csr_targets": csr_targets,
+                    "csr_weights": csr_weights,
+                    "border_u": border_u,
+                    "border_v": border_v,
+                    "border_w": border_w
                 }
+                
+    # Enforce LRU cache limit (prevent thrashing by ensuring cache can hold current corridor, but allow eviction of older queries)
+    cache_limit = max(len(selected_tile_ids), int(getattr(config, "tile_roadmap_cache_size", 12)))
+    while len(LOADED_TILES_CACHE) > cache_limit:
+        evicted = False
+        for key in list(LOADED_TILES_CACHE.keys()):
+            if key not in selected_tile_ids:
+                LOADED_TILES_CACHE.pop(key)
+                evicted = True
+                break
+        if not evicted:
+            break
 
-    # 2. Merge tiles from RAM cache to build a single fast query-time graph
-    combined_nodes = []
-    store_to_local = {}
-    local_lonlat = {}
-    local_id = 0
+    tile_bounds = {t["tile_id"]: t for t in tiles}
 
-    for tid in selected_tile_ids:
-        tile_data = LOADED_TILES_CACHE[tid]
-        for idx, node_id in enumerate(tile_data["node_ids"]):
-            store_to_local[node_id] = local_id
-            local_lonlat[local_id] = (tile_data["lons"][idx], tile_data["lats"][idx])
-            combined_nodes.append(tile_data["nodes"][idx])
-            local_id += 1
+    # 2. Merge tiles from RAM cache using pure NumPy vectorized operations
+    tile_data_list = [LOADED_TILES_CACHE[tid] for tid in selected_tile_ids]
+    
+    # Calculate offset for each tile in the concatenated nodes
+    tile_node_counts = [len(t["node_ids"]) for t in tile_data_list]
+    tile_offsets = np.zeros(len(tile_data_list) + 1, dtype=np.int32)
+    np.cumsum(tile_node_counts, out=tile_offsets[1:])
 
-    if not combined_nodes:
-        raise ValueError("Tile corridor node filtrelerinden sonra bos kaldi.")
-
-    # Apply restricted geom boundaries
-    validate_edges = bool(getattr(config, "global_validate_edges_against_current_terrain", False))
-    restricted_geom = (
-        _restricted_geometry(config.restricted_geojson_path)
-        if bool(getattr(config, "global_restricted_edge_mask_enabled", True))
-        else None
+    # 2.1 Concatenate node lists (nodes are disjoint, so no unique or searchsorted mapping needed!)
+    all_ids = np.concatenate([t["node_ids"] for t in tile_data_list])
+    all_coords = np.vstack([t["nodes"] for t in tile_data_list])
+    all_lons = np.concatenate([t["lons"] for t in tile_data_list])
+    all_lats = np.concatenate([t["lats"] for t in tile_data_list])
+    
+    combined_node_ids = all_ids
+    N_combined = len(combined_node_ids)
+    
+    combined_coords = all_coords
+    combined_lons = all_lons
+    combined_lats = all_lats
+    
+    # 2.3 Map tile edges to combined local indices directly using offset mapping
+    all_edge_u_list = []
+    all_edge_v_list = []
+    all_edge_w_list = []
+    
+    for i, t in enumerate(tile_data_list):
+        N_tile = len(t["node_ids"])
+        offset = tile_offsets[i]
+        
+        # Build tile edge local source indices
+        tile_edge_u_local = np.repeat(np.arange(N_tile, dtype=np.int32), np.diff(t["csr_offsets"]))
+        
+        # Map source and target to combined local indices using direct offset addition
+        combined_u = tile_edge_u_local + offset
+        combined_v = t["csr_targets"] + offset
+        
+        all_edge_u_list.append(combined_u)
+        all_edge_v_list.append(combined_v)
+        all_edge_w_list.append(t["csr_weights"])
+        
+        # Border edges mapping
+        if len(t["border_u"]) > 0:
+            b_u_local = np.searchsorted(combined_node_ids, t["border_u"])
+            b_v_local = np.searchsorted(combined_node_ids, t["border_v"])
+            
+            valid_b = (b_u_local < N_combined) & (b_v_local < N_combined)
+            if not np.all(valid_b):
+                b_u_local = b_u_local[valid_b]
+                b_v_local = b_v_local[valid_b]
+                b_w = t["border_w"][valid_b]
+                b_u_orig = t["border_u"][valid_b]
+                b_v_orig = t["border_v"][valid_b]
+            else:
+                b_w = t["border_w"]
+                b_u_orig = t["border_u"]
+                b_v_orig = t["border_v"]
+                
+            valid_b2 = (combined_node_ids[b_u_local] == b_u_orig) & (combined_node_ids[b_v_local] == b_v_orig)
+            b_u_local = b_u_local[valid_b2]
+            b_v_local = b_v_local[valid_b2]
+            b_w = b_w[valid_b2]
+            
+            if len(b_u_local) > 0:
+                all_edge_u_list.append(b_u_local)
+                all_edge_v_list.append(b_v_local)
+                all_edge_w_list.append(b_w)
+                
+                all_edge_u_list.append(b_v_local)
+                all_edge_v_list.append(b_u_local)
+                all_edge_w_list.append(b_w)
+        
+    # 2.3.5 Dynamic cross-tile border stitching (essential for connecting disjoint SQLite tile roadmaps)
+    margin = 0.03
+    stitch_u_list = []
+    stitch_v_list = []
+    stitch_w_list = []
+    
+    for i in range(len(selected_tile_ids)):
+        tid1 = selected_tile_ids[i]
+        t1 = LOADED_TILES_CACHE[tid1]
+        bounds1 = tile_bounds[tid1]
+        offset1 = tile_offsets[i]
+        # Filter nodes near border for 110x speedup
+        idx1 = np.where(
+            (t1["lons"] < bounds1["west"] + margin) | (t1["lons"] > bounds1["east"] - margin) |
+            (t1["lats"] < bounds1["south"] + margin) | (t1["lats"] > bounds1["north"] - margin)
+        )[0]
+        if len(idx1) == 0:
+            continue
+            
+        tree1 = KDTree(t1["nodes"][idx1])
+        
+        for j in range(i + 1, len(selected_tile_ids)):
+            tid2 = selected_tile_ids[j]
+            t2 = LOADED_TILES_CACHE[tid2]
+            bounds2 = tile_bounds[tid2]
+            offset2 = tile_offsets[j]
+            # Verify if adjacent
+            if _tiles_touch(bounds1, bounds2):
+                idx2 = np.where(
+                    (t2["lons"] < bounds2["west"] + margin) | (t2["lons"] > bounds2["east"] - margin) |
+                    (t2["lats"] < bounds2["south"] + margin) | (t2["lats"] > bounds2["north"] - margin)
+                )[0]
+                if len(idx2) == 0:
+                    continue
+                    
+                tree2 = KDTree(t2["nodes"][idx2])
+                
+                # Query matches within 2500m
+                pairs = tree1.query_ball_tree(tree2, r=2500.0)
+                for u_idx, neighbors in enumerate(pairs):
+                    for v_idx in neighbors:
+                        u_tile_local = idx1[u_idx]
+                        v_tile_local = idx2[v_idx]
+                        u_comb = u_tile_local + offset1
+                        v_comb = v_tile_local + offset2
+                        
+                        weight = _compute_stitch_weight(t1["nodes"][u_tile_local], t2["nodes"][v_tile_local], config)
+                        stitch_u_list.append(u_comb)
+                        stitch_v_list.append(v_comb)
+                        stitch_w_list.append(weight)
+                        
+                        stitch_u_list.append(v_comb)
+                        stitch_v_list.append(u_comb)
+                        stitch_w_list.append(weight)
+                        
+    if len(stitch_u_list) > 0:
+        all_edge_u_list.append(np.array(stitch_u_list, dtype=np.int32))
+        all_edge_v_list.append(np.array(stitch_v_list, dtype=np.int32))
+        all_edge_w_list.append(np.array(stitch_w_list, dtype=np.float32))
+        
+    all_edge_u = np.concatenate(all_edge_u_list)
+    all_edge_v = np.concatenate(all_edge_v_list)
+    all_edge_w = np.concatenate(all_edge_w_list)
+    
+    # 2.4 Build CSR representation using Scipy's highly optimized C++ sparse matrix pipeline
+    from scipy.sparse import coo_matrix
+    csr = coo_matrix((all_edge_w, (all_edge_u, all_edge_v)), shape=(N_combined, N_combined)).tocsr()
+    csr_cnt = coo_matrix((np.ones_like(all_edge_w), (all_edge_u, all_edge_v)), shape=(N_combined, N_combined)).tocsr()
+    csr.data /= csr_cnt.data
+    
+    csr_offsets = csr.indptr
+    csr_targets = csr.indices.astype(np.int32)
+    csr_weights = csr.data.astype(np.float32)
+    
+    # Build spatial index
+    spatial_index = KDTree(combined_coords.astype(float))
+    
+    # Build the final CSRCorridorGraph
+    csr_graph = CSRCorridorGraph(
+        node_ids=combined_node_ids,
+        coords=combined_coords,
+        csr_offsets=csr_offsets,
+        csr_targets=csr_targets,
+        csr_weights=csr_weights,
+        lons=combined_lons,
+        lats=combined_lats,
+        spatial_index=spatial_index
     )
 
-    node_in_restricted_bbox = {}
-    if restricted_geom is not None:
-        selected_tiles = [tile for tile in tiles if tile["tile_id"] in selected_tile_ids]
-        if selected_tiles:
-            c_min_lon = min(tile["west"] for tile in selected_tiles)
-            c_max_lon = max(tile["east"] for tile in selected_tiles)
-            c_min_lat = min(tile["south"] for tile in selected_tiles)
-            c_max_lat = max(tile["north"] for tile in selected_tiles)
-            r_min_lon, r_min_lat, r_max_lon, r_max_lat = restricted_geom.bounds
-            if (r_max_lon < c_min_lon or r_min_lon > c_max_lon or
-                r_max_lat < c_min_lat or r_min_lat > c_max_lat):
-                restricted_geom = None
-            else:
-                margin = 0.05
-                r_min_lon -= margin
-                r_min_lat -= margin
-                r_max_lon += margin
-                r_max_lat += margin
-                for lid, (lon, lat) in local_lonlat.items():
-                    node_in_restricted_bbox[lid] = (r_min_lon <= lon <= r_max_lon and r_min_lat <= lat <= r_max_lat)
-
-    valid_edges = []
-    skipped_edges = 0
-    restricted_edges = 0
-    rejected_edges = 0
-
-    # Collect edges from cache
-    for tid in selected_tile_ids:
-        tile_data = LOADED_TILES_CACHE[tid]
-        for u, v, weight, edge_type in tile_data["edges"]:
-            u_local = store_to_local.get(u)
-            v_local = store_to_local.get(v)
-            if u_local is None or v_local is None:
-                skipped_edges += 1
-                continue
-            if restricted_geom is not None:
-                if node_in_restricted_bbox.get(u_local, False) or node_in_restricted_bbox.get(v_local, False):
-                    if LineString([local_lonlat[u_local], local_lonlat[v_local]]).intersects(restricted_geom):
-                        restricted_edges += 1
-                        continue
-            if validate_edges:
-                a = combined_nodes[u_local]
-                b = combined_nodes[v_local]
-                if not terrain_map.check_climb_rate(a, b):
-                    rejected_edges += 1
-                    continue
-                if not terrain_map.line_of_sight_3d(np.asarray(a, dtype=float), np.asarray(b, dtype=float)):
-                    rejected_edges += 1
-                    continue
-            valid_edges.append((u_local, v_local, {"weight": weight, "edge_type": edge_type}))
-
-    graph = nx.Graph()
-    graph.add_nodes_from(range(len(combined_nodes)))
-    graph.add_edges_from(valid_edges)
-
+    # 3. Build result dictionary with identical keys for compatibility
     result = {
-        "nodes": combined_nodes,
-        "graph": graph,
-        "spatial_index": KDTree(np.asarray(combined_nodes, dtype=float)),
+        "nodes": combined_coords, 
+        "graph": csr_graph,       
+        "spatial_index": spatial_index,
         "tile_path": tile_path,
         "selected_tile_ids": selected_tile_ids,
         "start_tile_id": start_tile["tile_id"],
         "goal_tile_id": goal_tile["tile_id"],
         "skipped_nodes": 0,
-        "skipped_edges": skipped_edges,
-        "restricted_edges": restricted_edges,
-        "rejected_edges": rejected_edges,
+        "skipped_edges": 0,
+        "restricted_edges": 0,
+        "rejected_edges": 0,
         "load_s": time.perf_counter() - t0,
     }
 

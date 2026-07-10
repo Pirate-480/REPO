@@ -7,6 +7,7 @@ from pathlib import Path
 from global_graph_store import init_global_graph_store, set_metadata, store_summary, upsert_raster_tiles
 from global_offline_builder import build_inter_tile_edges, build_local_tiles
 from global_tile_index import GlobalTileIndex
+from materialize_compact_csr_store import materialize_compact_csr_store
 
 
 def build_or_load_index(args) -> GlobalTileIndex:
@@ -91,6 +92,11 @@ def main() -> None:
     parser.add_argument("--inter-max-source-nodes", type=int, default=128, help="Max source nodes checked per tile pair")
     parser.add_argument("--inter-max-edges-per-node", type=int, default=4, help="Max candidate edges per source node")
     parser.add_argument("--inter-limit-pairs", type=int, help="Build at most N neighbor tile pairs")
+    parser.add_argument(
+        "--compact-store",
+        help="Write a compact CSR runtime SQLite after build; copies metadata, raster_tiles, tile_adjacency, tile_graphs only",
+    )
+    parser.add_argument("--overwrite-compact", action="store_true", help="Replace existing --compact-store output")
     args = parser.parse_args()
 
     index = build_or_load_index(args)
@@ -132,6 +138,19 @@ def main() -> None:
             f"[GLOBAL] inter-tile stage complete | pairs={result['pair_count']} "
             f"checked={result['checked_edges']} accepted={result['accepted_edges']} "
             f"store_edges={summary['edge_count']}"
+        )
+    if args.compact_store:
+        result = materialize_compact_csr_store(
+            args.store,
+            args.compact_store,
+            overwrite=bool(args.overwrite_compact),
+        )
+        print(
+            f"[GLOBAL] compact CSR store complete | "
+            f"csr_tiles={result['tile_graph_count']} "
+            f"csr_blob={result['tile_graph_bytes'] / (1024 ** 3):.3f} GiB "
+            f"file={result['file_bytes'] / (1024 ** 3):.3f} GiB "
+            f"path={result['compact']}"
         )
 
     print("[GLOBAL] stage complete.")
