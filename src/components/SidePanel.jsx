@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import SidebarPopup from "./SidebarPopup.jsx";
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
+import { centroid } from "../engine/geometry.js";
 import Icon from "./icons/Icon.jsx";
 
 const MEASURE_MODES = [
@@ -90,6 +91,8 @@ export default function SidePanel({
   centerOfMassRef = null,
   hudConfig = DEFAULT_HUD_CONFIG,
   onHudConfigChange = () => {},
+  onGoToLocation = () => {},
+  onSendRouteToSelection = () => {},
 }) {
   // Each tool hook (useZoneTool, useRouteTool, ...) returns a cohesive object;
   // unpacked here to the old flat names so the JSX below stays readable.
@@ -304,6 +307,7 @@ export default function SidePanel({
             meta={`${z.coordinates.length} pts`}
             onClick={() => onEditZone(z.id)}
             onDelete={() => onRemoveZone(z.id)}
+            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(centroid(z.coordinates)) }]}
           />
         ), "No zones drawn yet.") };
       case "ROUTES":
@@ -313,6 +317,14 @@ export default function SidePanel({
             meta={`${r.coordinates.length} pts`}
             onClick={() => onEditRoute(r.id)}
             onDelete={() => onRemoveRoute(r.id)}
+            actions={[
+              { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(centroid(r.coordinates)) },
+              selCount > 0 && {
+                icon: "plane-send",
+                title: `Send ${selCount} selected UAV${selCount > 1 ? "s" : ""} to this route`,
+                onClick: () => onSendRouteToSelection(r.coordinates),
+              },
+            ].filter(Boolean)}
           />
         ), "No routes drawn yet.") };
       case "TARGETS":
@@ -323,6 +335,7 @@ export default function SidePanel({
               swatch={t.properties.color}
               title={t.properties.name || t.id}
               meta={level?.label ?? "—"}
+              onClick={() => onGoToLocation(t.coordinates)}
               onDelete={() => onRemoveTarget(t.id)}
             />
           );
@@ -332,6 +345,7 @@ export default function SidePanel({
           <AssetRow key={m.id}
             title={m.id.replace("measurement-", "MEASURE-")}
             meta={measurementLabel(m)}
+            onClick={() => onGoToLocation(centroid(m.coordinates))}
             onDelete={() => onRemoveMeasurement(m.id)}
           />
         ), "No measurements yet.") };
@@ -339,12 +353,13 @@ export default function SidePanel({
         return { title: "Markers", body: assetList(markers, mk => (
           <AssetRow key={mk.id}
             title={mk.properties.label || mk.id.replace("marker-", "MARKER-")}
+            onClick={() => onGoToLocation(mk.coordinates)}
             onDelete={() => onRemoveMarker(mk.id)}
           />
         ), "No markers placed yet.") };
       case "MISSIONS":
         return { title: "Missions", body: assetList(activeMissions, m => (
-          <div key={m.id} className="mission-item">
+          <div key={m.id} className="mission-item clickable" onClick={() => onGoToLocation(m.target)}>
             <div className="mission-item__header">
               <span className="mission-item__name">MISSION-{m.id}</span>
               <span className="mission-item__count">{m.aircraftCount} aircraft</span>
@@ -624,7 +639,7 @@ function ToggleRow({ label, hint, checked, onChange }) {
   );
 }
 
-function AssetRow({ swatch, title, meta, onClick, onDelete }) {
+function AssetRow({ swatch, title, meta, onClick, onDelete, actions = [] }) {
   return (
     <div className="asset-row">
       <div className={`asset-row__body ${onClick ? "asset-row__body--clickable" : ""}`} onClick={onClick}>
@@ -634,6 +649,18 @@ function AssetRow({ swatch, title, meta, onClick, onDelete }) {
           {meta != null && <span className="asset-row__meta">{meta}</span>}
         </span>
       </div>
+      {actions.map((a, i) => (
+        <button
+          key={i}
+          type="button"
+          className="asset-row__action"
+          style={{ display: "flex", alignItems: "center", justifyContent: "center" }}
+          onClick={a.onClick}
+          title={a.title}
+        >
+          <Icon name={a.icon} size={12}/>
+        </button>
+      ))}
       <button
         type="button"
         className="asset-row__delete"

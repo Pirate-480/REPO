@@ -27,7 +27,7 @@ export default class ErrorBoundary extends Component {
         textAlign: "center", padding: 24,
       }}>
         <div style={{ fontSize: 18, fontWeight: "bold", display:"flex", alignItems:"center", gap:8, justifyContent:"center" }}>
-          <Icon name="warning" size={20}/> GCS beklenmeyen bir hatayla karşılaştı
+          <Icon name="warning" size={20}/> GCS encountered an unexpected error
         </div>
         <div style={{ color: "#8a94a6", maxWidth: 560, fontSize: 12 }}>{this.state.error.message}</div>
         <button
@@ -38,7 +38,7 @@ export default class ErrorBoundary extends Component {
             cursor: "pointer", fontFamily: "monospace",
           }}
         >
-          YENİDEN YÜKLE
+          RELOAD
         </button>
       </div>
     );

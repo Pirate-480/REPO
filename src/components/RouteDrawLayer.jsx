@@ -79,7 +79,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
           positions: points.map(p => latLngToCartesian(p)),
           width: 3,
           clampToGround: true,
-          material: ROUTE_COLOR.withAlpha(0.85),
+          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.85), dashLength: 16 }),
         },
       }));
     }
@@ -103,7 +103,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
           positions: r.coordinates.map(p => latLngToCartesian(p)),
           width: 3,
           clampToGround: true,
-          material: ROUTE_COLOR.withAlpha(0.6),
+          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.75), dashLength: 16 }),
         },
       }));
       r.coordinates.forEach((p, i) => entities.push(viewer.entities.add(
@@ -116,7 +116,7 @@ export default function RouteDrawLayer({ viewer, routes = [], active, onFinish, 
   const labelItems = routes.map(r => ({
     id: r.id,
     anchor: r.coordinates[0],
-    label: r.properties.name || "Rota",
+    label: r.properties.name || "Route",
     className: "cesium-target-label",
   }));
 

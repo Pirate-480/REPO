@@ -10,7 +10,7 @@ import { getSwarmColor } from "../engine/swarmColors.js";
 import Icon from "./icons/Icon.jsx";
 
 function taskLabel(id) {
-  return TASK_TYPES.find(t => t.id === id)?.label ?? "Boşta";
+  return TASK_TYPES.find(t => t.id === id)?.label ?? "Idle";
 }
 
 export default function ExpanderPanel({ acs, onClose }) {
@@ -33,11 +33,11 @@ export default function ExpanderPanel({ acs, onClose }) {
   return (
     <div className="expander-panel">
       <div className="expander-panel__header">
-        <span className="modal-title"><Icon name="expander"/> ZAMAN ÇİZELGESİ</span>
-        <button className="modal-close" onClick={onClose}>KAPAT</button>
+        <span className="modal-title"><Icon name="expander"/> TIMELINE</span>
+        <button className="modal-close" onClick={onClose}>CLOSE</button>
       </div>
       <div className="expander-panel__hint">
-        Sürükle-bırak görev planlama 4.Hafta'da geliyor — şu anda her İHA'nın anlık görev durumu gösteriliyor.
+        Drag-and-drop mission planning is coming in Week 4 — for now, each UAV's current task status is shown.
       </div>
       <div className="expander-panel__body">
         {swarmIds.map(id => {
@@ -45,12 +45,17 @@ export default function ExpanderPanel({ acs, onClose }) {
           const isOpen = openSwarms.has(id);
           return (
             <div key={id} className="expander-swarm">
-              <div className="expander-swarm__header" onClick={() => toggle(id)}>
+              <button
+                type="button"
+                className="expander-swarm__header"
+                onClick={() => toggle(id)}
+                aria-expanded={isOpen}
+              >
                 <span className="color-swatch" style={{ background: getSwarmColor(id) }}/>
-                <span>SÜRÜ-{id}</span>
-                <span className="expander-swarm__count">{members.length} İHA</span>
+                <span>SWARM-{id}</span>
+                <span className="expander-swarm__count">{members.length} UAV{members.length !== 1 ? "s" : ""}</span>
                 <span>{isOpen ? "▾" : "▸"}</span>
-              </div>
+              </button>
               {isOpen && (
                 <div className="expander-swarm__body">
                   {members.map(ac => (

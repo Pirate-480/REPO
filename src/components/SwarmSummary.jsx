@@ -27,17 +27,22 @@ export default function SwarmSummary({ acs, swarmNames = {} }) {
 
   return (
     <div className="swarm-summary">
-      <div className="swarm-summary__header" onClick={() => setCollapsed(c => !c)}>
-        <span>SÜRÜLER ({swarms.length})</span>
+      <button
+        type="button"
+        className="swarm-summary__header"
+        onClick={() => setCollapsed(c => !c)}
+        aria-expanded={!collapsed}
+      >
+        <span>SWARMS ({swarms.length})</span>
         <span>{collapsed ? "▸" : "▾"}</span>
-      </div>
+      </button>
       {!collapsed && (
         <div className="swarm-summary__list">
           {swarms.map(s => (
             <div key={s.swarmId} className="swarm-summary__row">
               <span className="color-swatch" style={{ background: getSwarmColor(s.swarmId) }}/>
-              <span className="swarm-summary__name">{swarmNames[s.swarmId] || `SÜRÜ-${s.swarmId}`}</span>
-              <span className="swarm-summary__count">{s.count} HA</span>
+              <span className="swarm-summary__name">{swarmNames[s.swarmId] || `SWARM-${s.swarmId}`}</span>
+              <span className="swarm-summary__count">{s.count}</span>
               <span className={`swarm-summary__bat ${(s.batSum / s.count) < 25 ? "warn" : ""}`}>
                 {Math.round(s.batSum / s.count)}%
               </span>

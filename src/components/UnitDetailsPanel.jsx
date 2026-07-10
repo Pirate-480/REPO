@@ -78,9 +78,8 @@ function formatEta(seconds) {
   return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 }
 
-// Same order as RouteOptimizer.js's WIND_DIRS (N=0°, clockwise in 45° steps)
-const WIND_DIR_DEGREES = { K: 0, KD: 45, D: 90, GD: 135, G: 180, GB: 225, B: 270, KB: 315 };
-const WIND_DIR_LABELS = { K: "N", KD: "NE", D: "E", GD: "SE", G: "S", GB: "SW", B: "W", KB: "NW" };
+// Same order/codes as RouteOptimizer.js's WIND_DIRS (N=0°, clockwise in 45° steps)
+const WIND_DIR_DEGREES = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270, NW: 315 };
 
 // ── Full telemetry card for one aircraft ──────────────────────
 // Used both for a single selection and for each row of a multi-selection
@@ -114,7 +113,7 @@ function AircraftCard({
   // wind.degree: precise degree from the real backend (WS mode) — absent in
   // SIM mode, falls back to the 8-point compass code (WIND_DIR_DEGREES).
   const windDeg = wind ? (wind.degree ?? (wind.dir != null ? WIND_DIR_DEGREES[wind.dir] : null)) : null;
-  const windDirLabel = wind?.dir ? (WIND_DIR_LABELS[wind.dir] ?? wind.dir) : null;
+  const windDirLabel = wind?.dir ?? null;
 
   const riskScore = ac.riskScore ?? 0;
   const riskLevel = RISK_LEVELS[ac.riskLevel] ?? RISK_LEVELS.NONE;

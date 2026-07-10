@@ -6,12 +6,23 @@
 // SWAP_PREVIEW_COLOR'ı); onay kutusu işaretlenip "Yer Değiştir"e basılınca
 // `onConfirm(sourceId, candidateId)` çağrılır.
 
-import { useState } from "react";
+import { useState, useEffect } from "react";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.js";
 import Icon from "./icons/Icon.jsx";
 
 export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, onConfirm, onClose }) {
   const [candidateId, setCandidateId] = useState("");
   const [confirmed, setConfirmed] = useState(false);
+
+  // Reused pattern from ZoneDetailsPanel/TargetDetailsPanel/RouteDetailsPanel
+  // — re-syncs local form state if this modal is ever reopened for a
+  // different source aircraft without fully unmounting first.
+  useEffect(() => {
+    setCandidateId("");
+    setConfirmed(false);
+  }, [sourceAc?.id]);
+
+  useEscapeToClose(onClose);
 
   if (!sourceAc) return null;
 
@@ -33,31 +44,31 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
   };
 
   return (
-    <div className="modal-overlay">
-      <div className="modal-box" style={{ maxWidth: 420 }}>
+    <div className="modal-overlay" onClick={handleClose}>
+      <div className="modal-box" style={{ maxWidth: 420 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Swap swarm membership">
         <div className="modal-header">
-          <span className="modal-title"><Icon name="swap"/> SÜRÜLER ARASI YER DEĞİŞTİR</span>
-          <button className="modal-close" onClick={handleClose}>KAPAT</button>
+          <span className="modal-title"><Icon name="swap"/> SWAP BETWEEN SWARMS</span>
+          <button className="modal-close" onClick={handleClose}>CLOSE</button>
         </div>
         <div className="modal-body">
           <div className="report-row">
-            <span className="report-row__label">Kaynak İHA</span>
-            <span className="report-row__val">{sourceAc.tailNumber} (SÜRÜ-{sourceAc.swarmId})</span>
+            <span className="report-row__label">Source UAV</span>
+            <span className="report-row__val">{sourceAc.tailNumber} (SWARM-{sourceAc.swarmId})</span>
           </div>
 
           {candidates.length === 0 ? (
             <div style={{ marginTop: 10, fontSize: 12, color: "var(--c-muted)" }}>
-              Başka bir sürüde İHA bulunamadı.
+              No UAV found in another swarm.
             </div>
           ) : (
             <>
               <div style={{ marginTop: 12 }}>
-                <div className="report-section__title">Yer Değiştirilecek İHA</div>
+                <div className="report-section__title">UAV to Swap With</div>
                 <select value={candidateId} onChange={handleSelect} style={selectStyle}>
-                  <option value="" style={{ background: "#080b10" }}>— Seç —</option>
+                  <option value="" style={{ background: "#080b10" }}>— Select —</option>
                   {candidates.map(ac => (
                     <option key={ac.id} value={ac.id} style={{ background: "#080b10" }}>
-                      {ac.tailNumber} (SÜRÜ-{ac.swarmId})
+                      {ac.tailNumber} (SWARM-{ac.swarmId})
                     </option>
                   ))}
                 </select>
@@ -65,16 +76,16 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
               {candidateId && (
                 <label style={{ display: "flex", alignItems: "center", gap: 8, marginTop: 14, fontSize: 12, cursor: "pointer" }}>
                   <input type="checkbox" checked={confirmed} onChange={e => setConfirmed(e.target.checked)} />
-                  Bu iki İHA'nın sürü üyeliğini değiştirmeyi onaylıyorum
+                  I confirm swapping swarm membership between these two UAVs
                 </label>
               )}
             </>
           )}
         </div>
         <div className="modal-footer">
-          <button className="btn" onClick={handleClose}>İptal</button>
+          <button className="btn" onClick={handleClose}>Cancel</button>
           <button className="btn danger" disabled={!candidateId || !confirmed} onClick={handleConfirm}>
-            Yer Değiştir
+            Swap
           </button>
         </div>
       </div>

@@ -37,7 +37,7 @@ export function riskLevelFromScore(score) {
   return "NONE";
 }
 
-const COMPASS_DIRS = ["K","KKD","KD","DKD","D","DGD","GD","GGD","G","GGB","GB","BGB","B","BKB","KB","KKB"];
+const COMPASS_DIRS = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
 export function degToCompass(deg) {
   const idx = Math.round(((deg % 360) + 360) % 360 / 22.5) % 16;
   return COMPASS_DIRS[idx];

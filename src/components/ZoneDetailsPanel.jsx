@@ -6,6 +6,8 @@
 import { useState, useEffect } from "react";
 import { polygonAreaM2 } from "../engine/geometry.js";
 import { formatAreaM2 } from "../engine/formatters.js";
+import { useEscapeToClose } from "../hooks/useEscapeToClose.js";
+import { useConfirmAction } from "../hooks/useConfirmAction.js";
 import Icon from "./icons/Icon.jsx";
 
 const ZONE_ICONS = ["🚫", "⚠️", "🛑", "☣️", "🌊", "🏭"];
@@ -32,33 +34,36 @@ export default function ZoneDetailsPanel({ zone, onSave, onDelete, onClose }) {
     onDelete(zone.id);
     onClose();
   };
+  const [confirmingDelete, triggerDelete] = useConfirmAction(handleDelete);
+
+  useEscapeToClose(onClose);
 
   const areaM2 = polygonAreaM2(zone.coordinates);
 
   return (
     <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()}>
+      <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Zone details">
         <div className="modal-header">
-          <span className="modal-title"><Icon name="poly-shape"/> ALAN DETAYLARI</span>
-          <button className="modal-close" onClick={onClose}>KAPAT</button>
+          <span className="modal-title"><Icon name="poly-shape"/> ZONE DETAILS</span>
+          <button className="modal-close" onClick={onClose}>CLOSE</button>
         </div>
 
         <div style={{ padding: 16 }}>
-          <FormRow label="İsim">
+          <FormRow label="Name">
             <input
               value={name} onChange={e => setName(e.target.value)}
-              style={inputStyle} placeholder="Alan adı"
+              style={inputStyle} placeholder="Zone name"
             />
           </FormRow>
 
-          <FormRow label="Renk">
+          <FormRow label="Color">
             <input
               type="color" value={color} onChange={e => setColor(e.target.value)}
               style={{ ...inputStyle, padding: 2, height: 30, width: 60 }}
             />
           </FormRow>
 
-          <FormRow label="İkon">
+          <FormRow label="Icon">
             <div style={{ display:"flex", gap:6 }}>
               {ZONE_ICONS.map(ic => (
                 <button
@@ -76,20 +81,20 @@ export default function ZoneDetailsPanel({ zone, onSave, onDelete, onClose }) {
             </div>
           </FormRow>
 
-          <FormRow label="Görünüm">
+          <FormRow label="Appearance">
             <div style={{ display:"flex", gap:6 }}>
               <button
                 className={`quick-select-btn ${!hatch ? "active" : ""}`}
                 onClick={() => setHatch(false)}
-              >Dolu</button>
+              >Filled</button>
               <button
                 className={`quick-select-btn ${hatch ? "active" : ""}`}
                 onClick={() => setHatch(true)}
-              >Taramalı</button>
+              >Hatched</button>
             </div>
           </FormRow>
 
-          <FormRow label="Büyüklük">
+          <FormRow label="Size">
             <div style={{ fontFamily:"var(--font-mono)", fontSize:13, fontWeight:700, color:"var(--c-accent)" }}>
               {formatAreaM2(areaM2)}
             </div>
@@ -97,8 +102,8 @@ export default function ZoneDetailsPanel({ zone, onSave, onDelete, onClose }) {
         </div>
 
         <div className="modal-footer">
-          <button className="btn" onClick={handleSave}>Kaydet</button>
-          <button className="btn danger" onClick={handleDelete}>Sil</button>
+          <button className="btn" onClick={handleSave}>Save</button>
+          <button className="btn danger" onClick={triggerDelete}>{confirmingDelete ? "Confirm Delete?" : "Delete"}</button>
         </div>
       </div>
     </div>

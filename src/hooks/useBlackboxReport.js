@@ -12,6 +12,10 @@ export function useBlackboxReport({ engine }) {
     const bb = engine.blackboxRef.current;
     setLog({
       startTime: bb.startTime,
+      // Captured once, here — a "Black Box" report is a frozen snapshot;
+      // computing this at render time instead (Date.now()) made the "End"/
+      // "Duration" fields visibly keep ticking while the modal was open.
+      endTime:   Date.now(),
       records:   bb.records,
       alerts:    bb.alerts,
       aircraftSummary: Object.values(bb.aircraftStats).map(s => ({
@@ -30,12 +34,14 @@ export function useBlackboxReport({ engine }) {
       aircraftCount: log.aircraftSummary.length,
       ...log,
     };
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(
+    const url = URL.createObjectURL(
       new Blob([JSON.stringify(exportPayload, null, 2)], { type: "application/json" })
     );
+    const a = document.createElement("a");
+    a.href = url;
     a.download = `gcs-blackbox-${Date.now()}.json`;
     a.click();
+    URL.revokeObjectURL(url);
   };
 
   return { show, log, open, close, download };

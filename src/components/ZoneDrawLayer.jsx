@@ -100,9 +100,9 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
     // geometrically distinct points (zero-area/degenerate) — guard against
     // it here rather than trusting every caller of drawingStore.add to only
     // ever produce valid rings.
-    const entities = zones.filter(z => hasValidRing(z.coordinates)).map(z => {
+    const entities = zones.filter(z => hasValidRing(z.coordinates)).flatMap(z => {
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");
-      return viewer.entities.add({
+      const fill = viewer.entities.add({
         id: `zone-${z.id}`,
         polygon: {
           hierarchy: z.coordinates.map(p => latLngToCartesian(p)),
@@ -127,12 +127,24 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
               })
             : color.withAlpha(0.2),
           // NOT: Cesium'da yer-yüzeyine yapıştırılmış (CLAMP_TO_GROUND) çokgenlerde
-          // outline desteklenmiyor (sessizce yok sayılır) — dolgu görünürlüğü
-          // (asıl sorun) buna değer, kenar çizgisi kaybı kabul edilebilir.
+          // outline desteklenmiyor (sessizce yok sayılır) — `polygon.outline`
+          // is a silent no-op here, so the crisp dashed border is drawn as a
+          // SEPARATE polyline entity below (same pattern as the geofence
+          // boundary in useCesiumViewer.js).
           outline: true,
           outlineColor: color,
         },
       });
+      const ring = [...z.coordinates, z.coordinates[0]].map(p => latLngToCartesian(p));
+      const border = viewer.entities.add({
+        polyline: {
+          positions: ring,
+          width: 2,
+          clampToGround: true,
+          material: new Cesium.PolylineDashMaterialProperty({ color, dashLength: 12 }),
+        },
+      });
+      return [fill, border];
     });
     return () => entities.forEach(e => viewer.entities.remove(e));
   }, [viewer, zones]);

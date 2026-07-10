@@ -128,12 +128,3 @@ export function classifyEntityId(id) {
   if (id.startsWith("measurement-")) return { kind: "measurement", rawId: id.slice("measurement-".length) };
   return null;
 }
-
-// Orta-tık pan matematiği — tek yerden, sürükleme sırasında iki nokta
-// arasındaki farkı kamera pozisyonuna uygular (bkz. usePointerActions).
-export function applyCameraPanDelta(viewer, fromLatLng, toLatLng) {
-  const from = Cesium.Cartesian3.fromDegrees(fromLatLng[1], fromLatLng[0]);
-  const to   = Cesium.Cartesian3.fromDegrees(toLatLng[1], toLatLng[0]);
-  const delta = Cesium.Cartesian3.subtract(from, to, new Cesium.Cartesian3());
-  viewer.camera.position = Cesium.Cartesian3.add(viewer.camera.position, delta, new Cesium.Cartesian3());
-}

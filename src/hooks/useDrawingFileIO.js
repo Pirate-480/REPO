@@ -10,10 +10,12 @@ export function useDrawingFileIO({ drawingStore }) {
   const [loadError, setLoadError] = useState(null);
 
   const save = () => {
+    const url = URL.createObjectURL(new Blob([drawingStore.toJSON()], { type: "application/json" }));
     const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([drawingStore.toJSON()], { type: "application/json" }));
-    a.download = `gcs-cizimler-${Date.now()}.json`;
+    a.href = url;
+    a.download = `gcs-drawings-${Date.now()}.json`;
     a.click();
+    URL.revokeObjectURL(url);
   };
 
   const triggerLoad = () => fileInputRef.current?.click();

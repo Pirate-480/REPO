@@ -328,9 +328,14 @@ export function stepSimulation(aircraftList, wind, callbacks, zones = []) {
 // payı alır, sonraki bacaklar tamamlandıkça basamak basamak ilerler (kabul edilebilir
 // sadeleştirme — her bacak için ayrı başlangıç mesafesi tutmuyoruz).
 export function summarizeMissions(missions, aircraftList) {
+  // Called every throttled tick (~5Hz) for the life of any active mission —
+  // a per-mission/per-member .find() over the whole fleet was O(missions ×
+  // members × fleetSize). One Map built up front makes every lookup O(1).
+  const aircraftById = new Map(aircraftList.map(a => [a.id, a]));
+
   return missions.map(m => {
     const members = m.aircraftIds
-      .map(id => aircraftList.find(a => a.id === id))
+      .map(id => aircraftById.get(id))
       .filter(Boolean);
     const totalWaypoints = m.totalWaypoints || 1;
 
@@ -345,7 +350,7 @@ export function summarizeMissions(missions, aircraftList) {
       // alanları anlamsız/statiktir. İlerleme ve ETA, HER ZAMAN aynı göreli
       // konumda oldukları LİDERİN güncel rota verisinden okunur.
       const progressSource = ac.formationLeaderId != null
-        ? (aircraftList.find(a => a.id === ac.formationLeaderId) ?? ac)
+        ? (aircraftById.get(ac.formationLeaderId) ?? ac)
         : ac;
 
       const initial = m.initialDist.get(progressSource.id) || 0;

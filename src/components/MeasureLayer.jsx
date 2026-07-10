@@ -159,7 +159,10 @@ export default function MeasureLayer({ viewer, measurements, active, mode, onFin
         }));
         if (hoverPoint) {
           const radius = haversineMeters(points[0], hoverPoint);
-          entities.push(viewer.entities.add({
+          // A zero-radius ellipse (mouse hasn't moved off the center point
+          // yet) crashes Cesium's EllipseGeometry with "normalized result is
+          // not a number" — skip the preview until there's an actual radius.
+          if (radius > 0) entities.push(viewer.entities.add({
             position: latLngToCartesian(points[0]),
             ellipse: {
               semiMajorAxis: radius, semiMinorAxis: radius,
@@ -228,6 +231,7 @@ function addMeasurementEntity(viewer, m) {
     });
   }
   if (kind === "CIRCLE") {
+    if (!(m.properties.radiusMeters > 0)) return null;
     return viewer.entities.add({
       id,
       position: latLngToCartesian(m.coordinates[0]),

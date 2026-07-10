@@ -39,6 +39,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const [imgError,     setImgError]     = useState(false);
   const [retryCount,   setRetryCount]   = useState(0);
+  const dropdownRef = useRef(null);
 
   // Uçak listesi değişince index sınırı aş
   const safeIdx = aircraft.length > 0 ? currentIdx % aircraft.length : 0;
@@ -96,6 +97,21 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
     return () => window.removeEventListener("keydown", onKey);
   }, []);
 
+  // Aircraft-picker dropdown — previously only closed via an item click or
+  // the prev/next buttons, unlike every other dropdown/menu in this app
+  // (ContextActionMenu, MeasurementDeleteMenu both close on outside-click/Esc).
+  useEffect(() => {
+    if (!dropdownOpen) return;
+    const onKey = e => { if (e.key === "Escape") setDropdownOpen(false); };
+    const onDown = e => { if (dropdownRef.current && !dropdownRef.current.contains(e.target)) setDropdownOpen(false); };
+    window.addEventListener("keydown", onKey);
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      window.removeEventListener("keydown", onKey);
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [dropdownOpen]);
+
   // Uçuşta uçak yoksa görünmez
   if (aircraft.length === 0) return null;
 
@@ -104,7 +120,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
     return (
       <button
         onClick={() => setVisible(true)}
-        title="Kamera görüntüsünü aç"
+        title="Open camera feed"
         style={{
           position:    "fixed",
           bottom:      50,
@@ -181,7 +197,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
         {!imgError ? (
           <img
             src={displayUrl}
-            alt="Uydu görüntüsü"
+            alt="Satellite imagery"
             onError={handleImgError}
             style={{
               width:      "100%",
@@ -209,7 +225,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
         <HudOverlay ac={ac} isFullscreen={isFullscreen} />
 
         {/* ── Sol üst: uçak dropdown ─────────────────────── */}
-        <div style={{ position:"absolute", top:7, left:7, zIndex:10 }}>
+        <div ref={dropdownRef} style={{ position:"absolute", top:7, left:7, zIndex:10 }}>
           <button
             onClick={e => { e.stopPropagation(); setDropdownOpen(o => !o); }}
             style={dropBtnStyle}
@@ -249,22 +265,22 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
 
         {/* ── Sağ üst: kontroller ────────────────────────── */}
         <div style={{ position:"absolute", top:7, right:7, display:"flex", gap:4, zIndex:10 }}>
-          <CamBtn title="Önceki" onClick={e => { e.stopPropagation(); goPrev(); }}>◀</CamBtn>
-          <CamBtn title="Sonraki" onClick={e => { e.stopPropagation(); goNext(); }}>▶</CamBtn>
+          <CamBtn title="Previous" onClick={e => { e.stopPropagation(); goPrev(); }}>◀</CamBtn>
+          <CamBtn title="Next" onClick={e => { e.stopPropagation(); goNext(); }}>▶</CamBtn>
           <CamBtn
-            title={big ? "Haritayla değiştir" : "Haritayla değiştir (büyüt)"}
+            title={big ? "Swap with map" : "Swap with map (expand)"}
             onClick={e => { e.stopPropagation(); onSwap(); }}
           >
             <Icon name="swap" size={14}/>
           </CamBtn>
           <CamBtn
-            title={isFullscreen ? "Tam ekrandan çık (ESC)" : "Tam Ekran"}
+            title={isFullscreen ? "Exit fullscreen (ESC)" : "Fullscreen"}
             onClick={e => { e.stopPropagation(); setIsFullscreen(f => !f); }}
           >
             {isFullscreen ? "⊡" : "⊞"}
           </CamBtn>
           <CamBtn
-            title="Kamerayı kapat"
+            title="Close camera"
             onClick={e => { e.stopPropagation(); setIsFullscreen(false); setVisible(false); if (big) onSwap(); }}
           >
             <Icon name="close" size={14}/>
@@ -273,7 +289,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
 
         {/* ── Bottom strip ──────────────────────────────────── */}
         <div style={bottomBarStyle}>
-          <span>SAĞ TIK → sonraki &nbsp;•&nbsp; ÇİFT TIK → tam ekran</span>
+          <span>RIGHT-CLICK → next &nbsp;•&nbsp; DOUBLE-CLICK → fullscreen</span>
           <span style={{ opacity:.5 }}>{currentIdx+1}/{aircraft.length}</span>
         </div>
       </div>
@@ -299,9 +315,9 @@ function HudOverlay({ ac, isFullscreen }) {
     <>
       {/* Sol üst — telemetri */}
       <div style={{ ...s, top: isFullscreen?40:30, left:8 }}>
-        <div>İRT: {ac.altitude.toLocaleString()} FT</div>
-        <div>HIZ: {ac.speed} KM/H</div>
-        <div>KNM: {ac.currentCoords[0].toFixed(4)}, {ac.currentCoords[1].toFixed(4)}</div>
+        <div>ALT: {ac.altitude.toLocaleString()} FT</div>
+        <div>SPD: {ac.speed} KM/H</div>
+        <div>POS: {ac.currentCoords[0].toFixed(4)}, {ac.currentCoords[1].toFixed(4)}</div>
       </div>
       {/* Bottom right — clock */}
       <div style={{ ...s, bottom: isFullscreen?24:20, right:8, textAlign:"right" }}>
@@ -334,7 +350,7 @@ function FallbackCanvas({ aircraftId }) {
       for(let x=0;x<w;x+=20){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
       for(let y=0;y<h;y+=20){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}
       ctx.fillStyle="rgba(0,255,80,0.7)"; ctx.font="bold 9px monospace";
-      ctx.fillText("UYDU GÖRÜNTÜSÜ ALINAMIYOR", w/2-70, h/2);
+      ctx.fillText("SATELLITE IMAGERY UNAVAILABLE", w/2-70, h/2);
       id = requestAnimationFrame(draw);
     };
     draw();

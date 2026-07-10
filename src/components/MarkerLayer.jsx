@@ -32,7 +32,7 @@ export default function MarkerLayer({ viewer, markers }) {
   }, [viewer, markers]);
 
   const labelItems = markers.map(m => ({
-    id: m.id, anchor: m.coordinates, label: m.properties.label || "Yer İşareti", className: "cesium-marker-label",
+    id: m.id, anchor: m.coordinates, label: m.properties.label || "Marker", className: "cesium-marker-label",
   }));
 
   return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;

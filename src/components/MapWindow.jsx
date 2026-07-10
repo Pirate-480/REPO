@@ -334,6 +334,8 @@ export default function MapWindow() {
         centerOfMassRef={engine.centerOfMassRef}
         hudConfig={hudConfig}
         onHudConfigChange={setHudConfig}
+        onGoToLocation={focusCameraOnPoint}
+        onSendRouteToSelection={routeTool.sendToSelection}
       />
 
       {selCount > 0 && (
@@ -573,7 +575,7 @@ export default function MapWindow() {
       {fileIO.loadError && (
         <div className="error-toast">
           <span className="error-toast__msg"><Icon name="warning" size={13}/> {fileIO.loadError}</span>
-          <button className="error-toast__close" onClick={fileIO.clearError}>KAPAT</button>
+          <button className="error-toast__close" onClick={fileIO.clearError}>CLOSE</button>
         </div>
       )}
 

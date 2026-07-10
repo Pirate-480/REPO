@@ -86,7 +86,7 @@ function satelliteProbeUrl() {
 async function createBundledOfflineImageryProvider() {
   return Cesium.TileMapServiceImageryProvider.fromUrl(
     Cesium.buildModuleUrl("Assets/Textures/NaturalEarthII"),
-    { credit: "Cesium NaturalEarthII (paket-içi, offline)" }
+    { credit: "Cesium NaturalEarthII (bundled, offline)" }
   );
 }
 
