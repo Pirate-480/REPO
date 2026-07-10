@@ -311,6 +311,7 @@ class CoordinatedUAVEngine:
         self.battery = 100.0
         
         self.V_max = 25.0                 
+        self.speed = 0.0  # Smooth dynamic speed
         self.gamma_max = math.radians(15) 
         self.roll_max = math.radians(30)  
         self.g = 9.81                     
@@ -318,6 +319,7 @@ class CoordinatedUAVEngine:
 
     def update(self, dt: float):
         if self.status != "FLYING" or self.current_idx >= self.total_points:
+            self.speed = 0.0
             return
 
         target_x = self.df_utm.iloc[self.current_idx]['x']
@@ -333,15 +335,32 @@ class CoordinatedUAVEngine:
             self.current_idx += 1
             return
 
-        vx = (dx / distance) * self.V_max
-        vy = (dy / distance) * self.V_max
-        vz = (dz / distance) * self.V_max
+        # 1. Coordinated Turn Speed Limit based on turn rate
+        # V_safe = g * tan(roll_max) / |yaw_rate|
+        if abs(self.yaw_rate) > 0.01:
+            v_safe = (self.g * math.tan(self.roll_max)) / abs(self.yaw_rate)
+            V_target = min(self.V_max, max(5.0, v_safe))
+        else:
+            V_target = self.V_max
+
+        # 2. Smooth Acceleration/Deceleration (max_accel = 4.0 m/s^2)
+        max_accel = 4.0
+        dv = V_target - self.speed
+        accel_step = max_accel * dt
+        if abs(dv) > accel_step:
+            self.speed += math.copysign(accel_step, dv)
+        else:
+            self.speed = V_target
+
+        vx = (dx / distance) * self.speed
+        vy = (dy / distance) * self.speed
+        vz = (dz / distance) * self.speed
         
-        actual_gamma = math.asin(vz / self.V_max)
+        actual_gamma = math.asin(vz / self.speed) if self.speed > 0 else 0.0
         if abs(actual_gamma) > self.gamma_max:
             actual_gamma = math.copysign(self.gamma_max, actual_gamma)
-            vz = self.V_max * math.sin(actual_gamma)
-            v_xy_mag = self.V_max * math.cos(actual_gamma)
+            vz = self.speed * math.sin(actual_gamma)
+            v_xy_mag = self.speed * math.cos(actual_gamma)
             old_v_xy_mag = math.sqrt(vx**2 + vy**2)
             if old_v_xy_mag > 0:
                 vx = (vx / old_v_xy_mag) * v_xy_mag
@@ -357,7 +376,7 @@ class CoordinatedUAVEngine:
             self.yaw = math.atan2(vy, vx)
             self.yaw_rate = (self.yaw - old_yaw) / dt
             
-            calculated_roll = math.atan2(self.yaw_rate * self.V_max, self.g)
+            calculated_roll = math.atan2(self.yaw_rate * self.speed, self.g)
             self.roll = max(-self.roll_max, min(self.roll_max, calculated_roll))
             
         self.pitch = actual_gamma
@@ -415,13 +434,24 @@ class SwarmEngine:
         distance = math.sqrt(dx**2 + dy**2 + dz**2)
         
         if distance < 0.1: 
+            uav.speed = 0.0
             uav.battery = max(0.0, uav.battery - 0.01 * dt)
             return
 
         speed = min(uav.V_max, distance / dt)
-        vx = (dx / distance) * speed
-        vy = (dy / distance) * speed
-        vz = (dz / distance) * speed
+        
+        # Smooth follower acceleration/deceleration (max_accel = 6.0 m/s^2)
+        max_accel = 6.0
+        dv = speed - uav.speed
+        accel_step = max_accel * dt
+        if abs(dv) > accel_step:
+            uav.speed += math.copysign(accel_step, dv)
+        else:
+            uav.speed = speed
+
+        vx = (dx / distance) * uav.speed
+        vy = (dy / distance) * uav.speed
+        vz = (dz / distance) * uav.speed
         
         uav.x += vx * dt
         uav.y += vy * dt
@@ -430,13 +460,14 @@ class SwarmEngine:
 
         if abs(vx) > 0.01 or abs(vy) > 0.01:
             uav.yaw = math.atan2(vy, vx)
-            uav.pitch = math.asin(vz / speed) if speed > 0 else 0.0
+            uav.pitch = math.asin(vz / uav.speed) if uav.speed > 0 else 0.0
             uav.roll = 0.0
 
     def telemetry_rows(self):
         rows = []
         for i, uav in enumerate(self.uavs):
             lon, lat = self.geo_transformer.transform(float(uav.x), float(uav.y))
+            speed_val = self.center_uav.speed if i == 0 else uav.speed
             rows.append([
                 i + 1,
                 self.formation_name,
@@ -444,7 +475,7 @@ class SwarmEngine:
                 float(lon),
                 float(uav.z),
                 float(math.degrees(uav.yaw)),
-                float(uav.V_max if uav.status == "FLYING" else 0.0),
+                float(speed_val if uav.status == "FLYING" else 0.0),
             ])
         return rows
 
