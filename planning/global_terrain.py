@@ -43,6 +43,7 @@ class GlobalTerrainMosaic:
         self.safe_cruise_ceiling = None
         self._has_restricted_obstacles = bool(restricted_geojson_path)
         self._tile_cache = OrderedDict()
+        self._mission_safe_tile_ids: set[str] = set()
 
         self._load_catalog()
         self.src_crs = CRS.from_epsg(4326)
@@ -172,6 +173,45 @@ class GlobalTerrainMosaic:
             self._tile_cache.popitem(last=False)
         return terrain
 
+    def clear_mission_safe_cruise_ceiling(self):
+        self.safe_cruise_ceiling = None
+        self._mission_safe_tile_ids.clear()
+
+    def configure_mission_safe_cruise_ceiling(self, tile_ids):
+        """Derive a query-scoped LoS bypass ceiling from real active DEM tiles."""
+        selected = {str(tile_id) for tile_id in tile_ids}
+        heights = []
+        for tile in self.tiles:
+            if tile["tile_id"] not in selected:
+                continue
+            terrain = self._load_tile(tile)
+            values = np.asarray(terrain.raw_z_matrix, dtype=float)
+            finite = values[np.isfinite(values)]
+            if len(finite):
+                heights.append(float(np.max(finite)))
+        if not heights:
+            self.clear_mission_safe_cruise_ceiling()
+            return None
+        ceiling = max(heights) + self.clearance_margin
+        if self.altitude_ceiling is not None:
+            ceiling = min(ceiling, float(self.altitude_ceiling))
+        self.safe_cruise_ceiling = float(ceiling)
+        self._mission_safe_tile_ids = selected
+        return self.safe_cruise_ceiling
+
+    def _segment_covered_by_mission_tiles(self, p1, p2, step_size):
+        if not self._mission_safe_tile_ids:
+            return False
+        distance = float(np.linalg.norm(p2 - p1))
+        steps = max(1, int(distance / float(step_size)))
+        for index in range(steps + 1):
+            point = p1 + (index / steps) * (p2 - p1)
+            lon, lat = self._xy_to_lonlat(point[0], point[1])
+            tiles = self._tiles_for_lonlat(lon, lat)
+            if not any(tile["tile_id"] in self._mission_safe_tile_ids for tile in tiles):
+                return False
+        return True
+
     def _xy_to_lonlat(self, x, y):
         lon, lat = self._to_lonlat.transform(float(x), float(y))
         return float(lon), float(lat)
@@ -238,6 +278,7 @@ class GlobalTerrainMosaic:
             and p1[2] > self.safe_cruise_ceiling
             and p2[2] > self.safe_cruise_ceiling
             and not self._has_restricted_obstacles
+            and self._segment_covered_by_mission_tiles(p1, p2, step_size)
         ):
             return True
         steps = max(1, int(dist / float(step_size)))

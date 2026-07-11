@@ -85,7 +85,7 @@ def run(args):
         counts = args.landmark_counts if route == args.feasibility_route else [args.production_landmarks]
         alt_results = []
         for count in counts:
-            index_dir = output / "indexes" / route / f"l{count}"
+            index_dir = output / "indexes" / route / f"directed_forward_v4_l{count}"
             index_t0 = time.perf_counter()
             index = build_landmark_index(
                 graph,

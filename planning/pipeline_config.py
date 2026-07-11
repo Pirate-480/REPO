@@ -33,6 +33,10 @@ class PipelineConfig:
     endpoint_connection_initial_candidates: int = 48
     endpoint_connection_min_edges: int = 8
     endpoint_connection_max_candidates: int | None = None
+    # Optional hot-path cap. None preserves the historical "validate every
+    # candidate in the batch" behavior; a positive value stops once enough
+    # nearest safe endpoint edges have been found.
+    endpoint_connection_early_exit_edges: int | None = None
 
     # Tiled global planning. Disabled by default for legacy compatibility.
     tile_size_deg: float = 0.25
@@ -64,6 +68,8 @@ class PipelineConfig:
     moving_window_lateral_margin_m: float = 20_000.0
     moving_window_trailing_margin_m: float = 10_000.0
     moving_window_max_pinned_tiles: int | None = None
+    moving_window_goal_fraction: float = 0.75
+    moving_window_restricted_fallback_scales: tuple[float, ...] = (2.0,)
 
     # Hierarchical global-local planning
     hierarchical_planning_enabled: bool = True
@@ -76,6 +82,8 @@ class PipelineConfig:
     macro_hub_min_cell_separation: int = 3
     macro_hub_all_pairs_enabled: bool = True
     macro_hub_all_pairs_max_nodes: int = 2000
+    alt_landmark_enabled: bool = False
+    alt_landmark_index_path: str | None = None
 
     shortcut_max_passes: int = 2
     shortcut_enable_climb_over: bool = True

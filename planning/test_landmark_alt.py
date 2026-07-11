@@ -60,6 +60,19 @@ def test_alt_path_cost_parity():
         assert alt.get_last_stats()["expanded_nodes"] <= plain.get_last_stats()["expanded_nodes"]
 
 
+def test_external_endpoint_virtual_edges_are_not_traversed():
+    graph = line_graph()
+    graph.add_node("__virtual_start__")
+    graph.add_node("__virtual_goal__")
+    graph.add_edge("__virtual_start__", 0, weight=1.0)
+    graph.add_edge("__virtual_goal__", 19, weight=1.0)
+    array_graph = ArrayGraph(graph, config=pipeline_config.CONFIG)
+    path, cost = array_graph.astar([(0, 1.0)], [(19, 1.0)], graph.coords[19])
+    assert path is not None
+    assert cost == 192.0
+
+
 if __name__ == "__main__":
     test_alt_path_cost_parity()
+    test_external_endpoint_virtual_edges_are_not_traversed()
     print("[ALT TEST] path/cost parity ok")

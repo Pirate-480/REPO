@@ -5,6 +5,7 @@ import math
 import numpy as np
 
 from global_corridor_loader import MovingWindow, MovingWindowState, _polygons_intersect
+from fast_create_path import _moving_window_horizon_goal
 
 
 def test_moving_window_geometry() -> None:
@@ -40,7 +41,17 @@ def test_moving_window_pin_state() -> None:
     assert second["to_unpin"] == ["a"]
 
 
+def test_moving_window_horizon_goal() -> None:
+    planning_goal, complete = _moving_window_horizon_goal([0.0, 0.0, 100.0], [100_000.0, 0.0, 200.0], 40_000.0, 0.75)
+    assert not complete
+    assert planning_goal == [30_000.0, 0.0, 100.0]
+    final_goal, complete = _moving_window_horizon_goal([0.0, 0.0, 100.0], [20_000.0, 0.0, 200.0], 40_000.0, 0.75)
+    assert complete
+    assert final_goal == [20_000.0, 0.0, 200.0]
+
+
 if __name__ == "__main__":
     test_moving_window_geometry()
     test_moving_window_pin_state()
+    test_moving_window_horizon_goal()
     print("[MOVING WINDOW TEST] geometry/state ok")

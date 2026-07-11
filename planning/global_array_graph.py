@@ -17,7 +17,6 @@ class ArrayGraph:
         node_to_cell=None,
         hub_labels=None,
         landmark_distances=None,
-        landmark_reverse_distances=None,
     ):
         self.config = config if config is not None else pipeline_config.CONFIG
         self.node_to_cell = node_to_cell
@@ -28,12 +27,6 @@ class ArrayGraph:
             if distances.ndim != 2:
                 raise ValueError("landmark_distances must have shape (landmarks, nodes)")
             self.landmark_distances = distances
-        self.landmark_reverse_distances = None
-        if landmark_reverse_distances is not None:
-            reverse_distances = np.asarray(landmark_reverse_distances, dtype=np.float64)
-            if self.landmark_distances is None or reverse_distances.shape != self.landmark_distances.shape:
-                raise ValueError("landmark_reverse_distances must match landmark_distances")
-            self.landmark_reverse_distances = reverse_distances
         self.last_stats = {}
 
         # Duck-typing check for CSRCorridorGraph
@@ -45,6 +38,7 @@ class ArrayGraph:
             self.csr_offsets = graph.csr_offsets
             self.csr_targets = graph.csr_targets
             self.csr_weights = graph.csr_weights
+            self.edge_mask = graph.edge_mask
             self.virtual_adj = graph.virtual_adj
             self.virtual_coords = graph.virtual_coords
             if self.landmark_distances is not None and self.landmark_distances.shape[1] != len(self.node_ids):
@@ -56,6 +50,7 @@ class ArrayGraph:
         self.node_to_local = {node_id: idx for idx, node_id in enumerate(self.node_ids)}
         self.coords = None if coords is None else np.asarray([coords[node_id] for node_id in self.node_ids], dtype=float)
         self.adj = [[] for _ in self.node_ids]
+        self.edge_mask = None
         
         # Virtual placeholder maps for compatibility
         self.virtual_adj = {}
@@ -170,6 +165,8 @@ class ArrayGraph:
                 start_idx = self.csr_offsets[node]
                 end_idx = self.csr_offsets[node + 1]
                 for idx in range(start_idx, end_idx):
+                    if self.edge_mask is not None and not self.edge_mask[idx]:
+                        continue
                     neighbors_list.append((int(self.csr_targets[idx]), float(self.csr_weights[idx])))
             elif not self.is_csr:
                 neighbors_list = self.adj[node]
@@ -290,19 +287,13 @@ class ArrayGraph:
                 goal_cost[local] = min(float(cost), goal_cost.get(local, math.inf))
 
         landmark_goal_distances = None
-        landmark_reverse_goal_distances = None
         if self.landmark_distances is not None and goal_cost:
             landmark_goal_distances = np.full(self.landmark_distances.shape[0], np.inf, dtype=np.float64)
-            if self.landmark_reverse_distances is not None:
-                landmark_reverse_goal_distances = np.full(self.landmark_distances.shape[0], np.inf, dtype=np.float64)
             for local, connector_cost in goal_cost.items():
                 if not isinstance(local, int):
                     continue
                 candidate = self.landmark_distances[:, local].astype(np.float64) + float(connector_cost)
                 landmark_goal_distances = np.minimum(landmark_goal_distances, candidate)
-                if landmark_reverse_goal_distances is not None:
-                    reverse_candidate = self.landmark_reverse_distances[:, local] + float(connector_cost)
-                    landmark_reverse_goal_distances = np.minimum(landmark_reverse_goal_distances, reverse_candidate)
 
         goal_coord = np.asarray(goal_coord, dtype=float)
 
@@ -316,21 +307,14 @@ class ArrayGraph:
             alt_lb = 0.0
             if isinstance(local, int) and landmark_goal_distances is not None:
                 node_distances = self.landmark_distances[:, local]
-                if self.landmark_reverse_distances is None:
-                    finite = np.isfinite(node_distances) & np.isfinite(landmark_goal_distances)
-                    if np.any(finite):
-                        alt_lb = float(np.max(np.abs(node_distances[finite] - landmark_goal_distances[finite])))
-                else:
-                    reverse_node_distances = self.landmark_reverse_distances[:, local]
-                    for idx in range(len(landmark_goal_distances)):
-                        forward_goal = landmark_goal_distances[idx]
-                        forward_node = node_distances[idx]
-                        if math.isfinite(forward_goal) and math.isfinite(forward_node):
-                            alt_lb = max(alt_lb, float(forward_goal - forward_node))
-                        reverse_node = reverse_node_distances[idx]
-                        reverse_goal = landmark_reverse_goal_distances[idx]
-                        if math.isfinite(reverse_node) and math.isfinite(reverse_goal):
-                            alt_lb = max(alt_lb, float(reverse_node - reverse_goal))
+                # Only the forward directed ALT inequality is safe here. The
+                # virtual goal has multiple connector edges; a reverse term
+                # would need landmark distances in that query-augmented graph.
+                for idx in range(len(landmark_goal_distances)):
+                    forward_goal = landmark_goal_distances[idx]
+                    forward_node = node_distances[idx]
+                    if math.isfinite(forward_goal) and math.isfinite(forward_node):
+                        alt_lb = max(alt_lb, float(forward_goal - forward_node))
             return max(energy_lb, hub_lb, alt_lb)
 
         heap = []
@@ -367,25 +351,26 @@ class ArrayGraph:
                     best_node = node
                 continue
 
-            # Fetch neighbors from either CSR or adj list
-            neighbors_list = []
             if self.is_csr and isinstance(node, int):
-                start_idx = self.csr_offsets[node]
-                end_idx = self.csr_offsets[node + 1]
-                for idx in range(start_idx, end_idx):
-                    neighbors_list.append((int(self.csr_targets[idx]), float(self.csr_weights[idx])))
+                start_idx = int(self.csr_offsets[node])
+                end_idx = int(self.csr_offsets[node + 1])
+                if self.edge_mask is None:
+                    base_neighbors = (
+                        (int(self.csr_targets[idx]), float(self.csr_weights[idx]))
+                        for idx in range(start_idx, end_idx)
+                    )
+                else:
+                    base_neighbors = (
+                        (int(self.csr_targets[idx]), float(self.csr_weights[idx]))
+                        for idx in range(start_idx, end_idx)
+                        if self.edge_mask[idx]
+                    )
             elif not self.is_csr:
-                neighbors_list = self.adj[node]
-                
-            # Add virtual neighbors if any
-            if node in self.virtual_adj:
-                for nbr_id, weight in self.virtual_adj[node]:
-                    if isinstance(nbr_id, (int, np.integer)):
-                        nbr_val = self.node_to_local.get(int(nbr_id))
-                        if nbr_val is not None:
-                            neighbors_list.append((nbr_val, weight))
+                base_neighbors = iter(self.adj[node])
+            else:
+                base_neighbors = iter(())
 
-            for nbr, weight in neighbors_list:
+            for nbr, weight in base_neighbors:
                 if nbr in blocked_local_nodes:
                     continue
                 edge_key = (min(node, nbr), max(node, nbr)) if isinstance(node, int) and isinstance(nbr, int) else None
@@ -394,6 +379,32 @@ class ArrayGraph:
                 if allowed is not None and nbr not in allowed and nbr not in targets:
                     continue
                 new_cost = cost + weight
+                if new_cost < dist.get(nbr, math.inf):
+                    dist[nbr] = new_cost
+                    parent[nbr] = node
+                    self.last_stats["edge_relaxations"] += 1
+                    self._push(heap, (new_cost + heuristic(nbr), new_cost, nbr))
+
+            for nbr_id, weight in self.virtual_adj.get(node, ()):
+                if isinstance(nbr_id, (int, np.integer)):
+                    nbr = self.node_to_local.get(int(nbr_id))
+                    if nbr is None:
+                        continue
+                else:
+                    nbr = nbr_id
+                    # Start/goal connectors are supplied separately through
+                    # start_edges/goal_edges. Only coordinate-bearing bridge
+                    # nodes belong in the internal A* traversal.
+                    if nbr not in self.virtual_coords:
+                        continue
+                if nbr in blocked_local_nodes:
+                    continue
+                edge_key = (min(node, nbr), max(node, nbr)) if isinstance(node, int) and isinstance(nbr, int) else None
+                if edge_key is not None and edge_key in blocked_local_edges:
+                    continue
+                if allowed is not None and nbr not in allowed and nbr not in targets:
+                    continue
+                new_cost = cost + float(weight)
                 if new_cost < dist.get(nbr, math.inf):
                     dist[nbr] = new_cost
                     parent[nbr] = node

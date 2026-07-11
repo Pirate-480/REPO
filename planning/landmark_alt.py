@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import time
 from dataclasses import dataclass
@@ -11,7 +12,7 @@ from scipy.sparse import csr_matrix
 from scipy.sparse.csgraph import dijkstra as scipy_dijkstra
 
 
-INDEX_VERSION = 1
+INDEX_VERSION = 4
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,19 @@ class LandmarkIndex:
     landmark_local_ids: np.ndarray
     distances: np.ndarray
     metadata: dict
+
+
+def graph_fingerprint(graph) -> str:
+    digest = hashlib.blake2b(digest_size=16)
+    for values in (
+        graph.node_ids,
+        graph.csr_offsets,
+        graph.csr_targets,
+        graph.csr_weights,
+    ):
+        array = np.ascontiguousarray(values)
+        digest.update(memoryview(array).cast("B"))
+    return digest.hexdigest()
 
 
 def choose_farthest_landmarks(coords, count: int, seed_local: int | None = None) -> np.ndarray:
@@ -73,6 +87,7 @@ def build_landmark_index(
         "edge_count_directed": int(len(graph.csr_targets)),
         "landmark_local_ids": landmark_local_ids.tolist(),
         "selected_tile_ids": sorted(str(v) for v in (selected_tile_ids or [])),
+        "graph_fingerprint": graph_fingerprint(graph),
     }
     if manifest_path.exists():
         existing = json.loads(manifest_path.read_text(encoding="utf-8"))
@@ -85,17 +100,17 @@ def build_landmark_index(
     rows = []
     timings = []
     for order, local_id in enumerate(landmark_local_ids):
-        row_path = output_dir / f"landmark_{order:03d}.npy"
+        row_path = output_dir / f"landmark_{order:03d}_forward.npy"
         if row_path.exists():
             row = np.load(row_path, mmap_mode="r")
             if row.shape != (len(node_ids),):
                 raise ValueError(f"Invalid ALT checkpoint row: {row_path}")
-            rows.append(np.asarray(row, dtype=np.float32))
+            rows.append(np.asarray(row, dtype=np.float64))
             timings.append({"order": order, "local_id": int(local_id), "status": "resumed", "elapsed_s": 0.0})
             continue
         t0 = time.perf_counter()
-        row = scipy_dijkstra(graph_matrix, directed=False, indices=int(local_id), return_predecessors=False)
-        row = np.asarray(row, dtype=np.float32)
+        row = scipy_dijkstra(graph_matrix, directed=True, indices=int(local_id), return_predecessors=False)
+        row = np.asarray(row, dtype=np.float64)
         np.save(row_path, row, allow_pickle=False)
         elapsed = time.perf_counter() - t0
         rows.append(row)
@@ -103,7 +118,7 @@ def build_landmark_index(
         graph_key["timings"] = timings
         manifest_path.write_text(json.dumps(graph_key, indent=2), encoding="utf-8")
 
-    distances = np.vstack(rows) if rows else np.empty((0, len(node_ids)), dtype=np.float32)
+    distances = np.vstack(rows) if rows else np.empty((0, len(node_ids)), dtype=np.float64)
     graph_key["timings"] = timings
     graph_key["completed"] = True
     manifest_path.write_text(json.dumps(graph_key, indent=2), encoding="utf-8")
@@ -120,9 +135,11 @@ def load_landmark_index(output_dir: str | Path, graph, selected_tile_ids=None) -
         raise ValueError("ALT index edge count does not match loaded graph")
     if manifest.get("selected_tile_ids", []) != expected_tiles:
         raise ValueError("ALT index tile set does not match loaded graph")
+    if manifest.get("graph_fingerprint") != graph_fingerprint(graph):
+        raise ValueError("ALT index fingerprint does not match loaded graph")
     landmark_ids = np.asarray(manifest["landmark_local_ids"], dtype=np.int32)
-    rows = [np.load(output_dir / f"landmark_{idx:03d}.npy", mmap_mode="r") for idx in range(len(landmark_ids))]
-    distances = np.vstack(rows).astype(np.float32, copy=False)
+    rows = [np.load(output_dir / f"landmark_{idx:03d}_forward.npy", mmap_mode="r") for idx in range(len(landmark_ids))]
+    distances = np.vstack(rows).astype(np.float64, copy=False)
     return LandmarkIndex(np.asarray(graph.node_ids), landmark_ids, distances, manifest)
 
 

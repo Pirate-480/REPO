@@ -3,8 +3,10 @@ from __future__ import annotations
 import heapq
 import math
 import sqlite3
+import threading
 import time
 from dataclasses import dataclass, field
+from functools import wraps
 from contextlib import closing
 from pathlib import Path
 
@@ -14,6 +16,7 @@ from pyproj import Transformer
 from scipy.spatial import KDTree
 from collections import OrderedDict
 from shapely.geometry import LineString
+from runtime_restricted_zones import RuntimeRestrictedZoneManager, geometry_from_geojson
 
 
 def _tile_center(tile):
@@ -214,6 +217,76 @@ LOADED_TILES_CACHE = OrderedDict()
 COMBINED_GRAPH_CACHE = None
 MOVING_WINDOW_STATE = None
 LOADED_TILES_STORE_PATH = None
+RUNTIME_CACHE_LOCK = threading.RLock()
+RUNTIME_RESTRICTED_ZONES = RuntimeRestrictedZoneManager()
+
+
+def runtime_cache_synchronized(func):
+    @wraps(func)
+    def wrapped(*args, **kwargs):
+        with RUNTIME_CACHE_LOCK:
+            return func(*args, **kwargs)
+
+    return wrapped
+
+
+def add_runtime_restricted_zone(zone_id, geometry, graph=None):
+    with RUNTIME_CACHE_LOCK:
+        target_graph = graph
+        if target_graph is None and COMBINED_GRAPH_CACHE is not None:
+            target_graph = COMBINED_GRAPH_CACHE.get("data", {}).get("graph")
+        return RUNTIME_RESTRICTED_ZONES.add(zone_id, geometry, target_graph)
+
+
+def add_runtime_restricted_geojson(zone_id, path, terrain_map, graph=None):
+    geometry = geometry_from_geojson(path, terrain_map.dst_crs)
+    if geometry is None:
+        raise ValueError("Restricted GeoJSON contains no usable geometry")
+    return add_runtime_restricted_zone(zone_id, geometry, graph=graph)
+
+
+def remove_runtime_restricted_zone(zone_id, graph=None):
+    with RUNTIME_CACHE_LOCK:
+        target_graph = graph
+        if target_graph is None and COMBINED_GRAPH_CACHE is not None:
+            target_graph = COMBINED_GRAPH_CACHE.get("data", {}).get("graph")
+        return RUNTIME_RESTRICTED_ZONES.remove(zone_id, target_graph)
+
+
+def clear_runtime_restricted_zones(graph=None):
+    with RUNTIME_CACHE_LOCK:
+        target_graph = graph
+        if target_graph is None and COMBINED_GRAPH_CACHE is not None:
+            target_graph = COMBINED_GRAPH_CACHE.get("data", {}).get("graph")
+        return RUNTIME_RESTRICTED_ZONES.clear(target_graph)
+
+
+def runtime_restricted_segment_intersects(a, b):
+    with RUNTIME_CACHE_LOCK:
+        return RUNTIME_RESTRICTED_ZONES.segment_intersects_active_zone(a, b)
+
+
+def runtime_restricted_path_intersects(points):
+    with RUNTIME_CACHE_LOCK:
+        return RUNTIME_RESTRICTED_ZONES.path_intersects_active_zone(points)
+
+
+def runtime_restricted_path_intersection_details(points, max_examples=12):
+    """Return active-zone ids intersected by a path for failure diagnostics."""
+    with RUNTIME_CACHE_LOCK:
+        hits = []
+        for segment_index, (a, b) in enumerate(zip(points[:-1], points[1:])):
+            line = LineString([(float(a[0]), float(a[1])), (float(b[0]), float(b[1]))])
+            zone_ids = [zone_id for zone_id, geometry in RUNTIME_RESTRICTED_ZONES.zones.items() if line.intersects(geometry)]
+            if zone_ids:
+                hits.append({"segment_index": int(segment_index), "zone_ids": zone_ids})
+                if len(hits) >= int(max_examples):
+                    break
+        return {
+            "intersects": bool(hits),
+            "hit_segments": hits,
+            "zone_ids": sorted({zone_id for hit in hits for zone_id in hit["zone_ids"]}),
+        }
 
 
 @dataclass
@@ -310,6 +383,12 @@ class CSRCorridorGraph:
         self.virtual_nodes = set()
         self.virtual_coords = {}
         self.virtual_adj = {} # node_id -> list of (neighbor_id, weight)
+        self.edge_mask = None
+        self.edge_restrict_refcount = None
+        self.restricted_zone_edge_indexes = {}
+        self.csr_sources = None
+        self.node_tile_indices = None
+        self.tile_metric_bounds = []
 
     @property
     def nodes(self):
@@ -562,21 +641,23 @@ def make_moving_window(position_coord, heading_rad=None, goal_coord=None, speed_
 
 def reset_runtime_caches():
     global COMBINED_GRAPH_CACHE, MOVING_WINDOW_STATE, LOADED_TILES_STORE_PATH
-    LOADED_TILES_CACHE.clear()
-    COMBINED_GRAPH_CACHE = None
-    MOVING_WINDOW_STATE = None
-    LOADED_TILES_STORE_PATH = None
+    with RUNTIME_CACHE_LOCK:
+        LOADED_TILES_CACHE.clear()
+        COMBINED_GRAPH_CACHE = None
+        MOVING_WINDOW_STATE = None
+        LOADED_TILES_STORE_PATH = None
 
 
 def tile_cache_stats():
-    decoded_bytes = sum(int(item.get("decoded_bytes", 0)) for item in LOADED_TILES_CACHE.values())
-    blob_bytes = sum(int(item.get("blob_bytes", 0)) for item in LOADED_TILES_CACHE.values())
-    return {
-        "cached_tiles": len(LOADED_TILES_CACHE),
-        "decoded_bytes": decoded_bytes,
-        "blob_bytes": blob_bytes,
-        "tile_ids": list(LOADED_TILES_CACHE.keys()),
-    }
+    with RUNTIME_CACHE_LOCK:
+        decoded_bytes = sum(int(item.get("decoded_bytes", 0)) for item in LOADED_TILES_CACHE.values())
+        blob_bytes = sum(int(item.get("blob_bytes", 0)) for item in LOADED_TILES_CACHE.values())
+        return {
+            "cached_tiles": len(LOADED_TILES_CACHE),
+            "decoded_bytes": decoded_bytes,
+            "blob_bytes": blob_bytes,
+            "tile_ids": list(LOADED_TILES_CACHE.keys()),
+        }
 
 
 def _load_tiles_into_cache(store_path, tile_ids):
@@ -794,20 +875,43 @@ def _merge_cached_tiles(selected_tile_ids, tiles, config):
         lats=combined_lats,
         spatial_index=spatial_index,
     )
+    csr_graph.node_tile_indices = np.repeat(
+        np.arange(len(tile_data_list), dtype=np.int16),
+        np.asarray(tile_node_counts, dtype=np.int32),
+    )
+    csr_graph.csr_sources = np.repeat(
+        np.arange(N_combined, dtype=np.int32),
+        np.diff(csr_offsets),
+    )
+    csr_graph.tile_metric_bounds = [
+        (
+            float(np.min(tile["nodes"][:, 0])),
+            float(np.min(tile["nodes"][:, 1])),
+            float(np.max(tile["nodes"][:, 0])),
+            float(np.max(tile["nodes"][:, 1])),
+        )
+        for tile in tile_data_list
+    ]
+    restriction_mask = RUNTIME_RESTRICTED_ZONES.apply_all(csr_graph)
     return {
         "nodes": combined_coords,
         "graph": csr_graph,
         "spatial_index": spatial_index,
         "stitch_edges": len(stitch_u_list) // 2,
+        "restriction_mask": restriction_mask,
     }
 
 
+@runtime_cache_synchronized
 def load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, config):
     """Load only a tile corridor from a global SQLite roadmap store, using a fast RAM tile cache."""
-    global LOADED_TILES_CACHE, COMBINED_GRAPH_CACHE
+    global LOADED_TILES_CACHE, COMBINED_GRAPH_CACHE, LOADED_TILES_STORE_PATH
 
     t0 = time.perf_counter()
     store_path = str(Path(store_path).resolve())
+    if LOADED_TILES_STORE_PATH is not None and LOADED_TILES_STORE_PATH != store_path:
+        reset_runtime_caches()
+    LOADED_TILES_STORE_PATH = store_path
     tiles = _load_built_tiles(store_path)
     if not tiles:
         raise ValueError(f"Global roadmap store icinde built tile yok: {store_path}")
@@ -1065,6 +1169,7 @@ def load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, config
     return result
 
 
+@runtime_cache_synchronized
 def load_moving_window_graph(
     store_path,
     terrain_map,
@@ -1120,6 +1225,12 @@ def load_moving_window_graph(
         data["cache_stats"] = tile_cache_stats()
         data["tile_load_s"] = 0.0
         data["merge_s"] = 0.0
+        data["restriction_mask"] = {
+            "zones": len(RUNTIME_RESTRICTED_ZONES.zones),
+            "masked_directed_edges": int(np.count_nonzero(~data["graph"].edge_mask)) if data["graph"].edge_mask is not None else 0,
+            "elapsed_ms": 0.0,
+        }
+        data["restricted_edges"] = data["restriction_mask"]["masked_directed_edges"] // 2
         data["load_s"] = time.perf_counter() - t0
         return data
 
@@ -1146,10 +1257,11 @@ def load_moving_window_graph(
         "cache_stats": tile_cache_stats(),
         "tile_load_s": tile_load_s,
         "merge_s": merge_s,
+        "restriction_mask": merged["restriction_mask"],
         "stitch_edges": merged["stitch_edges"],
         "skipped_nodes": 0,
         "skipped_edges": 0,
-        "restricted_edges": 0,
+        "restricted_edges": int(merged["restriction_mask"]["masked_directed_edges"] // 2),
         "rejected_edges": 0,
         "load_s": time.perf_counter() - t0,
     }
