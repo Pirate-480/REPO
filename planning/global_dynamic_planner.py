@@ -255,7 +255,7 @@ class GlobalDynamicPlanner:
             tiff_path=self.config.map_path,
             clearance_margin=self.config.clearance_margin,
             gamma_max_deg=self.config.gamma_max_deg,
-            horizontal_safety_distance=self.config.horizontal_safety_distance,
+            horizontal_safety_distance=self.config.effective_horizontal_safety_distance_m,
             restricted_geojson_path=self.config.restricted_geojson_path,
             restricted_area_height=(
                 self.config.absolute_altitude_ceiling_msl + self.config.restricted_area_height_buffer

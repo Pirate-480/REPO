@@ -65,7 +65,7 @@ def _terrain_kwargs(config):
     return {
         "clearance_margin": config.clearance_margin,
         "gamma_max_deg": config.gamma_max_deg,
-        "horizontal_safety_distance": config.horizontal_safety_distance,
+        "horizontal_safety_distance": config.effective_horizontal_safety_distance_m,
         "restricted_geojson_path": None,
         "restricted_area_height": None,
     }

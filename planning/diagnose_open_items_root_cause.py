@@ -105,7 +105,7 @@ def violation_locations(raw_report):
     for kind, index, data in raw_report.get("examples", []):
         if kind == "point":
             result.append({"kind": kind, "index": int(index), "point": [float(v) for v in data]})
-        elif kind in {"gamma", "segment"}:
+        elif kind in {"gamma", "segment", "restricted_zone"}:
             segment = data.get("segment") if isinstance(data, dict) else data
             a, b = segment
             result.append({
@@ -115,6 +115,12 @@ def violation_locations(raw_report):
                 "segment": [[float(v) for v in a], [float(v) for v in b]],
             })
     return result
+
+
+def raw_gate_debug(row_or_debug):
+    """Read both the retired raw_gate key and the current safety contract."""
+    debug = row_or_debug.get("failure_debug", row_or_debug)
+    return debug.get("no_safe_raw_path", debug.get("raw_gate", {}))
 
 
 def density_at(graph, point, selected_tile_ids, cell_size_m=20_000.0):
@@ -159,7 +165,7 @@ def endpoint_diagnostics(graph, goal, selected_tile_ids, profile):
         "endpoint_goal_restricted_rejected": profile.get("endpoint_goal_restricted_rejected"),
         "endpoint_goal_los_checked": profile.get("endpoint_goal_los_checked"),
         "endpoint_goal_los_rejected": profile.get("endpoint_goal_los_rejected"),
-        "endpoint_goal_final_edges": profile.get("endpoint_goal_final_edges"),
+        "endpoint_goal_final_edges": profile.get("endpoint_goal_accepted"),
     })
     return details
 
@@ -179,8 +185,8 @@ def run(args):
 
     rows = source["rows"]
     raw_failures = [row for row in rows if row.get("error", "").startswith("NoSafeRawPathError")]
-    collision_rows = [row for row in raw_failures if row["failure_debug"]["raw_gate"]["reason"] == "terrain_collision"]
-    climb_rows = [row for row in raw_failures if row["failure_debug"]["raw_gate"]["reason"] == "climb_angle_violation"]
+    collision_rows = [row for row in raw_failures if raw_gate_debug(row).get("reason") == "terrain_collision"]
+    climb_rows = [row for row in raw_failures if raw_gate_debug(row).get("reason") == "climb_angle_violation"]
     no_path_rows = [row for row in rows if row.get("error", "").startswith("NetworkXNoPath")]
 
     density_rows = []
@@ -190,7 +196,7 @@ def run(args):
         goal = safe_coord(terrain, row["goal_lonlat"])
         reset_query_runtime(zones, True)
         replay = run_mission(start, goal, terrain)
-        raw_gate = replay["debug"].get("raw_gate", row["failure_debug"].get("raw_gate", {}))
+        raw_gate = raw_gate_debug(replay["debug"]) or raw_gate_debug(row)
         graph = fast_create_path.GLOBAL_GRAPH
         selected = fast_create_path.GLOBAL_SQLITE_ROUTE_GRAPH["selected_tile_ids"]
         for violation in violation_locations(raw_gate.get("raw", {})):
@@ -209,7 +215,7 @@ def run(args):
                 "with_zone_reason": raw_gate.get("reason"),
                 "without_zone_status": zone_free["status"],
                 "without_zone_error": zone_free["error"],
-                "without_zone_reason": zone_free["debug"].get("raw_gate", {}).get("reason"),
+                "without_zone_reason": raw_gate_debug(zone_free["debug"]).get("reason"),
             })
 
     endpoint_rows = []

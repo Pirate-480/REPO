@@ -29,7 +29,7 @@ def _terrain_init_kwargs():
     return {
         "clearance_margin": CONFIG.clearance_margin,
         "gamma_max_deg": CONFIG.gamma_max_deg,
-        "horizontal_safety_distance": CONFIG.horizontal_safety_distance,
+        "horizontal_safety_distance": CONFIG.effective_horizontal_safety_distance_m,
         "restricted_geojson_path": CONFIG.restricted_geojson_path,
         "restricted_area_height": (
             CONFIG.absolute_altitude_ceiling_msl + CONFIG.restricted_area_height_buffer

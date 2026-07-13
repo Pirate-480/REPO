@@ -36,6 +36,10 @@ class MissionRequest:
     goal: MissionPoint
     restricted_geojson_path: str | None = None
     initial_state: InitialState = InitialState()
+    vehicle_radius_m: float = 0.0
+    formation_radius_m: float = 0.0
+    position_uncertainty_m: float = 0.0
+    zone_extra_safety_margin_m: float = 0.0
 
 
 @dataclass(frozen=True)
@@ -211,6 +215,10 @@ def _apply_runtime_config(store: str, request: MissionRequest, output_dir: Path,
         global_validate_edges_against_current_terrain=bool(validate_edges),
         launch_visualizer=False,
         restricted_geojson_path=request.restricted_geojson_path,
+        vehicle_radius_m=float(request.vehicle_radius_m),
+        formation_radius_m=float(request.formation_radius_m),
+        position_uncertainty_m=float(request.position_uncertainty_m),
+        zone_extra_safety_margin_m=float(request.zone_extra_safety_margin_m),
         output_json=str(output_dir / "mission_path.json"),
         smoothed_csv=str(output_dir / "waypoints.csv"),
         smoothed_latlon_csv=str(output_dir / "waypoints_latlon.csv"),
@@ -238,7 +246,7 @@ def plan_mission(
         config.global_roadmap_store,
         clearance_margin=config.clearance_margin,
         gamma_max_deg=config.gamma_max_deg,
-        horizontal_safety_distance=config.horizontal_safety_distance,
+        horizontal_safety_distance=config.effective_horizontal_safety_distance_m,
         restricted_geojson_path=config.restricted_geojson_path,
         restricted_area_height=(
             config.absolute_altitude_ceiling_msl + config.restricted_area_height_buffer
@@ -248,6 +256,15 @@ def plan_mission(
         cache_size=config.global_terrain_cache_size,
     )
     terrain.altitude_ceiling = config.absolute_altitude_ceiling_msl
+
+    # Keep the CSR edge mask and endpoint checks aligned with the terrain-side
+    # GeoJSON obstacle, including the mission formation footprint.
+    fast_create_path.clear_mission_restricted_zones()
+    if request.restricted_geojson_path:
+        from global_corridor_loader import geometry_from_geojson
+        geometry = geometry_from_geojson(request.restricted_geojson_path, terrain.dst_crs)
+        if geometry is not None:
+            fast_create_path.add_mission_restricted_zone("mission_restricted_geojson", geometry)
 
     start = _safe_coord_from_lonlat(terrain, request.start)
     goal = _safe_coord_from_lonlat(terrain, request.goal)
@@ -356,6 +373,10 @@ def _request_from_json(path: str | Path) -> MissionRequest:
             speed_mps=None if initial.get("speed_mps") is None else float(initial.get("speed_mps")),
             heading_deg=None if initial.get("heading_deg") is None else float(initial.get("heading_deg")),
         ),
+        vehicle_radius_m=float(data.get("vehicle_radius_m", 0.0)),
+        formation_radius_m=float(data.get("formation_radius_m", 0.0)),
+        position_uncertainty_m=float(data.get("position_uncertainty_m", 0.0)),
+        zone_extra_safety_margin_m=float(data.get("zone_extra_safety_margin_m", 0.0)),
     )
 
 
@@ -373,6 +394,10 @@ def main() -> None:
     parser.add_argument("--restricted-geojson", default=None, help="Mission no-fly/restricted GeoJSON. Default: none.")
     parser.add_argument("--initial-speed-mps", type=float, default=None)
     parser.add_argument("--initial-heading-deg", type=float, default=None)
+    parser.add_argument("--vehicle-radius-m", type=float, default=0.0)
+    parser.add_argument("--formation-radius-m", type=float, default=0.0)
+    parser.add_argument("--position-uncertainty-m", type=float, default=0.0)
+    parser.add_argument("--zone-extra-safety-margin-m", type=float, default=0.0)
     parser.add_argument("--validate-edges", action="store_true")
     parser.add_argument("--corridor-loading", action="store_true")
     parser.add_argument("--no-plot", action="store_true")
@@ -386,6 +411,10 @@ def main() -> None:
                 goal=request.goal,
                 restricted_geojson_path=args.restricted_geojson,
                 initial_state=request.initial_state,
+                vehicle_radius_m=request.vehicle_radius_m,
+                formation_radius_m=request.formation_radius_m,
+                position_uncertainty_m=request.position_uncertainty_m,
+                zone_extra_safety_margin_m=request.zone_extra_safety_margin_m,
             )
     else:
         required = [args.start_lon, args.start_lat, args.goal_lon, args.goal_lat]
@@ -396,6 +425,10 @@ def main() -> None:
             goal=_point_from_args("goal", args),
             restricted_geojson_path=args.restricted_geojson,
             initial_state=InitialState(args.initial_speed_mps, args.initial_heading_deg),
+            vehicle_radius_m=args.vehicle_radius_m,
+            formation_radius_m=args.formation_radius_m,
+            position_uncertainty_m=args.position_uncertainty_m,
+            zone_extra_safety_margin_m=args.zone_extra_safety_margin_m,
         )
 
     outputs = plan_mission(

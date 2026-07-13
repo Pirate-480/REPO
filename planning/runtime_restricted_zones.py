@@ -57,16 +57,22 @@ class RuntimeRestrictedZoneManager:
             graph.restricted_zone_edge_indexes.clear()
         return {"zones": previous, "masked_directed_edges": 0}
 
-    def add(self, zone_id: str, geometry, graph=None) -> dict:
+    def add(self, zone_id: str, geometry, graph=None, buffer_m: float = 0.0) -> dict:
         if geometry is None or geometry.is_empty:
             raise ValueError("Restricted zone geometry must not be empty")
         zone_id = str(zone_id)
+        buffer_m = float(buffer_m)
+        if buffer_m < 0.0:
+            raise ValueError("Restricted-zone buffer must be non-negative")
+        effective_geometry = geometry.buffer(buffer_m) if buffer_m > 0.0 else geometry
         if zone_id in self.zones and graph is not None:
             self._remove_from_graph(zone_id, graph)
-        self.zones[zone_id] = geometry
+        self.zones[zone_id] = effective_geometry
         if graph is None:
-            return {"zone_id": zone_id, "masked_directed_edges": 0, "elapsed_ms": 0.0}
-        return self._apply_zone_to_graph(zone_id, geometry, graph)
+            return {"zone_id": zone_id, "buffer_m": buffer_m, "masked_directed_edges": 0, "elapsed_ms": 0.0}
+        result = self._apply_zone_to_graph(zone_id, effective_geometry, graph)
+        result["buffer_m"] = buffer_m
+        return result
 
     def remove(self, zone_id: str, graph=None) -> dict:
         zone_id = str(zone_id)

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import heapq
+import json
 import math
 import sqlite3
 import threading
@@ -76,6 +77,27 @@ def _load_built_tiles(store_path):
         }
         for row in rows
     ]
+
+
+def _require_validated_csr_store(store_path, config) -> None:
+    """Reject legacy LoS-off CSR blobs when the production safety mode is enabled."""
+    if not bool(getattr(config, "global_require_static_validated_csr", False)):
+        return
+    with closing(sqlite3.connect(store_path)) as conn:
+        rows = conn.execute(
+            "SELECT key, value FROM metadata WHERE key IN ('validated_static', 'csr_static_validated')"
+        ).fetchall()
+    metadata = {str(key): value for key, value in rows}
+    try:
+        validated = bool(json.loads(metadata.get("validated_static", "false")))
+        csr_validated = bool(json.loads(metadata.get("csr_static_validated", "false")))
+    except (TypeError, ValueError):
+        validated = csr_validated = False
+    if not (validated and csr_validated):
+        raise RuntimeError(
+            "Production safety mode requires a CSR store rebuilt after offline LoS validation. "
+            "Run materialize_validated_global_store.py, then rebuild_validated_csr.py."
+        )
 
 
 def _load_tile_adjacency(store_path):
@@ -230,19 +252,19 @@ def runtime_cache_synchronized(func):
     return wrapped
 
 
-def add_runtime_restricted_zone(zone_id, geometry, graph=None):
+def add_runtime_restricted_zone(zone_id, geometry, graph=None, buffer_m=0.0):
     with RUNTIME_CACHE_LOCK:
         target_graph = graph
         if target_graph is None and COMBINED_GRAPH_CACHE is not None:
             target_graph = COMBINED_GRAPH_CACHE.get("data", {}).get("graph")
-        return RUNTIME_RESTRICTED_ZONES.add(zone_id, geometry, target_graph)
+        return RUNTIME_RESTRICTED_ZONES.add(zone_id, geometry, target_graph, buffer_m=buffer_m)
 
 
-def add_runtime_restricted_geojson(zone_id, path, terrain_map, graph=None):
+def add_runtime_restricted_geojson(zone_id, path, terrain_map, graph=None, buffer_m=0.0):
     geometry = geometry_from_geojson(path, terrain_map.dst_crs)
     if geometry is None:
         raise ValueError("Restricted GeoJSON contains no usable geometry")
-    return add_runtime_restricted_zone(zone_id, geometry, graph=graph)
+    return add_runtime_restricted_zone(zone_id, geometry, graph=graph, buffer_m=buffer_m)
 
 
 def remove_runtime_restricted_zone(zone_id, graph=None):
@@ -909,6 +931,7 @@ def load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, config
 
     t0 = time.perf_counter()
     store_path = str(Path(store_path).resolve())
+    _require_validated_csr_store(store_path, config)
     if LOADED_TILES_STORE_PATH is not None and LOADED_TILES_STORE_PATH != store_path:
         reset_runtime_caches()
     LOADED_TILES_STORE_PATH = store_path

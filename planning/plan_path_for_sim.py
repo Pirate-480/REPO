@@ -54,6 +54,10 @@ def main():
         global_validate_edges_against_current_terrain=bool(args.validate_edges),
         launch_visualizer=False,
         restricted_geojson_path=request.get("restricted_geojson_path"),
+        vehicle_radius_m=float(request.get("vehicle_radius_m", 0.0)),
+        formation_radius_m=float(request.get("formation_radius_m", 0.0)),
+        position_uncertainty_m=float(request.get("position_uncertainty_m", 0.0)),
+        zone_extra_safety_margin_m=float(request.get("zone_extra_safety_margin_m", 0.0)),
         smoothed_csv=args.output_csv,
         smoothed_latlon_csv=args.output_latlon_csv,
     )
@@ -64,7 +68,7 @@ def main():
         config.global_roadmap_store,
         clearance_margin=config.clearance_margin,
         gamma_max_deg=config.gamma_max_deg,
-        horizontal_safety_distance=config.horizontal_safety_distance,
+        horizontal_safety_distance=config.effective_horizontal_safety_distance_m,
         restricted_geojson_path=config.restricted_geojson_path,
         restricted_area_height=(
             config.absolute_altitude_ceiling_msl + config.restricted_area_height_buffer
@@ -74,6 +78,12 @@ def main():
         cache_size=config.global_terrain_cache_size,
     )
     terrain.altitude_ceiling = config.absolute_altitude_ceiling_msl
+    fast_create_path.clear_mission_restricted_zones()
+    if config.restricted_geojson_path:
+        from global_corridor_loader import geometry_from_geojson
+        geometry = geometry_from_geojson(config.restricted_geojson_path, terrain.dst_crs)
+        if geometry is not None:
+            fast_create_path.add_mission_restricted_zone("mission_restricted_geojson", geometry)
     start = _coord_from_lonlat(terrain, request["start"])
     goal = _coord_from_lonlat(terrain, request["goal"])
     collision_fn = lambda p: terrain.is_colliding(p[0], p[1], p[2])

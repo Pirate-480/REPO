@@ -22,6 +22,12 @@ class PipelineConfig:
     max_bank: float = 25.0
     absolute_altitude_ceiling_msl: float | None = 2400.0
     horizontal_safety_distance: float = 50.0
+    # Mission footprint is added to the terrain safety buffer and applied to
+    # runtime restricted zones. Keep zero for legacy single-vehicle behavior.
+    vehicle_radius_m: float = 0.0
+    formation_radius_m: float = 0.0
+    position_uncertainty_m: float = 0.0
+    zone_extra_safety_margin_m: float = 0.0
     restricted_area_height_buffer: float = 100.0
 
     # Optional overrides. Keep as None for map-derived defaults.
@@ -58,6 +64,9 @@ class PipelineConfig:
     global_corridor_tile_radius: int = 1
     global_validate_nodes_against_current_terrain: bool = True
     global_validate_edges_against_current_terrain: bool = False
+    # Production safety mode: only accept CSR blobs rebuilt after offline
+    # terrain/LoS validation. Leave false while migrating legacy stores.
+    global_require_static_validated_csr: bool = False
     global_restricted_edge_mask_enabled: bool = True
     global_terrain_cache_size: int = 32
     global_query_backend: str = "array_astar"  # "array_astar", "array_dijkstra", or "networkx_astar"
@@ -69,7 +78,16 @@ class PipelineConfig:
     moving_window_trailing_margin_m: float = 10_000.0
     moving_window_max_pinned_tiles: int | None = None
     moving_window_goal_fraction: float = 0.75
-    moving_window_restricted_fallback_scales: tuple[float, ...] = (2.0,)
+    moving_window_restricted_fallback_scales: tuple[float, ...] = (2.0, 4.0, 8.0)
+    # Long missions are executed as bounded, safe local legs after the normal
+    # moving-window chain reports NoPath or no-safe-raw-path.
+    macro_guided_session_enabled: bool = True
+    macro_guided_session_trigger_distance_m: float = 30_000.0
+    macro_guided_session_waypoint_spacing_m: float = 40_000.0
+    macro_guided_session_max_legs: int = 24
+    macro_guided_session_total_budget_s: float = 45.0
+    macro_guided_session_goal_tolerance_m: float = 2_000.0
+    macro_guided_session_min_progress_m: float = 100.0
 
     # Hierarchical global-local planning
     hierarchical_planning_enabled: bool = True
@@ -114,6 +132,16 @@ class PipelineConfig:
         params = self.energy_params.copy()
         params["c_climb_extra"] = self.roadmap_energy_c_climb_extra
         return params
+
+    @property
+    def footprint_buffer_m(self):
+        """Additional horizontal envelope required by this mission."""
+        return max(0.0, float(self.vehicle_radius_m)) + max(0.0, float(self.formation_radius_m)) + max(0.0, float(self.position_uncertainty_m)) + max(0.0, float(self.zone_extra_safety_margin_m))
+
+    @property
+    def effective_horizontal_safety_distance_m(self):
+        """Terrain inflation: legacy buffer plus the mission footprint."""
+        return max(0.0, float(self.horizontal_safety_distance)) + self.footprint_buffer_m
 
     def __getitem__(self, key):
         if key == "energy_params":
@@ -171,7 +199,7 @@ def roadmap_metadata(terrain_map, config=CONFIG):
     settings = derive_roadmap_settings(terrain_map, config)
 
     return {
-        "version": 4,
+        "version": 5,
         "tile_id": (0, 0),
         "map_path": map_path,
         "map_size_bytes": int(stat.st_size),
@@ -192,6 +220,11 @@ def roadmap_metadata(terrain_map, config=CONFIG):
                 else float(config.absolute_altitude_ceiling_msl)
             ),
             "horizontal_safety_distance": float(config.horizontal_safety_distance),
+            "vehicle_radius_m": float(config.vehicle_radius_m),
+            "formation_radius_m": float(config.formation_radius_m),
+            "position_uncertainty_m": float(config.position_uncertainty_m),
+            "zone_extra_safety_margin_m": float(config.zone_extra_safety_margin_m),
+            "effective_horizontal_safety_distance_m": float(config.effective_horizontal_safety_distance_m),
             "restricted_geojson_path": config.restricted_geojson_path,
             "num_samples": config.num_samples,
             "connection_radius": config.connection_radius,
