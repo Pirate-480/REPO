@@ -10,7 +10,7 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -54,8 +54,8 @@ export default function RouteDrawLayer({
     return () => handler.destroy();
   }, [viewer, active, snapEnabled, snapCandidates]);
 
-  const finish = () => {
-    const finished = pointsRef.current;
+  const finish = (candidatePoints = pointsRef.current) => {
+    const finished = candidatePoints;
     pointsRef.current = [];
     setPoints([]);
     setHoverPoint(null);
@@ -71,7 +71,16 @@ export default function RouteDrawLayer({
       pointsRef.current = next;
       setPoints(next);
     },
-    onDoubleClick: () => { if (pointsRef.current.length >= 2) finish(); },
+    onDoubleClick: (e) => {
+      const picked = pickGroundLatLng(viewer, e.position);
+      const finalPoint = resolveSnapPointFromScreen(viewer, picked, e.position, snapCandidates, snapEnabled);
+      const finalPoints = [...pointsRef.current];
+      while (finalPoints.length && pixelDistance(viewer, finalPoints[finalPoints.length - 1], e.position) < 8) {
+        finalPoints.pop();
+      }
+      if (finalPoint) finalPoints.push(finalPoint);
+      if (finalPoints.length >= 2) finish(finalPoints);
+    },
     onCancel,
   });
 
@@ -80,9 +89,10 @@ export default function RouteDrawLayer({
   // point = path vertex" convention (precision mission-planning needs to see
   // vertex ORDER, not just position — bkz. design.md "Route/Path Drafting:
   // Show numbered points").
-  const numberedPoint = (position, index, { pixelSize = 16, alpha = 1, activeVertex = false } = {}) => {
+  const numberedPoint = (position, index, { pixelSize = 16, alpha = 1, activeVertex = false, id } = {}) => {
     const markerSize = activeVertex ? pixelSize + 4 : (index === 0 ? pixelSize + 2 : pixelSize);
     return {
+      id,
       position,
       point: {
         pixelSize: markerSize,
@@ -125,9 +135,18 @@ export default function RouteDrawLayer({
     const entities = [];
     const linePoints = hoverPoint && points.length > 0 ? [...points, hoverPoint] : points;
     if (linePoints.length > 1) {
+      const positions = linePoints.map(p => latLngToCartesian(p));
       entities.push(viewer.entities.add({
         polyline: {
-          positions: linePoints.map(p => latLngToCartesian(p)),
+          positions,
+          width: 1.25,
+          clampToGround: true,
+          material: ROUTE_COLOR.withAlpha(0.46),
+        },
+      }));
+      entities.push(viewer.entities.add({
+        polyline: {
+          positions,
           width: 2.5,
           clampToGround: true,
           material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.82), dashLength: 18 }),
@@ -151,17 +170,48 @@ export default function RouteDrawLayer({
     if (!viewer || !visible) return;
     const entities = [];
     routes.forEach(r => {
+      const routeId = `route-${r.id}`;
+      const positions = r.coordinates.map(p => latLngToCartesian(p));
       entities.push(viewer.entities.add({
-        id: `route-${r.id}`,
+        id: `${routeId}#underlay`,
         polyline: {
-          positions: r.coordinates.map(p => latLngToCartesian(p)),
+          positions,
+          width: 1.25,
+          clampToGround: true,
+          material: ROUTE_COLOR.withAlpha(0.42),
+        },
+      }));
+      entities.push(viewer.entities.add({
+        id: routeId,
+        polyline: {
+          positions,
           width: 2.5,
           clampToGround: true,
           material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.78), dashLength: 18 }),
         },
       }));
+      // Invisible, much wider companion line classifying back to the same
+      // route (see cesiumInteraction.js#classifyEntityId's "#" note — Cesium
+      // requires unique ids, so this can't be literally `routeId`) — the
+      // visible 2.5px dashed line is true to the design language but nearly
+      // impossible to click precisely; this pads the actual hit target
+      // without changing how the route looks. Cesium's pick pass rasterizes
+      // geometry regardless of alpha, so a fully transparent line is still
+      // clickable at its own width ("clicking a route is kinda difficult").
+      entities.push(viewer.entities.add({
+        id: `${routeId}#hit`,
+        polyline: {
+          positions,
+          width: 22,
+          clampToGround: true,
+          material: Cesium.Color.WHITE.withAlpha(0.01),
+        },
+      }));
+      // Numbered vertex markers also classify back to the route — they're a
+      // much bigger, easier target than the line itself, so clicking one
+      // should select the route just as reliably as clicking the line does.
       r.coordinates.forEach((p, i) => entities.push(viewer.entities.add(
-        numberedPoint(latLngToCartesian(p), i, { pixelSize: 15, alpha: 0.9 })
+        numberedPoint(latLngToCartesian(p), i, { pixelSize: 15, alpha: 0.9, id: `${routeId}#v${i}` })
       )));
     });
     return () => removeCesiumEntities(viewer, entities);

@@ -129,9 +129,9 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
           width:       36,
           height:      36,
           borderRadius: 6,
-          background:  "rgba(4,13,6,0.92)",
-          border:      "1px solid rgba(0,255,80,0.35)",
-          color:       "rgba(0,255,80,0.85)",
+          background:  "color-mix(in srgb, var(--c-bg) 92%, transparent)",
+          border:      "1px solid color-mix(in srgb, var(--c-accent) 35%, transparent)",
+          color:       "var(--c-accent)",
           fontSize:    16,
           cursor:      "pointer",
           display:     "flex",
@@ -156,7 +156,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
     alignItems:     "center",
     justifyContent: "center",
   } : big ? {
-    background: "#040d06",
+    background: "var(--c-bg)",
   } : {
     position:     "fixed",
     bottom:       50,
@@ -165,8 +165,8 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
     zIndex:       900,
     borderRadius: 7,
     overflow:     "hidden",
-    border:       "1px solid rgba(0,255,80,0.28)",
-    background:   "#040d06",
+    border:       "1px solid color-mix(in srgb, var(--c-accent) 28%, transparent)",
+    background:   "var(--c-bg)",
   };
 
   const innerStyle = isFullscreen ? {
@@ -247,11 +247,11 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
                   }}
                   style={{
                     ...dropItemBase,
-                    color:      i === currentIdx ? "rgba(0,255,80,1)"   : "rgba(0,255,80,0.5)",
-                    background: i === currentIdx ? "rgba(0,255,80,0.1)" : "transparent",
+                    color:      i === currentIdx ? "var(--c-accent)" : "color-mix(in srgb, var(--c-accent) 50%, transparent)",
+                    background: i === currentIdx ? "color-mix(in srgb, var(--c-accent) 10%, transparent)" : "transparent",
                   }}
-                  onMouseEnter={e => e.currentTarget.style.background = "rgba(0,255,80,0.07)"}
-                  onMouseLeave={e => e.currentTarget.style.background = i === currentIdx ? "rgba(0,255,80,0.1)" : "transparent"}
+                  onMouseEnter={e => e.currentTarget.style.background = "color-mix(in srgb, var(--c-accent) 7%, transparent)"}
+                  onMouseLeave={e => e.currentTarget.style.background = i === currentIdx ? "color-mix(in srgb, var(--c-accent) 10%, transparent)" : "transparent"}
                 >
                   {i === currentIdx ? "▶ " : "  "}{a.name}
                   <span style={{ opacity:.4, marginLeft:4, fontSize:8 }}>
@@ -308,7 +308,12 @@ function HudOverlay({ ac, isFullscreen }) {
   }, []);
 
   const fs = isFullscreen ? 13 : 9;
-  const color = "rgba(0,255,80,0.82)";
+  // Plain var(--c-accent), not color-mix() — this value doubles as an SVG
+  // `stroke` attribute below (the reticle lines), and color-mix() support in
+  // SVG presentation attributes (as opposed to a CSS `style` property) is
+  // inconsistent; each shape already carries its own `opacity` attribute for
+  // translucency, so no alpha needs to be baked into the color itself.
+  const color = "var(--c-accent)";
   const s = { position:"absolute", fontFamily:"monospace", color, fontSize:fs, pointerEvents:"none", letterSpacing:"0.04em" };
 
   return (
@@ -342,15 +347,22 @@ function FallbackCanvas({ aircraftId }) {
   useEffect(() => {
     const c = ref.current; if (!c) return;
     const ctx = c.getContext("2d");
+    // Canvas 2D fillStyle/strokeStyle can't take a CSS var() reference — has
+    // to be a resolved color string, read once per mount from the live
+    // computed style so this still tracks the current HUD CFG accent.
+    const rootStyle = getComputedStyle(document.documentElement);
+    const bg = (rootStyle.getPropertyValue("--c-bg") || "#0A0D10").trim();
+    const accent = (rootStyle.getPropertyValue("--c-accent") || "#00CCE0").trim();
     let id;
     const draw = () => {
       const w = c.width, h = c.height;
-      ctx.fillStyle = "#040d06"; ctx.fillRect(0,0,w,h);
-      ctx.strokeStyle="rgba(0,180,60,0.06)"; ctx.lineWidth=.5;
+      ctx.fillStyle = bg; ctx.fillRect(0,0,w,h);
+      ctx.globalAlpha = 0.06; ctx.strokeStyle = accent; ctx.lineWidth = .5;
       for(let x=0;x<w;x+=20){ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
       for(let y=0;y<h;y+=20){ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}
-      ctx.fillStyle="rgba(0,255,80,0.7)"; ctx.font="bold 9px monospace";
+      ctx.globalAlpha = 0.7; ctx.fillStyle = accent; ctx.font = "bold 9px monospace";
       ctx.fillText("SATELLITE IMAGERY UNAVAILABLE", w/2-70, h/2);
+      ctx.globalAlpha = 1;
       id = requestAnimationFrame(draw);
     };
     draw();
@@ -364,8 +376,8 @@ function CamBtn({ children, onClick, title }) {
   return (
     <button onClick={onClick} title={title} style={{
       width:22, height:22, display:"flex", alignItems:"center", justifyContent:"center",
-      background:"rgba(0,0,0,0.72)", border:"1px solid rgba(0,255,80,0.35)",
-      borderRadius:3, color:"rgba(0,255,80,0.85)", fontSize:11,
+      background:"rgba(0,0,0,0.72)", border:"1px solid color-mix(in srgb, var(--c-accent) 35%, transparent)",
+      borderRadius:3, color:"var(--c-accent)", fontSize:11,
       cursor:"pointer", fontFamily:"monospace", padding:0,
     }}>
       {children}
@@ -376,29 +388,29 @@ function CamBtn({ children, onClick, title }) {
 const dropBtnStyle = {
   display:"flex", alignItems:"center", gap:5,
   padding:"3px 8px",
-  background:"rgba(0,0,0,0.75)", border:"1px solid rgba(0,255,80,0.4)",
-  borderRadius:4, color:"rgba(0,255,80,0.9)",
+  background:"rgba(0,0,0,0.75)", border:"1px solid color-mix(in srgb, var(--c-accent) 40%, transparent)",
+  borderRadius:4, color:"var(--c-accent)",
   fontSize:10, fontFamily:"monospace", cursor:"pointer", letterSpacing:"0.05em",
 };
 const liveDotStyle = {
   display:"inline-block", width:6, height:6,
-  borderRadius:"50%", background:"rgba(0,255,80,0.9)",
+  borderRadius:"50%", background:"var(--c-accent)",
   animation:"cam-dot 1.5s ease-in-out infinite",
 };
 const dropMenuStyle = {
   position:"absolute", top:"calc(100% + 3px)", left:0,
-  background:"rgba(4,13,6,0.97)", border:"1px solid rgba(0,255,80,0.28)",
+  background:"color-mix(in srgb, var(--c-bg) 97%, transparent)", border:"1px solid color-mix(in srgb, var(--c-accent) 28%, transparent)",
   borderRadius:4, minWidth:190, maxHeight:230, overflowY:"auto", zIndex:20,
 };
 const dropItemBase = {
   padding:"5px 10px", fontSize:10, fontFamily:"monospace",
   cursor:"pointer", letterSpacing:"0.04em",
-  borderBottom:"1px solid rgba(0,255,80,0.07)",
+  borderBottom:"1px solid color-mix(in srgb, var(--c-accent) 7%, transparent)",
   display:"flex", alignItems:"center",
 };
 const bottomBarStyle = {
   position:"absolute", bottom:0, left:0, right:0,
   background:"rgba(0,0,0,0.55)", padding:"3px 8px",
   display:"flex", justifyContent:"space-between", alignItems:"center",
-  fontSize:8.5, fontFamily:"monospace", color:"rgba(0,255,80,0.6)", letterSpacing:"0.04em",
+  fontSize:8.5, fontFamily:"monospace", color:"color-mix(in srgb, var(--c-accent) 60%, transparent)", letterSpacing:"0.04em",
 };

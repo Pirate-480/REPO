@@ -1,0 +1,348 @@
+import { useEffect, useMemo, useRef, useState } from "react";
+
+const SAMPLE_INTERVAL_MS = 1000;
+const MAX_SNAPSHOTS_PER_MISSION = 1800;
+const MAX_AIRCRAFT_SAMPLES_PER_RECORD = 180_000;
+const MAX_EVENTS = 5000;
+
+function sampleIntervalMs(aircraftCount) {
+  return SAMPLE_INTERVAL_MS * Math.max(1, Math.ceil(Math.max(1, aircraftCount) / 100));
+}
+
+function snapshotLimit(aircraftCount) {
+  return Math.max(360, Math.min(
+    MAX_SNAPSHOTS_PER_MISSION,
+    Math.floor(MAX_AIRCRAFT_SAMPLES_PER_RECORD / Math.max(1, aircraftCount)),
+  ));
+}
+
+function trimSnapshots(record, aircraftCount) {
+  const limit = snapshotLimit(aircraftCount);
+  if (record.snapshots.length > limit) record.snapshots.splice(0, record.snapshots.length - limit);
+}
+
+function distanceKm(a, b) {
+  if (!Array.isArray(a) || !Array.isArray(b)) return 0;
+  const lat1 = a[0] * Math.PI / 180;
+  const lat2 = b[0] * Math.PI / 180;
+  const dLat = lat2 - lat1;
+  const dLon = (b[1] - a[1]) * Math.PI / 180;
+  const h = Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6371.0088 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+}
+
+function missionKey(source, missionId) {
+  return `${source}:${missionId}`;
+}
+
+function aircraftStatus(ac) {
+  if (ac.geofenceAlert) return "GEOFENCE BREACH";
+  if (ac.collisionAlert) return "COLLISION RISK";
+  if (ac.rtb) return "RTB";
+  if (ac.moving) return ac.currentTask || "EN ROUTE";
+  return ac.currentTask || "IDLE";
+}
+
+function groupSnapshots(aircraft) {
+  const groups = new Map();
+  for (const member of aircraft) {
+    const id = member.swarmId == null ? "UNASSIGNED" : String(member.swarmId);
+    if (!groups.has(id)) groups.set(id, []);
+    groups.get(id).push(member);
+  }
+  return [...groups.entries()].map(([id, members]) => ({
+    id,
+    aircraftIds: members.map(member => member.id),
+    progress: members.reduce((sum, member) => sum + member.progress, 0) / members.length,
+  }));
+}
+
+export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, source = "SIM" }) {
+  const recordsRef = useRef(new Map());
+  const runtimeRef = useRef(new Map());
+  const eventsRef = useRef([]);
+  const seenAlertsRef = useRef(new Set());
+  const previousAircraftStateRef = useRef(new Map());
+  const tripByAircraftRef = useRef(new Map());
+  const tripCounterRef = useRef(0);
+  const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    const now = Date.now();
+    const aircraftById = new Map(aircraft.map(member => [member.id, member]));
+    const activeMissionAircraftIds = new Set(
+      missions.filter(mission => mission.status === "ACTIVE").flatMap(mission => mission.aircraftIds),
+    );
+    const seenMissionKeys = new Set();
+    let changed = false;
+
+    const pushEvent = event => {
+      eventsRef.current.push({ id: `${now}-${eventsRef.current.length}`, timestamp: now, source, ...event });
+      if (eventsRef.current.length > MAX_EVENTS) eventsRef.current.splice(0, eventsRef.current.length - MAX_EVENTS);
+      changed = true;
+    };
+
+    for (const mission of missions) {
+      const key = missionKey(source, mission.id);
+      seenMissionKeys.add(key);
+      let record = recordsRef.current.get(key);
+      let runtime = runtimeRef.current.get(key);
+      const members = mission.aircraftIds.map(id => aircraftById.get(id)).filter(Boolean);
+
+      if (!record) {
+        record = {
+          key,
+          recordType: "MISSION",
+          missionId: mission.id,
+          source,
+          status: mission.status,
+          target: mission.target,
+          aircraftIds: [...mission.aircraftIds],
+          startedAt: now,
+          completedAt: mission.status === "DONE" ? now : null,
+          snapshots: [],
+          events: [],
+        };
+        runtime = {
+          lastSampleAt: 0,
+          initialDistances: new Map(members.map(member => [member.id, distanceKm(member.currentCoords, mission.target)])),
+          maxProgress: new Map(),
+          previousStatus: mission.status,
+          previousProgressBucket: -1,
+        };
+        recordsRef.current.set(key, record);
+        runtimeRef.current.set(key, runtime);
+        const event = { type: "MISSION_STARTED", missionKey: key, missionId: mission.id, message: `MISSION-${mission.id} started` };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+      }
+
+      const shouldSample = now - runtime.lastSampleAt >= sampleIntervalMs(members.length)
+        || (mission.status === "DONE" && record.status !== "DONE");
+      if (shouldSample && members.length) {
+        const memberSnapshots = members.map(member => {
+          const initialDistance = runtime.initialDistances.get(member.id) ?? distanceKm(member.currentCoords, mission.target);
+          const currentDistance = distanceKm(member.currentCoords, mission.target);
+          const rawProgress = initialDistance > 0 ? 1 - currentDistance / initialDistance : mission.progress;
+          const previousProgress = runtime.maxProgress.get(member.id) ?? 0;
+          const progress = mission.status === "DONE" ? 1 : Math.max(previousProgress, Math.min(1, Math.max(0, rawProgress || 0)));
+          runtime.maxProgress.set(member.id, progress);
+          return {
+            id: member.id,
+            name: member.name,
+            swarmId: member.swarmId ?? null,
+            coordinates: [...member.currentCoords],
+            altitudeMslFt: Number(member.altitude) || 0,
+            headingDeg: Number(member.heading) || 0,
+            task: member.currentTask || "IDLE",
+            status: aircraftStatus(member),
+            progress,
+          };
+        });
+        const snapshot = {
+          timestamp: now,
+          missionProgress: mission.status === "DONE" ? 1 : Number(mission.progress) || 0,
+          groups: groupSnapshots(memberSnapshots),
+          aircraft: memberSnapshots,
+        };
+        record.snapshots.push(snapshot);
+        trimSnapshots(record, members.length);
+        runtime.lastSampleAt = now;
+        changed = true;
+
+        const progressBucket = Math.floor(snapshot.missionProgress * 20);
+        if (progressBucket > runtime.previousProgressBucket) {
+          runtime.previousProgressBucket = progressBucket;
+          const event = {
+            type: "MISSION_PROGRESS",
+            missionKey: key,
+            missionId: mission.id,
+            progress: snapshot.missionProgress,
+            message: `MISSION-${mission.id} reached ${Math.round(snapshot.missionProgress * 100)}%`,
+          };
+          record.events.push({ ...event, timestamp: now });
+          pushEvent(event);
+        }
+      }
+
+      if (mission.status !== record.status) {
+        runtime.previousStatus = mission.status;
+        record.status = mission.status;
+        if (mission.status === "DONE") record.completedAt = now;
+        const event = {
+          type: mission.status === "DONE" ? "MISSION_COMPLETED" : "MISSION_STATUS",
+          missionKey: key,
+          missionId: mission.id,
+          message: mission.status === "DONE" ? `MISSION-${mission.id} completed` : `MISSION-${mission.id}: ${mission.status}`,
+        };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+      }
+    }
+
+    for (const record of recordsRef.current.values()) {
+      if (record.recordType !== "MISSION" || record.status !== "ACTIVE") continue;
+      if (record.source !== source) {
+        record.status = "PAUSED";
+        const event = { type: "MISSION_PAUSED", missionKey: record.key, missionId: record.missionId, message: `MISSION-${record.missionId} recording paused` };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+      } else if (!seenMissionKeys.has(record.key)) {
+        record.status = "INTERRUPTED";
+        record.completedAt = now;
+        const event = { type: "MISSION_INTERRUPTED", missionKey: record.key, missionId: record.missionId, message: `MISSION-${record.missionId} recording interrupted` };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+      }
+    }
+
+    for (const member of aircraft) {
+      const ownerKey = `${source}:${member.id}`;
+      let key = tripByAircraftRef.current.get(ownerKey);
+      let record = key ? recordsRef.current.get(key) : null;
+      let runtime = key ? runtimeRef.current.get(key) : null;
+      const shouldRecordTrip = member.moving && !activeMissionAircraftIds.has(member.id);
+
+      if (shouldRecordTrip && !record) {
+        const tripId = ++tripCounterRef.current;
+        key = `${source}:TRIP:${tripId}`;
+        const target = member.waypoints?.at(-1) ?? member.targetCoords ?? member.currentCoords;
+        record = {
+          key,
+          recordType: "TRIP",
+          missionId: tripId,
+          source,
+          status: "ACTIVE",
+          target: [...target],
+          aircraftIds: [member.id],
+          startedAt: now,
+          completedAt: null,
+          snapshots: [],
+          events: [],
+        };
+        runtime = {
+          lastSampleAt: 0,
+          initialDistances: new Map([[member.id, distanceKm(member.currentCoords, target)]]),
+          maxProgress: new Map(),
+          previousStatus: "ACTIVE",
+          previousProgressBucket: -1,
+        };
+        recordsRef.current.set(key, record);
+        runtimeRef.current.set(key, runtime);
+        tripByAircraftRef.current.set(ownerKey, key);
+        const event = { type: "TRIP_STARTED", missionKey: key, aircraftId: member.id, message: `${member.name} trip started` };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+      }
+
+      if (shouldRecordTrip && record?.status === "PAUSED") {
+        record.status = "ACTIVE";
+        const event = { type: "TRIP_RESUMED", missionKey: key, aircraftId: member.id, message: `${member.name} trip recording resumed` };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+      }
+
+      if (shouldRecordTrip && record && now - runtime.lastSampleAt >= SAMPLE_INTERVAL_MS) {
+        const initialDistance = runtime.initialDistances.get(member.id) || 0;
+        const currentDistance = distanceKm(member.currentCoords, record.target);
+        const rawProgress = initialDistance > 0 ? 1 - currentDistance / initialDistance : 0;
+        const progress = Math.max(runtime.maxProgress.get(member.id) ?? 0, Math.min(1, Math.max(0, rawProgress)));
+        runtime.maxProgress.set(member.id, progress);
+        const memberSnapshot = {
+          id: member.id,
+          name: member.name,
+          swarmId: member.swarmId ?? null,
+          coordinates: [...member.currentCoords],
+          altitudeMslFt: Number(member.altitude) || 0,
+          headingDeg: Number(member.heading) || 0,
+          task: member.currentTask || "IDLE",
+          status: aircraftStatus(member),
+          progress,
+        };
+        record.snapshots.push({
+          timestamp: now,
+          missionProgress: progress,
+          groups: groupSnapshots([memberSnapshot]),
+          aircraft: [memberSnapshot],
+        });
+        trimSnapshots(record, 1);
+        runtime.lastSampleAt = now;
+        changed = true;
+      }
+
+      if (!shouldRecordTrip && record?.status === "ACTIVE") {
+        record.status = "DONE";
+        record.completedAt = now;
+        const finalSnapshot = record.snapshots.at(-1);
+        if (finalSnapshot) {
+          finalSnapshot.missionProgress = 1;
+          finalSnapshot.groups.forEach(group => { group.progress = 1; });
+          finalSnapshot.aircraft.forEach(snapshot => { snapshot.progress = 1; });
+        }
+        const event = { type: "TRIP_COMPLETED", missionKey: key, aircraftId: member.id, message: `${member.name} trip completed` };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+        tripByAircraftRef.current.delete(ownerKey);
+      }
+    }
+
+    for (const [ownerKey, key] of tripByAircraftRef.current) {
+      const [ownerSource, aircraftId] = ownerKey.split(":");
+      const record = recordsRef.current.get(key);
+      if (!record || record.status !== "ACTIVE") continue;
+      if (ownerSource !== source) {
+        record.status = "PAUSED";
+        const event = { type: "TRIP_PAUSED", missionKey: key, aircraftId: Number(aircraftId), message: `${record.recordType}-${record.missionId} recording paused` };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+      } else if (!aircraftById.has(Number(aircraftId))) {
+        record.status = "INTERRUPTED";
+        record.completedAt = now;
+        tripByAircraftRef.current.delete(ownerKey);
+        const event = { type: "TRIP_INTERRUPTED", missionKey: key, aircraftId: Number(aircraftId), message: `TRIP-${record.missionId} recording interrupted` };
+        record.events.push({ ...event, timestamp: now });
+        pushEvent(event);
+      }
+    }
+
+    for (const member of aircraft) {
+      const nextStatus = aircraftStatus(member);
+      const previous = previousAircraftStateRef.current.get(member.id);
+      if (previous && previous.status !== nextStatus) {
+        const event = {
+          type: "AIRCRAFT_STATUS",
+          aircraftId: member.id,
+          groupId: member.swarmId ?? null,
+          message: `${member.name}: ${previous.status} -> ${nextStatus}`,
+        };
+        for (const record of recordsRef.current.values()) {
+          if (record.status === "ACTIVE" && record.aircraftIds.includes(member.id)) {
+            record.events.push({ ...event, timestamp: now });
+          }
+        }
+        pushEvent(event);
+      }
+      previousAircraftStateRef.current.set(member.id, { status: nextStatus, groupId: member.swarmId ?? null });
+    }
+
+    for (const alert of alertLogRef?.current ?? []) {
+      const key = `${alert.time ?? alert.timestamp ?? ""}|${alert.message ?? alert.text ?? ""}|${alert.level ?? ""}`;
+      if (seenAlertsRef.current.has(key)) continue;
+      seenAlertsRef.current.add(key);
+      pushEvent({
+        type: "SYSTEM_ALERT",
+        level: alert.level || alert.severity || "info",
+        message: alert.message || alert.text || "System alert",
+      });
+    }
+
+    if (changed) setVersion(value => value + 1);
+  }, [aircraft, missions, alertLogRef, source]);
+
+  return useMemo(() => ({
+    records: [...recordsRef.current.values()].sort((a, b) => b.startedAt - a.startedAt),
+    events: [...eventsRef.current].reverse(),
+    version,
+  }), [version]);
+}

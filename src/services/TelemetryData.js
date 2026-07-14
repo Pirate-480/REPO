@@ -85,6 +85,7 @@ export const TASK_TYPES = [
   { id:"KALKIS",        label:"Takeoff" },
   { id:"TIRMAN",        label:"Climb" },
   { id:"ROTA_TAKIP",    label:"Route Following" },
+  { id:"LOITER",         label:"Loiter Pattern" },
   { id:"SURUYE_KATIL",  label:"Joining Swarm" },
   { id:"SURUDEN_AYRIL", label:"Leaving Swarm" },
   { id:"NOKTAYA_GIT",   label:"Going to Point" },
@@ -213,6 +214,7 @@ export function generateInitialAircraftData(count = 16) {
       currentCoords:  [lat, lng],
       targetCoords:   [lat, lng],
       waypoints:      [], // hedeften sonra sırayla gidilecek ek noktalar (rota/kaçınma)
+      loopWaypoints:  [],
       speed:          Math.round(120 + Math.random() * 80),
       altitude:       Math.round(1500 + Math.random() * 3500),
       pitch:          Math.round((Math.random() - 0.5) * 6),

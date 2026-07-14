@@ -2,9 +2,13 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import SidebarPopup from "./SidebarPopup.jsx";
+import MissionHistoryPanel from "./MissionHistoryPanel.jsx";
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { centroid } from "../engine/geometry.js";
+import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
+import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
+import { DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY } from "../config/hudConfig.js";
 import Icon from "./icons/Icon.jsx";
 
 const MEASURE_MODES = [
@@ -14,17 +18,21 @@ const MEASURE_MODES = [
 ];
 
 const DATA_SOURCES = [
-  { id:"SIM", label:"Simulation" },
-  { id:"WS",  label:"Live (WS)" },
+  { id:"SIM", label:"Training Engine" },
+  { id:"WS",  label:"Operational Feed" },
 ];
 
+// Semantic status colors — deliberately the fixed --c-muted/warning/success/
+// danger tokens, NOT --c-accent: a connection status should read the same
+// (gray=idle, amber=in-progress, green=good, red=bad) no matter which HUD CFG
+// accent color the user has picked, the same way --tool-* colors stay fixed too.
 const WS_STATUS_META = {
-  IDLE:         { color:"#5b6472", label:"Idle" },
-  CONNECTING:   { color:"#f5a623", label:"Connecting…" },
-  OPEN:         { color:"#3ddc84", label:"Connected" },
-  RECONNECTING: { color:"#f5a623", label:"Reconnecting…" },
-  CLOSED:       { color:"#ff3b55", label:"Disconnected" },
-  FAILED:       { color:"#ff3b55", label:"Mission failed" },
+  IDLE:         { color:"var(--c-muted)",   label:"Idle" },
+  CONNECTING:   { color:"var(--c-warning)", label:"Connecting…" },
+  OPEN:         { color:"var(--c-success)", label:"Connected" },
+  RECONNECTING: { color:"var(--c-warning)", label:"Reconnecting…" },
+  CLOSED:       { color:"var(--c-danger)",  label:"Disconnected" },
+  FAILED:       { color:"var(--c-danger)",  label:"Mission failed" },
 };
 
 const DENSITY_OPTIONS = [
@@ -49,60 +57,61 @@ const ASSET_CATEGORIES = [
 ];
 const SYSTEM_CATEGORIES = [
   { id:"LAYERS",  label:"Layers",  icon:"layers" },
+  { id:"LOITER",  label:"Loiter",  icon:"orbit" },
+  { id:"HISTORY", label:"History", icon:"expander" },
   { id:"ALERTS",  label:"Alerts",  icon:"warning" },
   { id:"ACTIONS", label:"Actions", icon:"more" },
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
 ];
 
-const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
+export const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
 const HUD_CFG_WIDTH = 300;
 const COLLAPSED_SUBTOOL_BUTTON_SIZE = 28;
 const COLLAPSED_SUBTOOL_GAP = 4;
 const COLLAPSED_SUBTOOL_PADDING_Y = 10;
 const COLLAPSED_SUBTOOL_EDGE_MARGIN = 8;
+const POPUP_LAYOUT_STORAGE_KEY = "gcs.sidebar-popup-layouts.v1";
 
-const DEFAULT_HUD_CONFIG = {
-  density: "compact",
-  accent: "cyan",
-  showSwarmSummary: true,
-  showCommandHint: true,
-  showBottomHint: true,
-  alertFilter: { info: true, warning: true, danger: true },
-};
-
-const DEFAULT_LAYER_VISIBILITY = {
-  zones: true,
-  routes: true,
-  targets: true,
-  measurements: true,
-  markers: true,
-  labels: true,
-  trails: true,
-};
+function loadPopupLayouts() {
+  if (typeof window === "undefined") return {};
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(POPUP_LAYOUT_STORAGE_KEY) || "{}");
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return {};
+    return Object.fromEntries(Object.entries(parsed).flatMap(([id, layout]) => {
+      const x = Number(layout?.dragOffset?.x);
+      const y = Number(layout?.dragOffset?.y);
+      const width = Number(layout?.width);
+      if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(width)) return [];
+      return [[id, { dragOffset: { x, y }, width }]];
+    }));
+  } catch {
+    return {};
+  }
+}
 
 const LAYER_PRESETS = [
   {
     id: "planning",
     label: "Planning",
     hint: "Routes, zones, labels, measurements",
-    visibility: { zones: true, routes: true, targets: true, measurements: true, markers: true, labels: true, trails: false },
+    visibility: { zones: true, routes: true, targets: true, measurements: true, markers: true, airports: true, airspaces: true, labels: true, trails: false, routeGuidance: true, aircraftClusters: false },
   },
   {
     id: "operations",
     label: "Ops",
     hint: "Live aircraft context and essential geometry",
-    visibility: { zones: true, routes: true, targets: true, measurements: false, markers: true, labels: true, trails: true },
+    visibility: { zones: true, routes: true, targets: true, measurements: false, markers: true, airports: true, airspaces: false, labels: true, trails: true, routeGuidance: true, aircraftClusters: false },
   },
   {
     id: "clean",
     label: "Clean",
     hint: "Minimal map for navigation",
-    visibility: { zones: false, routes: true, targets: true, measurements: false, markers: false, labels: false, trails: false },
+    visibility: { zones: false, routes: true, targets: true, measurements: false, markers: false, airports: false, airspaces: false, labels: false, trails: false, routeGuidance: true, aircraftClusters: false },
   },
 ];
 
 export default function SidePanel({
-  acs, missions = [],
+  acs, missions = [], timeline = null,
   selCount, movingCount, alertCount,
   onOpenReport, alertLogRef,
   onSelectMany = () => {},
@@ -135,6 +144,9 @@ export default function SidePanel({
   routePreflightById = {},
   onGoToLocation = () => {},
   onSendRouteToSelection = () => {},
+  onStartCircularLoiter = () => {},
+  onStartFreeformLoiter = () => {},
+  onStopLoiter = () => {},
 }) {
   // Each tool hook (useZoneTool, useRouteTool, ...) returns a cohesive object;
   // unpacked here to the old flat names so the JSX below stays readable.
@@ -157,6 +169,15 @@ export default function SidePanel({
   } = measureTool;
   const { items: markers = [], remove: onRemoveMarker = () => {} } = markerTool;
 
+  // Zone/Route/Target/Measurement Details panels are a separate popup system
+  // from this component's own openPopups (they're opened by clicking a
+  // drawing ON THE MAP, not from the category rail) — the collapsed Ruler/
+  // Draw subtool flyout's z-index priority boost below only checked
+  // openPopups, so a details panel (always effectively "pinned") still sat
+  // underneath the floating subtool flyout instead of the other way around,
+  // unlike every other popup in this app.
+  const anyDetailsPanelOpen = !!(zoneTool.editing || routeTool.editing || targetTool.editing || measureTool.editing);
+
   const activeMissions = missions.filter(m => m.status === "ACTIVE");
   const alarmedCount = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
   const lowBatCount = acs.filter(a => a.battery < 20).length;
@@ -166,7 +187,7 @@ export default function SidePanel({
   // Several category popups can coexist when pinned. Unpinned popups stay
   // transient so the sidebar does not turn into accidental window clutter.
   const [openPopups, setOpenPopups] = useState([]);
-  const [popupLayouts, setPopupLayouts] = useState({});
+  const [popupLayouts, setPopupLayouts] = useState(loadPopupLayouts);
   const zCounterRef = useRef(0);
   const rulerButtonRef = useRef(null);
   const drawButtonRef = useRef(null);
@@ -186,6 +207,14 @@ export default function SidePanel({
   useEffect(() => {
     if (!collapsed) setCollapsedFlyoutTop(null);
   }, [collapsed]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(POPUP_LAYOUT_STORAGE_KEY, JSON.stringify(popupLayouts));
+    } catch {
+      // Private browsing/storage denial should not affect popup interaction.
+    }
+  }, [popupLayouts]);
 
   useEffect(() => {
     if (!collapsed || !openFlyout || typeof window === "undefined") return;
@@ -277,7 +306,7 @@ export default function SidePanel({
   const categoryCount = (id) => ({
     ZONES: zones.length, ROUTES: routes.length, TARGETS: targets.length,
     MEASUREMENTS: measurements.length, MARKERS: markers.length,
-    MISSIONS: activeMissions.length, LAYERS: enabledLayerCount, ALERTS: alertCount, FLEET: acs.length,
+    MISSIONS: activeMissions.length, LAYERS: enabledLayerCount, LOITER: selCount, ALERTS: alertCount, FLEET: acs.length,
   }[id] ?? null);
 
   const collapsedSubtoolCount = openFlyout === "RULER" ? MEASURE_MODES.length : 2;
@@ -434,6 +463,16 @@ export default function SidePanel({
             onSnapToGeometryChange={onSnapToGeometryChange}
           />
         ) };
+      case "LOITER":
+        return { title: "Loiter Control", body: (
+          <LoiterControl
+            selectedCount={selCount}
+            routes={routes}
+            onStartCircular={onStartCircularLoiter}
+            onStartFreeform={onStartFreeformLoiter}
+            onStop={onStopLoiter}
+          />
+        ) };
       case "TARGETS":
         return { title: "Targets", body: assetList(targets, t => {
           const level = TARGET_IMPORTANCE_LEVELS.find(l => l.id === t.properties.importance);
@@ -483,6 +522,8 @@ export default function SidePanel({
         ), "No active missions.") };
       case "ALERTS":
         return { title: "Alerts", body: <AlertStrip logRef={alertLogRef} full max={50} filter={hudConfig.alertFilter}/> };
+      case "HISTORY":
+        return { title: "Mission History / Replay", width: 780, body: <MissionHistoryPanel timeline={timeline}/> };
       case "ACTIONS":
         return { title: "Actions", body: (
           <div className="flyout-list" style={{ padding: 4 }}>
@@ -577,7 +618,7 @@ export default function SidePanel({
   const collapsedSubtools = collapsed && openFlyout && typeof document !== "undefined"
     ? createPortal(
       <div
-        className={`collapsed-subtools collapsed-subtools--${openFlyout.toLowerCase()} ${openPopups.some(p => p.pinned) ? "collapsed-subtools--priority" : ""}`}
+        className={`collapsed-subtools collapsed-subtools--${openFlyout.toLowerCase()} ${(openPopups.some(p => p.pinned) || anyDetailsPanelOpen) ? "collapsed-subtools--priority" : ""}`}
         style={{
           left: SIDEBAR_WIDTH.collapsed + 6,
           top: collapsedSubtoolTop,
@@ -666,7 +707,7 @@ export default function SidePanel({
       </div>
 
       {openPopups.map((p, i) => {
-        const { title, body } = getPopupContent(p.id);
+        const { title, body, width } = getPopupContent(p.id);
         return (
           <SidebarPopup
             key={p.id}
@@ -680,6 +721,7 @@ export default function SidePanel({
             zIndexBoost={p.z}
             layout={popupLayouts[p.id]}
             onLayoutChange={(layout) => rememberPopupLayout(p.id, layout)}
+            width={width}
           >
             {body}
           </SidebarPopup>
@@ -766,6 +808,87 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
         </div>
 
         <div className="hud-cfg-block">
+          <div className="hud-cfg-block__title">Editing</div>
+          <ToggleRow label="Edit Review Mode" hint="Zone/route/measurement edits are staged with undo/redo — an old-vs-new comparison opens before applying. Off: edits save immediately, as before."
+            checked={hudConfig.editReviewMode} onChange={v => setHudConfig({ editReviewMode: v })}/>
+        </div>
+
+        <div className="hud-cfg-block">
+          <div className="hud-cfg-block__title">Altitude Datum</div>
+          <div className="hud-barometer-modes" role="group" aria-label="Altitude datum display">
+            {[
+              { id: DATUM_DISPLAY_MODE.WGS84, label: "WGS84" },
+              { id: DATUM_DISPLAY_MODE.EGM96, label: "EGM96" },
+              { id: DATUM_DISPLAY_MODE.COMBINED, label: "Combined" },
+            ].map(option => (
+              <button
+                key={option.id}
+                type="button"
+                className={`hud-barometer-mode ${hudConfig.datumMode === option.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ datumMode: option.id })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="hud-cfg-inline-note">
+            The map renders WGS84 ellipsoid height internally. EGM96 changes operator readouts; Combined shows both references.
+          </div>
+        </div>
+
+        <div className="hud-cfg-block">
+          <div className="hud-cfg-block__title">Barometer</div>
+          <div className="hud-barometer-modes" role="group" aria-label="Barometer mode">
+            {[
+              { id: BAROMETER_MODE.AUTO_QNH, label: "Auto QNH" },
+              { id: BAROMETER_MODE.MANUAL_QNH, label: "Manual" },
+              { id: BAROMETER_MODE.STANDARD, label: "STD" },
+            ].map(option => (
+              <button
+                key={option.id}
+                type="button"
+                className={`hud-barometer-mode ${hudConfig.barometer?.mode === option.id ? "active" : ""}`}
+                onClick={() => setHudConfig(prev => ({
+                  barometer: { ...DEFAULT_HUD_CONFIG.barometer, ...prev.barometer, mode: option.id },
+                }))}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <label className="hud-barometer-field">
+            <span>
+              <strong>QNH setting</strong>
+              <small>{hudConfig.barometer?.mode === BAROMETER_MODE.STANDARD ? "Standard pressure" : "Sea-level pressure"}</small>
+            </span>
+            <span className="hud-barometer-input-wrap">
+              <input
+                type="number"
+                min="870"
+                max="1085"
+                step="0.01"
+                value={(hudConfig.barometer?.mode === BAROMETER_MODE.STANDARD
+                  ? 1013.25
+                  : hudConfig.barometer?.mode === BAROMETER_MODE.AUTO_QNH
+                    ? hudConfig.barometer?.autoQnhHpa
+                    : hudConfig.barometer?.qnhHpa) ?? 1013.25}
+                disabled={hudConfig.barometer?.mode !== BAROMETER_MODE.MANUAL_QNH}
+                onChange={event => {
+                  const qnhHpa = normalizeQnhHpa(event.target.value);
+                  setHudConfig(prev => ({
+                    barometer: { ...DEFAULT_HUD_CONFIG.barometer, ...prev.barometer, qnhHpa },
+                  }));
+                }}
+              />
+              <span>hPa</span>
+            </span>
+          </label>
+          <div className="hud-cfg-inline-note">
+            Auto QNH follows the active weather reference. STD uses 1013.25 hPa.
+          </div>
+        </div>
+
+        <div className="hud-cfg-block">
           <div className="hud-cfg-block__title">Alert Filters</div>
           <ToggleRow label="Info"
             checked={hudConfig.alertFilter.info} onChange={v => setHudConfig(prev => ({ alertFilter: { ...prev.alertFilter, info: v } }))}/>
@@ -777,6 +900,79 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
       </div>
     </div>,
     document.body
+  );
+}
+
+function LoiterControl({ selectedCount, routes, onStartCircular, onStartFreeform, onStop }) {
+  const [radiusMeters, setRadiusMeters] = useState(1000);
+  const [routeId, setRouteId] = useState("");
+  const selectedRoute = routes.find(route => route.id === routeId) ?? routes[0] ?? null;
+  const canCommand = selectedCount > 0;
+
+  const updateRadius = (value) => {
+    const number = Number(value);
+    if (Number.isFinite(number)) setRadiusMeters(Math.max(50, Math.min(50_000, number)));
+  };
+
+  return (
+    <div className="loiter-control">
+      <div className={`loiter-control__selection ${canCommand ? "ready" : ""}`}>
+        <Icon name="plane-send" size={13}/>
+        {canCommand ? `${selectedCount} aircraft selected` : "Select aircraft to command a loiter"}
+      </div>
+
+      <section className="loiter-control__section">
+        <div className="loiter-control__heading">Circular Orbit</div>
+        <div className="loiter-control__hint">Centered on the selected group at command time.</div>
+        <label className="loiter-control__field">
+          <span>Radius</span>
+          <span className="loiter-control__number">
+            <input
+              type="number"
+              min="50"
+              max="50000"
+              step="50"
+              value={radiusMeters}
+              onChange={event => updateRadius(event.target.value)}
+            />
+            <small>m</small>
+          </span>
+        </label>
+        <input
+          className="loiter-control__range"
+          type="range"
+          min="50"
+          max="10000"
+          step="50"
+          value={Math.min(radiusMeters, 10000)}
+          onChange={event => updateRadius(event.target.value)}
+          aria-label="Circular loiter radius"
+        />
+        <button className="loiter-control__primary" disabled={!canCommand} onClick={() => onStartCircular(radiusMeters)}>
+          Start / Update Circular Orbit
+        </button>
+      </section>
+
+      <section className="loiter-control__section">
+        <div className="loiter-control__heading">Freeform Loop</div>
+        <div className="loiter-control__hint">Continuously cycles a saved route, including its final-to-first leg.</div>
+        <select value={selectedRoute?.id ?? ""} onChange={event => setRouteId(event.target.value)} disabled={routes.length === 0}>
+          {routes.length === 0 && <option value="">No saved routes</option>}
+          {routes.map(route => (
+            <option key={route.id} value={route.id}>{route.properties.name || route.id}</option>
+          ))}
+        </select>
+        <button
+          className="loiter-control__primary"
+          disabled={!canCommand || !selectedRoute || selectedRoute.coordinates.length < 3}
+          onClick={() => onStartFreeform(selectedRoute.coordinates)}
+        >
+          Start / Update Freeform Loop
+        </button>
+      </section>
+
+      <button className="loiter-control__stop" disabled={!canCommand} onClick={onStop}>Stop Loiter</button>
+    </div>
   );
 }
 
@@ -814,8 +1010,12 @@ function LayerManager({
     ["targets", "Targets", "Target points and names"],
     ["measurements", "Measurements", "Ruler lines, areas, circles, and anchors"],
     ["markers", "Markers", "Operator map notes"],
-    ["labels", "Labels", "Route, zone, target, marker, and measurement text"],
+    ["airports", "Airports", "Airport and heliport reference markers"],
+    ["airspaces", "Real Airspace", "Published CTR, TMA, restricted, and controlled polygons from configured GeoJSON"],
+    ["labels", "Labels", "Route, zone, target, marker, measurement, and airport text"],
     ["trails", "Aircraft Trails", "Recent aircraft path traces"],
+    ["routeGuidance", "Route Guidance", "Dashed active leg from each moving aircraft to its next waypoint"],
+    ["aircraftClusters", "Traffic Clusters", "Optional aggregate markers for dense low-zoom traffic"],
   ];
 
   return (

@@ -12,7 +12,8 @@ import { pickGroundLatLngWithElevation } from "../engine/cesiumInteraction.js";
 
 export function useMapInteractions({
   viewer, engine, selection, formationRef,
-  setInteractionMode, setEditingTargetId, setEditingZoneId, setEditingRouteId,
+  setInteractionMode, setEditingTargetId, setEditingZoneId, setEditingRouteId, setEditingMeasurementId = () => {},
+  setSelectedAirportId = () => {},
   setTargetCoord, setExpanderOpen = () => {},
 }) {
   const [mouseCoord, setMouseCoord] = useState(null);
@@ -83,8 +84,27 @@ export function useMapInteractions({
     else if (routeId != null) setEditingRouteId(routeId);
   };
 
-  const onAircraftClickRef = useRef(selection.toggleAircraft);
-  onAircraftClickRef.current = (id) => selection.toggleAircraft(id);
+  // Plain click replaces the selection with just this one aircraft (standard
+  // "click an item = select only it" convention — matches SEL-001/US-OPR
+  // expectations, and is what "left-click selects one plane" actually needs).
+  // Ctrl/Cmd (or Shift) held during the click instead toggles this aircraft
+  // into/out of whatever's already selected — the deliberate multi-select
+  // gesture, box-drag being the other one. See useLeftClickTool.js's modifier
+  // tracking for how `additive` gets determined.
+  const onAircraftClickRef = useRef(null);
+  onAircraftClickRef.current = (id, additive = false) => {
+    if (additive) selection.toggleAircraft(id);
+    else selection.selectAircraft(id);
+  };
+
+  // Clicking an airport selects it (persistent tooltip — see
+  // AirportLayer.jsx) — a second click on the SAME airport toggles it back
+  // off, so clicking it again is how you dismiss the tooltip without having
+  // to click empty space or hit Escape.
+  const onAirportClickRef = useRef(null);
+  onAirportClickRef.current = (id) => {
+    setSelectedAirportId(current => current === id ? null : id);
+  };
 
   const onSelectTargetRef = useRef(null);
   onSelectTargetRef.current = (id) => setEditingTargetId(id);
@@ -94,6 +114,9 @@ export function useMapInteractions({
 
   const onSelectRouteRef = useRef(null);
   onSelectRouteRef.current = (id) => setEditingRouteId(id);
+
+  const onSelectMeasurementRef = useRef(null);
+  onSelectMeasurementRef.current = (id) => setEditingMeasurementId(id);
 
   const onMeasurementContextRef = useRef(null);
   onMeasurementContextRef.current = (id, screenPos) =>
@@ -139,8 +162,8 @@ export function useMapInteractions({
 
   return {
     mouseCoord, mouseElevation,
-    onTargetRef, onBoxSelectRef, onAircraftClickRef,
-    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef,
+    onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
+    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,

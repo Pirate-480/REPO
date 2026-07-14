@@ -4,22 +4,27 @@
 // çizilen bir rota da kaydedilir (sonra atanmak üzere), sadece hiçbir İHA'ya
 // gönderilmez ve bu durum `notify` ile kullanıcıya bildirilir.
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { HEIGHT_DATUM } from "../config/geodesy.js";
+import { useStableFilteredList } from "./useStableFilteredList.js";
+
+const isRoute = (d) => d.type === "route";
 
 export function useRouteTool({ drawingStore, interactionMode, toggle, setInteractionMode, engine, selection, formationRef, notify }) {
   const [editingId, setEditingId] = useState(null);
 
-  // Memoized against the stable `drawings` array — see useZoneTool.js's
-  // comment on the same pattern (fixes RouteDrawLayer re-creating every
-  // route entity on every ~200ms telemetry tick).
-  const items = useMemo(
-    () => drawingStore.drawings.filter(d => d.type === "route"),
-    [drawingStore.drawings],
-  );
+  // See useStableFilteredList.js — stable across unrelated (different-type
+  // or different-record) store mutations, including every ~30Hz commit from
+  // a zone/measurement/target being drag-edited elsewhere.
+  const items = useStableFilteredList(drawingStore.drawings, isRoute);
 
   const onFinish = (waypoints) => {
     if (waypoints && waypoints.length >= 2) {
-      drawingStore.add("route", waypoints, { name: "", altitudesM: waypoints.map(() => 0) });
+      drawingStore.add("route", waypoints, {
+        name: "",
+        altitudesM: waypoints.map(() => 0),
+        altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
+      });
     }
     if (selection.selectedRef.current.size > 0) {
       engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);

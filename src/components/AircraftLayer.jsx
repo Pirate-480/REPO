@@ -10,7 +10,7 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
-import { worldToWindowPx, aircraftDisplayHeight, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { worldToWindowPx, aircraftDisplayHeight, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
 
 // İz her tick'te (33ms) değil, uçak başına ~200ms'de bir güncellenir — bir iz
@@ -21,6 +21,7 @@ import { groupByScreenGrid } from "../engine/clustering.js";
 // güncellenir — aynı toplam iş 6 kareye eşit dağılır, tek bir karede yük
 // zirvesi (spike) oluşmaz.
 const TRAIL_UPDATE_EVERY_N_TICKS = 6;
+const GUIDANCE_UPDATE_EVERY_N_TICKS = 3;
 
 // Ekran-uzayı kümeleme — uzaklaşınca/yoğun bölgelerde çakışan billboard'ları
 // TEK bir uçak ikonu + üzerinde sayı rozetiyle değiştirir (metin etiketi
@@ -81,7 +82,10 @@ function swarmColorObj(swarmId) {
 // Sabit durum renkleri modül yüklenirken BİR KEZ parse edilir — RTB/seçili
 // rengi hiçbir zaman değişmez, her çağrıda yeniden parse etmenin anlamı yok.
 const RTB_COLOR = Cesium.Color.fromCssColorString("#f5a623");
-const SELECTED_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
+// Matches iconCache.js's STATE_COLORS.selected — the trail of a selected
+// aircraft should read the same gold as its icon, not a different color.
+const SELECTED_COLOR = Cesium.Color.fromCssColorString("#ffd700");
+const OWN_UNIT_COLOR = Cesium.Color.fromCssColorString("#64b5ff");
 
 // Not: geofence/çarpışma alarmı artık uçağı/izini kırmızıya boyamıyor —
 // bu durum Alarm sekmesi/istatistik kartından takip edilir.
@@ -106,6 +110,29 @@ function colorForStateSelected(ac, isSelected) {
 // Cartesian3 tahsisini SIFIRA indirir.
 const scratchBillboardPos = new Cesium.Cartesian3();
 const scratchClusterPos = new Cesium.Cartesian3();
+
+function updateSlot(id, modulo) {
+  if (Number.isFinite(Number(id))) return Math.abs(Number(id)) % modulo;
+  const text = String(id ?? "");
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = ((hash * 31) + text.charCodeAt(i)) | 0;
+  return Math.abs(hash) % modulo;
+}
+
+function screenHeadingRotation(viewer, heading) {
+  const cameraHeading = Number.isFinite(viewer?.camera?.heading) ? viewer.camera.heading : 0;
+  return Cesium.Math.toRadians(-(Number(heading) || 0)) + cameraHeading;
+}
+
+function hasGuidanceTarget(ac) {
+  return Boolean(
+    ac?.moving &&
+    Array.isArray(ac.currentCoords) &&
+    Array.isArray(ac.targetCoords) &&
+    (Math.abs(ac.currentCoords[0] - ac.targetCoords[0]) > 1e-8 ||
+      Math.abs(ac.currentCoords[1] - ac.targetCoords[1]) > 1e-8)
+  );
+}
 
 function createClusterSlot(clusterBillboards, clusterBadges) {
   const billboard = clusterBillboards.add({
@@ -162,9 +189,19 @@ function trailPositions(trail, height, scratchPool, aircraftId) {
 // yüksek öncelik), yeni bir ikon canvas'ı GEREKMEZ, sadece renk override.
 const SWAP_PREVIEW_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
 
-export default function AircraftLayer({ viewer, engine, selection, aircraftCount, swapPreviewIds, showTrails = true }) {
+export default function AircraftLayer({
+  viewer,
+  engine,
+  selection,
+  aircraftCount,
+  swapPreviewIds,
+  showTrails = true,
+  showRouteGuidance = true,
+  showClusters = false,
+}) {
   const billboardByIdRef = useRef(new Map());
   const polylineByIdRef  = useRef(new Map());
+  const guidanceByIdRef = useRef(new Map());
   const stateKeyByIdRef  = useRef(new Map());
   const clusterBillboardsRef = useRef(null);
   const clusterBadgesRef = useRef(null);
@@ -173,11 +210,28 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
   const clusterStickyKeyRef = useRef(new Map()); // bkz. clustering.js'in stickyKeyById yorumu
   const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
   const showTrailsRef = useRef(showTrails); showTrailsRef.current = showTrails;
+  const showRouteGuidanceRef = useRef(showRouteGuidance); showRouteGuidanceRef.current = showRouteGuidance;
+  const showClustersRef = useRef(showClusters); showClustersRef.current = showClusters;
   const trailScratchPoolRef = useRef(new Map());
+  const guidanceScratchPoolRef = useRef(new Map());
 
   useEffect(() => {
     polylineByIdRef.current.forEach(line => { line.show = showTrails; });
   }, [showTrails]);
+
+  useEffect(() => {
+    if (!showRouteGuidance) guidanceByIdRef.current.forEach(line => { line.show = false; });
+  }, [showRouteGuidance]);
+
+  useEffect(() => {
+    if (showClusters) return;
+    lastClusteredIdsRef.current = new Set();
+    clusterSlotsRef.current.forEach(({ billboard, badge }) => {
+      billboard.show = false;
+      badge.show = false;
+    });
+    billboardByIdRef.current.forEach(billboard => { billboard.show = true; });
+  }, [showClusters]);
 
   // ── Billboard/polyline kurulumu — SADECE filo değiştiğinde (uçak sayısı/reset) ──
   useEffect(() => {
@@ -196,10 +250,12 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
     clusterSlotsRef.current = [];
     billboardByIdRef.current.clear();
     polylineByIdRef.current.clear();
+    guidanceByIdRef.current.clear();
     stateKeyByIdRef.current.clear();
     lastClusteredIdsRef.current = new Set();
     clusterStickyKeyRef.current = new Map();
     trailScratchPoolRef.current = new Map();
+    guidanceScratchPoolRef.current = new Map();
 
     engine.acRef.current.forEach(ac => {
       // Geç/eksik telemetri karesi — konumsuz bir uçak için billboard/iz
@@ -216,10 +272,23 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
       });
       polylineByIdRef.current.set(ac.id, line);
 
+      const guidanceScratch = [new Cesium.Cartesian3(), new Cesium.Cartesian3()];
+      guidanceScratchPoolRef.current.set(ac.id, guidanceScratch);
+      const guidance = polylines.add({
+        positions: [Cesium.Cartesian3.ZERO, Cesium.Cartesian3.ZERO],
+        width: 1.5,
+        show: showRouteGuidanceRef.current && hasGuidanceTarget(ac),
+        material: Cesium.Material.fromType(Cesium.Material.PolylineDashType, {
+          color: colorForState(ac).withAlpha(0.72),
+          dashLength: 14,
+        }),
+      });
+      guidanceByIdRef.current.set(ac.id, guidance);
+
       const billboard = billboards.add({
         position: Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac), undefined, scratchBillboardPos),
         width: 34, height: 34,
-        rotation: Cesium.Math.toRadians(-ac.heading),
+        rotation: screenHeadingRotation(viewer, ac.heading),
         alignedAxis: Cesium.Cartesian3.ZERO, // ekran-uzayı rotasyon (kuzey/heading tabanlı, dünya ekseni değil)
         disableDepthTestDistance: Number.POSITIVE_INFINITY, // zemin/bölge poligonlarının arkasında kaybolmasın
         id: ac.id,
@@ -259,7 +328,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
 
       // ── Ekran-uzayı kümeleme — throttled, O(n) grid bucketing. Metin etiketi
       // DEĞİL: tek bir uçak ikonu + üzerine bindirilmiş sayı rozeti. ──
-      if (doCluster && clusterBillboardsRef.current && clusterBadgesRef.current) {
+      if (showClustersRef.current && doCluster && clusterBillboardsRef.current && clusterBadgesRef.current) {
         const projected = [];
         for (const ac of engine.acRef.current) {
           if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
@@ -303,7 +372,8 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
 
           const avgLat = g.reduce((s, m) => s + m.ac.currentCoords[0], 0) / g.length;
           const avgLng = g.reduce((s, m) => s + m.ac.currentCoords[1], 0) / g.length;
-          const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, 0, undefined, scratchClusterPos);
+          const avgHeight = g.reduce((sum, member) => sum + displayHeight(member.ac), 0) / g.length;
+          const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, avgHeight, undefined, scratchClusterPos);
 
           let slot = clusterSlotsRef.current[visibleClusterCount];
           if (!slot) {
@@ -330,9 +400,9 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
         const billboard = billboardByIdRef.current.get(ac.id);
         if (!billboard) continue;
 
-        billboard.show = !lastClustered.has(ac.id);
+        billboard.show = !showClustersRef.current || !lastClustered.has(ac.id);
         billboard.position = Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac), undefined, scratchBillboardPos);
-        billboard.rotation = Cesium.Math.toRadians(-ac.heading);
+        billboard.rotation = screenHeadingRotation(viewer, ac.heading);
 
         const isSel = selected.has(ac.id);
         const key = getAircraftStateKey(isSel, ac.rtb);
@@ -340,23 +410,40 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
           billboard.setImage(`aircraft-${key}`, AIRCRAFT_ICON_CANVASES[key]);
           stateKeyByIdRef.current.set(ac.id, key);
         }
-        // "idle" ikonu beyaz tabanlı çizildiği için sürü rengiyle tonlanır
-        // (çarpımsal tint) — böylece her sürü ekranda farklı renkte görünür.
-        // selected/rtb kendi baskılı rengini korur (tint uygulanmaz = beyaz çarpan).
-        billboard.color = key === "idle" ? swarmColorObj(ac.swarmId) : Cesium.Color.WHITE;
+        // Own-air symbols use one stable light-blue identity. Swarm membership
+        // remains visible through trails and summaries without turning a dense
+        // formation into a field of competing marker colors.
+        billboard.color = key === "idle" ? OWN_UNIT_COLOR : Cesium.Color.WHITE;
         // Sürü-değiştirme önizlemesi (SwarmSwapModal.jsx) EN YÜKSEK öncelikle
         // yukarıdaki idle/selected/rtb tint'ini ezer — geçici, en fazla 2 uçak.
         if (swapPreviewIdsRef.current?.has(ac.id)) billboard.color = SWAP_PREVIEW_COLOR;
         billboard.scale = isSel || swapPreviewIdsRef.current?.has(ac.id) ? 1.15 : 1;
 
         // Uçak başına yayılmış iz güncellemesi — bkz. TRAIL_UPDATE_EVERY_N_TICKS yorumu.
-        if (frame % TRAIL_UPDATE_EVERY_N_TICKS === ac.id % TRAIL_UPDATE_EVERY_N_TICKS) {
+        if (frame % TRAIL_UPDATE_EVERY_N_TICKS === updateSlot(ac.id, TRAIL_UPDATE_EVERY_N_TICKS)) {
           const line = polylineByIdRef.current.get(ac.id);
           if (line) {
             line.show = showTrailsRef.current;
             if (showTrailsRef.current) {
               line.positions = trailPositions(ac.trail, displayHeight(ac), trailScratchPoolRef.current, ac.id);
               line.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.3);
+            }
+          }
+        }
+
+        if (frame % GUIDANCE_UPDATE_EVERY_N_TICKS === updateSlot(ac.id, GUIDANCE_UPDATE_EVERY_N_TICKS)) {
+          const guidance = guidanceByIdRef.current.get(ac.id);
+          if (guidance) {
+            const shouldShow = showRouteGuidanceRef.current && hasGuidanceTarget(ac);
+            guidance.show = shouldShow;
+            if (shouldShow) {
+              const scratch = guidanceScratchPoolRef.current.get(ac.id);
+              const height = displayHeight(ac);
+              Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], height, undefined, scratch[0]);
+              const targetHeight = groundRenderHeightMeters(viewer, ac.targetCoords) ?? 0;
+              Cesium.Cartesian3.fromDegrees(ac.targetCoords[1], ac.targetCoords[0], targetHeight, undefined, scratch[1]);
+              guidance.positions = [scratch[0], scratch[1]];
+              guidance.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.72);
             }
           }
         }

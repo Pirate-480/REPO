@@ -7,7 +7,7 @@
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
-import { latLngToCartesian, groundElevationMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 
 // items: [{ id, anchor:[lat,lng], label, className }]
 export default function CesiumLabelOverlay({ viewer, items }) {
@@ -27,7 +27,7 @@ export default function CesiumLabelOverlay({ viewer, items }) {
         // yaratıyordu — etiket şeklin GERÇEK göründüğü yerden yatay olarak
         // kayık duruyordu ("ortadaki kutular yanlış yerde" şikâyeti). Anchor'ı
         // da aynı arazi yüksekliğinde projekte etmek bu kaymayı giderir.
-        const anchorHeight = groundElevationMeters(viewer, anchor) ?? 0;
+        const anchorHeight = groundRenderHeightMeters(viewer, anchor) ?? 0;
         const win = Cesium.SceneTransforms.worldToWindowCoordinates(viewer.scene, latLngToCartesian(anchor, anchorHeight));
         if (!win) { el.style.display = "none"; return; }
         el.style.display = "block";

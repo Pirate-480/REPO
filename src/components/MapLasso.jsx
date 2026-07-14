@@ -19,21 +19,22 @@ import { usePointerActions } from "../hooks/usePointerActions.js";
 import { useLeftClickTool } from "../hooks/useLeftClickTool.js";
 
 export default function MapLasso({
-  viewer, onTargetRef, onBoxSelectRef, onAircraftClickRef, onSelectTargetRef,
-  onSelectZoneRef, onSelectRouteRef, onMeasurementContextRef,
+  viewer, onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
+  onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onMeasurementContextRef,
   onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
   acRef, targets = [], zones = [], routes = [],
-  setGcsClass, mode = "NORMAL",
+  setGcsClass, mode = "NORMAL", editHandleActivityRef = null, pinpointActiveRef = null,
 }) {
   usePointerActions({
     viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
     onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, targets, setGcsClass,
+    editHandleActivityRef, pinpointActiveRef,
   });
 
   useLeftClickTool({
-    viewer, mode, onBoxSelectRef, onAircraftClickRef, onSelectTargetRef,
-    onSelectZoneRef, onSelectRouteRef, acRef, targets, zones, routes,
-    setGcsClass,
+    viewer, mode, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
+    onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, acRef, targets, zones, routes,
+    setGcsClass, pinpointActiveRef,
   });
 
   return null;

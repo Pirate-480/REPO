@@ -24,12 +24,21 @@ import { worldToWindowPx, aircraftDisplayHeight, classifyEntityId } from "../eng
 
 const DRAG_THRESHOLD_PX = 4;   // bu kadar hareket ederse tık değil sürükleme (box-select) sayılır
 const AIRCRAFT_HIT_MARGIN_PX = 17; // billboard genişliği/2 (bkz. AircraftLayer.jsx width:34)
-const POINT_HIT_MARGIN_PX    = 10; // hedef noktası yarıçapı (bkz. TargetLayer.jsx pixelSize:14)
+const POINT_HIT_MARGIN_PX    = 16; // target crosshair billboard half-size (TargetLayer.jsx width:32)
+
+// Airport billboards (AirportLayer.jsx) carry a plain string id prefixed
+// this way — same idea as classifyEntityId's "-" prefixes for Cesium
+// Entities, but airports are BillboardCollection items, not Entities, so
+// they never match `picked.id instanceof Cesium.Entity` and would otherwise
+// fall into the aircraft-click branch below (a string id being passed to
+// selection.selectAircraft/toggleAircraft, silently corrupting the aircraft
+// selection with an id that matches no real aircraft).
+const AIRPORT_ID_PREFIX = "airport-marker-";
 
 export function useLeftClickTool({
-  viewer, mode, onBoxSelectRef, onAircraftClickRef, onSelectTargetRef,
-  onSelectZoneRef, onSelectRouteRef, acRef, targets = [], zones = [], routes = [],
-  setGcsClass,
+  viewer, mode, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
+  onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, acRef, targets = [], zones = [], routes = [],
+  setGcsClass, pinpointActiveRef = null,
 }) {
   const selectActive = mode === "SELECT";
   const clickOnlyActive = mode === "NORMAL";
@@ -42,6 +51,23 @@ export function useLeftClickTool({
   const zonesRef   = useRef(zones);   zonesRef.current   = zones;
   const routesRef  = useRef(routes);  routesRef.current  = routes;
 
+  // Ctrl/Cmd (or Shift) held during a plain aircraft click means "add/remove
+  // this one from the current selection" instead of "select only this one"
+  // (see useMapInteractions.js's onAircraftClickRef). Cesium's position-based
+  // events (LEFT_UP included) don't carry modifier-key state themselves, so
+  // it's tracked independently here via the native keyboard events — cheap,
+  // and avoids duplicating this whole handler per Cesium KeyboardEventModifier.
+  const modifierRef = useRef(false);
+  useEffect(() => {
+    const update = (e) => { modifierRef.current = e.ctrlKey || e.metaKey || e.shiftKey; };
+    window.addEventListener("keydown", update);
+    window.addEventListener("keyup", update);
+    return () => {
+      window.removeEventListener("keydown", update);
+      window.removeEventListener("keyup", update);
+    };
+  }, []);
+
   useEffect(() => {
     if (!viewer || (!selectActive && !clickOnlyActive)) return;
     const canvas = viewer.scene.canvas;
@@ -50,6 +76,13 @@ export function useLeftClickTool({
     let dragging = false;
     let startPos = null;
     let boxEl = null;
+    // Set when a gesture starts on a DrawingEditHandlesLayer vertex handle —
+    // that layer owns the entire down/move/up sequence for editing a route/
+    // zone/measurement point. Without this, its LEFT_DOWN and this hook's own
+    // LEFT_DOWN both armed independently, so dragging a vertex also drew a
+    // rubber-band box-select (and could select stray aircraft on release)
+    // underneath the drag.
+    let suppressedGesture = false;
 
     // Sürükleme sırasında görünür geri bildirim veren dikdörtgen — Cesium'un
     // kendi entity sistemi yerine düz bir DOM div'i (canvas'ın üzerine mutlak
@@ -133,15 +166,39 @@ export function useLeftClickTool({
       if (hit.kind === "target") onSelectTargetRef.current(hit.rawId);
       else if (hit.kind === "zone")  onSelectZoneRef.current(hit.rawId);
       else if (hit.kind === "route") onSelectRouteRef.current(hit.rawId);
+      else if (hit.kind === "measurement") onSelectMeasurementRef.current?.(hit.rawId);
     };
 
     handler.setInputAction((e) => {
+      // A pinpoint capture request (see usePinpointCapture.js) owns the very
+      // next click entirely — without this, opening it while Select is
+      // active would ALSO start a box-select drag from the same mousedown.
+      if (pinpointActiveRef?.current) {
+        suppressedGesture = true;
+        leftDown = false;
+        return;
+      }
+      // drillPick, not pick — a handle sits on top of its drawing's own wide
+      // invisible hit-line, and a single pick() can resolve to the line
+      // instead of the handle (see DrawingEditHandlesLayer.jsx's LEFT_DOWN
+      // comment). Missing that here would silently re-arm a box-select
+      // gesture underneath what looked like a successful vertex grab.
+      const picks = viewer.scene.drillPick(e.position, 6);
+      const onHandle = picks.some(p =>
+        p?.id instanceof Cesium.Entity && typeof p.id.id === "string" && p.id.id.startsWith("edit-")
+      );
+      if (onHandle) {
+        suppressedGesture = true;
+        leftDown = false;
+        return;
+      }
+      suppressedGesture = false;
       leftDown = true; dragging = false;
       startPos = { x: e.position.x, y: e.position.y };
     }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
 
     handler.setInputAction((e) => {
-      if (!leftDown) return;
+      if (suppressedGesture || !leftDown) return;
       const d = Math.hypot(e.endPosition.x - startPos.x, e.endPosition.y - startPos.y);
       if (!dragging && d < DRAG_THRESHOLD_PX) return; // küçük titreşimler sürükleme başlatmasın
       dragging = true;
@@ -152,18 +209,21 @@ export function useLeftClickTool({
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
     handler.setInputAction((e) => {
+      if (suppressedGesture) { suppressedGesture = false; return; }
       leftDown = false;
       const wasDragging = dragging;
       dragging = false;
 
       if (clickOnlyActive) {
         if (wasDragging) return; // sürüklemeydi — kasıtlı no-op, tık semantiği yok
-        // Seç kapalıyken düz bir tık uçak SEÇMEZ, AMA bir hedef/bölge/rota'ya
-        // denk gelirse yine de detay panelini açar (yukarıdaki not).
+        // Seç kapalıyken düz bir tık uçak SEÇMEZ, AMA bir hedef/bölge/rota/
+        // havalimanına denk gelirse yine de kendi paneli/tooltip'i açılır.
         const picked = viewer.scene.pick(e.position);
         if (picked?.id instanceof Cesium.Entity) {
           const hit = classifyEntityId(picked.id.id);
           if (hit) handleEntityClick(hit);
+        } else if (typeof picked?.id === "string" && picked.id.startsWith(AIRPORT_ID_PREFIX)) {
+          onAirportClickRef?.current(picked.id.slice(AIRPORT_ID_PREFIX.length));
         }
         return;
       }
@@ -186,8 +246,10 @@ export function useLeftClickTool({
       if (picked && picked.id instanceof Cesium.Entity) {
         const hit = classifyEntityId(picked.id.id);
         if (hit) handleEntityClick(hit);
+      } else if (typeof picked?.id === "string" && picked.id.startsWith(AIRPORT_ID_PREFIX)) {
+        onAirportClickRef?.current(picked.id.slice(AIRPORT_ID_PREFIX.length));
       } else if (picked && picked.id !== undefined) {
-        onAircraftClickRef.current(picked.id); // billboard.id = uçağın kendi id'si
+        onAircraftClickRef.current(picked.id, modifierRef.current); // billboard.id = uçağın kendi id'si
       }
     }, Cesium.ScreenSpaceEventType.LEFT_UP);
 

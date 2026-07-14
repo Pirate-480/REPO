@@ -3,24 +3,28 @@
 // olunca drawingStore'a kaydetme, ve panelden düzenlenen bölgenin (editingId)
 // kendi state'i. drawingStore'daki "zone" tipi kayıtların TEK sahibi bu hook.
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { isFillableBoundary } from "../engine/geometry.js";
+import { useStableFilteredList } from "./useStableFilteredList.js";
 
-export function useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode }) {
+const isZone = (d) => d.type === "zone";
+
+export function useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode, notify = () => {} }) {
   const [editingId, setEditingId] = useState(null);
 
-  // .filter() always returns a new array reference — memoized against the
-  // (otherwise stable) drawings array so ZoneDrawLayer's effect doesn't see
-  // a "changed" items list, and re-create every zone entity, on every ~200ms
-  // telemetry tick (bkz. useThrottledSnapshot) even when nothing was drawn.
-  // That was the map's visible zone/route flicker.
-  const items = useMemo(
-    () => drawingStore.drawings.filter(d => d.type === "zone"),
-    [drawingStore.drawings],
-  );
+  // Stable across unrelated store mutations (a different zone/route/target/
+  // measurement being added, edited or dragged) — only produces a new array
+  // reference when a "zone" record was actually added/changed/removed. See
+  // useStableFilteredList.js's header for why a plain useMemo on the whole
+  // store array wasn't enough (that only fixed the telemetry-tick flicker,
+  // not same-session cross-type drag edits).
+  const items = useStableFilteredList(drawingStore.drawings, isZone);
 
   const onFinish = (points) => {
-    if (points && points.length >= 3) {
+    if (isFillableBoundary(points)) {
       drawingStore.add("zone", points, { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
+    } else {
+      notify("Zone not saved: the boundary does not enclose an area yet.");
     }
     setInteractionMode("NORMAL");
   };

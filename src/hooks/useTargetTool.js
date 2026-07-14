@@ -3,23 +3,27 @@
 // hedefi drawingStore'a ekleyip düzenleme panelini otomatik açması, ve
 // drawingStore'daki "target" tipi kayıtların düzenleme/silme akışı.
 
-import { useMemo, useState } from "react";
+import { useState } from "react";
+import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
+import { useStableFilteredList } from "./useStableFilteredList.js";
+
+const isTarget = (d) => d.type === "target";
 
 export function useTargetTool({ drawingStore, interactionMode, toggle, setInteractionMode }) {
   const [editingId, setEditingId] = useState(null);
 
-  // Memoized against the stable `drawings` array — see useZoneTool.js's
-  // comment on the same pattern (fixes TargetLayer re-creating every target
-  // entity on every ~200ms telemetry tick).
-  const items = useMemo(
-    () => drawingStore.drawings.filter(d => d.type === "target"),
-    [drawingStore.drawings],
-  );
+  // See useStableFilteredList.js — stable across unrelated (different-type
+  // or different-record) store mutations, including every ~30Hz commit from
+  // a route/zone/measurement being drag-edited elsewhere.
+  const items = useStableFilteredList(drawingStore.drawings, isTarget);
 
   const onMapClick = (latlng) => {
     const preset = TARGET_IMPORTANCE_LEVELS[0];
-    const id = drawingStore.add("target", latlng, { name: "", color: preset.color, importance: preset.id, altitude: 0 });
+    const id = drawingStore.add("target", latlng, {
+      name: "", color: preset.color, importance: preset.id, altitude: 0,
+      altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
+    });
     setInteractionMode("NORMAL");
     setEditingId(id);
   };

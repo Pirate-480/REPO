@@ -31,6 +31,7 @@ function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
   onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, targets = [], setGcsClass,
+  editHandleActivityRef = null, pinpointActiveRef = null,
 }) {
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
@@ -86,7 +87,29 @@ export function usePointerActions({
     };
 
     screenSpaceHandler.setInputAction((event) => {
-      const picked = viewer.scene.pick(event.position);
+      // A DrawingEditHandlesLayer drag that was just cancelled via
+      // right-click already fully handled this gesture (reverted the point) —
+      // without this, the RIGHT_CLICK synthesized a moment later on mouse-up
+      // could still land on the drawing's own geometry underneath the handle
+      // and additionally cancel the active tool/selection, or — for a
+      // measurement — pop open its delete-confirmation menu right after the
+      // user only meant to cancel one point's drag.
+      if (editHandleActivityRef?.current) {
+        editHandleActivityRef.current = false;
+        return;
+      }
+      // A pinpoint capture request's own RIGHT_DOWN (PinpointCaptureLayer)
+      // already cancelled it a moment ago — don't also run this handler's
+      // pick/cancel-tool logic for the same right-click.
+      if (pinpointActiveRef?.current) return;
+      // drillPick — see DrawingEditHandlesLayer.jsx's LEFT_DOWN comment: a
+      // handle can be shadowed by its drawing's own wide invisible hit-line
+      // at the same pixel, so a single pick() can miss the handle entirely.
+      const picks = viewer.scene.drillPick(event.position, 6);
+      if (picks.some(p => p?.id instanceof Cesium.Entity && typeof p.id.id === "string" && p.id.id.startsWith("edit-"))) {
+        return;
+      }
+      const picked = picks[0] ?? null;
       const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
 
       if (hit?.kind === "target") {

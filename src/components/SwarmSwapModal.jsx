@@ -65,9 +65,9 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
               <div style={{ marginTop: 12 }}>
                 <div className="report-section__title">UAV to Swap With</div>
                 <select value={candidateId} onChange={handleSelect} style={selectStyle}>
-                  <option value="" style={{ background: "#080b10" }}>— Select —</option>
+                  <option value="" style={{ background: "var(--c-bg)" }}>— Select —</option>
                   {candidates.map(ac => (
-                    <option key={ac.id} value={ac.id} style={{ background: "#080b10" }}>
+                    <option key={ac.id} value={ac.id} style={{ background: "var(--c-bg)" }}>
                       {ac.tailNumber} (SWARM-{ac.swarmId})
                     </option>
                   ))}

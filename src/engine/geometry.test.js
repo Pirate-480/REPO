@@ -2,7 +2,8 @@ import { describe, it, expect } from "vitest";
 import {
   haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2,
   centroid, destinationPoint, circlePolygon, pointInPolygon,
-  segmentIntersectsPolygon, routeAroundZones, buildAvoidingRoute,
+  segmentIntersectsPolygon, routeAroundZones, buildAvoidingRoute, isSimplePolygon,
+  canAppendPolygonVertex,
 } from "./geometry.js";
 
 const SQUARE = [[0, 0], [0, 1], [1, 1], [1, 0]]; // ~111km x 111km kaba kare
@@ -38,6 +39,38 @@ describe("polygonAreaM2", () => {
     expect(area).toBeGreaterThan(0);
     // ~111km kenarlı bir "kare" (enlem/boylam düzleştirmesiyle) ~1e10 m² mertebesinde
     expect(area).toBeGreaterThan(1e9);
+  });
+});
+
+describe("isSimplePolygon", () => {
+  it.each([
+    ["fewer than three points", [[0, 0], [1, 1]]],
+    ["a repeated adjacent vertex", [[0, 0], [0, 1], [0, 1], [1, 0]]],
+    ["crossed edges", [[0, 0], [1, 1], [0, 1], [1, 0]]],
+    ["zero area", [[0, 0], [1, 1], [2, 2]]],
+  ])("rejects %s", (_scenario, points) => {
+    expect(isSimplePolygon(points)).toBe(false);
+  });
+
+  it("accepts a non-intersecting closed ring", () => {
+    expect(isSimplePolygon(SQUARE)).toBe(true);
+  });
+});
+
+describe("canAppendPolygonVertex", () => {
+  it("accepts an open-path vertex even when closing at that stage would cross an edge", () => {
+    const openPath = [[0, 0], [0, 3], [2, 1]];
+    const candidate = [2, 3];
+
+    expect(isSimplePolygon([...openPath, candidate])).toBe(false);
+    expect(canAppendPolygonVertex(openPath, candidate)).toBe(true);
+  });
+
+  it.each([
+    ["a repeated vertex", [[0, 0], [0, 2], [2, 2]], [0, 0]],
+    ["an edge crossing the open path", [[0, 0], [0, 2], [2, 2]], [-1, 1]],
+  ])("rejects %s", (_scenario, points, candidate) => {
+    expect(canAppendPolygonVertex(points, candidate)).toBe(false);
   });
 });
 

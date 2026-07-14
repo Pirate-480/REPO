@@ -8,19 +8,18 @@ import { useEffect } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
-
-const MARKER_COLOR = Cesium.Color.fromCssColorString("#00e676");
+import { getMarkerIconCanvas } from "../engine/iconCache.js";
 
 export default function MarkerLayer({ viewer, markers, visible = true, showLabels = true }) {
   useEffect(() => {
     if (!viewer || !visible) return;
     const entities = markers.map(m => viewer.entities.add({
+      id: `marker-${m.id}`,
       position: latLngToCartesian(m.coordinates),
-      point: {
-        pixelSize: 10,
-        color: MARKER_COLOR,
-        outlineColor: Cesium.Color.WHITE,
-        outlineWidth: 1,
+      billboard: {
+        image: getMarkerIconCanvas(),
+        width: 24,
+        height: 24,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
         // bkz. TargetLayer.jsx'in aynı konudaki yorumu — height:0 sabit
         // kalırsa eğik kamerada işaret, tıklanan gerçek noktadan yatay

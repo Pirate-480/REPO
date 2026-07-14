@@ -1,20 +1,28 @@
 // components/TargetDetailsPanel.jsx
-// "Hedef Detayları" ekranı — hedefin adı, rengi, konumu (WGS84) ve önem
-// seviyesini görüntüler/düzenler. Ekler bölümündeki istere göre: Adı, Rengi,
-// Konumu, Önem seviyesi, Silme, Kaydetme.
+// Target details — name, color, position (WGS84), importance level.
+// Renders as a non-blocking SidebarPopup (not a centered modal) for the same
+// reason as ZoneDetailsPanel/RouteDetailsPanel: opened by clicking the target
+// ON THE MAP, so a full-screen backdrop would block further map interaction
+// (re-centering, selecting other targets/aircraft) while it's open. Defaults
+// to pinned so it doesn't disappear the moment you click elsewhere on the map.
 
 import { useState, useEffect } from "react";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
-import { orthometricAltitudeM } from "../engine/egm96Placeholder.js";
-import { useEscapeToClose } from "../hooks/useEscapeToClose.js";
+import { ellipsoidToOperatorMslMeters, operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
+import { DATUM_DISPLAY_MODE, HEIGHT_DATUM } from "../config/geodesy.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
+import SidebarPopup from "./SidebarPopup.jsx";
 import Icon from "./icons/Icon.jsx";
 
-export default function TargetDetailsPanel({ target, onSave, onDelete, onClose, onGoTo = () => {} }) {
+export default function TargetDetailsPanel({
+  target, onSave, onDelete, onClose, onGoTo = () => {}, sidebarWidth = 208,
+  datumMode = DATUM_DISPLAY_MODE.COMBINED,
+}) {
   const [name, setName] = useState(target.properties.name || "");
   const [color, setColor] = useState(target.properties.color);
   const [importance, setImportance] = useState(target.properties.importance);
   const [altitude, setAltitude] = useState(target.properties.altitude ?? 0);
+  const [pinned, setPinned] = useState(true);
 
   // Farklı bir hedef seçildiğinde formu onunla senkronla
   useEffect(() => {
@@ -31,7 +39,12 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose, 
   };
 
   const handleSave = () => {
-    onSave(target.id, { properties: { name, color, importance, altitude: parseFloat(altitude) || 0 } });
+    onSave(target.id, {
+      properties: {
+        name, color, importance, altitude: parseFloat(altitude) || 0,
+        altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
+      },
+    });
     onClose();
   };
 
@@ -41,24 +54,38 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose, 
   };
   const [confirmingDelete, triggerDelete] = useConfirmAction(handleDelete);
 
-  useEscapeToClose(onClose);
-
   const [lat, lng] = target.coordinates;
+  const ellipsoidAltitude = operatorMslToEllipsoidMeters(parseFloat(altitude) || 0, lat, lng);
+  const displayedAltitude = datumMode === DATUM_DISPLAY_MODE.WGS84
+    ? ellipsoidAltitude ?? altitude
+    : altitude;
+
+  const handleAltitudeChange = (value) => {
+    if (datumMode !== DATUM_DISPLAY_MODE.WGS84) {
+      setAltitude(value);
+      return;
+    }
+    const ellipsoidMeters = Number(value);
+    setAltitude(Number.isFinite(ellipsoidMeters)
+      ? ellipsoidToOperatorMslMeters(ellipsoidMeters, lat, lng) ?? ellipsoidMeters
+      : value);
+  };
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Target details">
-        <div className="modal-header">
-          <span className="modal-title"><Icon name="target"/> TARGET DETAILS</span>
-          <div style={{ display:"flex", gap:8, alignItems:"center" }}>
-            <button className="btn" onClick={onGoTo} title="Focus the camera on this target">
-              <Icon name="locate" size={13}/> Show on Map
-            </button>
-            <button className="modal-close" onClick={onClose}>CLOSE</button>
-          </div>
-        </div>
+    <SidebarPopup
+      title={<span><Icon name="target" size={11}/> Target Details</span>}
+      onClose={onClose}
+      pinned={pinned}
+      onTogglePin={() => setPinned(p => !p)}
+      sidebarWidth={sidebarWidth}
+      topOffset={170}
+      width={320}
+    >
+        <div style={{ padding: 12 }}>
+          <button className="btn" style={{ width:"100%", marginBottom:12 }} onClick={onGoTo} title="Focus the camera on this target">
+            <Icon name="locate" size={13}/> Show on Map
+          </button>
 
-        <div style={{ padding: 16 }}>
           <FormRow label="Name">
             <input
               value={name} onChange={e => setName(e.target.value)}
@@ -76,7 +103,7 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose, 
           <FormRow label="Importance Level">
             <select value={importance} onChange={e => handleImportanceChange(e.target.value)} style={inputStyle}>
               {TARGET_IMPORTANCE_LEVELS.map(l => (
-                <option key={l.id} value={l.id} style={{ background:"#080b10" }}>{l.label}</option>
+                <option key={l.id} value={l.id} style={{ background:"var(--c-bg)" }}>{l.label}</option>
               ))}
             </select>
           </FormRow>
@@ -87,27 +114,25 @@ export default function TargetDetailsPanel({ target, onSave, onDelete, onClose, 
             </div>
           </FormRow>
 
-          <FormRow label="Altitude (WGS84 Ellipsoidal, m)">
+          <FormRow label={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "WGS84 Ellipsoid Height (m)" : "Altitude MSL (EGM96, m)"}>
             <input
-              type="number" value={altitude} onChange={e => setAltitude(e.target.value)}
+              type="number" value={displayedAltitude} onChange={e => handleAltitudeChange(e.target.value)}
               style={inputStyle}
             />
           </FormRow>
 
-          <FormRow label="Approximate Orthometric Altitude (EGM96, rough)">
+          {datumMode === DATUM_DISPLAY_MODE.COMBINED && <FormRow label="WGS84 Ellipsoid Height">
             <div style={{ fontFamily:"var(--font-mono)", fontSize:11.5, color:"var(--c-text)" }}>
-              {orthometricAltitudeM(parseFloat(altitude) || 0, lat).toFixed(1)} m
+              {ellipsoidAltitude == null ? "Calibration unavailable" : `${ellipsoidAltitude.toFixed(1)} m`}
             </div>
-            <div style={{ fontSize:9, opacity:.6, marginTop:3 }}>*Not real geoid data — an approximation.</div>
-          </FormRow>
-        </div>
+          </FormRow>}
 
-        <div className="modal-footer">
-          <button className="btn" onClick={handleSave}>Save</button>
-          <button className="btn danger" onClick={triggerDelete}>{confirmingDelete ? "Confirm Delete?" : "Delete"}</button>
+          <div style={{ display:"flex", gap:8 }}>
+            <button className="btn" style={{ flex:1 }} onClick={handleSave}>Save</button>
+            <button className="btn danger" style={{ flex:1 }} onClick={triggerDelete}>{confirmingDelete ? "Confirm Delete?" : "Delete"}</button>
+          </div>
         </div>
-      </div>
-    </div>
+    </SidebarPopup>
   );
 }
 

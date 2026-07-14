@@ -82,6 +82,18 @@ export const ICON_PATHS = {
     { t: "line", x1: 12, y1: 12, x2: 12, y2: 7 },
     { t: "line", x1: 12, y1: 12, x2: 15.2, y2: 13.6 },
   ]},
+  orbit: { shapes: [
+    { t: "ellipse", cx: 12, cy: 12, rx: 9, ry: 5.5 },
+    { t: "circle", cx: 19.5, cy: 9.2, r: 1.6, fill: true },
+    { t: "circle", cx: 12, cy: 12, r: 1.4 },
+  ]},
+  play: { filled: true, shapes: [
+    { t:"path", d:"M8 5l11 7-11 7z" },
+  ]},
+  pause: { filled: true, shapes: [
+    { t:"rect", x:7, y:5, width:3, height:14, rx:1 },
+    { t:"rect", x:14, y:5, width:3, height:14, rx:1 },
+  ]},
 
   // ── Cetvel alt-modları ──
   "measure-linear": { shapes: [

@@ -10,6 +10,7 @@ import { generateInitialAircraftData, getFormationOffsets } from "../services/Te
 import { randomWind, geoDist } from "../services/RouteOptimizer.js";
 import { stepSimulation, computeRtbTarget, TICK_MS } from "../engine/simulationEngine.js";
 import { buildAvoidingRoute } from "../engine/geometry.js";
+import { buildCircularLoiter, normalizeFreeformLoop } from "../engine/loiter.js";
 
 const ALERT_COOLDOWN_MS = 8000;
 const ALERT_LOG_MAX      = 50;
@@ -128,12 +129,12 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   // HESAPLAMAZ, her tick liderin o anki konumuna göreli formasyon ofsetiyle
   // kilitlenir (bkz. engine/simulationEngine.js'in lider-takipçi iki-pasolu
   // mekaniği). Böylece grup sadece VARIŞTA değil, UÇUŞ BOYUNCA şeklini korur.
-  const dispatchRoute = useCallback((points, selectedIds, formationMode, missionTarget) => {
+  const dispatchRoute = useCallback((points, selectedIds, formationMode, missionTarget, options = {}) => {
     const selected = acRef.current.filter(ac => selectedIds.has(ac.id));
     if (selected.length === 0) return;
     const offsets = getFormationOffsets(selected.length, formationMode);
     // Tek nokta (orta tık/hedefe gönder) → HEDEFE_GIT, çok noktalı çizilmiş rota → ROTA_TAKIP
-    const task = points.length > 1 ? "ROTA_TAKIP" : "HEDEFE_GIT";
+    const task = options.loop ? "LOITER" : points.length > 1 ? "ROTA_TAKIP" : "HEDEFE_GIT";
 
     // Seçili grup zaten TAMAMEN aynı (null olmayan) swarmId'yi paylaşıyorsa
     // (örn. "Sürü Oluştur" butonuyla önceden kurulmuş) o korunur — aksi halde
@@ -171,6 +172,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       if (ac.id === leader.id) {
         return {
           ...ac, targetCoords: leaderRoute[0], waypoints: leaderRoute.slice(1),
+          loopWaypoints: options.loop ? leaderRoute : [],
           moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
           currentTask: task, swarmId: dispatchSwarmId ?? ac.swarmId,
           formationLeaderId: null, formationOffset: null, // lider asla takipçi değildir
@@ -183,6 +185,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
         ...ac,
         moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
         currentTask: task, swarmId: dispatchSwarmId ?? ac.swarmId,
+        loopWaypoints: [],
         // Liderin KENDİ slotuna göre GÖRELİ ofset — hangi formasyonun "sıfır"
         // indeksi neresi olursa olsun (bkz. TelemetryData.js'in CRESCENT/WALL
         // gibi merkez-ağırlıklı şekilleri) grup içi dizilim her zaman doğru kalır.
@@ -203,6 +206,8 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
         arrivedIds: new Set(),
         status: "ACTIVE",
         createdAt: Date.now(),
+        loop: Boolean(options.loop),
+        loiterMode: options.loiterMode ?? null,
       },
     ].slice(-MISSION_HISTORY_MAX);
 
@@ -219,6 +224,50 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     dispatchRoute(waypoints, selectedIds, formationMode, waypoints[waypoints.length - 1]);
   }, [dispatchRoute]);
 
+  const sendLoiter = useCallback((config, selectedIds, formationMode) => {
+    const selected = acRef.current.filter(ac => selectedIds.has(ac.id));
+    if (selected.length === 0) return;
+
+    let points;
+    if (config?.mode === "CIRCULAR") {
+      const center = selected.reduce((sum, ac) => [
+        sum[0] + ac.currentCoords[0] / selected.length,
+        sum[1] + ac.currentCoords[1] / selected.length,
+      ], [0, 0]);
+      points = buildCircularLoiter(center, config.radiusMeters, selected[0].currentCoords);
+    } else {
+      points = normalizeFreeformLoop(config?.waypoints);
+    }
+
+    if (points.length < 3) return;
+    dispatchRoute(points, selectedIds, formationMode, points[0], {
+      loop: true,
+      loiterMode: config?.mode === "CIRCULAR" ? "CIRCULAR" : "FREEFORM",
+    });
+  }, [dispatchRoute]);
+
+  const stopLoiter = useCallback((selectedIds) => {
+    acRef.current = acRef.current.map(ac => selectedIds.has(ac.id) ? {
+      ...ac,
+      moving: false,
+      targetCoords: [...ac.currentCoords],
+      waypoints: [],
+      loopWaypoints: [],
+      currentTask: "IDLE",
+      formationLeaderId: null,
+      formationOffset: null,
+    } : ac);
+    const stoppedAt = Date.now();
+    missionsRef.current = missionsRef.current.map(mission => {
+      if (!mission.loop || mission.status !== "ACTIVE") return mission;
+      const remainingIds = mission.aircraftIds.filter(id => !selectedIds.has(id));
+      if (remainingIds.length === mission.aircraftIds.length) return mission;
+      if (remainingIds.length > 0) return { ...mission, aircraftIds: remainingIds };
+      return { ...mission, status: "STOPPED", completedAt: stoppedAt };
+    });
+    notify();
+  }, [notify]);
+
   const sendRTB = useCallback((selectedIds) => {
     acRef.current = acRef.current.map(ac => {
       if (!selectedIds.has(ac.id)) return ac;
@@ -229,7 +278,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       // grid slotuna göndermek üzere kişiye özel, bu doğal olarak formasyonu dağıtır.
       return {
         ...ac, rtb: true, moving: true, currentTask: "PISTE_DON",
-        targetCoords: computeRtbTarget(ac.id, ac.origin), waypoints: [],
+        targetCoords: computeRtbTarget(ac.id, ac.origin), waypoints: [], loopWaypoints: [],
         formationLeaderId: null, formationOffset: null,
       };
     });
@@ -299,6 +348,6 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   // gereksiz yere abonelikten çıkıp yeniden abone olurdu.
   return useMemo(() => ({
     acRef, subscribe, blackboxRef, alertLogRef, missionsRef, weatherRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion]);
+    sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion,
+  }), [subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion]);
 }

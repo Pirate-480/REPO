@@ -9,6 +9,11 @@ import {
 } from "../services/TelemetryData.js";
 import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/simulationEngine.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import { groundElevationMeters } from "../engine/cesiumInteraction.js";
+import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
+import { barometerReading } from "../engine/barometer.js";
+import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
+import { feetToMeters, metersToFeet } from "../engine/units.js";
 import Icon from "./icons/Icon.jsx";
 
 // targets/markers: drawingStore's type==="target"/"marker" drawings — feed the
@@ -19,6 +24,7 @@ export default function UnitDetailsPanel({
   displayData, missions = [], targets = [], markers = [],
   weatherRef, onCenterAircraft = () => {}, onOpenSwapModal = () => {},
   followAircraftId = null, onToggleFollow = () => {},
+  viewer = null, barometer = {}, datumMode = DATUM_DISPLAY_MODE.COMBINED,
 }) {
   // Read ac.selected directly from displayData — avoids a Set-lookup lag.
   const selected = displayData.filter(a => a.selected);
@@ -28,7 +34,7 @@ export default function UnitDetailsPanel({
   const single = count === 1 ? selected[0] : null;
   const cardProps = {
     missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
-    followAircraftId, onToggleFollow,
+    followAircraftId, onToggleFollow, viewer, barometer, datumMode,
   };
 
   return (
@@ -87,7 +93,8 @@ const WIND_DIR_DEGREES = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270
 // reachable, not flattened into a summary table.
 function AircraftCard({
   ac, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
-  followAircraftId = null, onToggleFollow = () => {}, title = "Active Telemetry",
+  followAircraftId = null, onToggleFollow = () => {}, viewer = null, barometer = {}, datumMode = DATUM_DISPLAY_MODE.COMBINED,
+  title = "Active Telemetry",
 }) {
   const [distTargetKey, setDistTargetKey] = useState("");
 
@@ -117,6 +124,19 @@ function AircraftCard({
 
   const riskScore = ac.riskScore ?? 0;
   const riskLevel = RISK_LEVELS[ac.riskLevel] ?? RISK_LEVELS.NONE;
+  const altitudeMslFt = Number(ac.altitude) || 0;
+  const altitudeMslM = feetToMeters(altitudeMslFt);
+  const altitudeEllipsoidM = operatorMslToEllipsoidMeters(
+    altitudeMslM,
+    ac.currentCoords[0],
+    ac.currentCoords[1],
+  ) ?? altitudeMslM;
+  const altitudeEllipsoidFt = metersToFeet(altitudeEllipsoidM);
+  const terrainMslM = viewer ? groundElevationMeters(viewer, ac.currentCoords) : null;
+  const altitudeAglFt = Number.isFinite(terrainMslM)
+    ? Math.max(0, metersToFeet(altitudeMslM - terrainMslM))
+    : null;
+  const baro = barometerReading(altitudeMslFt, barometer);
 
   const hasAlert = ac.geofenceAlert || ac.collisionAlert;
   const alertParts = [];
@@ -138,7 +158,13 @@ function AircraftCard({
 
       <div className="telemetry-panel__grid">
         <Metric label="Speed"    value={ac.speed}                  unit=" km/h"/>
-        <Metric label="Altitude" value={ac.altitude.toLocaleString()} unit=" FT"/>
+        <Metric
+          label={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "Altitude WGS84" : "Altitude MSL"}
+          value={datumMode === DATUM_DISPLAY_MODE.WGS84
+            ? Math.round(altitudeEllipsoidFt).toLocaleString()
+            : altitudeMslFt.toLocaleString()}
+          unit=" FT"
+        />
         <Metric label="Battery" value={`${ac.battery.toFixed(0)}`} unit="%" cls={batClass}/>
         <Metric label="Fuel" value={`${ac.fuel.toFixed(0)}`} unit="%" cls={fuelClass}/>
         <Metric label="Range" value={estimateFuelRangeKm(ac.fuel, ac.speed).toFixed(0)} unit=" km"/>
@@ -146,6 +172,21 @@ function AircraftCard({
         <Metric label="Signal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
         <Metric label="Origin"   value={ac.origin}                  unit="" small/>
       </div>
+
+      <TelemetrySection title={datumMode === DATUM_DISPLAY_MODE.COMBINED ? "Altitude References" : "Altitude Reference"}>
+        <div className="telemetry-panel__grid">
+          {datumMode !== DATUM_DISPLAY_MODE.WGS84 && (
+            <Metric label="MSL (EGM96)" value={Math.round(altitudeMslFt).toLocaleString()} unit=" FT"/>
+          )}
+          <Metric label="AGL" value={altitudeAglFt == null ? "Terrain pending" : Math.round(altitudeAglFt).toLocaleString()} unit={altitudeAglFt == null ? "" : " FT"} small={altitudeAglFt == null}/>
+          {datumMode !== DATUM_DISPLAY_MODE.EGM96 && (
+            <Metric label="WGS84 Ellipsoid h" value={Math.round(altitudeEllipsoidFt).toLocaleString()} unit=" FT"/>
+          )}
+          <Metric label="Baro Indicated" value={Math.round(baro.indicatedAltitudeFt).toLocaleString()} unit=" FT"/>
+          <Metric label="Pressure Altitude" value={Math.round(baro.pressureAltitudeFt).toLocaleString()} unit=" FT"/>
+          <Metric label="Altimeter" value={baro.qnhHpa.toFixed(2)} unit={` hPa / ${baro.mode === "STANDARD" ? "STD" : baro.mode === "MANUAL_QNH" ? "MAN" : "AUTO"}`}/>
+        </div>
+      </TelemetrySection>
 
       {/* Risk score — same scale as the backend's (kinematik/main.py#_compute_risk);
           SIM mode uses the client-side equivalent (computeFuelBatteryRisk). */}
@@ -233,9 +274,9 @@ function AircraftCard({
             onChange={e => setDistTargetKey(e.target.value)}
             className="telemetry-select"
           >
-            <option value="" style={{ background:"#080b10" }}>— Select —</option>
+            <option value="" style={{ background:"var(--c-bg)" }}>— Select —</option>
             {distanceOptions.map(o => (
-              <option key={o.key} value={o.key} style={{ background:"#080b10" }}>{o.label}</option>
+              <option key={o.key} value={o.key} style={{ background:"var(--c-bg)" }}>{o.label}</option>
             ))}
           </select>
           {selectedDistTarget && (
@@ -291,7 +332,7 @@ function AircraftCard({
 // ◀/▶ controls and dropdown switch between selected aircraft at any time.
 function MultiSummary({
   aircraft, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
-  followAircraftId = null, onToggleFollow = () => {},
+  followAircraftId = null, onToggleFollow = () => {}, viewer = null, barometer = {},
 }) {
   const [idx, setIdx] = useState(0);
   const safeIdx  = aircraft.length > 0 ? idx % aircraft.length : 0;
@@ -318,13 +359,14 @@ function MultiSummary({
       </TelemetrySection>
 
       {/* If the selected aircraft belongs to a swarm, it's marked on the map in
-          the SELECTION color (cyan — see AircraftLayer.jsx's SELECTED_COLOR
-          priority, which overrides the swarm color), not its own swarm color;
-          its actual swarm is shown here separately, in its own color. */}
+          the SELECTION color (gold — see AircraftLayer.jsx's SELECTED_COLOR/
+          iconCache.js's STATE_COLORS.selected, which override the swarm
+          color), not its own swarm color; its actual swarm is shown here
+          separately, in its own color. */}
       {current?.swarmId != null && (
         <div className="swarm-membership">
           <span className="color-swatch" style={{ background: getSwarmColor(current.swarmId) }}/>
-          <span>In SWARM-{current.swarmId} - marked on the map in the selection color (cyan)</span>
+          <span>In SWARM-{current.swarmId} - marked on the map in the selection color (gold)</span>
         </div>
       )}
 
@@ -337,7 +379,7 @@ function MultiSummary({
           onChange={e => setIdx(Number(e.target.value))}
         >
           {aircraft.map((a, i) => (
-            <option key={a.id} value={i} style={{ background:"#080b10" }}>
+            <option key={a.id} value={i} style={{ background:"var(--c-bg)" }}>
               {i === safeIdx ? "▶ " : "  "}{a.name}
               {a.rtb ? " — RTB" : a.collisionAlert || a.geofenceAlert ? " — ALARM" : ""}
             </option>
@@ -354,6 +396,7 @@ function MultiSummary({
           ac={current} missions={missions} targets={targets} markers={markers}
           weatherRef={weatherRef} onCenterAircraft={onCenterAircraft} onOpenSwapModal={onOpenSwapModal}
           followAircraftId={followAircraftId} onToggleFollow={onToggleFollow}
+          viewer={viewer} barometer={barometer}
           title={null}
         />
       )}

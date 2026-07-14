@@ -51,6 +51,7 @@ import { toBackendFormationName } from "../engine/backendFormationMap.js";
 import { mergeFrame } from "../services/telemetryReconciler.js";
 import { mavlinkMessagesToWireRows } from "../services/mavlinkDecoder.js";
 import { IDLE_TASK, degToCompass } from "../services/TelemetryData.js";
+import { metersToFeet } from "../engine/units.js";
 
 // GEÇİCİ ANAHTAR — bkz. backendMissionClient.js#createMissionSocketJson dosya
 // başı yorumu: main branch'ten çekilen backend /ws/telemetry'de artık gerçek
@@ -212,7 +213,10 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
       .map(([sysid, , lat, lon, alt, heading, speed, fuel, riskScore]) => {
         const aircraftId = sysidToAircraftId.get(sysid);
         if (aircraftId == null) return null;
-        return [aircraftId, meta.swarmId, lat, lon, alt, heading, speed, fuel, riskScore];
+        // The JSON endpoint exposes altitude_msl in meters. The aircraft
+        // model uses feet as its canonical telemetry unit, matching MAVLink
+        // ingestion and the cockpit readouts.
+        return [aircraftId, meta.swarmId, lat, lon, metersToFeet(alt), heading, speed, fuel, riskScore];
       })
       .filter(Boolean);
 
@@ -363,6 +367,10 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
   const sendRTB = useCallback((selectedIds) => delegateToIdle(selectedIds, sim.sendRTB, "Üsse Dönüş"), [delegateToIdle, sim]);
   const disbandSwarm = useCallback((selectedIds) => delegateToIdle(selectedIds, sim.disbandSwarm, "Sürüyü Dağıt"), [delegateToIdle, sim]);
   const formSwarm = useCallback((selectedIds) => delegateToIdle(selectedIds, sim.formSwarm, "Sürü Oluştur"), [delegateToIdle, sim]);
+  const sendLoiter = useCallback((config, selectedIds, formationMode) => (
+    delegateToIdle(selectedIds, ids => sim.sendLoiter(config, ids, formationMode), "Loiter")
+  ), [delegateToIdle, sim]);
+  const stopLoiter = useCallback((selectedIds) => delegateToIdle(selectedIds, sim.stopLoiter, "Stop Loiter"), [delegateToIdle, sim]);
 
   const swapSwarmMembership = useCallback((idA, idB) => {
     const pendingIdSet = missionMetaRef.current?.dispatchedIdSet ?? new Set();
@@ -390,7 +398,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     acRef: combinedAcRef, subscribe,
     blackboxRef: sim.blackboxRef, alertLogRef: sim.alertLogRef, missionsRef: sim.missionsRef,
     weatherRef, centerOfMassRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership,
+    sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership,
     fleetVersion: sim.fleetVersion, wsStatus,
-  }), [sim, subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, wsStatus]);
+  }), [sim, subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, wsStatus]);
 }

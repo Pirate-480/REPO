@@ -27,18 +27,16 @@ export default function FormationBar({
 
       {/* Left: selection summary */}
       <div className="command-bar__info">
-        <span className="command-bar__swatch" style={{ background:"var(--c-accent)" }}/>
-        <span className="command-bar__label">
-          {singleAc ? singleAc.name : `${count} Units Selected`}
-        </span>
-        {singleAc && (
-          <span className={`command-bar__count ${singleAc.battery < 20 ? "warn" : ""}`}>
-            {singleAc.battery.toFixed(0)}%
-            &nbsp;·&nbsp;{singleAc.speed} km/h
-            &nbsp;·&nbsp;{singleAc.altitude.toLocaleString()} FT
-            &nbsp;·&nbsp;HDG {singleAc.heading}°
+        <span className="command-bar__selection-tag">SELECTED</span>
+        <span className="command-bar__identity">
+          <span className="command-bar__label">
+            {singleAc ? singleAc.name : `${count} Units`}
           </span>
-        )}
+          {singleAc && <span className="command-bar__tail">{singleAc.tailNumber}</span>}
+        </span>
+        {singleAc && <span className={`command-bar__count ${singleAc.battery < 20 ? "warn" : ""}`}>
+          BAT {singleAc.battery.toFixed(0)}% · SPD {singleAc.speed} km/h · ALT {singleAc.altitude.toLocaleString()} FT · HDG {singleAc.heading}°
+        </span>}
       </div>
 
       {/* Center: formation — shown at 2+ selected */}
@@ -70,20 +68,20 @@ export default function FormationBar({
           disabled={count < 2}
           title={count < 2 ? "Select at least 2 units" : "Group the selected units into a swarm"}
         >
-          <Icon name="plus" size={11}/> Create Swarm
+          <Icon name="plus" size={11}/><span className="cmd-btn__label">Create Swarm</span>
         </button>
         <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Remove the selected aircraft from their swarms and neutralize">
-          <Icon name="hexagon-outline" size={11}/> Disband Swarm
+          <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Disband Swarm</span>
         </button>
         <button
           className={`cmd-btn ghost ${diveEnabled ? "active" : ""}`}
           onClick={onToggleDive}
           title="Show/hide where and when the selected unit(s) would impact if they dove at 25° now"
         >
-          <Icon name="dive" size={11}/> Dive Prediction
+          <Icon name="dive" size={11}/><span className="cmd-btn__label">Dive Prediction</span>
         </button>
-        <button className="cmd-btn warn" onClick={onRTB}><Icon name="rtb" size={11}/> RTB</button>
-        <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={11}/> Clear</button>
+        <button className="cmd-btn warn" onClick={onRTB}><Icon name="rtb" size={11}/><span className="cmd-btn__label">RTB</span></button>
+        <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={11}/><span className="cmd-btn__label">Clear</span></button>
       </div>
 
       {showHint && <div className="command-bar__hint">MIDDLE-CLICK → Send to Point</div>}

@@ -6,57 +6,76 @@
 // heading-bucket önbelleği (eski Leaflet divIcon yaklaşımı) burada gereksiz.
 
 const ICON_SIZE = 34;
+const AIRCRAFT_SUPERSAMPLE = 3;
 const CENTER = ICON_SIZE / 2;
 
-// "idle" beyaz tabanla çizilir — AircraftLayer bunu billboard.color ile sürü
-// rengine boyar (çarpımsal tint). Gri bir tabanı tonlamak donuk/kirli bir
-// sonuç verirdi; beyaz taban tint'i temiz/doygun tutar.
+// The idle canvas stays white so AircraftLayer can apply the stable own-unit
+// blue as a clean multiplicative tint. Selected and RTB states carry their
+// own colors and focus rings.
 const STATE_COLORS = {
-  idle:     { fill: "#ffffff", ring: "rgba(255,255,255,0.35)", dashed: false, ringWidth: 1 },
-  selected: { fill: "#00c2ff", ring: "rgba(0,194,255,0.55)",   dashed: false, ringWidth: 1.8 },
-  rtb:      { fill: "#f5a623", ring: "rgba(245,166,35,0.45)",  dashed: true,  ringWidth: 1.8 },
+  idle:     { fill: "#ffffff", ring: null, dashed: false, ringWidth: 0 },
+  selected: { fill: "#ffd166", ring: "rgba(255,209,102,0.92)", dashed: true, ringWidth: 1.5 },
+  rtb:      { fill: "#f5a623", ring: "rgba(245,166,35,0.88)", dashed: true, ringWidth: 1.5 },
 };
 
+// Narrow own-air track. It is nose-up at heading 0 and billboard.rotation
+// applies the actual heading (see AircraftLayer.jsx).
 function drawAircraftIcon(ctx, color) {
-  ctx.globalAlpha = 0.95;
+  const nose = [17, 4.5];
+  const rightWing = [25.5, 27];
+  const tail = [17, 22];
+  const leftWing = [8.5, 27];
+
+  // The dark keyline keeps the directional track readable over both bright
+  // satellite imagery and dark basemaps without a decorative glow.
+  ctx.beginPath();
+  ctx.moveTo(...nose);
+  ctx.lineTo(...rightWing);
+  ctx.lineTo(...tail);
+  ctx.lineTo(...leftWing);
+  ctx.closePath();
   ctx.fillStyle = color;
-  ctx.beginPath();
-  ctx.moveTo(17, 3); ctx.lineTo(22, 27); ctx.lineTo(17, 22); ctx.lineTo(12, 27);
-  ctx.closePath(); ctx.fill();
+  ctx.globalAlpha = 0.96;
+  ctx.fill();
+  ctx.strokeStyle = "rgba(2,7,11,0.96)";
+  ctx.lineWidth = 1.8;
+  ctx.stroke();
 
-  ctx.globalAlpha = 0.65;
+  ctx.globalAlpha = 0.78;
+  ctx.strokeStyle = "rgba(255,255,255,0.9)";
+  ctx.lineWidth = 0.75;
   ctx.beginPath();
-  ctx.moveTo(17, 14); ctx.lineTo(30, 22); ctx.lineTo(17, 19); ctx.lineTo(4, 22);
-  ctx.closePath(); ctx.fill();
-
-  ctx.globalAlpha = 0.5;
-  ctx.beginPath();
-  ctx.moveTo(17, 21); ctx.lineTo(21, 29); ctx.lineTo(17, 27); ctx.lineTo(13, 29);
-  ctx.closePath(); ctx.fill();
+  ctx.moveTo(...nose);
+  ctx.lineTo(...tail);
+  ctx.stroke();
   ctx.globalAlpha = 1;
 }
 
 function buildAircraftCanvas(stateKey) {
   const { fill, ring, dashed, ringWidth } = STATE_COLORS[stateKey];
   const canvas = document.createElement("canvas");
-  canvas.width = ICON_SIZE; canvas.height = ICON_SIZE;
+  canvas.width = ICON_SIZE * AIRCRAFT_SUPERSAMPLE;
+  canvas.height = ICON_SIZE * AIRCRAFT_SUPERSAMPLE;
   const ctx = canvas.getContext("2d");
+  ctx.scale(AIRCRAFT_SUPERSAMPLE, AIRCRAFT_SUPERSAMPLE);
 
   // Heading 0 (kuzey/yukarı) referans yönünde çizilir — dönüş billboard.rotation'a bırakılır.
   drawAircraftIcon(ctx, fill);
 
-  ctx.beginPath();
-  ctx.arc(CENTER, CENTER, 9.5, 0, Math.PI * 2);
-  ctx.strokeStyle = ring;
-  ctx.lineWidth = ringWidth;
-  ctx.setLineDash(dashed ? [4, 3] : []);
-  ctx.stroke();
-  ctx.setLineDash([]);
+  if (ring) {
+    ctx.beginPath();
+    ctx.arc(CENTER, CENTER, 13, 0, Math.PI * 2);
+    ctx.strokeStyle = ring;
+    ctx.lineWidth = ringWidth;
+    ctx.setLineDash(dashed ? [3, 2.5] : []);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
 
   ctx.beginPath();
-  ctx.arc(CENTER, CENTER, 2.8, 0, Math.PI * 2);
-  ctx.fillStyle = fill;
-  ctx.globalAlpha = 0.9;
+  ctx.arc(CENTER, CENTER, 1.4, 0, Math.PI * 2);
+  ctx.fillStyle = "rgba(2,7,11,.95)";
+  ctx.globalAlpha = 1;
   ctx.fill();
   ctx.globalAlpha = 1;
 
@@ -84,36 +103,167 @@ export function getAircraftStateKey(selected, rtb) {
 // string anahtarı değiştirir, atlas yeniden yüklenmez.
 export const AIRCRAFT_ICON_CANVASES = AIRCRAFT_ICONS;
 
-let targetIconCanvas = null;
-export function getTargetIconCanvas() {
-  if (targetIconCanvas) return targetIconCanvas;
+// ── Airport markers (AirportLayer.jsx) ──────────────────────────────────
+// Classic aeronautical-chart blue, distinct from every tool/status color
+// already in use (route/select cyan, zone/danger red, target gold, ruler
+// amber) so airport reference data never reads as an active tool or alert.
+// Selection reuses the same gold as aircraft/measurement selection states —
+// one consistent "this is the thing I clicked" color across the whole app.
+const AIRPORT_COLOR = "#5b9bd5";
+const AIRPORT_SELECTED_RING = "#ffd700";
+const airportIconCanvasCache = new Map();
+
+// Each type gets a genuinely different SILHOUETTE, not just a resized copy of
+// the same shape — the reference marker catalogue's own guiding rule ("every
+// marker needs a different silhouette before it needs a different color").
+// Large/medium airports: a compass/runway-cross badge (bigger = more
+// prominent), matching conventional VFR sectional chart symbology. Small
+// airports ("fields"): a plain minimal dot — deliberately the simplest mark,
+// since a small unpaved strip doesn't warrant the same visual weight as a
+// hub. Heliports: a ROUNDED SQUARE pad (not round), the one shape in this
+// set that reads as "not a fixed-wing field" even with color stripped out.
+//
+// Drawn at 4x supersampling (logical size stays the same, e.g. 22px, but the
+// canvas is rendered at 88x88 and scaled down) so edges stay crisp instead of
+// visibly pixelated once Cesium scales the billboard up on close zoom — the
+// same fixed-pixel-size-on-screen behavior as before (no scaleByDistance),
+// just sourced from a higher-resolution texture.
+const SUPERSAMPLE = 4;
+
+function buildAirportCanvas(type, selected) {
+  const size = 22;
+  const c = size / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = size * SUPERSAMPLE; canvas.height = size * SUPERSAMPLE;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(SUPERSAMPLE, SUPERSAMPLE);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  ctx.strokeStyle = AIRPORT_COLOR;
+  ctx.fillStyle = AIRPORT_COLOR;
+
+  const drawSelectionRing = (radius) => {
+    if (!selected) return;
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = AIRPORT_SELECTED_RING;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([2.2, 2]);
+    ctx.beginPath(); ctx.arc(c, c, radius + 3, 0, Math.PI * 2); ctx.stroke();
+    ctx.setLineDash([]);
+    ctx.strokeStyle = AIRPORT_COLOR;
+  };
+
+  if (type === "heliport") {
+    const half = 7.5, r = 2.5; // rounded-square pad, half-extent + corner radius
+    ctx.globalAlpha = 0.16;
+    ctx.beginPath();
+    ctx.roundRect(c - half, c - half, half * 2, half * 2, r);
+    ctx.fill();
+    ctx.globalAlpha = 0.95;
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(c - half, c - half, half * 2, half * 2, r);
+    ctx.stroke();
+    ctx.font = "700 10px sans-serif";
+    ctx.textAlign = "center"; ctx.textBaseline = "middle";
+    ctx.fillText("H", c, c + 0.5);
+    ctx.globalAlpha = 1;
+    drawSelectionRing(half);
+    return canvas;
+  }
+
+  if (type === "small_airport") {
+    ctx.globalAlpha = 0.95;
+    ctx.beginPath(); ctx.arc(c, c, 2.4, 0, Math.PI * 2); ctx.fill();
+    ctx.globalAlpha = 0.55;
+    ctx.lineWidth = 1;
+    ctx.beginPath(); ctx.arc(c, c, 4.5, 0, Math.PI * 2); ctx.stroke();
+    ctx.globalAlpha = 1;
+    drawSelectionRing(4.5);
+    return canvas;
+  }
+
+  // large_airport / medium_airport — compass/runway-cross badge, bigger and
+  // bolder for large fields so the hierarchy reads at a glance.
+  const radius = type === "large_airport" ? 9 : 7;
+  const lineW = type === "large_airport" ? 1.9 : 1.3;
+  ctx.globalAlpha = 0.14;
+  ctx.beginPath(); ctx.arc(c, c, radius, 0, Math.PI * 2); ctx.fill();
+  ctx.globalAlpha = 0.92;
+  ctx.lineWidth = lineW;
+  ctx.beginPath(); ctx.arc(c, c, radius, 0, Math.PI * 2); ctx.stroke();
+  const arm = radius * 0.62;
+  ctx.beginPath(); ctx.moveTo(c - arm, c); ctx.lineTo(c + arm, c); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(c, c - arm); ctx.lineTo(c, c + arm); ctx.stroke();
+  ctx.globalAlpha = 1;
+  drawSelectionRing(radius);
+  return canvas;
+}
+
+export function getAirportIconCanvas(type, selected = false) {
+  const key = `${type}:${selected ? "sel" : "idle"}`;
+  let canvas = airportIconCanvasCache.get(key);
+  if (!canvas) {
+    canvas = buildAirportCanvas(type, selected);
+    airportIconCanvasCache.set(key, canvas);
+  }
+  return canvas;
+}
+
+const targetIconCanvasCache = new Map();
+export function getTargetIconCanvas(color = "#f5a623") {
+  const key = String(color || "#f5a623").toLowerCase();
+  if (targetIconCanvasCache.has(key)) return targetIconCanvasCache.get(key);
   const size = 32;
   const c = size / 2;
   const canvas = document.createElement("canvas");
   canvas.width = size; canvas.height = size;
   const ctx = canvas.getContext("2d");
 
-  ctx.strokeStyle = "#f5a623";
-  ctx.globalAlpha = 0.8;
-  ctx.lineWidth = 1.2;
-  ctx.setLineDash([4, 3]);
+  ctx.strokeStyle = key;
+  ctx.globalAlpha = 0.95;
+  ctx.lineWidth = 1.5;
   ctx.beginPath();
-  ctx.arc(c, c, 12, 0, Math.PI * 2);
+  ctx.arc(c, c, 8.5, 0, Math.PI * 2);
   ctx.stroke();
-  ctx.setLineDash([]);
 
-  ctx.globalAlpha = 0.9;
-  ctx.fillStyle = "#f5a623";
+  ctx.globalAlpha = 0.92;
+  ctx.fillStyle = key;
   ctx.beginPath();
-  ctx.arc(c, c, 4, 0, Math.PI * 2);
+  ctx.arc(c, c, 2.4, 0, Math.PI * 2);
   ctx.fill();
 
-  ctx.globalAlpha = 0.6;
-  ctx.lineWidth = 1.2;
+  ctx.globalAlpha = 0.9;
+  ctx.lineWidth = 1.4;
   const seg = (x1, y1, x2, y2) => { ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke(); };
-  seg(16, 2, 16, 10); seg(16, 22, 16, 30); seg(2, 16, 10, 16); seg(22, 16, 30, 16);
+  seg(16, 2.5, 16, 8); seg(16, 24, 16, 29.5); seg(2.5, 16, 8, 16); seg(24, 16, 29.5, 16);
   ctx.globalAlpha = 1;
 
-  targetIconCanvas = canvas;
+  targetIconCanvasCache.set(key, canvas);
+  return canvas;
+}
+
+let markerIconCanvas = null;
+export function getMarkerIconCanvas() {
+  if (markerIconCanvas) return markerIconCanvas;
+  const size = 24;
+  const canvas = document.createElement("canvas");
+  canvas.width = size * SUPERSAMPLE;
+  canvas.height = size * SUPERSAMPLE;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(SUPERSAMPLE, SUPERSAMPLE);
+  ctx.translate(size / 2, size / 2);
+  ctx.rotate(Math.PI / 4);
+  ctx.fillStyle = "rgba(232,168,48,.16)";
+  ctx.strokeStyle = "#e8a830";
+  ctx.lineWidth = 1.4;
+  ctx.fillRect(-5, -5, 10, 10);
+  ctx.strokeRect(-5, -5, 10, 10);
+  ctx.rotate(-Math.PI / 4);
+  ctx.fillStyle = "#e8a830";
+  ctx.beginPath();
+  ctx.arc(0, 0, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+  markerIconCanvas = canvas;
   return canvas;
 }

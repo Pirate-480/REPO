@@ -22,7 +22,13 @@ export function geoDist(a, b) {
 
 // Yön açısı (kuzey=0, saat yönü)
 export function calcBearing(from, to) {
-  return ((Math.atan2(to[1] - from[1], to[0] - from[0]) * 180) / Math.PI + 360) % 360;
+  const latitude1 = from[0] * (Math.PI / 180);
+  const latitude2 = to[0] * (Math.PI / 180);
+  const deltaLongitude = (to[1] - from[1]) * (Math.PI / 180);
+  const y = Math.sin(deltaLongitude) * Math.cos(latitude2);
+  const x = Math.cos(latitude1) * Math.sin(latitude2) -
+    Math.sin(latitude1) * Math.cos(latitude2) * Math.cos(deltaLongitude);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
 }
 
 // Geofence kontrolü — her üs (origin) kendi sınır kutusuna göre değerlendirilir
@@ -42,18 +48,25 @@ export function randomWind() {
   return {
     dir:   WIND_DIRS[Math.floor(Math.random() * 8)],
     speed: Math.round(5 + Math.random() * 45),
+    qnhHpa: Math.round((995 + Math.random() * 30) * 100) / 100,
   };
 }
 
 // Tek adım hareket hesabı — rüzgar sapması dahil
-export function calcNextPosition(currentCoords, targetCoords, moveSpeed, windSpeed) {
+export function calcNextPosition(currentCoords, targetCoords, moveSpeed) {
   const dist = geoDist(currentCoords, targetCoords);
-  if (dist < 0.0005) return { coords: currentCoords, arrived: true };
+  if (dist <= Math.max(0.000005, moveSpeed)) {
+    return {
+      coords: [...targetCoords],
+      heading: Math.round(calcBearing(currentCoords, targetCoords)),
+      arrived: true,
+    };
+  }
 
   const heading  = calcBearing(currentCoords, targetCoords);
-  const noise    = (windSpeed / 300) * (Math.random() - 0.5) * 0.0001;
-  const stepLat  = (targetCoords[0] - currentCoords[0]) / dist * moveSpeed;
-  const stepLng  = (targetCoords[1] - currentCoords[1]) / dist * moveSpeed + noise;
+  const fraction = Math.min(1, moveSpeed / dist);
+  const stepLat  = (targetCoords[0] - currentCoords[0]) * fraction;
+  const stepLng  = (targetCoords[1] - currentCoords[1]) * fraction;
 
   return {
     coords:  [currentCoords[0] + stepLat, currentCoords[1] + stepLng],

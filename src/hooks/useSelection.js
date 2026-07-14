@@ -20,7 +20,15 @@ export function useSelection(aircraftRef) {
     }
   }, [aircraftRef]);
 
-  // Tek uçak toggle — sol tık
+  // Düz sol tık: mevcut seçimin üzerine YAZAR — tıklanan TEK uçak seçili
+  // kalır, öncekiler temizlenir (standart "bir şeye tıkla = sadece onu seç"
+  // davranışı). toggleAircraft'ın aksine EKLEMEZ.
+  const selectAircraft = useCallback((id) => {
+    applySelection(new Set([id]));
+  }, [applySelection]);
+
+  // Ctrl/Cmd+tık: tek uçağı mevcut çoklu seçime EKLER/ÇIKARIR — çoklu seçimi
+  // kutu-sürükleme dışında elle genişletmenin/daraltmanın tek yolu.
   const toggleAircraft = useCallback((id) => {
     const next = new Set(selectedRef.current);
     if (next.has(id)) next.delete(id); else next.add(id);
@@ -42,9 +50,10 @@ export function useSelection(aircraftRef) {
   return useMemo(() => ({
     selectedIds,     // React state — UI render için
     selectedRef,     // Ref — animasyon motoru / event handler için
-    toggleAircraft,  // (id) → void
+    selectAircraft,  // (id) → void — düz tık, seçimin üzerine yazar
+    toggleAircraft,  // (id) → void — Ctrl/Cmd+tık, mevcut seçime ekler/çıkarır
     selectMany,      // (id[]) → void
     clearSelection,  // () → void
     applySelection,  // (Set) → void  — gerektiğinde doğrudan
-  }), [selectedIds, toggleAircraft, selectMany, clearSelection, applySelection]);
+  }), [selectedIds, selectAircraft, toggleAircraft, selectMany, clearSelection, applySelection]);
 }
