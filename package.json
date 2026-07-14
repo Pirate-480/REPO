@@ -9,7 +9,6 @@
     "lint": "oxlint",
     "preview": "vite preview",
     "start": "vite preview",
-    "mock-ws": "node scripts/mockWsServer.mjs",
     "test": "vitest run",
     "test:watch": "vitest"
   },
@@ -29,7 +28,6 @@
     "oxlint": "^1.71.0",
     "vite": "^8.1.0",
     "vite-plugin-static-copy": "^4.1.1",
-    "vitest": "^4.1.9",
-    "ws": "^8.18.0"
+    "vitest": "^4.1.9"
   }
 }

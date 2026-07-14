@@ -88,8 +88,8 @@ export const TASK_TYPES = [
   { id:"GOREV_PLANLANIYOR", label:"Planning Mission" },
   // "Çember At" komutu — seçili grup önce çemberin kenar noktasına gider,
   // oraya varınca YENİ bir komut (Hedefe Git/Rota/Üsse Dönüş) verilene kadar
-  // sonsuza dek o çemberde döner (bkz. engine/simulationEngine.js'in
-  // ORBIT_TASK dalı, kinematik/main.py'nin orbit mission desteği).
+  // sonsuza dek o çemberde döner (gerçek çember fiziği backend'de,
+  // kinematik/main.py'nin orbit mission desteğinde çalışır).
   { id:"CEMBER_ATILDI", label:"Orbiting" },
 ];
 export const IDLE_TASK = "IDLE";
@@ -185,7 +185,7 @@ function makeGridCoords(count) {
 
 // Not: swarmId başlangıçta HERKES için null (nötr) — sürüler önceden
 // belirlenmiş sabit gruplar değil, kullanıcının "Sürü Oluştur" eylemiyle
-// dinamik olarak oluşturduğu/dağıttığı gruplardır (bkz. useSimulationEngine.js
+// dinamik olarak oluşturduğu/dağıttığı gruplardır (bkz. useHybridEngine.js
 // #formSwarm/#disbandSwarm). Renk ataması da buna bağlı: nötr uçaklar tek bir
 // sabit renkte, bir sürüye atanan uçaklar o sürünün kendine özgü renginde.
 export function generateInitialAircraftData(count = 16) {
@@ -209,18 +209,20 @@ export function generateInitialAircraftData(count = 16) {
       currentCoords:  [lat, lng],
       targetCoords:   [lat, lng],
       waypoints:      [], // hedeften sonra sırayla gidilecek ek noktalar (rota/kaçınma)
-      speed:          Math.round(120 + Math.random() * 80),
-      altitude:       Math.round(1500 + Math.random() * 3500),
-      pitch:          Math.round((Math.random() - 0.5) * 6),
-      roll:           Math.round((Math.random() - 0.5) * 10),
-      battery:        Math.round(80 + Math.random() * 20),
-      // Batarya (sistem/elektronik gücü) ile TAMAMEN bağımsız izlenen ayrı bir
-      // kaynak — menzil hesabı (bkz. UnitDetailsPanel.jsx#estimateFuelRangeKm)
-      // buna dayanır, RTB tetiklemez (sadece batarya eşiği tetikler).
-      fuel:           Math.round(80 + Math.random() * 20),
+      // Park hâlindeki (henüz bir backend mission'ına dispatch edilmemiş) uçak
+      // için sabit "hazır/parkta" değerleri — artık İSTEMCİ TARAFINDA hiçbir
+      // sahte fizik/pil/yakıt/rüzgar üretilmiyor (bkz. useHybridEngine.js'in
+      // statik roster'ı). Dispatch edilip gerçek bir mission'a devrettiğinde bu
+      // alanlar backend'in GERÇEK telemetrisiyle (mergeFrame) üzerine yazılır.
+      speed:          0,
+      altitude:       0,
+      pitch:          0,
+      roll:           0,
+      battery:        100,
+      fuel:           100,
       riskScore:      0,
-      heading:        Math.round(Math.random() * 360),
-      signalStrength: Math.round(55 + Math.random() * 45),
+      heading:        0,
+      signalStrength: 100,
       selected:       false,
       moving:         false,
       rtb:            false,
@@ -231,7 +233,7 @@ export function generateInitialAircraftData(count = 16) {
   });
 }
 
-// Canlı uygulamada filo boyutu ARTIRILDIĞINDA (bkz. useSimulationEngine.js#
+// Canlı uygulamada filo boyutu ARTIRILDIĞINDA (bkz. useHybridEngine.js#
 // adjustFleetSize) kullanılır — generateInitialAircraftData'nın ürettiği
 // yarı-yarıya ATATÜRK/ADANA ızgara düzenini AYNEN kullanır (o fonksiyonu
 // TEKRAR yazmak yerine `count` kadar taze uçak üretip id/isim/kuyruk

@@ -45,24 +45,46 @@ export default function MissionRouteLayer({ viewer, engine }) {
       // şikayeti). Her waypoint'in KENDİ irtifasını (backend'in path-bytes
       // paketinden gelen alt_msl, ac.altitude ile AYNI birim/ölçekle) aynı
       // faktörle yükselterek çizgi artık uçağın göründüğü irtifada akıyor.
-      entitiesRef.current = routes.map(r => viewer.entities.add({
-        id: `mission-route-${r.key}`,
-        polyline: {
-          positions: Cesium.Cartesian3.fromDegreesArrayHeights(
-            r.waypoints.flatMap(([lat, lon, alt]) => [lon, lat, (alt || 0) * AIRCRAFT_ALTITUDE_DISPLAY_SCALE])
-          ),
-          width: 6,
-          // Koyu bir dış hat (outline), rota hangi zemin/uydu dokusu üzerinden
-          // geçerse geçsin (açık kum, koyu orman, su vb.) sürü renginin
-          // görünürlüğünü garanti eder — sadece dolgu rengi kullanılsaydı
-          // benzer tonlu bir zemin üzerinde rota neredeyse kaybolabilirdi.
-          material: new Cesium.PolylineOutlineMaterialProperty({
-            color: Cesium.Color.fromCssColorString(getSwarmColor(r.swarmId)),
-            outlineColor: Cesium.Color.BLACK,
-            outlineWidth: 2,
-          }),
-        },
-      }));
+      entitiesRef.current = routes.map(r => {
+        const baseColor = Cesium.Color.fromCssColorString(getSwarmColor(r.swarmId));
+        // Siyah sabit bir dış hat yerine AYNI rengin koyulaştırılmış (gölge)
+        // tonu — kontrastı hâlâ sağlıyor ama sürünün kendi rengiyle uyumlu,
+        // her sürü rengi için ayrı ayrı sert/keskin siyah bir çerçeve yerine.
+        const material = new Cesium.PolylineOutlineMaterialProperty({
+          color: baseColor,
+          // 0.6 hâlâ neredeyse siyaha düşüyordu (kullanıcı geri bildirimi) —
+          // 0.25, rengin kendi tonunda kalan, hafif koyulaştırılmış bir
+          // "gölge" veriyor, siyaha yaklaşmadan.
+          outlineColor: baseColor.darken(0.25, new Cesium.Color()),
+          outlineWidth: 2,
+        });
+        return viewer.entities.add({
+          id: `mission-route-${r.key}`,
+          polyline: {
+            positions: Cesium.Cartesian3.fromDegreesArrayHeights(
+              r.waypoints.flatMap(([lat, lon, alt]) => [lon, lat, (alt || 0) * AIRCRAFT_ALTITUDE_DISPLAY_SCALE])
+            ),
+            width: 6,
+            // Koyu bir dış hat (outline), rota hangi zemin/uydu dokusu üzerinden
+            // geçerse geçsin (açık kum, koyu orman, su vb.) sürü renginin
+            // görünürlüğünü garanti eder — sadece dolgu rengi kullanılsaydı
+            // benzer tonlu bir zemin üzerinde rota neredeyse kaybolabilirdi.
+            material,
+            // ÖNEMLİ (asıl "çizgi hiç görünmüyor" hatası): cesiumProviders.js
+            // gerçek arazi yüklendiğinde globe.depthTestAgainstTerrain=true
+            // açıyor — ölçeklenmiş (AIRCRAFT_ALTITUDE_DISPLAY_SCALE) irtifa,
+            // ellipsoid'e göre GERÇEK arazi yüzeyinin altında/çok yakınında
+            // kalabiliyor, bu da polyline'ı TAMAMEN görünmez kılıyordu (sessizce,
+            // hiçbir hata vermeden). AircraftLayer.jsx'in billboard'ları
+            // disableDepthTestDistance ile bunu aşıyor — ama bu SADECE billboard/
+            // point/label'da var, PolylineGraphics'te YOK. Polyline'ın kendi
+            // eşdeğeri depthFailMaterial: derinlik testini "kaybettiğinde" (arazi
+            // arkasında kaldığında) render'dan TAMAMEN düşürmek yerine AYNI
+            // materyalle çizmeye devam eder.
+            depthFailMaterial: material,
+          },
+        });
+      });
     };
 
     const unsub = engine.subscribe(rebuild);

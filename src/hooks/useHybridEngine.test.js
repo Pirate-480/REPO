@@ -65,7 +65,7 @@ describe("useHybridEngine", () => {
     vi.restoreAllMocks();
   });
 
-  it("başlangıçta bekleyen filo yerel SIM motorundan gelir", () => {
+  it("başlangıçta bekleyen filo statik roster'dan gelir", () => {
     const { result } = renderHook(() => useHybridEngine(5, drawingsRef, true));
     expect(result.current.acRef.current).toHaveLength(5);
   });
@@ -88,7 +88,7 @@ describe("useHybridEngine", () => {
     expect(body.formation).toBe("V");
     expect(body.N).toBe(2);
     expect(body.start.lat).toBe(idle[0].currentCoords[0]);
-    // SIM'in rastgele (1500-5000m) irtifası DEĞİL, backend'in kendi
+    // Statik roster'ın sabit (0) irtifası DEĞİL, backend'in kendi
     // zemin+güvenlik payı clamp'inin devreye girmesi için düşük/sabit bir
     // irtifa gönderilmeli (bkz. dispatchToBackend'deki gerekçe — gerçek
     // backend'le canlı testte, ham irtifa gönderilince backend'in irtifa
@@ -254,7 +254,7 @@ describe("useHybridEngine", () => {
     const before = countPlanCalls();
     act(() => { result.current.sendRTB(new Set([dispatchedId, stillIdleId])); });
     // Henüz handoff olmamış uçak için ne yeni bir POST /plan (RTB redirect)
-    // ne de SIM'in sendRTB'si tetiklenir — sadece stillIdleId üsse döner.
+    // ne de roster'ın kendi sendRTB'si tetiklenir — sadece stillIdleId üsse döner.
     expect(countPlanCalls()).toBe(before);
     expect(result.current.acRef.current.find(ac => ac.id === stillIdleId).currentTask).toBe("PISTE_DON");
   });

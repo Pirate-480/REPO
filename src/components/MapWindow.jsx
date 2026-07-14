@@ -1,5 +1,5 @@
 // components/MapWindow.jsx — GCS v4.0 (Cesium 2.5D)
-// İnce orkestratör: simülasyon motoru (useSimulationEngine), seçim (useSelection),
+// İnce orkestratör: gerçek backend motoru (useHybridEngine), seçim (useSelection),
 // throttled snapshot (useThrottledSnapshot) ve harita etkileşimi (useMapInteractions)
 // hook'larını birleştirir; her çizim aracının (bölge/rota/hedef/ölçüm) kendi mod
 // aç/kapa + kaydet/sil/düzenle mantığı kendi hook'unda yaşar (useZoneTool,
@@ -12,7 +12,6 @@ import "cesium/Build/Cesium/Widgets/widgets.css";
 import { latLngToCartesian, groundElevationMeters } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
-import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
 import { useHybridEngine } from "../hooks/useHybridEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
@@ -64,14 +63,11 @@ const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
 export default function MapWindow() {
   //Sistem ayaga kalktiginda kac adet ucan arac olacagini belirler.
   const [aircraftCount, setAircraftCount] = useState(25);
-  const [dataSource, setDataSource] = useState("SIM"); 
   const drawingStore = useDrawingStore();
-  const simEngine = useSimulationEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "SIM");
-  // "Canlı (WS)" artık GERÇEK Python backend'ine bağlanır (bkz. hooks/useHybridEngine.js
-  // dosya başı yorumu) — hibrit model: bekleyen filo yerel SIM motorundan,
-  // dispatch edilen uçaklar gerçek backend mission'ından gelir.
-  const wsEngine  = useHybridEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "WS");
-  const engine    = dataSource === "SIM" ? simEngine : wsEngine;
+  // Tek veri kaynağı: gerçek Python backend'i (bkz. hooks/useHybridEngine.js
+  // dosya başı yorumu) — bekleyen filo statik bir roster, dispatch edilen
+  // uçaklar gerçek backend mission'ından gelir.
+  const engine = useHybridEngine(aircraftCount, drawingStore.drawingsRef);
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
   // useMemo ŞART — bkz. useZoneTool.js#items yorumu: memoize edilmezse
@@ -280,21 +276,10 @@ export default function MapWindow() {
 
   // Canlı filo boyutu değişimi — resetFleet'in AKSİNE hiçbir şeyi (aktif
   // mission'lar, kara kutu, seçim, formasyon modu) silmez, sadece idle
-  // havuzu büyütür/küçültür (bkz. useSimulationEngine.js#adjustFleetSize).
+  // roster'ı büyütür/küçültür (bkz. useHybridEngine.js#adjustFleetSize).
   const handleAircraftCountChange = (count) => {
     setAircraftCount(count);
     engine.adjustFleetSize(count);
-  };
-
-  const handleDataSourceChange = (next) => {
-    if (next === dataSource) return;
-    setDataSource(next);
-    selection.clearSelection();
-    setTargetCoord(null);
-    blackbox.close();
-    handleFormationChange("NONE");
-    // simEngine/wsEngine kendi `active` geçişiyle zaten sıfırlanır (WS bağlanır,
-    // SIM'in interval'i durur) — burada ayrıca resetFleet çağırmaya gerek yok.
   };
 
   useEffect(() => {
@@ -337,9 +322,7 @@ export default function MapWindow() {
         aircraftCount={aircraftCount}
         aircraftCountOptions={AIRCRAFT_COUNT_OPTIONS}
         onAircraftCountChange={handleAircraftCountChange}
-        dataSource={dataSource}
-        onDataSourceChange={handleDataSourceChange}
-        wsStatus={wsEngine.wsStatus}
+        wsStatus={engine.wsStatus}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => !c)}
         onSaveDrawings={fileIO.save}

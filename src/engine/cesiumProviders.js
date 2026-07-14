@@ -5,8 +5,8 @@
 // sunucusundan (Vite'ta `public/`, build sonrası `dist/` kökü) servis edilir.
 //
 // Bu modül SAF (Cesium.Viewer instance'ından bağımsız) provider fabrikaları
-// içerir — React'tan da bağımsızdır, tıpkı store/drawingStore.js ve
-// services/TelemetrySocket.js'teki "closure/factory" deseni gibi.
+// içerir — React'tan da bağımsızdır, tıpkı store/drawingStore.js'teki
+// "closure/factory" deseni gibi.
 
 import * as Cesium from "cesium";
 import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";

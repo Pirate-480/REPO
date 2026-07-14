@@ -12,7 +12,7 @@ from typing import List, Optional, Dict, Any
 from pathlib import Path
 from pyproj import Transformer
 from pydantic import BaseModel
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Response
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HTTPException, Response, Request
 from fastapi.middleware.cors import CORSMiddleware
 from dataclasses import replace
 import numpy as np
@@ -762,7 +762,16 @@ class SwarmEngine:
             effective_v_max = original_v_max * (R_turn / (R_turn + self.max_offset))
             self.center_uav.V_max = max(5.0, effective_v_max)
 
-        self.center_uav.update(dt)
+        # ÖNEMLİ (uçak-uçak izolasyon): lider güncellemesi başarısız olursa
+        # (beklenmedik bir sayısal hata — sıfıra bölme, NaN vb.) bunu
+        # YAKALAYIP SADECE bu sürünün liderini durduruyoruz — aksi halde
+        # istisna simulation_loop'un TÜM sürüleri güncelleyen ortak döngüsüne
+        # kadar yükselip HERKESİN telemetrisini kalıcı olarak dondururdu.
+        try:
+            self.center_uav.update(dt)
+        except Exception as e:
+            print(f"[HATA] Lider UAV güncellemesi başarısız — SADECE bu uçak durduruldu: {e}")
+            self.center_uav.status = "ERROR"
         self.center_uav.V_max = original_v_max
 
         # Takipçilerin izlediği formasyon "slotu" lider ilerledikçe SÜREKLİ
@@ -793,7 +802,15 @@ class SwarmEngine:
             target_z = self.center_uav.z + target_offset[2]
             ff_vx = leader_vx - omega * target_offset[1]
             ff_vy = leader_vy + omega * target_offset[0]
-            self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt, ff_vx, ff_vy)
+            # ÖNEMLİ (uçak-uçak izolasyon, devamı): HER takipçi KENDİ try/except'i
+            # içinde — döngü tek bir ortak blokta olduğundan, bunu sarmazsak
+            # #i'deki bir hata #i+1..N-1'deki takipçilerin hiç güncellenmemesine
+            # (bu tick'te "donmasına") yol açardı. Artık sadece o TEK uçak
+            # etkileniyor, aynı sürüdeki diğerleri (lider dahil) sorunsuz devam ediyor.
+            try:
+                self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt, ff_vx, ff_vy)
+            except Exception as e:
+                print(f"[HATA] Takipçi UAV #{i} güncellemesi başarısız — SADECE bu uçak durduruldu: {e}")
 
     def _fly_towards(self, uav, tx, ty, tz, dt, base_vx=0.0, base_vy=0.0):
         """
@@ -1048,13 +1065,17 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
 # ==============================================================================
 # 5. FASTAPI ENDPOINT'LERİ (Faz E ve F)
 # ==============================================================================
-def _record_mission_request(mission_id: str, payload: MissionPayload) -> None:
+def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_bytes: int) -> None:
     """/debug/missions görünümü için — frontend'den GERÇEKTEN gelen ham
     payload'ı (doğrulamadan/planlamadan ÖNCE, geçerli ya da geçersiz fark
-    etmez) saklar. Sadece teşhis amaçlı, hiçbir planlama akışını etkilemez."""
+    etmez) saklar. Sadece teşhis amaçlı, hiçbir planlama akışını etkilemez.
+    raw_body_bytes: FastAPI'nin Pydantic ile ayrıştırmadan ÖNCEKİ ham HTTP
+    gövdesinin TAM bayt sayısı (request.body() ile alınır) — paket boyutu
+    sorusuna dogru cevap icin."""
     mission_requests[mission_id] = {
         "received_at": time.time(),
         "payload": payload.model_dump(),
+        "request_bytes": raw_body_bytes,
     }
     if len(mission_requests) > MISSION_REQUEST_LOG_MAX:
         oldest_id = next(iter(mission_requests))
@@ -1062,9 +1083,10 @@ def _record_mission_request(mission_id: str, payload: MissionPayload) -> None:
 
 
 @app.post("/plan")
-async def api_plan(payload: MissionPayload, bg_tasks: BackgroundTasks):
+async def api_plan(payload: MissionPayload, request: Request, bg_tasks: BackgroundTasks):
+    raw_body = await request.body()
     mission_id = str(uuid.uuid4())[:8] # Örn: 'a1b2c3d4'
-    _record_mission_request(mission_id, payload)
+    _record_mission_request(mission_id, payload, len(raw_body))
     try:
         validate_mission_payload(payload)
     except ValueError as e:
@@ -1136,6 +1158,10 @@ async def api_debug_missions_data():
             "orbit_center": payload.get("orbit_center"),
             "orbit_radius_m": payload.get("orbit_radius_m"),
             "failure_geometry": mission_failure_geometry.get(mission_id),
+            "request_bytes": entry.get("request_bytes"),
+            "route_packet_bytes": (
+                len(mission_route_packets[mission_id]) if mission_id in mission_route_packets else None
+            ),
         })
     rows.reverse()  # en yeni mission en üstte
     return {"missions": rows}
@@ -1250,6 +1276,11 @@ function renderMapSVG(m) {
   </div>`;
 }
 
+function formatBytes(n) {
+  if (n == null) return null;
+  return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(2)} KB`;
+}
+
 async function refresh() {
   const res = await fetch("/debug/missions/data");
   const data = await res.json();
@@ -1259,11 +1290,13 @@ async function refresh() {
   list.innerHTML = data.missions.map(m => {
     const t = new Date(m.received_at * 1000).toLocaleTimeString("tr-TR", { hour12: false });
     const openAttr = openIds.has(m.mission_id) ? "open" : "";
+    const reqSize = formatBytes(m.request_bytes);
+    const routeSize = formatBytes(m.route_packet_bytes);
     return `<details class="mission" data-id="${m.mission_id}" ${openAttr}>
       <summary>
         <span class="id">${m.mission_id}</span>
         <span class="status ${statusClass(m.status)}">${m.status}</span>
-        <span class="meta">${t} · N=${m.N} · ${m.formation} · wp=${m.waypoints.length}${m.restricted_areas ? " · yasak bölge=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ÇEMBER r=" + m.orbit_radius_m + "m" : ""}</span>
+        <span class="meta">${t} · N=${m.N} · ${m.formation} · wp=${m.waypoints.length}${m.restricted_areas ? " · yasak bölge=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ÇEMBER r=" + m.orbit_radius_m + "m" : ""} · istek=${reqSize}${routeSize ? " · rota paketi=" + routeSize : ""}</span>
       </summary>
       ${renderMapSVG(m)}
       <pre>${JSON.stringify(m, null, 2).replace(/</g, "&lt;")}</pre>
@@ -1326,9 +1359,17 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
 async def simulation_loop():
     dt = 0.02 # 50Hz
     while True:
-        # Aktif olan tüm sürüler için zamanı akıt
+        # Aktif olan tüm sürüler için zamanı akıt. SwarmEngine.update() artık
+        # kendi içinde uçak-uçak izole (bkz. o metodun try/except'leri) — bu
+        # dıştaki try/except, teorik olarak bambaşka bir mission'ın TAMAMEN
+        # beklenmedik bir şekilde patlaması ihtimaline karşı SON bir güvenlik
+        # ağı: tek bir mission'ın çökmesi asla bu paylaşılan döngüyü (ve
+        # dolayısıyla TÜM diğer mission'ların telemetrisini) durdurmasın.
         for mission_id, swarm in list(active_missions.items()):
-            swarm.update(dt)
+            try:
+                swarm.update(dt)
+            except Exception as e:
+                print(f"[HATA] Mission {mission_id} güncellemesi başarısız — SADECE bu mission durduruldu: {e}")
         await asyncio.sleep(dt)
 
 @app.on_event("startup")

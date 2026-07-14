@@ -59,9 +59,9 @@ export default function FormationBar({
         </div>
       )}
 
-      {/* dispatchRoute already auto-groups 2+ dispatched aircraft into a swarm
-          (see useSimulationEngine.js) — "Create Swarm" lets the user group
-          units explicitly BEFORE they move (still parked); dispatchRoute
+      {/* dispatchToBackend already auto-groups 2+ dispatched aircraft into a
+          swarm (see useHybridEngine.js) — "Create Swarm" lets the user group
+          units explicitly BEFORE they move (still parked); dispatchToBackend
           later preserves that swarmId instead of overwriting it. */}
       <div className="command-bar__actions">
         <button

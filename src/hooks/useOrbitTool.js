@@ -4,7 +4,7 @@
 // kullanıcının haritada tıklayacağı BİR sonraki nokta ise kenar noktası
 // (yarıçapı belirler). "DRAW_*" araçlarından farklı olarak drawingStore'a
 // hiçbir şey KAYDETMEZ — bu kalıcı bir şekil değil, anlık bir komuttur
-// (bkz. useSimulationEngine.js#sendOrbit / useHybridEngine.js#sendOrbit).
+// (bkz. useHybridEngine.js#sendOrbit).
 
 import { useEffect, useState } from "react";
 import { haversineMeters } from "../engine/geometry.js";

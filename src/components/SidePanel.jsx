@@ -13,11 +13,6 @@ const MEASURE_MODES = [
   { id:"CIRCLE", label:"Circle", icon:"measure-circle" },
 ];
 
-const DATA_SOURCES = [
-  { id:"SIM", label:"Simulation" },
-  { id:"WS",  label:"Live (WS)" },
-];
-
 const WS_STATUS_META = {
   IDLE:         { color:"#5b6472", label:"Idle" },
   CONNECTING:   { color:"#f5a623", label:"Connecting…" },
@@ -73,8 +68,6 @@ export default function SidePanel({
   aircraftCount = 25,
   aircraftCountOptions = [],
   onAircraftCountChange = () => {},
-  dataSource = "SIM",
-  onDataSourceChange = () => {},
   wsStatus = "IDLE",
   collapsed = false,
   onToggleCollapse = () => {},
@@ -403,38 +396,20 @@ export default function SidePanel({
       case "FLEET":
         return { title: "Fleet", body: (
           <div className="flyout-list">
-            <div className="count-selector" style={dataSource === "WS" ? { opacity: 0.45, pointerEvents: "none" } : undefined}>
+            <div className="count-selector">
               <div className="count-selector__label">
-                Aircraft Count {dataSource === "WS" && "(server-controlled)"}
+                Aircraft Count
+                <span className="source-status">
+                  <span className="source-status__dot" style={{ background: (WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).color }}/>
+                  {(WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).label}
+                </span>
               </div>
               <div className="count-selector__buttons">
                 {aircraftCountOptions.map(count => (
                   <button key={count}
                     className={`count-selector-btn ${aircraftCount === count ? "active" : ""}`}
-                    onClick={() => onAircraftCountChange(count)}
-                    disabled={dataSource === "WS"}>
+                    onClick={() => onAircraftCountChange(count)}>
                     {count}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div className="count-selector">
-              <div className="count-selector__label">
-                Data Source
-                {dataSource === "WS" && (
-                  <span className="source-status">
-                    <span className="source-status__dot" style={{ background: (WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).color }}/>
-                    {(WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).label}
-                  </span>
-                )}
-              </div>
-              <div className="count-selector__buttons">
-                {DATA_SOURCES.map(src => (
-                  <button key={src.id}
-                    className={`count-selector-btn ${dataSource === src.id ? "active" : ""}`}
-                    onClick={() => onDataSourceChange(src.id)}>
-                    {src.label}
                   </button>
                 ))}
               </div>

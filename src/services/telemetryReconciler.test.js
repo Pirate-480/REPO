@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { mergeFrame, STALE_TIMEOUT_MS } from "./telemetryReconciler.js";
-import { TRAIL_MAX } from "../engine/simulationEngine.js";
+import { TRAIL_MAX } from "../engine/telemetryConstants.js";
 
 describe("mergeFrame — yeni ve mevcut uçak birleştirme", () => {
   it("daha önce görülmemiş bir id için yeni bir uçak kaydı oluşturur", () => {

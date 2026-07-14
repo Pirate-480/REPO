@@ -1,15 +1,13 @@
 // hooks/useHybridEngine.js
-// "Canlı (WS)" veri kaynağının YENİ (gerçek Python backend'ine bağlanan)
-// uygulaması — useSimulationEngine/useTelemetrySocket ile AYNI dış yüzeyi
-// sunar (bkz. o iki hook'un başlık yorumları), MapWindow.jsx hangisinin aktif
-// olduğunu bilmeden tüketir.
-//
-// HİBRİT MODEL: backend'de "park hâlinde bekleyen filo" kavramı yok (uçaklar
-// SADECE bir mission planlandığında var oluyor) — bu yüzden bekleyen filo
-// AYNEN yerel useSimulationEngine ile simüle edilir (`sim`). Kullanıcı bir
-// hedefe "gönder" dediği anda (sendToTarget/sendRoute → dispatchToBackend):
-//   1. Seçili uçaklar `sim.acRef.current`'TA KALIR (haritadan KAYBOLMAZ) —
-//      sadece currentTask="GOREV_PLANLANIYOR" olarak işaretlenir. Gerçek
+// Tek veri kaynağı: gerçek Python backend'i (kinematik + planning). Artık
+// istemci tarafında hiçbir sahte fizik/pil/yakıt/rüzgar üretilmiyor — henüz
+// bir backend mission'ına dispatch edilmemiş ("bekleyen/idle") uçaklar STATİK
+// bir roster'dır: üslerinde sabit duran, hiç tick atmayan bir kayıt listesi
+// (bkz. services/TelemetryData.js#generateInitialAircraftData'nın artık sabit
+// "parkta" değerleri). Kullanıcı bir hedefe "gönder" dediği anda
+// (sendToTarget/sendRoute → dispatchToBackend):
+//   1. Seçili uçaklar `acRef.current`'TA KALIR (haritadan KAYBOLMAZ) — sadece
+//      currentTask="GOREV_PLANLANIYOR" olarak işaretlenir. Gerçek
 //      terrain/roadmap planlaması saniyeler sürebileceğinden, uçakları bu süre
 //      boyunca haritadan tamamen silmek kullanıcının "uçakları izleyememesi"ne
 //      yol açıyordu — artık park hâlinde ama GÖRÜNÜR kalıyorlar.
@@ -17,7 +15,7 @@
 //      poll) → ws://.../ws/telemetry/{id} akışı kurulur (bkz.
 //      services/backendMissionClient.js) — GERÇEK MAVLink v2 baytları taşır.
 //   3. İLK telemetri mesajı GERÇEKTEN gelince (handleMavlinkMessages'ın ilk
-//      çağrısı) uçaklar `sim.acRef.current`'tan ÇIKARILIR ve mission'ın canlı
+//      çağrısı) uçaklar `acRef.current`'tan ÇIKARILIR ve mission'ın canlı
 //      (backend'den gelen) konumuna devredilir — yani "elden ele geçiş" idle↔
 //      mission arasında hiçbir görünmezlik boşluğu OLMADAN olur.
 //   4. Gelen MAVLink GLOBAL_POSITION_INT mesajları (mavlinkDecoder.js#decodeMavlinkBatch
@@ -27,7 +25,7 @@
 //      yer-değiştirmez nesne, stale-eviction sıfırdan yazılmaz. Yerel ATATÜRK/
 //      ADANA geofence/çarpışma kontrolü BURADA kasıtlı olarak uygulanmıyor —
 //      backend zaten kendi terrain güvenliğini sunucu tarafında yapıyor.
-//   5. Planlama/bekleme başarısız olursa (uçaklar zaten idle filodan hiç
+//   5. Planlama/bekleme başarısız olursa (uçaklar zaten idle rosterdan hiç
 //      çıkmadığından "geri ekleme" gerekmez) sadece currentTask eski hâline
 //      (BEKLEMEDE) döner.
 //
@@ -37,7 +35,7 @@
 // (missionsRef: Map<localKey, meta>). Uçak DURUMU (missionByIdRef/
 // missionLastSeenAtRef) ise TÜM mission'lar arasında TEK bir paylaşılan Map —
 // bu güvenli, çünkü bir uçak aynı anda sadece bir mission'a atanabilir (idle
-// havuzdan çıkarıldığı için çakışma imkansız) ve mergeFrame'in stale-eviction
+// rosterdan çıkarıldığı için çakışma imkansız) ve mergeFrame'in stale-eviction
 // penceresi (STALE_TIMEOUT_MS) her mission kendi uçaklarını sık sık (~50Hz)
 // güncellediği sürece diğer mission'ların kayıtlarını YANLIŞLIKLA silmez.
 // wsStatus tek bir toplam durumdur (en "iyi" durum önceliklidir: herhangi bir
@@ -49,8 +47,7 @@
 // (mevcut warnNoCommandChannel deseniyle aynı ruhta).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { useSimulationEngine } from "./useSimulationEngine.js";
-import { WS_STATUS } from "../services/TelemetrySocket.js";
+import { WS_STATUS } from "../services/wsStatus.js";
 import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
   DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
@@ -58,10 +55,13 @@ import {
 import { toBackendFormationName } from "../engine/backendFormationMap.js";
 import { mergeFrame } from "../services/telemetryReconciler.js";
 import { mavlinkMessagesToWireRows } from "../services/mavlinkDecoder.js";
-import { IDLE_TASK, ATATURK_COORDS, ADANA_COORDS } from "../services/TelemetryData.js";
+import {
+  generateInitialAircraftData, makeAdditionalAircraft,
+  IDLE_TASK, ATATURK_COORDS, ADANA_COORDS,
+} from "../services/TelemetryData.js";
 
 const ALERT_LOG_MAX = 50;
-// sim'in KENDİ "Sürü Oluştur" swarmId sayacıyla (1,2,3...) ÇAKIŞMAMASI için
+// Rosterin KENDİ "Sürü Oluştur" swarmId sayacıyla (1,2,3...) ÇAKIŞMAMASI için
 // mission swarmId'leri ayrı, yüksek bir aralıktan basılır — aksi halde
 // getSwarmColor aynı sayısal id'yi aynı renkle boyar, iki farklı grup
 // birbirine karışabilirdi.
@@ -71,6 +71,10 @@ const MAX_BACKEND_N = 50;
 // dispatchToBackend içindeki ayrıntılı gerekçe: backend'in kendi zemin+güvenlik
 // payı clamp'inin HER ZAMAN devreye girmesi için kasıtlı olarak düşük.
 const MISSION_REQUEST_ALTITUDE = 0;
+
+function makeBlackbox() {
+  return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
+}
 
 // drawingStore'daki bir "zone" çizimini ([[lat,lng],...], bkz. drawingStore.js
 // dosya başı yorumu) main.py'nin beklediği GeoJSON Feature'a çevirir — GeoJSON
@@ -92,10 +96,17 @@ function zoneToRestrictedFeature(zone) {
 // kuralı bu sırayı kullanır (OPEN en yüksek öncelik).
 const STATUS_PRIORITY = [WS_STATUS.OPEN, WS_STATUS.CONNECTING, WS_STATUS.FAILED];
 
-export function useHybridEngine(initialCount, drawingsRef, active = false) {
-  const sim = useSimulationEngine(initialCount, drawingsRef, active);
+export function useHybridEngine(initialCount, drawingsRef) {
+  // ── Statik roster (bekleyen/park hâlindeki filo) ────────────────────────
+  // Tick YOK, fizik YOK — sadece dizi üzerinde doğrudan alan güncellemesi.
+  const acRef = useRef(generateInitialAircraftData(initialCount));
+  const blackboxRef = useRef(makeBlackbox());
+  const alertLogRef = useRef([]);
+  const legacyMissionsRef = useRef([]); // geriye dönük uyumluluk — bkz. dosya sonundaki dönüş notu
+  const swarmIdCounterRef = useRef(0); // "Sürü Oluştur" ile atanan sıradaki sürü numarası
+  const [fleetVersion, setFleetVersion] = useState(0);
 
-  const combinedAcRef = useRef(sim.acRef.current);
+  const combinedAcRef = useRef(acRef.current);
   const listenersRef = useRef(new Set());
   const missionByIdRef = useRef(new Map());
   const missionLastSeenAtRef = useRef(new Map());
@@ -119,12 +130,10 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
   const missionKeyCounterRef = useRef(0);
   const missionSwarmCounterRef = useRef(0);
   const [wsStatus, setWsStatus] = useState(WS_STATUS.IDLE);
-  // GLOBAL_POSITION_INT rüzgar/ağırlık-merkezi taşımıyor — useTelemetrySocket.js'in
-  // "WS wire protokolü rüzgar taşımıyor" deseniyle aynı: en az bir mission
-  // handoff'tan sonra weatherRef sim'in son (mock) değerinde donar,
-  // centerOfMassRef hep null kalır. UnitDetailsPanel'in okuduğu {dir, speed}
-  // şemasıyla uyumlu.
-  const weatherRef = useRef(sim.weatherRef.current);
+  // GLOBAL_POSITION_INT rüzgar/ağırlık-merkezi taşımıyor ve statik roster hiç
+  // rüzgar üretmiyor — weatherRef kalıcı olarak null (UnitDetailsPanel.jsx
+  // zaten null-güvenli, "No wind data" gösterir).
+  const weatherRef = useRef(null);
   const centerOfMassRef = useRef(null);
   // Backend'in mission planlarken hesapladığı TAM rota (start→goal) — canlı
   // uçuş izinden (ac.trail) FARKLI, bir kez /plan/path-bytes'tan alınıp sabit
@@ -148,15 +157,15 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     return () => listenersRef.current.delete(fn);
   }, []);
 
-  // useSimulationEngine.js#safeAlert ile AYNI iki hedefe yazar: alertLogRef
-  // (SidePanel'in "ALARM" sekmesindeki CANLI liste) VE blackboxRef.current.alerts
-  // (Kara Kutu raporunun "İkaz Özeti" bölümü) — sadece alertLogRef'e yazmak
-  // mesajı canlı listede gösterirdi ama Kara Kutu raporunda hiç görünmezdi.
+  // alertLogRef (SidePanel'in "ALARM" sekmesindeki CANLI liste) VE
+  // blackboxRef.current.alerts (Kara Kutu raporunun "İkaz Özeti" bölümü) —
+  // sadece alertLogRef'e yazmak mesajı canlı listede gösterirdi ama Kara Kutu
+  // raporunda hiç görünmezdi.
   const pushAlert = useCallback((msg, type) => {
     const entry = { msg, type, time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
-    sim.blackboxRef.current.alerts.push(entry);
-    sim.alertLogRef.current = [...sim.alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
-  }, [sim]);
+    blackboxRef.current.alerts.push(entry);
+    alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
+  }, []);
 
   // DEBUG: missionDebugLogRef'i JSON olarak indirir — bkz. dosya başı yorumu.
   // window'a bağlanır (aşağıdaki useEffect) ki tarayıcı konsolundan
@@ -200,46 +209,12 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
 
   const recombine = useCallback(() => {
     const missionAircraft = missionsRef.current.size > 0 ? Array.from(missionByIdRef.current.values()) : [];
-    combinedAcRef.current = [...sim.acRef.current, ...missionAircraft];
-    // En az bir mission handoff olana kadar rüzgar göstergesi sim'in kendi
-    // (mock) rüzgarını izler — herhangi biri handoff olduktan sonra donar
-    // (bkz. weatherRef'in dosya başı yorumu, GLOBAL_POSITION_INT rüzgar taşımıyor).
-    const anyHandedOff = Array.from(missionsRef.current.values()).some(m => m.handedOff);
-    if (!anyHandedOff) {
-      weatherRef.current = sim.weatherRef.current;
-    }
+    combinedAcRef.current = [...acRef.current, ...missionAircraft];
     missionRoutesRef.current = Array.from(missionsRef.current.values())
       .filter(m => m.routeWaypoints)
       .map(m => ({ key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints }));
     notify();
-  }, [sim, notify]);
-
-  // sim'in kendi tick'i (idle filo hareketi/batarya tükenmesi) her ilerlediğinde birleştir.
-  useEffect(() => sim.subscribe(recombine), [sim, recombine]);
-
-  // Veri kaynağı WS'ten SIM'e geri alınırsa TÜM aktif mission'ları sonlandır.
-  useEffect(() => {
-    if (active || missionsRef.current.size === 0) return;
-    for (const meta of missionsRef.current.values()) {
-      meta.abortController.abort();
-      meta.socket?.close();
-      // Henüz handoff olmamışsa (hâlâ "Görev Planlanıyor" etiketiyle idle
-      // filoda görünen uçaklar varsa) etiketi geri al — aksi halde artık hiçbir
-      // mission tarafından takip edilmeyen uçaklar kalıcı olarak bu etikette takılı kalırdı.
-      if (!meta.handedOff) {
-        const pendingIdSet = meta.dispatchedIdSet;
-        sim.acRef.current = sim.acRef.current.map(ac =>
-          pendingIdSet.has(ac.id) ? { ...ac, currentTask: IDLE_TASK } : ac);
-      }
-    }
-    missionsRef.current = new Map();
-    missionByIdRef.current = new Map();
-    missionLastSeenAtRef.current = new Map();
-    missionOwnerRef.current = new Map();
-    centerOfMassRef.current = null;
-    setWsStatus(WS_STATUS.IDLE);
-    recombine();
-  }, [active, sim, recombine]);
+  }, [notify]);
 
   // Unmount'ta bekleyen TÜM mission'ları yarıda bırakma.
   useEffect(() => () => {
@@ -254,15 +229,15 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
   // olduğunu aramaya gerek yok (bkz. dispatchToBackend'in createMissionSocket çağrısı).
   const handleMavlinkMessages = useCallback((localKey, messages) => {
     const meta = missionsRef.current.get(localKey);
-    if (!meta) return; // resetFleet/veri kaynağı değişimiyle bu arada iptal edildi
+    if (!meta) return; // resetFleet'le bu arada iptal edildi
 
     // İLK gerçek telemetri mesajı — uçaklar bu ana kadar "Görev Planlanıyor"
-    // etiketiyle idle filoda GÖRÜNÜR duruyordu (bkz. dosya başı yorumu);
-    // gerçek konum akışı başladığına göre artık idle filodan çıkarılıp
+    // etiketiyle idle rosterda GÖRÜNÜR duruyordu (bkz. dosya başı yorumu);
+    // gerçek konum akışı başladığına göre artık idle rosterdan çıkarılıp
     // mission'ın canlı konumuna devredilirler — hiçbir görünmezlik boşluğu olmadan.
     if (!meta.handedOff) {
       meta.handedOff = true;
-      sim.acRef.current = sim.acRef.current.filter(ac => !meta.dispatchedIdSet.has(ac.id));
+      acRef.current = acRef.current.filter(ac => !meta.dispatchedIdSet.has(ac.id));
       // Sahiplik burada (bu mission'ın İLK gerçek karesinde) devralınır —
       // hem taze idle dispatch'lerde (ilk kez sahiplenilir) hem de bir
       // önceki mission'dan koparılıp buraya yönlendirilmiş uçaklarda (bkz.
@@ -273,7 +248,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     // Backend her UAV'a `sysid = i+1` atıyor (bkz. main.py'nin
     // /ws/telemetry/{mission_id} MAVLink kodlayıcısı) — SIRALAMA, eski JSON
     // satırlarındaki 1-tabanlı `i` alanıyla AYNI, yani meta.originalAircraft'ın
-        // KENDİ indeksine karşılık geliyor.
+    // KENDİ indeksine karşılık geliyor.
     const sysidToAircraftId = new Map(meta.originalAircraft.map((ac, idx) => [idx + 1, ac.id]));
     // Sahipliği başka bir mission'a devretmiş (redirect edilmiş) id'lerin bu
     // ESKİ mission'dan gelen satırları ELENİR — bkz. missionOwnerRef'in
@@ -319,14 +294,14 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     });
 
     recombine();
-  }, [sim, recombine]);
+  }, [recombine]);
 
   // orbitSpec: { center:[lat,lon], radiusMeters } | null — verilirse `goal`
   // (points'in son noktası) çemberin KENAR noktası sayılır; backend oraya
   // vardıktan sonra yeni bir komut verilene kadar sonsuza dek bu merkez
   // etrafında döner (bkz. main.py'nin orbit_center/orbit_radius_m desteği).
   const dispatchToBackend = useCallback(async (points, selectedIds, formationMode, _missionTarget, orbitSpec = null) => {
-    // "pendingIds" burada SADECE henüz handoff OLMAMIŞ (hâlâ idle filoda
+    // "pendingIds" burada SADECE henüz handoff OLMAMIŞ (hâlâ idle rosterda
     // "Görev Planlanıyor" etiketiyle görünen, ama zaten bir POST /plan'a
     // bağlanmış) uçakları idleSelected'tan dışlamak için kullanılır — bunlar
     // ne gerçekten idle'dır (yeniden dispatch edilmemeli) ne de henüz canlı
@@ -334,10 +309,10 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     // liveSelected döngüsü de onları bulamaz — doğru sonuç: hiçbir yere
     // eklenmezler, "zaten bir mission'a bağlı" olarak sessizce atlanırlar.
     const pendingIds = allPendingIds();
-    const idleSelected = sim.acRef.current.filter(ac => selectedIds.has(ac.id) && !pendingIds.has(ac.id));
+    const idleSelected = acRef.current.filter(ac => selectedIds.has(ac.id) && !pendingIds.has(ac.id));
     const idleIds = new Set(idleSelected.map(ac => ac.id));
 
-    // Seçimdeki, HALİHAZIRDA bir mission'a bağlı (idle havuzda OLMAYAN)
+    // Seçimdeki, HALİHAZIRDA bir mission'a bağlı (idle roster'da OLMAYAN)
     // uçaklar da artık dispatch edilebilir — bunlar eski mission'larından
     // SADECE bu alt grup olarak koparılıp yeni hedefe yönlendirilir; eski
     // mission'ın kalan uçakları etkilenmez (bkz. missionOwnerRef'in dosya
@@ -382,8 +357,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     const restrictedAreas = zones.length > 0 ? zones.map(zoneToRestrictedFeature) : null;
 
     // Seçili grup zaten TAMAMEN aynı swarmId'yi paylaşıyorsa (Sürü Oluştur ile
-    // önceden kurulmuş) o korunur — dispatchRoute'daki (useSimulationEngine.js)
-    // AYNI mantık.
+    // önceden kurulmuş) o korunur.
     const sharedSwarmId = selected[0].swarmId;
     const allShareSwarm = selected.length > 1 && sharedSwarmId != null && selected.every(ac => ac.swarmId === sharedSwarmId);
     const missionSwarmId = allShareSwarm ? sharedSwarmId : MISSION_SWARM_ID_BASE + (++missionSwarmCounterRef.current);
@@ -404,7 +378,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     // handleMavlinkMessages'ta yapılır (bkz. dosya başı yorumu). Zaten canlı
     // (redirect edilen) uçaklar için burada yapılacak bir şey yok — eski
     // mission'ın telemetrisi devir anına kadar zaten akmaya devam ediyor.
-    sim.acRef.current = sim.acRef.current.map(ac =>
+    acRef.current = acRef.current.map(ac =>
       dispatchedIdSet.has(ac.id) ? { ...ac, currentTask: "GOREV_PLANLANIYOR" } : ac);
 
     const localKey = ++missionKeyCounterRef.current;
@@ -424,16 +398,14 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
 
     try {
       const { missionId } = await planMission({
-        // ÖNEMLİ: leader.altitude (bizim SIM'in 1500-5000m rastgele irtifası)
-        // GÖNDERİLMEZ. Backend her mission için terrain'e göre dar bir güvenli
-        // irtifa bandı hesaplıyor (zemin+güvenlik payı ile sabit bir tavan
-        // arasında, bu proje için tipik ~1000-2400m) ve roadmap düğümlerini
-        // SADECE bu bant içinde örnekliyor. Backend `payload.alt` ÇOK DÜŞÜKSE
-        // otomatik YÜKSELTİYOR (min_allowed_*_z'ye clamp) ama YÜKSEKSE
-        // İNDİRMİYOR — bizim rastgele irtifamız çoğunlukla bu tavanın
-        // ÜSTÜNDE kalıp "hava şebekesi kopuk / irtifa payı yok" hatasına yol
-        // açıyordu. MISSION_REQUEST_ALTITUDE (0) göndererek backend'in kendi
-        // otomatik yükseltme mantığının HER ZAMAN devreye girmesi sağlanır.
+        // ÖNEMLİ: leader.altitude (idle rosterin sabit 0 değeri) GÖNDERİLMEZ.
+        // Backend her mission için terrain'e göre dar bir güvenli irtifa bandı
+        // hesaplıyor (zemin+güvenlik payı ile sabit bir tavan arasında, bu
+        // proje için tipik ~1000-2400m) ve roadmap düğümlerini SADECE bu bant
+        // içinde örnekliyor. Backend `payload.alt` ÇOK DÜŞÜKSE otomatik
+        // YÜKSELTİYOR (min_allowed_*_z'ye clamp) ama YÜKSEKSE İNDİRMİYOR —
+        // MISSION_REQUEST_ALTITUDE (0) göndererek backend'in kendi otomatik
+        // yükseltme mantığının HER ZAMAN devreye girmesi sağlanır.
         start: { lat: leader.currentCoords[0], lon: leader.currentCoords[1], alt: MISSION_REQUEST_ALTITUDE },
         goal: { lat: goal[0], lon: goal[1], alt: MISSION_REQUEST_ALTITUDE },
         waypoints: viaPoints.length > 0
@@ -446,7 +418,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
         orbit_radius_m: orbitSpec ? orbitSpec.radiusMeters : null,
       }, DEFAULT_API_BASE_URL);
 
-      if (!missionsRef.current.has(localKey)) return; // bu arada resetFleet/veri kaynağı değişimiyle iptal edildi
+      if (!missionsRef.current.has(localKey)) return; // bu arada resetFleet'le iptal edildi
       meta.missionId = missionId;
 
       await waitForMissionReady(missionId, DEFAULT_API_BASE_URL, { signal: abortController.signal });
@@ -463,7 +435,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
       // Planlanan TAM rotayı (start→goal) bir kez çek — telemetri akışını
       // BEKLEMEZ (fire-and-forget), rota çizimi gecikse/başarısız olsa bile
       // canlı konum takibi etkilenmez. Mission bu arada iptal edildiyse
-      // (resetFleet/veri kaynağı değişimi) sessizce atlanır.
+      // (resetFleet) sessizce atlanır.
       fetchMissionRoute(missionId, DEFAULT_API_BASE_URL)
         .then(waypoints => {
           if (!missionsRef.current.has(localKey)) return;
@@ -473,16 +445,16 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
         })
         .catch(() => {}); // rota olmadan da mission tamamen çalışır — sessizce yut
     } catch (err) {
-      // Bu dispatch hâlâ aktif olarak işaretliyse (resetFleet/veri kaynağı
-      // değişimiyle iptal edilmediyse) uçaklar zaten idle filodan hiç
-      // ÇIKMAMIŞTI (bkz. yukarısı) — sadece "Görev Planlanıyor" etiketini
-      // geri al (BEKLEMEDE'ye dön). Meta KAYDI silinmez, sadece dispatchedIdSet
+      // Bu dispatch hâlâ aktif olarak işaretliyse (resetFleet'le iptal
+      // edilmediyse) uçaklar zaten idle rosterdan hiç ÇIKMAMIŞTI (bkz.
+      // yukarısı) — sadece "Görev Planlanıyor" etiketini geri al
+      // (BEKLEMEDE'ye dön). Meta KAYDI silinmez, sadece dispatchedIdSet
       // boşaltılır (uçaklar artık serbest — allPendingIds bunları bloklamamalı)
       // — status=FAILED olarak kalır ki recomputeWsStatus (başka aktif bir
       // mission yoksa) kullanıcıya "az önce bir hata oldu" sinyalini
       // kaybolmadan gösterebilsin (tek-mission sürümündeki davranışla aynı).
       if (missionsRef.current.get(localKey) === meta) {
-        sim.acRef.current = sim.acRef.current.map(ac =>
+        acRef.current = acRef.current.map(ac =>
           dispatchedIdSet.has(ac.id) ? { ...ac, currentTask: IDLE_TASK } : ac);
         // Redirect edilmiş ama BAŞARISIZ olan uçakları eski mission'larına
         // GERİ ver — aksi halde hiçbir mission onları claim etmemiş olur
@@ -501,7 +473,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
       }
       pushAlert(`Mission planning failed: ${err.message}`, "danger");
     }
-  }, [sim, recombine, pushAlert, handleMavlinkMessages, allPendingIds, recomputeWsStatus, drawingsRef]);
+  }, [recombine, pushAlert, handleMavlinkMessages, allPendingIds, recomputeWsStatus, drawingsRef]);
 
   const sendToTarget = useCallback((latlng, selectedIds, formationMode) => {
     dispatchToBackend([latlng], selectedIds, formationMode, latlng);
@@ -512,35 +484,118 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     dispatchToBackend(waypoints, selectedIds, formationMode, waypoints[waypoints.length - 1]);
   }, [dispatchToBackend]);
 
-  // "Çember At" — useSimulationEngine.js#sendOrbit ile AYNI dış yüzey
-  // (center, radiusMeters, edgePoint, selectedIds, formationMode). edgePoint
-  // normal bir "hedef" gibi (zaten çemberin kenarındaki nokta) dispatch
-  // edilir, orbitSpec ile backend'e ayrıca merkez/yarıçap bildirilir.
+  // "Çember At" — center, radiusMeters, edgePoint, selectedIds, formationMode.
+  // edgePoint normal bir "hedef" gibi (zaten çemberin kenarındaki nokta)
+  // dispatch edilir, orbitSpec ile backend'e ayrıca merkez/yarıçap bildirilir.
   const sendOrbit = useCallback((center, radiusMeters, edgePoint, selectedIds, formationMode) => {
     dispatchToBackend([edgePoint], selectedIds, formationMode, edgePoint, { center, radiusMeters });
   }, [dispatchToBackend]);
 
+  // ── Roster'ın kendi (fiziksiz) eylemleri ────────────────────────────────
+
+  // Canlı uygulamada filo boyutunu DEĞİŞTİRİR — resetFleet'in AKSİNE hiçbir
+  // şeyi (aktif mission'lar, kara kutu, seçim, uyarı geçmişi) silmez, sadece
+  // idle roster'ı büyütür/küçültür:
+  //  - BÜYÜTME: makeAdditionalAircraft ile mevcut en yüksek id'den devam eden
+  //    yeni idle uçaklar eklenir (üslerde belirir).
+  //  - KÜÇÜLTME: SADECE gerçekten idle (moving=false, currentTask=IDLE_TASK,
+  //    hiçbir sürüye bağlı değil) uçaklar çıkarılır, en yüksek id'den başlanır
+  //    (en son eklenenler önce gider) — hareket hâlindeki/sürüye bağlı/mission
+  //    uçaklarına ASLA dokunulmaz. Yeterli idle uçak yoksa istenen sayıya
+  //    tam inilemez, mevcut kadarı çıkarılıp bir uyarı basılır.
+  const adjustFleetSizeRoster = useCallback((newCount) => {
+    const current = acRef.current;
+    const diff = newCount - current.length;
+    if (diff === 0) return;
+
+    if (diff > 0) {
+      const maxId = current.reduce((m, ac) => Math.max(m, ac.id), 0);
+      acRef.current = [...current, ...makeAdditionalAircraft(diff, maxId + 1)];
+    } else {
+      const toRemove = -diff;
+      const removableIds = current
+        .filter(ac => !ac.moving && ac.currentTask === IDLE_TASK && ac.swarmId == null)
+        .sort((a, b) => b.id - a.id)
+        .slice(0, toRemove)
+        .map(ac => ac.id);
+      if (removableIds.length < toRemove) {
+        pushAlert(
+          `Only ${removableIds.length}/${toRemove} aircraft could be removed — the rest are active/dispatched/in a swarm.`,
+          "warning"
+        );
+      }
+      const removeSet = new Set(removableIds);
+      acRef.current = current.filter(ac => !removeSet.has(ac.id));
+    }
+    setFleetVersion(v => v + 1);
+    recombine();
+  }, [recombine, pushAlert]);
+
+  // Kullanıcının açık "Sürü Oluştur" eylemi — seçili 2+ uçağa yeni bir
+  // swarmId atar (renk/kimlik), hiçbir hareket/dispatch GEREKTİRMEZ.
+  const formSwarmRoster = useCallback((selectedIds) => {
+    if (!selectedIds || selectedIds.size < 2) return undefined;
+    swarmIdCounterRef.current += 1;
+    const newSwarmId = swarmIdCounterRef.current;
+    acRef.current = acRef.current.map(ac => selectedIds.has(ac.id) ? { ...ac, swarmId: newSwarmId } : ac);
+    recombine();
+    return newSwarmId;
+  }, [recombine]);
+
+  // Seçili uçakları (hangi sürüde olurlarsa olsunlar) tekrar nötr yapar.
+  // Statik rosterdaki park hâlindeki uçaklar hiçbir zaman formationLeaderId/
+  // formationOffset TAŞIMAZ (bu SADECE uçuştaki SIM'in bir kavramıydı) — bu
+  // yüzden "kalan üyeleri yeniden diz" mantığına gerek yok, sadece swarmId
+  // temizlenir.
+  const disbandSwarmRoster = useCallback((selectedIds) => {
+    if (!selectedIds || selectedIds.size === 0) return;
+    acRef.current = acRef.current.map(ac =>
+      selectedIds.has(ac.id) ? { ...ac, swarmId: null, formationLeaderId: null, formationOffset: null } : ac);
+    recombine();
+  }, [recombine]);
+
+  // Sürüler arası HA yer değiştirme — iki uçağın swarmId'sini takas eder
+  // (SwarmSwapModal.jsx'in onay akışının sonucu).
+  const swapSwarmMembershipRoster = useCallback((idA, idB) => {
+    const a = acRef.current.find(ac => ac.id === idA);
+    const b = acRef.current.find(ac => ac.id === idB);
+    if (!a || !b) return;
+    acRef.current = acRef.current.map(ac => {
+      if (ac.id === idA) return { ...ac, swarmId: b.swarmId, formationLeaderId: null, formationOffset: null };
+      if (ac.id === idB) return { ...ac, swarmId: a.swarmId, formationLeaderId: null, formationOffset: null };
+      return ac;
+    });
+    recombine();
+  }, [recombine]);
+
+  // RTB verilen idle (parkta duran) bir uçak fiilen hiçbir yere hareket etmez
+  // (zaten üssünde) — sadece "Üsse Dönüş" etiketiyle işaretlenir, kullanıcıya
+  // komutun kabul edildiğini bildirir.
+  const sendRTBRoster = useCallback((selectedIds) => {
+    acRef.current = acRef.current.map(ac =>
+      selectedIds.has(ac.id)
+        ? { ...ac, rtb: true, currentTask: "PISTE_DON", formationLeaderId: null, formationOffset: null }
+        : ac);
+    recombine();
+  }, [recombine]);
+
   // selectedIds'i idle (HİÇBİR mission'a bağlı olmayan) ve mission'a bağlı diye
   // ikiye ayırır — sadece idle olanlar `fn`'e verilir, geri kalanı için tek
   // bir uyarı basılır. RTB/Sürü Oluştur/Dağıt'ın ORTAK deseni. "GOREV_PLANLANIYOR"
-  // etiketiyle idle filoda GÖRÜNEN ama zaten bir mission'ın dispatchedIdSet'ine
+  // etiketiyle idle rosterda GÖRÜNEN ama zaten bir mission'ın dispatchedIdSet'ine
   // bağlı uçaklar da (henüz mission'a devredilmemiş olsalar bile) mission'a
   // AİT sayılır — RTB gibi bir eylemin, arkada devam eden backend
   // planlamasıyla çelişen bir konum/duruma sürüklemesini önler.
-  // Dönüş DEĞERİ artık `fn`'in dönüşünü (varsa) yukarı taşır — sim.formSwarm'ın
-  // yeni swarmId dönüşü SwarmCreateModal.jsx'e kadar ulaşabilsin diye (bkz.
-  // useSimulationEngine.js). sendRTB/disbandSwarm gibi dönüş değerini
-  // görmezden gelen çağıranlar için davranış AYNI kalır.
   const delegateToIdle = useCallback((selectedIds, fn, actionLabel) => {
     const pendingIdSet = allPendingIds();
-    const idleIdSet = new Set(sim.acRef.current.filter(ac => !pendingIdSet.has(ac.id)).map(ac => ac.id));
+    const idleIdSet = new Set(acRef.current.filter(ac => !pendingIdSet.has(ac.id)).map(ac => ac.id));
     const applicable = new Set([...selectedIds].filter(id => idleIdSet.has(id)));
     if (applicable.size < selectedIds.size) {
       console.warn(`${actionLabel}: seçili unsurlardan bazıları aktif bir backend görevine bağlı — bu ilk sürümde desteklenmiyor, atlandı.`);
     }
     if (applicable.size > 0) return fn(applicable);
     return undefined;
-  }, [sim, allPendingIds]);
+  }, [allPendingIds]);
 
   // RTB artık SADECE idle uçaklarla sınırlı değil — halihazırda bir mission'a
   // bağlı (canlı) uçaklar da dispatchToBackend'in redirect mekanizmasıyla
@@ -548,7 +603,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
   // sendRoute/sendOrbit) üsse yönlendirilebilir. delegateToIdle KASITLI
   // OLARAK kullanılmıyor — o "atlanan" kısım için uyarı basıyor, ama burada
   // o kısım da AYRICA (backend redirect ile) işleniyor, uyarı artık yanlış
-  // olurdu. SIM'in kendi sendRTB'sinden FARKLI olarak (her uçak KENDİ üs
+  // olurdu. Roster'ın kendi sendRTB'sinden FARKLI olarak (her uçak KENDİ üs
   // slotuna, bağımsız gider) canlı grup TEK bir ortak hedefe (liderin kalkış
   // üssü) gönderilir — backend mission modeli tek paylaşılan goal/formation
   // kabul ediyor.
@@ -557,14 +612,15 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     const idleIds = new Set([...selectedIds].filter(id => !pendingIds.has(id)));
     const liveIds = new Set([...selectedIds].filter(id => pendingIds.has(id) && missionByIdRef.current.has(id)));
 
-    if (idleIds.size > 0) sim.sendRTB(idleIds);
+    if (idleIds.size > 0) sendRTBRoster(idleIds);
 
     if (liveIds.size > 0) {
       const leaderAc = missionByIdRef.current.get([...liveIds][0]);
       const base = leaderAc?.origin === "ADANA" ? ADANA_COORDS : ATATURK_COORDS;
       dispatchToBackend([base], liveIds, "NONE", base);
     }
-  }, [sim, allPendingIds, dispatchToBackend]);
+  }, [allPendingIds, dispatchToBackend, sendRTBRoster]);
+
   // Canlı (backend) mission'a bağlı bir alt grup/tekil uçak sürüden
   // ayrılınca artık burada da işlenir — sendRTB'deki AYNI redirect deseni.
   // AYRILAN uçaklara dokunulmaz (eski mission'da aynı rotada uçmaya devam
@@ -578,7 +634,7 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     const idleIds = new Set([...selectedIds].filter(id => !pendingIds.has(id)));
     const liveIds = new Set([...selectedIds].filter(id => pendingIds.has(id) && missionByIdRef.current.has(id)));
 
-    if (idleIds.size > 0) sim.disbandSwarm(idleIds);
+    if (idleIds.size > 0) disbandSwarmRoster(idleIds);
 
     if (liveIds.size > 0) {
       const affectedOwners = new Map(); // ownerKey -> ownerMeta
@@ -593,18 +649,19 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
         dispatchToBackend([ownerMeta.goal], new Set(remaining), ownerMeta.formationMode ?? "NONE", ownerMeta.goal);
       });
     }
-  }, [sim, allPendingIds, dispatchToBackend]);
-  const formSwarm = useCallback((selectedIds) => delegateToIdle(selectedIds, sim.formSwarm, "Sürü Oluştur"), [delegateToIdle, sim]);
+  }, [allPendingIds, dispatchToBackend, disbandSwarmRoster]);
+
+  const formSwarm = useCallback((selectedIds) => delegateToIdle(selectedIds, formSwarmRoster, "Sürü Oluştur"), [delegateToIdle, formSwarmRoster]);
 
   const swapSwarmMembership = useCallback((idA, idB) => {
     const pendingIdSet = allPendingIds();
-    const idleIdSet = new Set(sim.acRef.current.filter(ac => !pendingIdSet.has(ac.id)).map(ac => ac.id));
+    const idleIdSet = new Set(acRef.current.filter(ac => !pendingIdSet.has(ac.id)).map(ac => ac.id));
     if (!idleIdSet.has(idA) || !idleIdSet.has(idB)) {
       console.warn("Sürü Değiştir: seçili uçaklardan biri aktif bir backend görevine bağlı — bu ilk sürümde desteklenmiyor.");
       return;
     }
-    sim.swapSwarmMembership(idA, idB);
-  }, [sim, allPendingIds]);
+    swapSwarmMembershipRoster(idA, idB);
+  }, [allPendingIds, swapSwarmMembershipRoster]);
 
   const resetFleet = useCallback((count) => {
     if (missionsRef.current.size > 0) {
@@ -617,22 +674,23 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
       missionLastSeenAtRef.current = new Map();
       setWsStatus(WS_STATUS.IDLE);
     }
-    sim.resetFleet(count);
-  }, [sim]);
+    acRef.current = generateInitialAircraftData(count);
+    blackboxRef.current = makeBlackbox();
+    alertLogRef.current = [];
+    swarmIdCounterRef.current = 0;
+    setFleetVersion(v => v + 1);
+    recombine();
+  }, [recombine]);
 
-  // Canlı boyut değişimi — SADECE idle havuzu (sim.acRef) etkiler, aktif
-  // mission'lara/canlı uçan uçaklara (missionByIdRef) dokunmaz. sim'in kendi
-  // notify()'ı zaten recombine()'ı tetikliyor (bkz. yukarısındaki
-  // `sim.subscribe(recombine)` efekti) — burada ayrıca çağırmaya gerek yok.
   const adjustFleetSize = useCallback((count) => {
-    sim.adjustFleetSize(count);
-  }, [sim]);
+    adjustFleetSizeRoster(count);
+  }, [adjustFleetSizeRoster]);
 
   return useMemo(() => ({
     acRef: combinedAcRef, subscribe,
-    blackboxRef: sim.blackboxRef, alertLogRef: sim.alertLogRef, missionsRef: sim.missionsRef,
+    blackboxRef, alertLogRef, missionsRef: legacyMissionsRef,
     weatherRef, centerOfMassRef, missionRoutesRef,
     sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership,
-    fleetVersion: sim.fleetVersion, wsStatus, downloadMissionDebugLog,
-  }), [sim, subscribe, sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership, wsStatus, downloadMissionDebugLog]);
+    fleetVersion, wsStatus, downloadMissionDebugLog,
+  }), [subscribe, sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion, wsStatus, downloadMissionDebugLog]);
 }

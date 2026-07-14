@@ -22,8 +22,7 @@
 // DEKLARE EDİLMEMİŞ, transitive) `mavlink-mappings-gen` bağımlılığında var;
 // oraya derinlemesine import etmek kırılgan olurdu. Bunun yerine, MAVLink
 // spesifikasyonunun standart CRC-16/MCRF4XX (X.25) algoritması BURADA
-// doğrudan uygulanıyor — bu projenin KENDİ binaryTelemetryProtocol.js'inde
-// ZATEN aynı algoritma hâlihazırda elle yazılı (crcAccumulate/computeCrc);
+// doğrudan uygulanıyor — standart CRC-16/MCRF4XX (crcAccumulate/computeCrc)
 // aşağıdaki digest() ile birebir aynı matematik. mavlink-mappings-gen'in
 // x25crc'siyle bit-bit aynı sonucu ürettiği canlı bir round-trip testiyle
 // doğrulandı.
@@ -35,11 +34,9 @@
 // güvenli DataView karşılığı — gerçek mesaj sözlüğü (mavlink-mappings) ve
 // gerçek CRC algoritması ÜZERİNE yazılıyor.
 //
-// Senkronizasyon/dayanıklılık deseni, eski (artık kullanılmayan)
-// binaryTelemetryProtocol.js'teki İLE AYNI felsefe: STX (0xFD) aranır, CRC
-// tutmazsa çerçevenin TAMAMI değil sadece 1 bayt atlanıp yeniden senkronize
-// olunur — tek bozuk bir çerçeve, akıştaki diğer geçerli çerçeveleri
-// kaybettirmez.
+// Senkronizasyon/dayanıklılık deseni: STX (0xFD) aranır, CRC tutmazsa
+// çerçevenin TAMAMI değil sadece 1 bayt atlanıp yeniden senkronize olunur —
+// tek bozuk bir çerçeve, akıştaki diğer geçerli çerçeveleri kaybettirmez.
 
 import { MSG_ID_MAGIC_NUMBER } from "mavlink-mappings/dist/lib/magic-numbers.js";
 import * as common from "mavlink-mappings/dist/lib/common.js";

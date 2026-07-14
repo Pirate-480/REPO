@@ -1,7 +1,7 @@
 // services/backendMissionClient.js
 // Gerçek Python backend'iyle (kinematik/main.py) konuşan saf istemci —
-// TelemetrySocket.js ile aynı ruhta: React'tan bağımsız, sadece fetch/WebSocket
-// kullanan küçük bir yüzey. Backend GÖREV BAZLI çalışıyor (sürekli tek bir
+// React'tan bağımsız, sadece fetch/WebSocket kullanan küçük bir yüzey.
+// Backend GÖREV BAZLI çalışıyor (sürekli tek bir
 // telemetri akışı değil): önce POST /plan ile bir mission_id alınır, GET
 // /plan/status/{id} ile "READY" olana kadar (roadmap/yol planlama zaman alır)
 // beklenir, ancak SONRA o mission'a özel ws://.../ws/telemetry/{id} soketine
@@ -66,10 +66,9 @@ export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BA
   }
 }
 
-// Mission'a özel MAVLink telemetri soketi. TelemetrySocket.js'in AKSİNE
-// otomatik yeniden bağlanma YOK — bir mission soketinin kopması "görev
-// bitti/koptu" anlamına gelir (TelemetrySocket.js'in modellediği sürekli-akış
-// senaryosundan farklı, orada kopma geçici bir ağ sorunu sayılıp yeniden denenir).
+// Mission'a özel MAVLink telemetri soketi. Otomatik yeniden bağlanma YOK —
+// bir mission soketinin kopması "görev bitti/koptu" anlamına gelir (sürekli-
+// akış bir WS soketinin modelleyeceği geçici bir ağ sorunu değil).
 // onMessages(messages): messages = [{ sysid, message }, ...] (bkz. mavlinkDecoder.js#decodeMavlinkBatch)
 export function createMissionSocket(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, { onMessages, onError, onClose } = {}) {
   const socket = new WebSocket(`${wsBaseUrl}/ws/telemetry/${missionId}`);

@@ -7,11 +7,11 @@ import { useState } from "react";
 import {
   RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, ATATURK_COORDS, ADANA_COORDS, RISK_LEVELS,
 } from "../services/TelemetryData.js";
-import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/simulationEngine.js";
+import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/telemetryConstants.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import Icon from "./icons/Icon.jsx";
 
-// weatherRef: the wind ref returned by useSimulationEngine/useTelemetrySocket.
+// weatherRef: the wind ref returned by useHybridEngine (always null — see its file header).
 // onCenterAircraft([lat,lng]) / onOpenSwapModal(aircraftId): actions from MapWindow.
 export default function UnitDetailsPanel({
   displayData, missions = [],
@@ -61,7 +61,7 @@ function estimateBatteryMinutes(battery) {
 
 // Estimated range (km) at current fuel + speed (assumed constant) — same
 // pattern as estimateBatteryMinutes, just no threshold (fuel doesn't trigger
-// RTB, see simulationEngine.js's FUEL_DRAIN_PER_TICK comment) — runs until fuel hits zero.
+// RTB) — runs until fuel hits zero.
 function estimateFuelRangeKm(fuel, speed) {
   if (fuel <= 0) return 0;
   const ticksLeft = fuel / FUEL_DRAIN_PER_TICK;

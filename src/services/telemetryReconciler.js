@@ -19,7 +19,7 @@
 // yalıtıyor, bu dosyada ekstra bir şey yapmaya gerek yok).
 
 import { geoDist } from "./RouteOptimizer.js";
-import { TRAIL_MAX } from "../engine/simulationEngine.js";
+import { TRAIL_MAX } from "../engine/telemetryConstants.js";
 import {
   ATATURK_COORDS, ADANA_COORDS, IDLE_TASK, makeAircraftName, makeTailNumber,
   riskLevelFromScore,
@@ -109,8 +109,8 @@ function isValidWireRow(row) {
 }
 
 // state: Map<id, aircraft> — KALICI durum, YERİNDE güncellenir (bkz. dosya başı
-//   "YERİNDE MUTASYON" notu). Çağıran taraf (useTelemetrySocket.js) bu AYNI
-//   Map'i tick'ler arasında saklar; dönüş değeri sadece zincirleme/okunabilirlik
+//   "YERİNDE MUTASYON" notu). Çağıran taraf (useHybridEngine.js) bu AYNI
+//   Map'i mesajlar arasında saklar; dönüş değeri sadece zincirleme/okunabilirlik
 //   için AYNI referansı verir, YENİ bir Map DEĞİLDİR.
 // wireRows: [[id, swarmId, lat, lon, alt, heading, speed], ...]
 // lastSeenAt: Map<id, timestamp> — çağıran taraf bu Map'i tick'ler arasında saklar
