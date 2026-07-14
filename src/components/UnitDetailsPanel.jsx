@@ -7,7 +7,6 @@ import { useState } from "react";
 import {
   RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, ATATURK_COORDS, ADANA_COORDS, RISK_LEVELS,
 } from "../services/TelemetryData.js";
-import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/telemetryConstants.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import Icon from "./icons/Icon.jsx";
 
@@ -50,25 +49,6 @@ function originBaseCoords(origin) {
   return origin === "ADANA" ? ADANA_COORDS : ATATURK_COORDS;
 }
 
-// Estimated minutes remaining until the RTB threshold — derived from the real
-// drain rate (BATTERY_DRAIN_PER_TICK).
-function estimateBatteryMinutes(battery) {
-  const remaining = battery - RTB_BATTERY_THRESHOLD;
-  if (remaining <= 0) return 0;
-  const ticksLeft = remaining / BATTERY_DRAIN_PER_TICK;
-  return (ticksLeft * TICK_MS) / 1000 / 60;
-}
-
-// Estimated range (km) at current fuel + speed (assumed constant) — same
-// pattern as estimateBatteryMinutes, just no threshold (fuel doesn't trigger
-// RTB) — runs until fuel hits zero.
-function estimateFuelRangeKm(fuel, speed) {
-  if (fuel <= 0) return 0;
-  const ticksLeft = fuel / FUEL_DRAIN_PER_TICK;
-  const secondsLeft = (ticksLeft * TICK_MS) / 1000;
-  return secondsLeft * (speed / 3600);
-}
-
 // Formats seconds as "Xm Ys" — same logic as DivePredictionLayer.jsx, kept
 // local since it's not large enough to warrant sharing between the two files.
 function formatEta(seconds) {
@@ -76,7 +56,7 @@ function formatEta(seconds) {
   return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
 }
 
-// Same order/codes as RouteOptimizer.js's WIND_DIRS (N=0°, clockwise in 45° steps)
+// 8-point compass codes (N=0°, clockwise in 45° steps) — matches the backend's dir codes.
 const WIND_DIR_DEGREES = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270, NW: 315 };
 
 // ── Full telemetry card for one aircraft ──────────────────────
@@ -129,14 +109,15 @@ function AircraftCard({
         <Metric label="Altitude" value={ac.altitude.toLocaleString()} unit=" FT"/>
         <Metric label="Battery" value={`${ac.battery.toFixed(0)}`} unit="%" cls={batClass}/>
         <Metric label="Fuel" value={`${ac.fuel.toFixed(0)}`} unit="%" cls={fuelClass}/>
-        <Metric label="Range" value={estimateFuelRangeKm(ac.fuel, ac.speed).toFixed(0)} unit=" km"/>
+        <Metric label="Range" value={ac.fuelRangeKm.toFixed(0)} unit=" km"/>
         <Metric label="Heading" value={`${ac.heading}`}           unit="°"/>
         <Metric label="Signal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
         <Metric label="Origin"   value={ac.origin}                  unit="" small/>
       </div>
 
-      {/* Risk score — same scale as the backend's (kinematik/main.py#_compute_risk);
-          SIM mode uses the client-side equivalent (computeFuelBatteryRisk). */}
+      {/* Risk score — TAMAMEN backend'de hesaplanır (kinematik/main.py#
+          compute_risk_score), periyodik ankette gelir (bkz. useHybridEngine.js).
+          Frontend burada hiçbir oran/eşik hesaplamıyor, olduğu gibi gösteriyor. */}
       <TelemetryMeter
         label="Risk Score"
         value={`${riskScore.toFixed(0)} - ${riskLevel.label}`}
@@ -185,7 +166,7 @@ function AircraftCard({
           <Metric label="Distance to Base"
             value={distKm(ac.currentCoords, originBaseCoords(ac.origin)).toFixed(1)} unit=" km"/>
           <Metric label="Battery Life Left"
-            value={ac.rtb ? "Returning" : ac.battery <= RTB_BATTERY_THRESHOLD ? "At Threshold" : Math.round(estimateBatteryMinutes(ac.battery))}
+            value={ac.rtb ? "Returning" : ac.battery <= RTB_BATTERY_THRESHOLD ? "At Threshold" : Math.round(ac.batteryMinutesRemaining)}
             unit={ac.rtb || ac.battery <= RTB_BATTERY_THRESHOLD ? "" : " min"}
             cls={batClass}/>
           <Metric label="Logged Trail Points" value={ac.trail?.length ?? 0} unit=""/>

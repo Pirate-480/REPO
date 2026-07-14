@@ -53,6 +53,14 @@ describe("useThrottledSnapshot", () => {
     expect(result.current.acs).toHaveLength(2); // TEK güncelleme, en GÜNCEL acRef'i yansıtıyor
   });
 
+  it("missionsRef'i OLDUĞU GİBİ geçirir — hiçbir hesaplama/dönüşüm YAPMAZ (backend zaten hesaplamış olmalı)", () => {
+    const engine = makeEngine([{ id: 1 }]);
+    engine.missionsRef.current = [{ id: 1, target: [40, 29], aircraftCount: 2, progress: 0.42, etaSeconds: 12.3, status: "ACTIVE" }];
+    const selection = makeSelection();
+    const { result } = renderHook(() => useThrottledSnapshot(engine, selection, 200));
+    expect(result.current.missions).toBe(engine.missionsRef.current); // AYNI referans, kopyalanmadı/işlenmedi
+  });
+
   it("unmount olunca subscribe'dan dönen unsub çağrılır", () => {
     const engine = makeEngine([{ id: 1 }]);
     const selection = makeSelection();

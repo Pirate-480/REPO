@@ -1,13 +1,14 @@
 // hooks/useThrottledSnapshot.js
-// Motorun 33ms'de bir mutasyona uğrayan acRef'ini (ve missionsRef'ini),
+// Motorun sürekli mutasyona uğrayan acRef'ini (ve missionsRef'ini),
 // SidePanel/FormationBar/CameraFeed gibi 30fps'e ihtiyacı olmayan tüketiciler
 // için ~5Hz'lik bir React state'e köprüler. Seçim burada anlık olarak
 // birleştirilir (ac.selected) — böylece bu snapshot'ı tüketen tüm alt
 // bileşenler (SidePanel, UnitDetailsPanel) hiçbir değişiklik yapmadan eskisi
-// gibi `ac.selected` okuyabilir. Görevler de aynı anda özetlenip döndürülür.
+// gibi `ac.selected` okuyabilir. Görevler ARTIK burada özetlenmiyor —
+// `engine.missionsRef` zaten backend'in hesapladığı hazır (progress/etaSeconds/
+// status) bir dizi (bkz. useHybridEngine.js#derivedMissionsRef), olduğu gibi geçilir.
 
 import { useEffect, useReducer, useRef } from "react";
-import { summarizeMissions } from "../engine/telemetryConstants.js";
 
 function mergeSelected(list, selectedSet) {
   return list.map(ac => ({ ...ac, selected: selectedSet.has(ac.id) }));
@@ -15,8 +16,7 @@ function mergeSelected(list, selectedSet) {
 
 function buildSnapshot(engine, selection) {
   const acs = mergeSelected(engine.acRef.current, selection.selectedRef.current);
-  const missions = summarizeMissions(engine.missionsRef.current, engine.acRef.current);
-  return { acs, missions };
+  return { acs, missions: engine.missionsRef.current };
 }
 
 export function useThrottledSnapshot(engine, selection, intervalMs = 200) {

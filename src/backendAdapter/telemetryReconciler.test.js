@@ -161,3 +161,50 @@ describe("mergeFrame — geçersiz satır doğrulaması (veri kontrolleri)", () 
     expect(next.has(1)).toBe(true);
   });
 });
+
+describe("mergeFrame — fuel/battery (8./9. alan, main.py#encode_swarm_mavlink_batch'in BATTERY_STATUS/SYS_STATUS'undan)", () => {
+  it("fuel/battery alanları verilmişse yeni kayıtta GERÇEK değerler kullanılır (placeholder DEĞİL)", () => {
+    const row = [1, null, 40.9, 28.8, 2000, 90, 150, 42, 37];
+    const next = mergeFrame(new Map(), [row], new Map());
+    expect(next.get(1).fuel).toBe(42);
+    expect(next.get(1).battery).toBe(37);
+  });
+
+  it("fuel/battery alanları YOKSA (eski/v1 wire satırı) placeholder'a (%100) düşer", () => {
+    const row = [1, null, 40.9, 28.8, 2000, 90, 150];
+    const next = mergeFrame(new Map(), [row], new Map());
+    expect(next.get(1).fuel).toBe(100);
+    expect(next.get(1).battery).toBe(100);
+  });
+
+  it("mevcut bir uçağın fuel/battery'si SONRAKİ karelerde günceli yansıtır", () => {
+    const state = new Map();
+    mergeFrame(state, [[1, null, 40.9, 28.8, 2000, 90, 150, 90, 80]], new Map());
+    expect(state.get(1).fuel).toBe(90);
+    expect(state.get(1).battery).toBe(80);
+    mergeFrame(state, [[1, null, 40.91, 28.81, 2000, 90, 150, 89, 79]], new Map());
+    expect(state.get(1).fuel).toBe(89);
+    expect(state.get(1).battery).toBe(79);
+  });
+
+  it("fuel/battery alanları bu karede YOKSA mevcut uçağın son bilinen değerleri KORUNUR (üzerine yazılmaz)", () => {
+    const state = new Map();
+    mergeFrame(state, [[1, null, 40.9, 28.8, 2000, 90, 150, 60, 55]], new Map());
+    mergeFrame(state, [[1, null, 40.91, 28.81, 2000, 90, 150]], new Map()); // fuel/battery yok
+    expect(state.get(1).fuel).toBe(60);
+    expect(state.get(1).battery).toBe(55);
+  });
+
+  it("yeni bir uçak kaydında riskScore/riskLevel/batteryMinutesRemaining/fuelRangeKm 'henüz gelmedi' placeholder'ıyla kurulur", () => {
+    // Bu alanlar mergeFrame'in DEĞİL, ayrı bir REST anketinin (bkz.
+    // useHybridEngine.js#fetchMissionTelemetryExtra) sorumluluğunda —
+    // mergeFrame sadece ilk render'ın çökmemesi için nötr bir başlangıç kurar.
+    const row = [1, null, 40.9, 28.8, 2000, 90, 150];
+    const next = mergeFrame(new Map(), [row], new Map());
+    const ac = next.get(1);
+    expect(ac.riskScore).toBe(0);
+    expect(ac.riskLevel).toBe("NONE");
+    expect(ac.batteryMinutesRemaining).toBe(0);
+    expect(ac.fuelRangeKm).toBe(0);
+  });
+});

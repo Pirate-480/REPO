@@ -7,6 +7,7 @@ import json
 import threading
 import os
 import sys
+from collections import deque
 import pandas as pd
 from typing import List, Optional, Dict, Any
 from pathlib import Path
@@ -31,6 +32,9 @@ import build_roadmap
 import fast_create_path
 from TerrainMap3D import TerrainMap3D
 from global_terrain import GlobalTerrainMosaic
+from shapely.geometry import Point
+
+from alarms import AlarmManager, TelemetrySnapshot
 
 app = FastAPI(title="UAV Swarm Orchestrator")
 
@@ -226,11 +230,23 @@ _mavlink_seq = 0
 
 
 def encode_swarm_mavlink_batch(swarm) -> bytes:
-    """Sürüdeki her UAV için bir GLOBAL_POSITION_INT MAVLink v2 çerçevesi üretir,
-    hepsini tek bir WS mesajında ardışık olarak birleştirir (mavlinkDecoder.js#
-    decodeMavlinkBatch'in beklediği format). sysid = i+1 — frontend'in
+    """Sürüdeki her UAV için bir GLOBAL_POSITION_INT, bir SYS_STATUS ve bir
+    BATTERY_STATUS MAVLink v2 çerçevesi üretir, hepsini tek bir WS mesajında
+    ardışık olarak birleştirir (mavlinkDecoder.js#decodeMavlinkBatch'in
+    beklediği format). sysid = i+1 — frontend'in
     useHybridEngine.js#sysidToAircraftId eşlemesiyle (orijinal filo dizisindeki
     1-tabanlı indeks) aynı kural.
+
+    SYS_STATUS: pil bilgisini (uav.battery — CoordinatedUAVEngine'in HER
+    tick'te gerçekten hesapladığı, 100'den başlayıp uçuş süresince azalan
+    GERÇEK bir değer) taşıyan standart MAVLink mesajı — battery_remaining
+    alanı (%, 0-100).
+    BATTERY_STATUS: yakıt bilgisini (uav.fuel — battery'den BAĞIMSIZ, AYNI
+    şekilde gerçekten azalan bir kaynak) taşır — battery_remaining alanı
+    burada "yakıt tankı" anlamında kullanılıyor (id=0, tek "battery" örneği).
+    Ölçülmeyen/modellenmeyen diğer alanlar (her iki mesajda da: voltaj, akım,
+    CPU yükü, sıcaklık vb.) MAVLink spesifikasyonunun "bilinmiyor" sentinel
+    değerleriyle (UINT16_MAX, -1) işaretlenir — sahte bir sayı UYDURULMAZ.
     """
     global _mavlink_seq
     now_ms = int(time.time() * 1000) & 0xFFFFFFFF
@@ -247,10 +263,9 @@ def encode_swarm_mavlink_batch(swarm) -> bytes:
         vy_ms = uav.speed * math.sin(uav.yaw)
         # ÖNEMLİ: uav.yaw MATEMATİK açısı (0°=Doğu, SAAT YÖNÜNÜN TERSİNE artar —
         # atan2(dy,dx), UTM x/y üzerinde). MAVLink'in hdg alanı VE frontend'in
-        # AircraftLayer.jsx'i PUSULA açısı bekler (0°=Kuzey, SAAT YÖNÜNDE artar
-        # — bkz. RouteOptimizer.js#calcBearing, SIM motorunun kullandığı AYNI
-        # kural). Bu dönüşüm olmadan uçak ikonları ~90° yanlış yöne (gerçek
-        # rotanın dikine) bakıyordu.
+        # AircraftLayer.jsx'i PUSULA açısı bekler (0°=Kuzey, SAAT YÖNÜNDE artar).
+        # Bu dönüşüm olmadan uçak ikonları ~90° yanlış yöne (gerçek rotanın
+        # dikine) bakıyordu.
         hdg_deg = (90.0 - math.degrees(uav.yaw)) % 360.0
 
         _mavlink.srcSystem = i + 1
@@ -270,7 +285,79 @@ def encode_swarm_mavlink_batch(swarm) -> bytes:
         )
         frames.extend(msg.pack(_mavlink))
 
+        _mavlink_seq = (_mavlink_seq + 1) & 0xFF
+        _mavlink.seq = _mavlink_seq
+        battery_msg = _mavlink.sys_status_encode(
+            0, 0, 0,           # onboard_control_sensors_present/enabled/health — hiç sensör modellenmiyor
+            0,                  # load: CPU yükü — modellenmiyor
+            0xFFFF,             # voltage_battery: bilinmiyor (MAVLink "unknown" sentinel'i)
+            -1,                 # current_battery: bilinmiyor
+            int(round(max(0.0, min(100.0, uav.battery)))),  # battery_remaining (%) — GERÇEK, uav.battery'den
+            0, 0, 0, 0, 0, 0,   # drop_rate_comm/errors_* — izlenmiyor
+        )
+        frames.extend(battery_msg.pack(_mavlink))
+
+        _mavlink_seq = (_mavlink_seq + 1) & 0xFF
+        _mavlink.seq = _mavlink_seq
+        fuel_msg = _mavlink.battery_status_encode(
+            0, 0, 0,                       # id, battery_function, type — hiçbiri anlamlı şekilde modellenmiyor
+            32767,                          # temperature: bilinmiyor (INT16_MAX sentinel'i)
+            [0xFFFF] * 10,                  # voltages: bilinmiyor (hücre başına "yok" sentinel'i)
+            -1, -1, -1,                     # current_battery/current_consumed/energy_consumed: bilinmiyor
+            int(round(max(0.0, min(100.0, uav.fuel)))),  # battery_remaining (%) — GERÇEK, uav.fuel'den ("yakıt tankı")
+        )
+        frames.extend(fuel_msg.pack(_mavlink))
+
     return bytes(frames)
+
+
+# Bir mission'ın SON N tick'inde GERÇEKTEN gönderilen paketlerin (ham
+# alanlar + bunlardan türetilen wire-row) yakalandığı, sınırlı boyutlu
+# (bounded) bir tampon — SADECE /debug/missions sayfasının "Paket İzleyici"
+# sekmesi için (bkz. capture_swarm_packet_snapshot), hiçbir uçuş/telemetri
+# mantığını etkilemez. deque(maxlen=...) en eski kaydı OTOMATİK atar —
+# sınırsız büyümez.
+MISSION_PACKET_LOG_MAX = 2000  # 50Hz'de ~40 saniyelik geçmiş
+mission_packet_log: dict[str, deque] = {}
+
+
+def capture_swarm_packet_snapshot(mission_id: str, swarm, packet_bytes: int | None = None) -> None:
+    """encode_swarm_mavlink_batch'in BU TICK'TE GERÇEKTEN gönderdiği ile
+    AYNI değerleri (yeniden hesaplayarak — MAVLink baytlarını tekrar
+    ÇÖZMEDEN) hem "ham" (İHA'nın o anki gerçek konum/hız/pil/yakıt alanları)
+    hem "wireRow" (frontend'in mavlinkMessagesToWireRows'unun ÜRETTİĞİ İLE
+    AYNI şekil) olarak saklar — kullanıcı /debug/missions sayfasında bu
+    paketleri tek tek (ileri/geri) gezebilir. packet_bytes: bu tick'te WS
+    üzerinden GERÇEKTEN gönderilen MAVLink batch'inin toplam bayt boyutu
+    (çağıran taraf zaten encode_swarm_mavlink_batch'i hesaplayıp gönderdiği
+    için burada YENİDEN hesaplanmaz, olduğu gibi alınır) — None ise (örn.
+    doğrudan test amaçlı çağrılmışsa) paket boyutu bilinmiyor sayılır.
+    """
+    aircraft = []
+    for i, uav in enumerate(swarm.uavs):
+        lon, lat = swarm.geo_transformer.transform(float(uav.x), float(uav.y))
+        vx_ms = uav.speed * math.cos(uav.yaw)
+        vy_ms = uav.speed * math.sin(uav.yaw)
+        hdg_deg = (90.0 - math.degrees(uav.yaw)) % 360.0
+        speed_kmh = math.hypot(vx_ms, vy_ms) * 3.6
+        battery_pct = round(max(0.0, min(100.0, uav.battery)), 1)
+        fuel_pct = round(max(0.0, min(100.0, uav.fuel)), 1)
+        aircraft.append({
+            "aircraftId": i + 1,
+            "raw": {
+                "lat": round(float(lat), 7), "lon": round(float(lon), 7),
+                "alt_m": round(float(uav.z), 2), "hdg_deg": round(hdg_deg, 2),
+                "vx_ms": round(vx_ms, 3), "vy_ms": round(vy_ms, 3),
+                "battery_remaining_pct": battery_pct, "fuel_remaining_pct": fuel_pct,
+            },
+            "wireRow": [
+                i + 1, swarm.formation_name, round(float(lat), 7), round(float(lon), 7),
+                round(float(uav.z), 2), round(hdg_deg, 2), round(speed_kmh, 2),
+                fuel_pct, battery_pct,
+            ],
+        })
+    log = mission_packet_log.setdefault(mission_id, deque(maxlen=MISSION_PACKET_LOG_MAX))
+    log.append({"t": time.time(), "bytes": packet_bytes, "aircraft": aircraft})
 
 
 def _mission_restricted_geojson(payload: MissionPayload):
@@ -505,6 +592,12 @@ def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv
     # deneyebilir ama SONUÇ güvenliği bundan etkilenmez.
     from global_corridor_loader import clear_runtime_restricted_zones, add_runtime_restricted_zone, geometry_from_geojson
     clear_runtime_restricted_zones()
+    # restricted_geometry (terrain.dst_crs'e, yani SwarmEngine'in kendi UTM
+    # x/y'siyle AYNI izdüşüme, zaten reprojekte edilmiş) asagida meta'ya da
+    # eklenir — GEOFENCE_BREACH alarmı (bkz. alarms/rules.py) bu GERÇEK,
+    # kullanıcının çizdiği yasak-bölge geometrisine karşı point-in-polygon
+    # kontrolü yapar; uydurma bir "operasyon alanı" İCAT EDİLMEZ.
+    restricted_geometry = None
     if config.restricted_geojson_path:
         restricted_geometry = geometry_from_geojson(config.restricted_geojson_path, terrain.dst_crs)
         if restricted_geometry is not None:
@@ -593,11 +686,44 @@ def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv
         json.dump(meta, f, ensure_ascii=False, indent=2)
 
     mission_route_packets[mission_id] = encode_route_packet(latlon_df.to_dict("records"))
+    # JSON dosyasına YAZILDIKTAN SONRA eklenir — shapely geometrisi
+    # serileştirilemez, sadece bu fonksiyonun çağıranına (SwarmEngine'e
+    # GEOFENCE_BREACH alarmı için) bellek-içi aktarılır.
+    meta["restricted_geometry"] = restricted_geometry
     return meta
 
 # ==============================================================================
 # 3. KİNEMATİK MOTORLAR
 # ==============================================================================
+# Pil/yakıt azalma hızı — CoordinatedUAVEngine.update()/_fly_towards() HER
+# çağrıldığında `- BATTERY_DRAIN_PER_SECOND * dt` uygulanır. dt'ler üzerinden
+# toplandığında GERÇEK ZAMANDA saniyede %1 (0.01) azalma anlamına gelir (canlı
+# testte doğrulandı: 1000 simüle saniyede %100'den %90'a düştü). Frontend'in
+# ARTIK hiçbir "tahmini azalma hızı" varsaymasına gerek yok — bu sabit,
+# backend'in KENDİ gerçek simülasyon hızıdır, battery/fuel ETA hesapları
+# (bkz. SwarmEngine.get_derived_metrics) bunu kullanır.
+BATTERY_DRAIN_PER_SECOND = 0.01
+# frontend'in eski (silinmiş) services/TelemetryData.js#RTB_BATTERY_THRESHOLD
+# ile AYNI değer — RTB'yi TETİKLEYEN eşik (şu an bu tetikleme hâlâ frontend'de,
+# bkz. useHybridEngine.js; burada SADECE "eşiğe kaç dakika kaldı" tahmini için kullanılır).
+RTB_BATTERY_THRESHOLD_PCT = 15.0
+# Risk skoru hesabı için (eski, silinmiş SIM motorunun computeFuelBatteryRisk'iyle
+# AYNI eşikler/formül — bkz. SwarmEngine.get_derived_metrics).
+LOW_FUEL_THRESHOLD_PCT = 20.0
+LOW_BATTERY_RISK_THRESHOLD_PCT = 20.0
+
+
+def compute_risk_score(battery_pct: float, fuel_pct: float) -> float:
+    """0-100 risk skoru — battery/fuel ikisinden HANGİSİ eşiğe daha yakınsa
+    (oranca) onu esas alır. Eski (silinmiş) frontend SIM'inin
+    computeFuelBatteryRisk'iyle BİREBİR AYNI formül — artık istemci tarafında
+    DEĞİL, burada, backend'in GERÇEK battery/fuel değerleriyle hesaplanıyor.
+    """
+    fuel_ratio = max(0.0, (LOW_FUEL_THRESHOLD_PCT - fuel_pct) / LOW_FUEL_THRESHOLD_PCT)
+    battery_ratio = max(0.0, (LOW_BATTERY_RISK_THRESHOLD_PCT - battery_pct) / LOW_BATTERY_RISK_THRESHOLD_PCT)
+    return round(min(100.0, max(fuel_ratio, battery_ratio) * 100.0), 1)
+
+
 class CoordinatedUAVEngine:
     # orbit_loop_start_idx: verilirse (bkz. main.py'nin orbit mission desteği,
     # _run_global_planner_in_process'in path'e eklediği dairesel kuyruk),
@@ -623,6 +749,11 @@ class CoordinatedUAVEngine:
         self.current_idx = 0
         self.status = "READY"
         self.battery = 100.0
+        # Battery'den (elektronik güç) TAMAMEN BAĞIMSIZ, ayrı bir kaynak —
+        # menzil (range) tahmini buna dayanır. Eskiden (silinmiş SIM'de) sadece
+        # istemci tarafında sahte olarak vardı; artık backend'in KENDİ gerçek
+        # simülasyonunun bir parçası.
+        self.fuel = 100.0
 
         self.V_max = 25.0
         self.speed = 0.0  # Smooth dynamic speed
@@ -631,7 +762,14 @@ class CoordinatedUAVEngine:
         self.g = 9.81
         self.look_ahead_distance = 12.0
 
+        # Bu uçağın en son BAŞARIYLA güncellendiği an (time.monotonic()) —
+        # alarms/rules.py#ConnectionLostRule'un CONNECTION_LOST alarmı için
+        # "son telemetriden bu yana geçen süre"yi hesaplamakta kullanılır
+        # (bkz. SwarmEngine.update()/_fly_towards()'daki güncelleme).
+        self.last_ok_update_ts = time.monotonic()
+
     def update(self, dt: float):
+        self.last_ok_update_ts = time.monotonic()
         if self.status != "FLYING":
             self.speed = 0.0
             return
@@ -695,7 +833,8 @@ class CoordinatedUAVEngine:
         self.x += vx * dt
         self.y += vy * dt
         self.z += vz * dt
-        self.battery = max(0.0, self.battery - 0.01 * dt)
+        self.battery = max(0.0, self.battery - BATTERY_DRAIN_PER_SECOND * dt)
+        self.fuel = max(0.0, self.fuel - BATTERY_DRAIN_PER_SECOND * dt)
 
         if math.fabs(vx) > 0.01 or math.fabs(vy) > 0.01:
             old_yaw = self.yaw
@@ -709,9 +848,21 @@ class CoordinatedUAVEngine:
 
 
 class SwarmEngine:
-    def __init__(self, utm_csv_path: str, N: int, formation_name: str, d: float, crs, orbit_loop_start_idx: int | None = None):
+    def __init__(
+        self, utm_csv_path: str, N: int, formation_name: str, d: float, crs,
+        orbit_loop_start_idx: int | None = None, restricted_geometry=None,
+    ):
         self.N = N
         self.d = d
+        # Kullanıcının bu mission için çizdiği yasak bölge(ler) — terrain'in
+        # dst_crs'ine (yani self.uavs[i].x/y ile AYNI UTM izdüşümüne) zaten
+        # reprojekte edilmiş bir shapely geometrisi (bkz.
+        # _run_global_planner_in_process'in meta["restricted_geometry"]'si).
+        # None ise (bölge çizilmemiş) GEOFENCE_BREACH hiçbir zaman tetiklenmez.
+        self.restricted_geometry = restricted_geometry
+        # Her uçak için AYRI bir AlarmManager — alarm durumu (aktif/pasif,
+        # id, timestamp) uçaklar arasında KARIŞMAZ (bkz. alarms/manager.py).
+        self.alarm_managers = [AlarmManager() for _ in range(N)]
         # SADECE lider (center_uav) döngüyü bilir — takipçiler kendi
         # .update()'lerini hiç çağırmaz (bkz. CoordinatedUAVEngine'in dosya
         # başı yorumu), o yüzden onlara orbit_loop_start_idx VERİLMEZ.
@@ -811,6 +962,124 @@ class SwarmEngine:
                 self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt, ff_vx, ff_vy)
             except Exception as e:
                 print(f"[HATA] Takipçi UAV #{i} güncellemesi başarısız — SADECE bu uçak durduruldu: {e}")
+                # status="ERROR" — alarms/rules.py#MotorFailureRule'un GERÇEK
+                # bir arızayı (uydurma değil) MOTOR_FAILURE alarmı olarak
+                # görebilmesi için (bkz. _evaluate_alarms/telemetry adapter).
+                self.uavs[i].status = "ERROR"
+
+        # Bu tick'te güncellenmiş TÜM uçakların telemetrisi üzerinden alarm
+        # kurallarını değerlendir — bkz. dosya başı "alarms" paket yorumu.
+        self._evaluate_alarms()
+
+    def _build_telemetry_snapshot(self, uav) -> TelemetrySnapshot:
+        """Bir CoordinatedUAVEngine'in o anki durumunu, alarms paketinin
+        anlayacağı jenerik TelemetrySnapshot şekline çevirir — bu METOD
+        (alarms paketinin KENDİSİ DEĞİL) bu projenin simülasyonuna özel
+        "adapter"dır; ileride gerçek İHA telemetrisi entegre edilirse SADECE
+        burada (veya onun için yazılacak eşdeğer bir adapter'da) değişiklik
+        gerekir, alarms/rules.py ve alarms/manager.py'ye DOKUNULMAZ.
+
+        gps_fix ve motor_rpm için bu simülasyonda GERÇEK bir sinyal
+        modellenmiyor — sahte alarm üretmemek için hep "sağlıklı" (gps_fix=
+        True, motor_rpm=None → MotorFailureRule bu alanı atlar) varsayılır;
+        gerçek telemetri bu alanları doldurduğunda ilgili kurallar kendiliğinden
+        devreye girer.
+        """
+        inside_geofence = True
+        if self.restricted_geometry is not None:
+            inside_geofence = not self.restricted_geometry.contains(Point(uav.x, uav.y))
+
+        return TelemetrySnapshot(
+            battery_pct=uav.battery,
+            gps_fix=True,
+            speed_mps=uav.speed,
+            altitude_m=uav.z,
+            motor_rpm=None,
+            motor_status="FAILED" if uav.status == "ERROR" else "OK",
+            is_flying=uav.status == "FLYING",
+            seconds_since_last_update=time.monotonic() - uav.last_ok_update_ts,
+            inside_geofence=inside_geofence,
+        )
+
+    def _evaluate_alarms(self):
+        for i, uav in enumerate(self.uavs):
+            self.alarm_managers[i].evaluate(self._build_telemetry_snapshot(uav))
+
+    def get_active_alarms(self) -> list[dict]:
+        """Frontend'e /alarms/{mission_id} ile döndürülecek düz liste —
+        her alarma, hangi uçağa ait olduğunu belirten aircraftId eklenir
+        (bkz. telemetry_rows()'un AYNI 1-tabanlı uçak numaralandırması)."""
+        alarms = []
+        for i, manager in enumerate(self.alarm_managers):
+            for alarm in manager.get_active_alarms():
+                alarms.append({**alarm.to_dict(), "aircraftId": i + 1})
+        return alarms
+
+    def get_derived_metrics(self) -> dict:
+        """Frontend'e /plan/telemetry-extra/{mission_id} ile döndürülecek,
+        TAMAMEN backend'de hesaplanmış türetilmiş metrikler — risk skoru,
+        battery/fuel ETA'sı (dakika/km) ve mission ilerleme yüzdesi/ETA'sı.
+        Frontend bu değerleri OLDUĞU GİBİ gösterir — hiçbir eşik/oran/hız
+        VARSAYIMI yapmaz (eskiden — silinmiş SIM'in kalıntısı olarak —
+        istemci tarafında TAHMİN edilen bu değerler artık backend'in
+        KENDİ gerçek battery/fuel/hız/rota verisinden hesaplanıyor).
+        """
+        aircraft = []
+        for i, uav in enumerate(self.uavs):
+            fuel_seconds_remaining = uav.fuel / BATTERY_DRAIN_PER_SECOND if uav.fuel > 0 else 0.0
+            fuel_range_km = (fuel_seconds_remaining * uav.speed) / 1000.0
+            battery_minutes_remaining = max(0.0, (uav.battery - RTB_BATTERY_THRESHOLD_PCT) / BATTERY_DRAIN_PER_SECOND / 60.0)
+            aircraft.append({
+                "aircraftId": i + 1,
+                "riskScore": compute_risk_score(uav.battery, uav.fuel),
+                "batteryMinutesRemaining": round(battery_minutes_remaining, 1),
+                "fuelRangeKm": round(fuel_range_km, 1),
+            })
+
+        # Mission ilerlemesi/ETA'sı LİDERİN (center_uav) planlanan rota
+        # üzerindeki GERÇEK konumundan hesaplanır — takipçiler kendi
+        # rotalarını hesaplamaz (bkz. _fly_towards'ın dosya başı yorumu),
+        # o yüzden "sürünün ilerlemesi" anlamlı tek referans liderdir.
+        total_points = self.center_uav.total_points
+        current_idx = min(self.center_uav.current_idx, total_points)
+        progress = min(1.0, max(0.0, current_idx / total_points)) if total_points > 0 else 1.0
+
+        remaining_m = 0.0
+        if current_idx < total_points:
+            xs = self.center_uav.df_utm['x'].to_numpy()
+            ys = self.center_uav.df_utm['y'].to_numpy()
+            zs = self.center_uav.df_utm['z'].to_numpy()
+            # Lider şu an bir sonraki waypoint'e (current_idx) doğru YOLDA —
+            # önce KENDİ o anki konumundan bu hedefe olan KISMİ mesafe
+            # eklenir, sonra current_idx'ten sona kadar TAM bacaklar toplanır.
+            # Bu kısmi mesafe olmadan (eski hâli) uçak henüz varmadan hemen
+            # ÖNCE (son bacakta current_idx==total_points-1 iken) ETA yanlışlıkla
+            # 0'a düşüyordu.
+            remaining_m += math.sqrt(
+                (xs[current_idx] - self.center_uav.x) ** 2
+                + (ys[current_idx] - self.center_uav.y) ** 2
+                + (zs[current_idx] - self.center_uav.z) ** 2
+            )
+            for j in range(current_idx, total_points - 1):
+                remaining_m += math.sqrt(
+                    (xs[j + 1] - xs[j]) ** 2 + (ys[j + 1] - ys[j]) ** 2 + (zs[j + 1] - zs[j]) ** 2
+                )
+        eta_seconds = (remaining_m / self.center_uav.speed) if self.center_uav.speed > 1e-3 else None
+
+        # orbit_loop_start_idx VARSA rota sonsuza dek döner (bkz.
+        # CoordinatedUAVEngine.update()'in orbit dalı) — bu mission ASLA
+        # "DONE" olmaz, sürekli "ACTIVE" kalır (gerçek davranışla tutarlı).
+        is_orbiting = self.center_uav.orbit_loop_start_idx is not None
+        mission_status = "DONE" if (progress >= 1.0 and not is_orbiting) else "ACTIVE"
+
+        return {
+            "aircraft": aircraft,
+            "mission": {
+                "progress": round(progress, 4),
+                "etaSeconds": round(eta_seconds, 1) if eta_seconds is not None else None,
+                "status": mission_status,
+            },
+        }
 
     def _fly_towards(self, uav, tx, ty, tz, dt, base_vx=0.0, base_vy=0.0):
         """
@@ -829,6 +1098,7 @@ class SwarmEngine:
         doğru hızda hareket eder; ham mesafe terimi (k_pos ile) SADECE
         yetişme (geri-besleme) düzeltmesi olarak üstüne eklenir.
         """
+        uav.last_ok_update_ts = time.monotonic()
         dx, dy, dz = tx - uav.x, ty - uav.y, tz - uav.z
         distance = math.sqrt(dx**2 + dy**2 + dz**2)
 
@@ -843,7 +1113,8 @@ class SwarmEngine:
         # tetiklenmez, takipçi liderle birlikte hareket etmeye devam eder.
         if distance < 0.1 and desired_speed < 0.1:
             uav.speed = 0.0
-            uav.battery = max(0.0, uav.battery - 0.01 * dt)
+            uav.battery = max(0.0, uav.battery - BATTERY_DRAIN_PER_SECOND * dt)
+            uav.fuel = max(0.0, uav.fuel - BATTERY_DRAIN_PER_SECOND * dt)
             return
 
         speed = min(uav.V_max, desired_speed)
@@ -867,7 +1138,8 @@ class SwarmEngine:
         uav.x += vx * dt
         uav.y += vy * dt
         uav.z += vz * dt
-        uav.battery = max(0.0, uav.battery - 0.01 * dt)
+        uav.battery = max(0.0, uav.battery - BATTERY_DRAIN_PER_SECOND * dt)
+        uav.fuel = max(0.0, uav.fuel - BATTERY_DRAIN_PER_SECOND * dt)
 
         if abs(vx) > 0.01 or abs(vy) > 0.01:
             uav.yaw = math.atan2(vy, vx)
@@ -955,6 +1227,7 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
                     d=15.0,
                     crs=meta["dst_crs"],
                     orbit_loop_start_idx=meta.get("orbit_loop_start_idx"),
+                    restricted_geometry=meta.get("restricted_geometry"),
                 )
                 mission_statuses[mission_id] = "READY"
                 print(
@@ -1116,6 +1389,36 @@ async def api_status(mission_id: str):
     status = mission_statuses.get(mission_id, "NOT_FOUND")
     return {"mission_id": mission_id, "status": status}
 
+# Alarm üretimi TAMAMEN backend'de yapılır (bkz. alarms/ paketi,
+# SwarmEngine._evaluate_alarms) — frontend SADECE bu uç noktadan gelen aktif
+# alarmları gösterir, kendi tarafında hiçbir alarm/eşik hesabı yapmaz.
+@app.get("/alarms/{mission_id}")
+async def api_alarms(mission_id: str):
+    swarm = active_missions.get(mission_id)
+    if swarm is None:
+        raise HTTPException(status_code=404, detail="Mission bulunamadı veya henüz hazır değil.")
+    return {"mission_id": mission_id, "alarms": swarm.get_active_alarms()}
+
+# Risk skoru, battery/fuel ETA'sı ve mission ilerleme/ETA'sı TAMAMEN backend'de
+# hesaplanır (bkz. SwarmEngine.get_derived_metrics) — frontend bu değerleri
+# olduğu gibi gösterir, kendi tarafında hiçbir tahmin/oran hesabı yapmaz.
+@app.get("/plan/telemetry-extra/{mission_id}")
+async def api_telemetry_extra(mission_id: str):
+    swarm = active_missions.get(mission_id)
+    if swarm is None:
+        raise HTTPException(status_code=404, detail="Mission bulunamadı veya henüz hazır değil.")
+    return {"mission_id": mission_id, **swarm.get_derived_metrics()}
+
+# mission_packet_log'a websocket_telemetry tarafından yakalanan ham paketleri
+# /debug/missions sayfasının "Paket İzleyici" bölümüne döndürür — SADECE
+# teşhis amaçlı, hiçbir uçuş/telemetri mantığını etkilemez.
+@app.get("/debug/missions/{mission_id}/packets")
+async def api_debug_mission_packets(mission_id: str):
+    log = mission_packet_log.get(mission_id)
+    if not log:
+        return {"mission_id": mission_id, "packets": []}
+    return {"mission_id": mission_id, "packets": list(log)}
+
 # ==============================================================================
 # 6. DEBUG GÖRÜNÜMÜ — frontend'den /plan'e gelen ham paketleri (seçili uçak
 # sayısı/formasyon, yasak bölge koordinatları, hedef, ara noktalar, çember
@@ -1190,9 +1493,31 @@ async def api_debug_missions_page():
   .maplegend { display:flex; gap:12px; font-size:10px; color:#8a94a6; padding:2px 4px 4px; }
   .maplegend span { display:inline-flex; align-items:center; gap:4px; }
   .dot { width:8px; height:8px; border-radius:50%; display:inline-block; }
+  .pv { border:1px solid #2a3040; border-radius:6px; margin-bottom:16px; padding:10px 14px; background:#12151d; }
+  .pv h2 { font-size:13px; color:#8ab4f8; margin:0 0 10px; }
+  .pv-controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:8px; }
+  .pv select, .pv button { background:#1a1f2b; color:#d7dde5; border:1px solid #2a3040; border-radius:4px; padding:4px 10px; font-family:inherit; font-size:12px; cursor:pointer; }
+  .pv button:disabled { opacity:0.4; cursor:default; }
+  .pv-counter { color:#8a94a6; font-size:12px; }
+  .pv-ac { border:1px solid #232838; border-radius:4px; padding:8px; margin-top:8px; }
+  .pv-ac-title { color:#facc15; font-size:12px; font-weight:700; margin-bottom:4px; }
+  .pv-cols { display:flex; gap:16px; flex-wrap:wrap; }
+  .pv-cols > div { min-width:220px; }
+  .pv-cols h3 { font-size:11px; color:#8a94a6; margin:0 0 4px; }
 </style></head>
 <body>
 <h1>/plan paket izleyici — frontend'den gelen ham istekler (en yeni üstte, otomatik yenilenir)</h1>
+<div class="pv">
+  <h2>Paket İzleyici — WS ile gönderilen ham MAVLink alanları ve işlenmiş wire row</h2>
+  <div class="pv-controls">
+    <select id="pv-mission"><option value="">Mission seç…</option></select>
+    <button id="pv-load">Yükle</button>
+    <button id="pv-prev" disabled>&larr; Geri</button>
+    <span class="pv-counter" id="pv-counter">—</span>
+    <button id="pv-next" disabled>İleri &rarr;</button>
+  </div>
+  <div id="pv-body"><div id="empty">Henüz paket yüklenmedi…</div></div>
+</div>
 <div id="list"><div id="empty">Henüz mission yok…</div></div>
 <script>
 function statusClass(s) {
@@ -1281,9 +1606,72 @@ function formatBytes(n) {
   return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(2)} KB`;
 }
 
+// --- Paket İzleyici: seçilen mission'ın WS ile GERÇEKTEN gönderilen son N
+// paketini (ham İHA alanları + işlenmiş wire row) Prev/Next ile adım adım
+// gezmek için. /debug/missions/{mission_id}/packets'ten çeker, mevcut
+// refresh() döngüsüne dokunmaz (bağımsız, kendi state'i var).
+let pvPackets = [];
+let pvIndex = 0;
+
+function pvRenderCurrent() {
+  const body = document.getElementById("pv-body");
+  const counter = document.getElementById("pv-counter");
+  const prevBtn = document.getElementById("pv-prev");
+  const nextBtn = document.getElementById("pv-next");
+  if (!pvPackets.length) {
+    body.innerHTML = '<div id="empty">Bu mission için henüz yakalanmış paket yok…</div>';
+    counter.textContent = "—";
+    prevBtn.disabled = true; nextBtn.disabled = true;
+    return;
+  }
+  prevBtn.disabled = pvIndex <= 0;
+  nextBtn.disabled = pvIndex >= pvPackets.length - 1;
+  const pkt = pvPackets[pvIndex];
+  const t = new Date(pkt.t * 1000).toLocaleTimeString("tr-TR", { hour12: false });
+  const sizeLabel = formatBytes(pkt.bytes);
+  counter.textContent = `Paket ${pvIndex + 1} / ${pvPackets.length} — ${t}${sizeLabel ? " · " + sizeLabel : ""}`;
+  body.innerHTML = pkt.aircraft.map(ac => `
+    <div class="pv-ac">
+      <div class="pv-ac-title">İHA #${ac.aircraftId}</div>
+      <div class="pv-cols">
+        <div>
+          <h3>Ham MAVLink alanları</h3>
+          <pre>${JSON.stringify(ac.raw, null, 2)}</pre>
+        </div>
+        <div>
+          <h3>Wire row (işlenmiş)</h3>
+          <pre>${JSON.stringify(ac.wireRow, null, 2)}</pre>
+        </div>
+      </div>
+    </div>`).join("");
+}
+
+async function pvLoad() {
+  const missionId = document.getElementById("pv-mission").value;
+  if (!missionId) return;
+  const res = await fetch(`/debug/missions/${missionId}/packets`);
+  const data = await res.json();
+  pvPackets = data.packets || [];
+  pvIndex = pvPackets.length ? pvPackets.length - 1 : 0; // en yeni paketten başla
+  pvRenderCurrent();
+}
+
+document.getElementById("pv-load").addEventListener("click", pvLoad);
+document.getElementById("pv-prev").addEventListener("click", () => { if (pvIndex > 0) { pvIndex--; pvRenderCurrent(); } });
+document.getElementById("pv-next").addEventListener("click", () => { if (pvIndex < pvPackets.length - 1) { pvIndex++; pvRenderCurrent(); } });
+
+function pvSyncMissionOptions(missions) {
+  const sel = document.getElementById("pv-mission");
+  const current = sel.value;
+  const ids = missions.map(m => m.mission_id);
+  sel.innerHTML = '<option value="">Mission seç…</option>' + ids.map(id => `<option value="${id}">${id}</option>`).join("");
+  if (ids.includes(current)) sel.value = current;
+}
+
 async function refresh() {
   const res = await fetch("/debug/missions/data");
   const data = await res.json();
+  pvSyncMissionOptions(data.missions);
   const list = document.getElementById("list");
   if (!data.missions.length) { list.innerHTML = '<div id="empty">Henüz mission yok…</div>'; return; }
   const openIds = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.id));
@@ -1329,7 +1717,9 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
     
     try:
         while True:
-            await websocket.send_bytes(encode_swarm_mavlink_batch(swarm))
+            batch = encode_swarm_mavlink_batch(swarm)
+            await websocket.send_bytes(batch)
+            capture_swarm_packet_snapshot(mission_id, swarm, len(batch))
             await asyncio.sleep(0.02)
 
     except WebSocketDisconnect:

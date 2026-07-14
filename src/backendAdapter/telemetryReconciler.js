@@ -1,7 +1,8 @@
-// services/telemetryReconciler.js
-// WS wire protokolü sadece [UAV_ID, Swarm_ID, Lat, Lon, Alt, Heading, Speed] taşıyor
-// (7 alan), ama uygulamanın uçak şeması ~20 alan bekliyor (bkz. TelemetryData.js'in
-// generateInitialAircraftData'sı). Bu modül, gelen dar wire satırlarını mevcut geniş
+// backendAdapter/telemetryReconciler.js
+// WS wire protokolü [UAV_ID, Swarm_ID, Lat, Lon, Alt, Heading, Speed, Fuel,
+// Battery] taşıyor (9 alan), ama uygulamanın uçak şeması ~20 alan bekliyor
+// (bkz. TelemetryData.js'in generateInitialAircraftData'sı). Bu modül, gelen
+// dar wire satırlarını mevcut geniş
 // şemayla birleştirir: bazı alanlar wire'dan her frame'de gelir, bazıları ilk
 // görüldüğünde türetilip donar, bazıları (trail, selected) lokal olarak korunur/
 // biriktirilir, kalanlar backend henüz göndermediği için sabit placeholder değerler
@@ -18,20 +19,12 @@
 // — `{...ac, selected}` render'a giden veriyi canlı mutasyondan ZATEN
 // yalıtıyor, bu dosyada ekstra bir şey yapmaya gerek yok).
 
-import { geoDist } from "./RouteOptimizer.js";
 import { TRAIL_MAX } from "../engine/telemetryConstants.js";
-import {
-  ATATURK_COORDS, ADANA_COORDS, IDLE_TASK, makeAircraftName, makeTailNumber,
-  riskLevelFromScore,
-} from "./TelemetryData.js";
+import { IDLE_TASK, makeAircraftName, makeTailNumber } from "../services/TelemetryData.js";
 
 // Bir UAV art arda kaç ms görünmezse filodan düşürülür — paket kaybı/jitter
 // toleransı için kısa süreli yoklukta son bilinen konum korunur.
 export const STALE_TIMEOUT_MS = 5000;
-
-function nearestOrigin(coords) {
-  return geoDist(coords, ATATURK_COORDS) <= geoDist(coords, ADANA_COORDS) ? "ATATÜRK" : "ADANA";
-}
 
 // ── İz halka tamponu ─────────────────────────────────────────────────────
 // Eskiden her tick'te `[...prev.trail, coords].slice(-TRAIL_MAX)` ile TÜM iz
@@ -112,9 +105,15 @@ function isValidWireRow(row) {
 //   "YERİNDE MUTASYON" notu). Çağıran taraf (useHybridEngine.js) bu AYNI
 //   Map'i mesajlar arasında saklar; dönüş değeri sadece zincirleme/okunabilirlik
 //   için AYNI referansı verir, YENİ bir Map DEĞİLDİR.
-// wireRows: [[id, swarmId, lat, lon, alt, heading, speed], ...]
+// wireRows: [[id, swarmId, lat, lon, alt, heading, speed, fuel?, battery?], ...]
 // lastSeenAt: Map<id, timestamp> — çağıran taraf bu Map'i tick'ler arasında saklar
 // Dönüş: `state` (aynı referans, mutasyona uğramış)
+//
+// riskScore/riskLevel VE batteryMinutesRemaining/fuelRangeKm bu wire-row'da
+// YOK — bunlar artık MAVLink'in yüksek frekanslı (50Hz) akışından değil,
+// backend'in AYRI ve seyrek (2sn'de bir) hesapladığı bir REST uç noktasından
+// (bkz. useHybridEngine.js#fetchMissionTelemetryExtra) gelir; mergeFrame
+// SADECE "henüz gelmedi" placeholder'ını kurar, poll sonucu ayrıca üzerine yazar.
 export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
   const seenIds = new Set();
 
@@ -123,13 +122,14 @@ export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
       console.warn("Geçersiz telemetri satırı atlandı:", row);
       continue;
     }
-    // fuel/riskScore (8./9. alan) wire v2 ile eklendi — eksikse (v1 kaynak)
-    // placeholder değerlere düşülür, geriye dönük uyumluluk korunur.
-    const [id, swarmId, lat, lon, alt, heading, speed, rawFuel, rawRiskScore] = row;
+    // fuel (8. alan) VE battery (9. alan) — ikisi de GERÇEK backend verisi
+    // (main.py#encode_swarm_mavlink_batch'in BATTERY_STATUS/SYS_STATUS
+    // mesajlarından) — eksikse (ör. eski backend) placeholder'a düşülür.
+    const [id, swarmId, lat, lon, alt, heading, speed, rawFuel, rawBattery] = row;
     const hasFuel = Number.isFinite(rawFuel);
-    const hasRisk = Number.isFinite(rawRiskScore);
+    const hasBattery = Number.isFinite(rawBattery);
     const fuel = hasFuel ? rawFuel : 100;
-    const riskScore = hasRisk ? rawRiskScore : 0;
+    const battery = hasBattery ? rawBattery : 100;
     seenIds.add(id);
     lastSeenAt.set(id, now);
     const currentCoords = [lat, lon];
@@ -141,11 +141,22 @@ export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
       pushTrailPoint(ring, currentCoords);
       const ac = {
         id, swarmId, name: makeAircraftName(id - 1), tailNumber: makeTailNumber(id - 1),
-        origin: nearestOrigin(currentCoords),
+        // PLACEHOLDER: bu ANLIK ilk değer — handleMavlinkMessages
+        // (useHybridEngine.js), mergeFrame'in HEMEN ardından, SENKRON olarak
+        // uçağın GERÇEK (dispatch edilmeden önce roster'dan zaten bilinen)
+        // origin'iyle üzerine yazar; bu placeholder hiçbir render'da/kullanıcıya
+        // GÖRÜNMEZ.
+        origin: "ATATÜRK",
         currentCoords, targetCoords: currentCoords, waypoints: [],
-        heading, speed, altitude: alt, fuel, riskScore, riskLevel: riskLevelFromScore(riskScore),
+        heading, speed, altitude: alt, fuel, battery,
+        // PLACEHOLDER: "henüz gelmedi" — birkaç saniye içinde backend'in
+        // /plan/telemetry-extra/{mission_id} anketi (bkz. useHybridEngine.js)
+        // bunları GERÇEK değerlerle üzerine yazar; frontend'in kendisi hiçbir
+        // oran/eşik/hız VARSAYIMI yapmaz.
+        riskScore: 0, riskLevel: "NONE",
+        batteryMinutesRemaining: 0, fuelRangeKm: 0,
         // PLACEHOLDER: backend henüz göndermiyor
-        pitch: 0, roll: 0, battery: 100, signalStrength: 100,
+        pitch: 0, roll: 0, signalStrength: 100,
         moving: true, rtb: false, geofenceAlert: false,
         currentTask: IDLE_TASK, selected: false,
       };
@@ -171,7 +182,7 @@ export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
       prev.speed = speed;
       prev.altitude = alt;
       if (hasFuel) prev.fuel = fuel;
-      if (hasRisk) { prev.riskScore = riskScore; prev.riskLevel = riskLevelFromScore(riskScore); }
+      if (hasBattery) prev.battery = battery;
       prev.moving = true;
     }
   }

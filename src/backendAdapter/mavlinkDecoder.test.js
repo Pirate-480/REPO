@@ -3,7 +3,7 @@ import { MavLinkProtocolV2 } from "node-mavlink";
 import { common, minimal } from "mavlink-mappings";
 import { decodeMavlinkBatch, mavlinkMessagesToWireRows } from "./mavlinkDecoder.js";
 
-const { GlobalPositionInt, Attitude } = common;
+const { GlobalPositionInt, Attitude, SysStatus, BatteryStatus } = common;
 const { Heartbeat } = minimal;
 
 // Gerçek node-mavlink serialize yolunu kullanır — bu yüzden test, bizim
@@ -14,6 +14,35 @@ function makeGlobalPositionInt(overrides = {}) {
   Object.assign(msg, {
     timeBootMs: 1000, lat: 409769000, lon: 288146000, alt: 2500000,
     relativeAlt: 2500000, vx: 500, vy: 0, vz: 0, hdg: 9000,
+    ...overrides,
+  });
+  return msg;
+}
+
+// main.py#encode_swarm_mavlink_batch'in her uçak için AYRICA gönderdiği pil
+// mesajı — sadece batteryRemaining (%) ilgimizi çekiyor, diğer alanlar
+// backend'in de gönderdiği "bilinmiyor" sentinel'leriyle dolduruluyor.
+function makeSysStatus(overrides = {}) {
+  const msg = new SysStatus();
+  Object.assign(msg, {
+    onboardControlSensorsPresent: 0, onboardControlSensorsEnabled: 0, onboardControlSensorsHealth: 0,
+    load: 0, voltageBattery: 0xffff, currentBattery: -1,
+    batteryRemaining: 80, dropRateComm: 0, errorsComm: 0,
+    errorsCount1: 0, errorsCount2: 0, errorsCount3: 0, errorsCount4: 0,
+    ...overrides,
+  });
+  return msg;
+}
+
+// main.py#encode_swarm_mavlink_batch'in her uçak için AYRICA gönderdiği yakıt
+// mesajı — battery_remaining alanı burada "yakıt tankı" anlamında kullanılır.
+function makeBatteryStatus(overrides = {}) {
+  const msg = new BatteryStatus();
+  Object.assign(msg, {
+    id: 0, batteryFunction: 0, type: 0, temperature: 32767,
+    voltages: Array.from({ length: 10 }, () => 0xffff), currentBattery: -1,
+    currentConsumed: -1, energyConsumed: -1,
+    batteryRemaining: 90,
     ...overrides,
   });
   return msg;
@@ -60,6 +89,22 @@ describe("decodeMavlinkBatch — gerçek MAVLink v2 çerçeveleri çözer", () =
     expect(messages).toHaveLength(1); // sadece GLOBAL_POSITION_INT listeye eklendi
     expect(messages[0].message).toBeInstanceOf(GlobalPositionInt);
     expect(messages[0].message.lat).toBe(410010000);
+  });
+
+  it("SYS_STATUS çerçevesini (pil bilgisi) doğru çözer", () => {
+    const frame = encodeMessage(makeSysStatus({ batteryRemaining: 42 }), 1);
+    const messages = decodeMavlinkBatch(frame);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].message).toBeInstanceOf(SysStatus);
+    expect(messages[0].message.batteryRemaining).toBe(42);
+  });
+
+  it("BATTERY_STATUS çerçevesini (yakıt bilgisi) doğru çözer — dizi alanları (voltages) sorun çıkarmaz", () => {
+    const frame = encodeMessage(makeBatteryStatus({ batteryRemaining: 77 }), 1);
+    const messages = decodeMavlinkBatch(frame);
+    expect(messages).toHaveLength(1);
+    expect(messages[0].message).toBeInstanceOf(BatteryStatus);
+    expect(messages[0].message.batteryRemaining).toBe(77);
   });
 
   it("birden fazla sysid'in (UAV) çerçevelerini tek bir buffer'da sırayla doğru çözer", () => {
@@ -142,10 +187,43 @@ describe("mavlinkMessagesToWireRows", () => {
     expect(rows).toEqual([]);
   });
 
-  it("ATTITUDE gibi GlobalPositionInt olmayan mesajları yok sayar", () => {
+  it("ATTITUDE gibi GlobalPositionInt/SysStatus olmayan mesajları yok sayar", () => {
     const msg = new Attitude();
     Object.assign(msg, { timeBootMs: 0, roll: 0, pitch: 0, yaw: 0, rollspeed: 0, pitchspeed: 0, yawspeed: 0 });
     const rows = mavlinkMessagesToWireRows([{ sysid: 1, message: msg }], new Map([[1, 42]]), 7);
+    expect(rows).toEqual([]);
+  });
+
+  it("AYNI sysid'in GLOBAL_POSITION_INT, SYS_STATUS ve BATTERY_STATUS mesajlarını TEK satırda birleştirir (fuel=8., battery=9. alan)", () => {
+    const messages = [
+      { sysid: 1, message: makeGlobalPositionInt({ lat: 409769000, lon: 288146000 }) },
+      { sysid: 1, message: makeSysStatus({ batteryRemaining: 63 }) },
+      { sysid: 1, message: makeBatteryStatus({ batteryRemaining: 55 }) },
+    ];
+    const rows = mavlinkMessagesToWireRows(messages, new Map([[1, 42]]), 7);
+    expect(rows).toHaveLength(1);
+    const [id, , , , , , , fuel, battery] = rows[0];
+    expect(id).toBe(42);
+    expect(fuel).toBe(55);
+    expect(battery).toBe(63);
+  });
+
+  it("battery_remaining=-1 (bilinmiyor sentinel'i) hem fuel hem battery alanını undefined bırakır", () => {
+    const messages = [
+      { sysid: 1, message: makeGlobalPositionInt() },
+      { sysid: 1, message: makeSysStatus({ batteryRemaining: -1 }) },
+      { sysid: 1, message: makeBatteryStatus({ batteryRemaining: -1 }) },
+    ];
+    const rows = mavlinkMessagesToWireRows(messages, new Map([[1, 42]]), 7);
+    expect(rows[0][7]).toBeUndefined(); // fuel
+    expect(rows[0][8]).toBeUndefined(); // battery
+  });
+
+  it("konumu olmayan (SADECE SYS_STATUS/BATTERY_STATUS gelen) bir sysid için satır oluşturulmaz", () => {
+    const rows = mavlinkMessagesToWireRows(
+      [{ sysid: 1, message: makeSysStatus() }, { sysid: 1, message: makeBatteryStatus() }],
+      new Map([[1, 42]]), 7
+    );
     expect(rows).toEqual([]);
   });
 });

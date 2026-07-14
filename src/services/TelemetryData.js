@@ -5,12 +5,9 @@ export const ATATURK_COORDS       = [40.9769, 28.8146]; // İstanbul Atatürk Ha
 export const ADANA_COORDS         = [37.0035, 35.3289];  // Adana Havalimanı
 export const RTB_BATTERY_THRESHOLD = 15;        // %
 export const LOW_SIGNAL_THRESHOLD  = 30;        // RSSI
-export const LOW_FUEL_THRESHOLD    = 20;        // %
-export const LOW_BATTERY_RISK_THRESHOLD = 20;   // % — risk skoru için (RTB_BATTERY_THRESHOLD'dan ayrı)
 
 // Risk eşiği alarm algoritması — backend'deki (kinematik/main.py#SwarmEngine.
-// _compute_risk) ile AYNI skala (0-100) ve eşikler. SIM motoru da aynı
-// eşiklere eşlenir ki UI hangi motorun aktif olduğundan bağımsız çalışsın.
+// _compute_risk) ile AYNI skala (0-100) ve eşikler.
 export const RISK_WARNING_SCORE = 50;
 export const RISK_ALARM_SCORE   = 80;
 export const RISK_LEVELS = {
@@ -25,12 +22,6 @@ export function riskLevelFromScore(score) {
   if (score >= RISK_WARNING_SCORE) return "WARNING";
   if (score > 0) return "CAUTION";
   return "NONE";
-}
-
-const COMPASS_DIRS = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
-export function degToCompass(deg) {
-  const idx = Math.round(((deg % 360) + 360) % 360 / 22.5) % 16;
-  return COMPASS_DIRS[idx];
 }
 
 // Her üs kendi çevresinde ayrı bir güvenlik sınırına sahip — tek bir kutu
@@ -49,11 +40,6 @@ export const GEOFENCE_BOUNDS_ADANA = {
   south: ADANA_COORDS[0] + GEOFENCE_DELTA.south,
   west:  ADANA_COORDS[1] + GEOFENCE_DELTA.west,
   east:  ADANA_COORDS[1] + GEOFENCE_DELTA.east,
-};
-
-export const GEOFENCE_BOUNDS_BY_ORIGIN = {
-  "ATATÜRK": GEOFENCE_BOUNDS,
-  "ADANA":   GEOFENCE_BOUNDS_ADANA,
 };
 
 // 5'li sürülerin uçabileceği formasyonlar — her biri getFormationOffsets'te
@@ -93,7 +79,6 @@ export const TASK_TYPES = [
   { id:"CEMBER_ATILDI", label:"Orbiting" },
 ];
 export const IDLE_TASK = "IDLE";
-export const ORBIT_TASK = "CEMBER_ATILDI";
 
 // "Target" tool — three priority levels, each with a default color (the user
 // can change it from the Target Details screen).

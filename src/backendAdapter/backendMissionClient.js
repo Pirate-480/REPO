@@ -1,4 +1,4 @@
-// services/backendMissionClient.js
+// backendAdapter/backendMissionClient.js
 // Gerçek Python backend'iyle (kinematik/main.py) konuşan saf istemci —
 // React'tan bağımsız, sadece fetch/WebSocket kullanan küçük bir yüzey.
 // Backend GÖREV BAZLI çalışıyor (sürekli tek bir
@@ -121,4 +121,32 @@ export async function fetchMissionRoute(missionId, apiBaseUrl = DEFAULT_API_BASE
   const res = await fetch(`${apiBaseUrl}/plan/path-bytes/${missionId}`);
   if (!res.ok) throw new Error(`Could not fetch mission route (HTTP ${res.status}).`);
   return decodeRoutePacket(await res.arrayBuffer());
+}
+
+// Alarm üretimi TAMAMEN backend'de yapılır (bkz. kinematik/alarms/ paketi) —
+// bu fonksiyon SADECE o anki aktif alarm listesini çeker, hiçbir eşik/kural
+// hesabı istemci tarafında YAPILMAZ. Dönüş: [{ id, code, message, severity,
+// timestamp, active, aircraftId }, ...] — aircraftId backend'in bu mission
+// içindeki 1-tabanlı sırası (bkz. main.py#SwarmEngine.telemetry_rows), gerçek
+// frontend uçak id'sine çevirmek çağıranın sorumluluğu (bkz.
+// useHybridEngine.js#pollMissionAlarms, meta.originalAircraft üzerinden).
+export async function fetchMissionAlarms(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/alarms/${missionId}`);
+  if (!res.ok) throw new Error(`Could not fetch mission alarms (HTTP ${res.status}).`);
+  const data = await res.json();
+  return data.alarms ?? [];
+}
+
+// Risk skoru, battery/fuel ETA'sı (dakika/km) ve mission ilerleme yüzdesi/ETA'sı
+// TAMAMEN backend'de hesaplanır (bkz. kinematik/main.py#SwarmEngine.
+// get_derived_metrics) — frontend bu değerleri OLDUĞU GİBİ gösterir, kendi
+// tarafında hiçbir oran/eşik/hız VARSAYIMI yapmaz. Dönüş:
+// { aircraft: [{ aircraftId, riskScore, batteryMinutesRemaining, fuelRangeKm }, ...],
+//   mission: { progress, etaSeconds, status } }
+// aircraftId, fetchMissionAlarms'daki İLE AYNI kuralla (mission-içi 1-tabanlı
+// sıra) gerçek frontend uçak id'sine çevrilir (bkz. useHybridEngine.js).
+export async function fetchMissionTelemetryExtra(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/telemetry-extra/${missionId}`);
+  if (!res.ok) throw new Error(`Could not fetch mission telemetry-extra (HTTP ${res.status}).`);
+  return res.json();
 }

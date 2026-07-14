@@ -40,7 +40,7 @@ export default function BlackboxReport({ log, onClose, onDownload }) {
               <div key={ac.name} className="report-row">
                 <span className="report-row__label">{ac.name}</span>
                 <span className="report-row__val" style={{fontSize:"11px"}}>
-                  Battery:{ac.finalBattery.toFixed(0)}% | Speed:{ac.avgSpeed}km/h | RTB:{ac.rtbCount}x
+                  Avg Speed:{ac.avgSpeed}km/h | RTB:{ac.rtbCount}x
                 </span>
               </div>
             ))}

@@ -4,7 +4,7 @@ import { MavLinkProtocolV2 } from "node-mavlink";
 import { common } from "mavlink-mappings";
 import { useHybridEngine } from "./useHybridEngine.js";
 
-const { GlobalPositionInt } = common;
+const { GlobalPositionInt, SysStatus } = common;
 
 class FakeWebSocket {
   constructor(url) { this.url = url; FakeWebSocket.instances.push(this); }
@@ -24,13 +24,34 @@ function makeGlobalPositionInt({ lat, lon, alt, hdg, vx = 0, vy = 0 }) {
   return msg;
 }
 
+// main.py#encode_swarm_mavlink_batch'in her uçak için AYRICA gönderdiği pil
+// mesajı — battery verilmezse (çoğu testte konum yeterli) hiç eklenmez.
+function makeSysStatus(batteryRemaining) {
+  const msg = new SysStatus();
+  Object.assign(msg, {
+    onboardControlSensorsPresent: 0, onboardControlSensorsEnabled: 0, onboardControlSensorsHealth: 0,
+    load: 0, voltageBattery: 0xffff, currentBattery: -1,
+    batteryRemaining, dropRateComm: 0, errorsComm: 0,
+    errorsCount1: 0, errorsCount2: 0, errorsCount3: 0, errorsCount4: 0,
+  });
+  return msg;
+}
+
 function encodeMavlinkBatch(rows) {
-  const frames = rows.map(({ sysid, ...fields }) =>
-    new MavLinkProtocolV2(sysid, 1).serialize(makeGlobalPositionInt(fields), 0));
+  const frames = [];
+  for (const { sysid, battery, ...fields } of rows) {
+    frames.push(new MavLinkProtocolV2(sysid, 1).serialize(makeGlobalPositionInt(fields), 0));
+    if (battery !== undefined) {
+      frames.push(new MavLinkProtocolV2(sysid, 1).serialize(makeSysStatus(battery), 0));
+    }
+  }
   return Buffer.concat(frames.map(f => Buffer.from(f)));
 }
 
-function mockFetchSequence({ planOk = true, planDetail = "Gecersiz formasyon", statusSequence = ["READY"] } = {}) {
+function mockFetchSequence({
+  planOk = true, planDetail = "Gecersiz formasyon", statusSequence = ["READY"],
+  telemetryExtra = null, // { aircraft: [...], mission: {...} } | null (verilmezse nötr/boş cevap)
+} = {}) {
   let statusIdx = 0;
   return vi.fn((url, opts) => {
     if (url.endsWith("/plan") && opts?.method === "POST") {
@@ -41,6 +62,15 @@ function mockFetchSequence({ planOk = true, planDetail = "Gecersiz formasyon", s
       const status = statusSequence[Math.min(statusIdx, statusSequence.length - 1)];
       statusIdx++;
       return Promise.resolve({ ok: true, status: 200, json: async () => ({ mission_id: "mission-1", status }) });
+    }
+    if (url.includes("/alarms/")) {
+      return Promise.resolve({ ok: true, status: 200, json: async () => ({ mission_id: "mission-1", alarms: [] }) });
+    }
+    if (url.includes("/plan/telemetry-extra/")) {
+      return Promise.resolve({
+        ok: true, status: 200,
+        json: async () => telemetryExtra ?? { aircraft: [], mission: { progress: 0, etaSeconds: null, status: "ACTIVE" } },
+      });
     }
     return Promise.reject(new Error("beklenmeyen fetch: " + url));
   });
@@ -284,5 +314,213 @@ describe("useHybridEngine", () => {
     });
     expect(countPlanCalls()).toBe(before + 1); // liveId için üsse dönüş mission'ı POST edildi
     expect(result.current.acRef.current.find(ac => ac.id === stillIdleId).currentTask).toBe("PISTE_DON"); // idle uçak da AYRICA döndü
+  });
+
+  describe("pil bilgisi — backend'in SYS_STATUS mesajından (main.py#encode_swarm_mavlink_batch) gelir", () => {
+    it("gerçek battery_remaining değeri ac.battery'ye yansır (placeholder %100 DEĞİL)", async () => {
+      global.fetch = mockFetchSequence();
+      const { result } = renderHook(() => useHybridEngine(2, drawingsRef, true));
+      const idle = result.current.acRef.current;
+      const targetId = idle[0].id;
+
+      await act(async () => {
+        result.current.sendToTarget([41, 30], new Set([targetId]), "V");
+        await flushMany();
+      });
+      const ws = FakeWebSocket.instances[0];
+
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90, battery: 42 }]) });
+      });
+
+      const ac = result.current.acRef.current.find(a => a.id === targetId);
+      expect(ac.battery).toBe(42);
+    });
+
+    it("SYS_STATUS mesajı bu karede gelmezse (ör. eski backend) battery placeholder'da (%100) kalır", async () => {
+      global.fetch = mockFetchSequence();
+      const { result } = renderHook(() => useHybridEngine(2, drawingsRef, true));
+      const idle = result.current.acRef.current;
+      const targetId = idle[0].id;
+
+      await act(async () => {
+        result.current.sendToTarget([41, 30], new Set([targetId]), "V");
+        await flushMany();
+      });
+      const ws = FakeWebSocket.instances[0];
+
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90 }]) }); // battery yok
+      });
+
+      const ac = result.current.acRef.current.find(a => a.id === targetId);
+      expect(ac.battery).toBe(100);
+    });
+
+    it("pil GERÇEKTEN azaldıkça (ard arda kareler) ac.battery güncel değeri yansıtır", async () => {
+      global.fetch = mockFetchSequence();
+      const { result } = renderHook(() => useHybridEngine(2, drawingsRef, true));
+      const idle = result.current.acRef.current;
+      const targetId = idle[0].id;
+
+      await act(async () => {
+        result.current.sendToTarget([41, 30], new Set([targetId]), "V");
+        await flushMany();
+      });
+      const ws = FakeWebSocket.instances[0];
+
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90, battery: 80 }]) });
+      });
+      expect(result.current.acRef.current.find(a => a.id === targetId).battery).toBe(80);
+
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.002, lon: 30.002, alt: 2000, hdg: 90, battery: 79 }]) });
+      });
+      expect(result.current.acRef.current.find(a => a.id === targetId).battery).toBe(79);
+    });
+  });
+
+  describe("risk skoru / battery-fuel ETA'sı / mission ilerlemesi — TAMAMEN backend'den (/plan/telemetry-extra), frontend hiçbir hesap yapmaz", () => {
+    // ALARM_POLL_INTERVAL_MS (2sn) gerçek zamanda dolmalı — bu birkaç test
+    // GERÇEKTEN ~2sn sürer (fake timer KULLANILMIYOR, dosyanın geri kalanının
+    // flush/flushMany deseniyle — gerçek setTimeout'a dayanan — çakışmaması için).
+    it("backend'in /plan/telemetry-extra'dan döndürdüğü riskScore/batteryMinutesRemaining/fuelRangeKm ilgili uçağa YAZILIR", async () => {
+      global.fetch = mockFetchSequence({
+        telemetryExtra: {
+          aircraft: [{ aircraftId: 1, riskScore: 63.5, batteryMinutesRemaining: 42.1, fuelRangeKm: 88.4 }],
+          mission: { progress: 0.3, etaSeconds: 55.2, status: "ACTIVE" },
+        },
+      });
+      const { result } = renderHook(() => useHybridEngine(1, drawingsRef, true));
+      const targetId = result.current.acRef.current[0].id;
+
+      await act(async () => {
+        result.current.sendToTarget([41, 30], new Set([targetId]), "V");
+        await flushMany();
+      });
+      const ws = FakeWebSocket.instances[0];
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90 }]) });
+      });
+
+      // Poll ilk kez mount anında (henüz mission yokken) boşa çalışmıştı —
+      // gerçek missionId'li ilk poll'u görmek için bir SONRAKİ interval
+      // tetiklenmesini (2sn) GERÇEK zamanda beklememiz gerekiyor.
+      await new Promise(r => setTimeout(r, 2200));
+
+      const ac = result.current.acRef.current.find(a => a.id === targetId);
+      expect(ac.riskScore).toBe(63.5);
+      expect(ac.riskLevel).toBe("WARNING"); // riskLevelFromScore(63.5) — RISK_WARNING_SCORE=50 eşiğini aşıyor
+      expect(ac.batteryMinutesRemaining).toBe(42.1);
+      expect(ac.fuelRangeKm).toBe(88.4);
+    }, 10000);
+
+    it("mission ilerlemesi/ETA'sı engine.missionsRef'e (Missions paneli) GERÇEK backend verisiyle yazılır", async () => {
+      global.fetch = mockFetchSequence({
+        telemetryExtra: {
+          aircraft: [{ aircraftId: 1, riskScore: 0, batteryMinutesRemaining: 100, fuelRangeKm: 50 }],
+          mission: { progress: 0.75, etaSeconds: 30.0, status: "ACTIVE" },
+        },
+      });
+      const { result } = renderHook(() => useHybridEngine(1, drawingsRef, true));
+      const targetId = result.current.acRef.current[0].id;
+
+      await act(async () => {
+        result.current.sendToTarget([41, 30], new Set([targetId]), "V");
+        await flushMany();
+      });
+      const ws = FakeWebSocket.instances[0];
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90 }]) });
+      });
+
+      await new Promise(r => setTimeout(r, 2200));
+
+      const missions = result.current.missionsRef.current;
+      expect(missions).toHaveLength(1);
+      expect(missions[0].progress).toBe(0.75);
+      expect(missions[0].etaSeconds).toBe(30.0);
+      expect(missions[0].status).toBe("ACTIVE");
+      expect(missions[0].aircraftCount).toBe(1);
+      expect(missions[0].aircraftIds).toEqual([targetId]);
+    }, 10000);
+  });
+
+  describe("kara kutu — gerçek backend telemetrisiyle beslenir (mock/sahte veri YOK)", () => {
+    it("her gerçek telemetri karesinde aircraftStats.speedSum/ticks GÜNCELLENİR (örnekleme oranından bağımsız)", async () => {
+      global.fetch = mockFetchSequence();
+      const { result } = renderHook(() => useHybridEngine(2, drawingsRef, true));
+      const idle = result.current.acRef.current;
+      const targetId = idle[0].id;
+
+      await act(async () => {
+        result.current.sendToTarget([41, 30], new Set([targetId]), "V");
+        await flushMany();
+      });
+      const ws = FakeWebSocket.instances[0];
+
+      // vx=100,vy=0 → speed = hypot(100,0)/100*3.6 = 3.6 km/h (mavlinkDecoder.js#mavlinkMessagesToWireRows)
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90, vx: 100, vy: 0 }]) });
+      });
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.002, lon: 30.002, alt: 2000, hdg: 90, vx: 100, vy: 0 }]) });
+      });
+
+      const stats = result.current.blackboxRef.current.aircraftStats[targetId];
+      expect(stats).toBeDefined();
+      expect(stats.ticks).toBe(2);
+      expect(stats.speedSum).toBeCloseTo(7.2, 5); // 2 kare x 3.6 km/h
+    });
+
+    it("örnekleme %100 zorlanınca (Math.random=0) gerçek konum/hız 'records'a yazılır", async () => {
+      const randomSpy = vi.spyOn(Math, "random").mockReturnValue(0);
+      global.fetch = mockFetchSequence();
+      const { result } = renderHook(() => useHybridEngine(2, drawingsRef, true));
+      const idle = result.current.acRef.current;
+      const targetId = idle[0].id;
+
+      await act(async () => {
+        result.current.sendToTarget([41, 30], new Set([targetId]), "V");
+        await flushMany();
+      });
+      const ws = FakeWebSocket.instances[0];
+
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90, vx: 100, vy: 0 }]) });
+      });
+
+      const records = result.current.blackboxRef.current.records;
+      expect(records.length).toBeGreaterThan(0);
+      const rec = records[records.length - 1];
+      expect(rec.id).toBe(targetId);
+      expect(rec.lat).toBeCloseTo(41.001, 5);
+      expect(rec.lng).toBeCloseTo(30.001, 5);
+      randomSpy.mockRestore();
+    });
+
+    it("gerçek bir RTB komutu, o uçağın rtbCount'unu artırır", async () => {
+      global.fetch = mockFetchSequence();
+      const { result } = renderHook(() => useHybridEngine(2, drawingsRef, true));
+      const idle = result.current.acRef.current;
+      const liveId = idle[0].id;
+
+      await act(async () => {
+        result.current.sendToTarget([41, 30], new Set([liveId]), "V");
+        await flushMany();
+      });
+      const ws = FakeWebSocket.instances[0];
+      act(() => {
+        ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90 }]) });
+      });
+      expect(result.current.blackboxRef.current.aircraftStats[liveId].rtbCount).toBe(0);
+
+      await act(async () => {
+        result.current.sendRTB(new Set([liveId]));
+        await flushMany();
+      });
+      expect(result.current.blackboxRef.current.aircraftStats[liveId].rtbCount).toBe(1);
+    });
   });
 });

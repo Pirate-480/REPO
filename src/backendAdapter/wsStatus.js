@@ -1,4 +1,4 @@
-// services/wsStatus.js
+// backendAdapter/wsStatus.js
 // Backend mission WS bağlantısının olabileceği durumlar — useHybridEngine.js'in
 // tek gerçek tüketicisi (eskiden TelemetrySocket.js'in mock akışıyla paylaşılan
 // bir enum'du, mock kaldırılınca buraya taşındı).

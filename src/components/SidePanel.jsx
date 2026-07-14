@@ -13,6 +13,16 @@ const MEASURE_MODES = [
   { id:"CIRCLE", label:"Circle", icon:"measure-circle" },
 ];
 
+// Backend'in alarm severity'leri (kinematik/alarms/models.py#AlarmSeverity) —
+// mevcut client "alert" tipi (info/warning/danger) ile KARIŞTIRILMAZ, bu
+// ayrı, backend-üretimli bir sistem (bkz. dosya başı ALERTS case'i).
+const ALARM_SEVERITY_META = {
+  INFO:     { color:"#5b6472", label:"Info" },
+  WARNING:  { color:"#f5a623", label:"Warning" },
+  ERROR:    { color:"#ff8a3d", label:"Error" },
+  CRITICAL: { color:"#ff3b55", label:"Critical" },
+};
+
 const WS_STATUS_META = {
   IDLE:         { color:"#5b6472", label:"Idle" },
   CONNECTING:   { color:"#f5a623", label:"Connecting…" },
@@ -64,6 +74,7 @@ export default function SidePanel({
   acs, missions = [],
   selCount, movingCount, alertCount,
   onOpenReport, alertLogRef,
+  backendAlarmsRef,
   onSelectMany = () => {},
   aircraftCount = 25,
   aircraftCountOptions = [],
@@ -368,7 +379,14 @@ export default function SidePanel({
           </div>
         ), "No active missions.") };
       case "ALERTS":
-        return { title: "Alerts", body: <AlertStrip logRef={alertLogRef} full max={50} filter={hudConfig.alertFilter}/> };
+        return { title: "Alerts", body: (
+          <>
+            <div className="telemetry-panel__title">Telemetry Alarms</div>
+            <BackendAlarmStrip alarmsRef={backendAlarmsRef} />
+            <div className="telemetry-panel__title">Command Notices</div>
+            <AlertStrip logRef={alertLogRef} full max={50} filter={hudConfig.alertFilter}/>
+          </>
+        ) };
       case "ACTIONS":
         return { title: "Actions", body: (
           <div className="flyout-list" style={{ padding: 4 }}>
@@ -690,6 +708,41 @@ function formatEta(seconds) {
   const m = Math.floor(seconds / 60);
   const s = Math.round(seconds % 60);
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
+}
+
+// Backend'in ürettiği (kinematik/alarms/ paketi) aktif alarmların listesi —
+// AlertStrip'in AYNI polling deseni (ref her 500ms okunur), ama TAMAMEN
+// FARKLI bir kaynak: bunlar frontend'de HİÇBİR eşik/kural hesaplanmadan,
+// backend'den olduğu gibi gösterilen telemetri alarmlarıdır (LOW_BATTERY,
+// GPS_LOST, GEOFENCE_BREACH vb. — bkz. kinematik/alarms/rules.py).
+function BackendAlarmStrip({ alarmsRef }) {
+  const [items, setItems] = useState([]);
+  useEffect(() => {
+    const t = setInterval(() => {
+      setItems((alarmsRef?.current || []).slice().reverse());
+    }, 500);
+    return () => clearInterval(t);
+  }, [alarmsRef]);
+
+  if (!items.length) {
+    return <div className="flyout-empty">No active alarms.</div>;
+  }
+  return (
+    <div className="alert-strip alert-strip--full">
+      {items.map(a => {
+        const meta = ALARM_SEVERITY_META[a.severity] ?? ALARM_SEVERITY_META.INFO;
+        return (
+          <div key={a.id} className="alert-item" style={{ borderLeft: `3px solid ${meta.color}` }}>
+            <span>
+              <span className="color-swatch" style={{ background: meta.color }}/>{" "}
+              UNIT-{String(a.aircraftId).padStart(3, "0")} — {a.message}
+            </span>
+            <span className="alert-item__time">{new Date(a.timestamp).toLocaleTimeString("en-GB", { hour12: false })}</span>
+          </div>
+        );
+      })}
+    </div>
+  );
 }
 
 function AlertStrip({ logRef, full = false, max = 6, filter }) {

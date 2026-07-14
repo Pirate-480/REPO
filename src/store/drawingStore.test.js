@@ -1,6 +1,5 @@
 import { describe, it, expect, vi } from "vitest";
 import { createDrawingStore } from "./drawingStore.js";
-import { buildAvoidingRoute } from "../engine/geometry.js";
 
 describe("createDrawingStore — add/update/remove/clear", () => {
   it("add bir kayıt ekler ve id döner", () => {
@@ -153,28 +152,6 @@ describe("createDrawingStore — rota/hedef/bölge kaydet-yükle (round-trip)", 
     expect(target.properties).toEqual({ name: "Hedef-1", color: "#ff3b55", importance: "KRITIK", altitude: 250 });
   });
 
-  it("kaçınma algoritmasının (buildAvoidingRoute) çıktısı kaydedilen 'route' çizimine ASLA karışmaz", () => {
-    const store = createDrawingStore();
-    const zoneCoords = [[40.97, 28.81], [40.97, 28.82], [40.98, 28.82], [40.98, 28.81]];
-    store.add("zone", zoneCoords, { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
-    const drawnWaypoints = [[40.965, 28.812], [40.985, 28.818]]; // bu bölgeyi kesen ham rota
-    store.add("route", drawnWaypoints, { name: "", altitudesM: drawnWaypoints.map(() => 0) });
-
-    // Motorun sevkiyat anında hesapladığı kaçınma rotası (detour noktaları
-    // dahil) — bu SADECE uçuş-anı state'i (ac.waypoints), drawingStore'a hiç yazılmaz.
-    const zones = store.getByType("zone");
-    const avoided = buildAvoidingRoute(drawnWaypoints[0], drawnWaypoints.slice(1), zones);
-    expect(avoided.length).toBeGreaterThan(1); // gerçekten bir detour noktası eklendi
-
-    // Kaydedilen "route" çizimi hâlâ kullanıcının ÇİZDİĞİ ham noktaları taşıyor —
-    // motorun o an hesapladığı detour'dan etkilenmemiş.
-    const [savedRoute] = store.getByType("route");
-    expect(savedRoute.coordinates).toEqual(drawnWaypoints);
-
-    const loaded = createDrawingStore();
-    loaded.loadJSON(store.toJSON());
-    expect(loaded.getByType("route")[0].coordinates).toEqual(drawnWaypoints);
-  });
 });
 
 describe("createDrawingStore — toJSON", () => {

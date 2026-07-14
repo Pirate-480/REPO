@@ -13,7 +13,7 @@
 //      yol açıyordu — artık park hâlinde ama GÖRÜNÜR kalıyorlar.
 //   2. Gerçek backend'e POST /plan → GET /plan/status/{id} (READY'e kadar
 //      poll) → ws://.../ws/telemetry/{id} akışı kurulur (bkz.
-//      services/backendMissionClient.js) — GERÇEK MAVLink v2 baytları taşır.
+//      backendAdapter/backendMissionClient.js) — GERÇEK MAVLink v2 baytları taşır.
 //   3. İLK telemetri mesajı GERÇEKTEN gelince (handleMavlinkMessages'ın ilk
 //      çağrısı) uçaklar `acRef.current`'tan ÇIKARILIR ve mission'ın canlı
 //      (backend'den gelen) konumuna devredilir — yani "elden ele geçiş" idle↔
@@ -47,17 +47,17 @@
 // (mevcut warnNoCommandChannel deseniyle aynı ruhta).
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { WS_STATUS } from "../services/wsStatus.js";
+import { WS_STATUS } from "../backendAdapter/wsStatus.js";
 import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
-  DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
-} from "../services/backendMissionClient.js";
-import { toBackendFormationName } from "../engine/backendFormationMap.js";
-import { mergeFrame } from "../services/telemetryReconciler.js";
-import { mavlinkMessagesToWireRows } from "../services/mavlinkDecoder.js";
+  fetchMissionAlarms, fetchMissionTelemetryExtra, DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
+} from "../backendAdapter/backendMissionClient.js";
+import { toBackendFormationName } from "../backendAdapter/backendFormationMap.js";
+import { mergeFrame } from "../backendAdapter/telemetryReconciler.js";
+import { mavlinkMessagesToWireRows } from "../backendAdapter/mavlinkDecoder.js";
 import {
   generateInitialAircraftData, makeAdditionalAircraft,
-  IDLE_TASK, ATATURK_COORDS, ADANA_COORDS,
+  IDLE_TASK, ATATURK_COORDS, ADANA_COORDS, riskLevelFromScore,
 } from "../services/TelemetryData.js";
 
 const ALERT_LOG_MAX = 50;
@@ -71,9 +71,51 @@ const MAX_BACKEND_N = 50;
 // dispatchToBackend içindeki ayrıntılı gerekçe: backend'in kendi zemin+güvenlik
 // payı clamp'inin HER ZAMAN devreye girmesi için kasıtlı olarak düşük.
 const MISSION_REQUEST_ALTITUDE = 0;
+// /alarms/{mission_id} sorgu sıklığı — backend'in ConnectionLostRule'unun
+// (kinematik/alarms/config.py#CONNECTION_LOST_TIMEOUT_S, 3sn) fark
+// edebileceği bir gecikmeyle orantılı, gereksiz istek trafiği üretmeyecek
+// kadar seyrek.
+const ALARM_POLL_INTERVAL_MS = 2000;
+// Kara kutu "records" listesi HER telemetri karesini değil, bunların küçük
+// bir yüzdesini örnekler — 250 İHA @ ~50Hz'de her karayi kaydetmek saniyede
+// on binlerce nesne biriktirirdi. BLACKBOX_RECORD_MAX bu listenin (en eski
+// kayıtlar atılarak) büyüyebileceği üst sınır.
+const BLACKBOX_SAMPLE_RATE = 0.033;
+const BLACKBOX_RECORD_MAX = 5000;
 
 function makeBlackbox() {
   return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
+}
+
+// Backend'den GERÇEKTEN gelen wire-row'ları (bkz. mavlinkDecoder.js#
+// mavlinkMessagesToWireRows — [id, swarmId, lat, lon, alt, heading, speed])
+// kara kutuya işler: her uçağın "aircraftStats" toplamını (ortalama hız için
+// speedSum/ticks) HER karede günceller (ucuz, sadece iki sayı toplamı), ama
+// "records" (konum/hız/irtifa anlık görüntüsü) listesine SADECE düşük bir
+// olasılıkla örnek ekler — eski SIM motorunun (artık kaldırılmış) kendi
+// tick'lerinde yaptığı AYNI örnekleme deseni, ama artık gerçek backend
+// telemetrisi üzerinden. rtb sayacı burada DEĞİL, sendRTB'nin gerçek
+// dispatch anında artırılır (bkz. o fonksiyonun yorumu) — o, "kaç kez RTB
+// KOMUTU verildi" sorusunun cevabıdır, telemetriden çıkarılamaz.
+function recordBlackboxSamples(blackboxRef, missionByIdRef, wireRows) {
+  const bb = blackboxRef.current;
+  for (const row of wireRows) {
+    const [id, , lat, lon, alt, , speed] = row;
+    let stats = bb.aircraftStats[id];
+    if (!stats) {
+      stats = { name: missionByIdRef.current.get(id)?.name ?? `UNIT-${String(id).padStart(3, "0")}`, speedSum: 0, ticks: 0, rtbCount: 0 };
+      bb.aircraftStats[id] = stats;
+    }
+    stats.speedSum += speed;
+    stats.ticks += 1;
+
+    if (Math.random() < BLACKBOX_SAMPLE_RATE) {
+      bb.records.push({ t: Date.now(), id, lat, lng: lon, spd: Math.round(speed), alt: Math.round(alt) });
+      if (bb.records.length > BLACKBOX_RECORD_MAX) {
+        bb.records.splice(0, bb.records.length - BLACKBOX_RECORD_MAX);
+      }
+    }
+  }
 }
 
 // drawingStore'daki bir "zone" çizimini ([[lat,lng],...], bkz. drawingStore.js
@@ -102,7 +144,11 @@ export function useHybridEngine(initialCount, drawingsRef) {
   const acRef = useRef(generateInitialAircraftData(initialCount));
   const blackboxRef = useRef(makeBlackbox());
   const alertLogRef = useRef([]);
-  const legacyMissionsRef = useRef([]); // geriye dönük uyumluluk — bkz. dosya sonundaki dönüş notu
+  // Sağ paneldeki "Missions" listesinin gösterdiği ilerleme yüzdesi/ETA —
+  // TAMAMEN backend'de hesaplanır (bkz. kinematik/main.py#SwarmEngine.
+  // get_derived_metrics), buraya periyodik ankette (bkz. aşağısı)
+  // doldurulur. [{ id, target, aircraftCount, progress, etaSeconds, status }, ...]
+  const derivedMissionsRef = useRef([]);
   const swarmIdCounterRef = useRef(0); // "Sürü Oluştur" ile atanan sıradaki sürü numarası
   const [fleetVersion, setFleetVersion] = useState(0);
 
@@ -140,6 +186,13 @@ export function useHybridEngine(initialCount, drawingsRef) {
   // çizilir (bkz. dispatchToBackend, MissionRouteLayer.jsx). [{ key, swarmId,
   // waypoints:[[lat,lon,alt],...] }, ...] — recombine() içinde missionsRef'ten yeniden kurulur.
   const missionRoutesRef = useRef([]);
+  // Backend'in ÜRETTİĞİ (bkz. kinematik/alarms/ paketi) aktif alarmların düz
+  // listesi — frontend burada HİÇBİR eşik/kural hesaplamaz, sadece
+  // /alarms/{mission_id}'i periyodik olarak çekip aircraftId'yi (backend'in
+  // mission-içi 1-tabanlı sırası) gerçek frontend uçak id'sine çevirir (bkz.
+  // pollMissionAlarms). [{ id, code, message, severity, timestamp, active,
+  // aircraftId }, ...]
+  const alarmsRef = useRef([]);
   // DEBUG: backend'den gelen HAM veriyi (çözülmüş MAVLink mesajları + wire-row'a
   // çevrilmiş hâli + planlanan rota waypoint'leri) yakalar — "frontend backend
   // verisini doğru işliyor mu" sorusunu dosyaya bakarak doğrulamak için.
@@ -224,6 +277,80 @@ export function useHybridEngine(initialCount, drawingsRef) {
     }
   }, []);
 
+  // Alarm üretimi VE risk skoru/battery-fuel ETA'sı/mission ilerleme-ETA'sı
+  // TAMAMEN backend'de hesaplanır (bkz. kinematik/alarms/ paketi ve
+  // kinematik/main.py#SwarmEngine.get_derived_metrics) — burada SADECE
+  // periyodik olarak /alarms/{mission_id} VE /plan/telemetry-extra/{mission_id}
+  // çekilir, hiçbir eşik/kural/oran hesabı istemci tarafında YAPILMAZ. Handoff
+  // olmuş (missionId atanmış) her mission için ayrı ayrı sorgulanır; backend'in
+  // mission-içi 1-tabanlı aircraftId'si meta.originalAircraft üzerinden GERÇEK
+  // frontend uçak id'sine çevrilir (handleMavlinkMessages'ın
+  // sysidToAircraftId'iyle AYNI eşleme deseni).
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      const metasWithMission = Array.from(missionsRef.current.values())
+        .filter(m => m.missionId != null);
+      if (metasWithMission.length === 0) {
+        let changed = false;
+        if (alarmsRef.current.length > 0) { alarmsRef.current = []; changed = true; }
+        if (derivedMissionsRef.current.length > 0) { derivedMissionsRef.current = []; changed = true; }
+        if (changed) notify();
+        return;
+      }
+
+      const alarmResults = await Promise.all(metasWithMission.map(async (meta) => {
+        try {
+          const alarms = await fetchMissionAlarms(meta.missionId, DEFAULT_API_BASE_URL);
+          return alarms.map(a => ({
+            ...a,
+            aircraftId: meta.originalAircraft[a.aircraftId - 1]?.id ?? a.aircraftId,
+          }));
+        } catch {
+          return []; // mission bu arada bitmiş/silinmiş olabilir — sessizce atla
+        }
+      }));
+
+      const missionSummaries = await Promise.all(metasWithMission.map(async (meta) => {
+        try {
+          const extra = await fetchMissionTelemetryExtra(meta.missionId, DEFAULT_API_BASE_URL);
+          // Her uçağın risk skoru/battery-fuel ETA'sını GERÇEK backend'den
+          // gelen değerlerle YERİNDE günceller — mergeFrame'in "henüz gelmedi"
+          // placeholder'ı (bkz. telemetryReconciler.js) burada üzerine yazılır.
+          for (const a of extra.aircraft ?? []) {
+            const realId = meta.originalAircraft[a.aircraftId - 1]?.id;
+            const ac = realId != null ? missionByIdRef.current.get(realId) : null;
+            if (!ac) continue;
+            ac.riskScore = a.riskScore;
+            ac.riskLevel = riskLevelFromScore(a.riskScore);
+            ac.batteryMinutesRemaining = a.batteryMinutesRemaining;
+            ac.fuelRangeKm = a.fuelRangeKm;
+          }
+          return {
+            id: meta.localKey,
+            target: meta.goal,
+            aircraftIds: [...meta.dispatchedIdSet],
+            aircraftCount: meta.dispatchedIdSet.size,
+            progress: extra.mission?.progress ?? 0,
+            etaSeconds: extra.mission?.etaSeconds ?? null,
+            status: extra.mission?.status ?? "ACTIVE",
+          };
+        } catch {
+          return null; // mission bu arada bitmiş/silinmiş olabilir — sessizce atla
+        }
+      }));
+
+      if (cancelled) return;
+      alarmsRef.current = alarmResults.flat();
+      derivedMissionsRef.current = missionSummaries.filter(Boolean);
+      notify();
+    };
+
+    poll();
+    const t = setInterval(poll, ALARM_POLL_INTERVAL_MS);
+    return () => { cancelled = true; clearInterval(t); };
+  }, [notify]);
+
   // localKey: bu mission'ın missionsRef'teki anahtarı — her soketin kendi
   // onMessages closure'ı bunu zaten bildiği için mesajın HANGİ mission'a ait
   // olduğunu aramaya gerek yok (bkz. dispatchToBackend'in createMissionSocket çağrısı).
@@ -292,6 +419,11 @@ export function useHybridEngine(initialCount, drawingsRef) {
       ac.rtb = false;
       ac.currentTask = "HEDEFE_GIT";
     });
+
+    // Kara kutu — bkz. dosya başı recordBlackboxSamples yorumu. originalAircraft
+    // döngüsünden SONRA çağrılır ki aircraftStats'a yazılan isim (varsa) zaten
+    // güncel/gerçek ismi yansıtsın.
+    recordBlackboxSamples(blackboxRef, missionByIdRef, wireRows);
 
     recombine();
   }, [recombine]);
@@ -617,6 +749,13 @@ export function useHybridEngine(initialCount, drawingsRef) {
     if (liveIds.size > 0) {
       const leaderAc = missionByIdRef.current.get([...liveIds][0]);
       const base = leaderAc?.origin === "ADANA" ? ADANA_COORDS : ATATURK_COORDS;
+      // Kara kutunun "RTB:Nx" sayacı — GERÇEK bir olay (bu uçağa fiilen üsse
+      // dönüş komutu verildi), telemetriden çıkarılamayacağı için burada,
+      // dispatch anında sayılır (bkz. dosya başı recordBlackboxSamples yorumu).
+      for (const id of liveIds) {
+        const stats = blackboxRef.current.aircraftStats[id];
+        if (stats) stats.rtbCount += 1;
+      }
       dispatchToBackend([base], liveIds, "NONE", base);
     }
   }, [allPendingIds, dispatchToBackend, sendRTBRoster]);
@@ -688,8 +827,8 @@ export function useHybridEngine(initialCount, drawingsRef) {
 
   return useMemo(() => ({
     acRef: combinedAcRef, subscribe,
-    blackboxRef, alertLogRef, missionsRef: legacyMissionsRef,
-    weatherRef, centerOfMassRef, missionRoutesRef,
+    blackboxRef, alertLogRef, missionsRef: derivedMissionsRef,
+    weatherRef, centerOfMassRef, missionRoutesRef, alarmsRef,
     sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership,
     fleetVersion, wsStatus, downloadMissionDebugLog,
   }), [subscribe, sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion, wsStatus, downloadMissionDebugLog]);

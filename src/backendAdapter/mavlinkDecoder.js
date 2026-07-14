@@ -1,4 +1,4 @@
-// services/mavlinkDecoder.js
+// backendAdapter/mavlinkDecoder.js
 // Backend'in /ws/telemetry/{mission_id} uç noktası artık GERÇEK MAVLink v2
 // çerçeveleri gönderiyor (bkz. simülasyon-backend/main.py) — bu modül o ham
 // baytları çözer.
@@ -41,7 +41,7 @@
 import { MSG_ID_MAGIC_NUMBER } from "mavlink-mappings/dist/lib/magic-numbers.js";
 import * as common from "mavlink-mappings/dist/lib/common.js";
 
-const { GlobalPositionInt, Attitude } = common;
+const { GlobalPositionInt, Attitude, SysStatus, BatteryStatus } = common;
 
 // MAVLink'in standart CRC-16/MCRF4XX (X.25) algoritması — mavlink-mappings-gen'in
 // x25crc'siyle (dolayısıyla node-mavlink/pymavlink'in ürettiği GERÇEK CRC'yle)
@@ -70,11 +70,18 @@ const CRC_SIZE = 2;
 const DECODABLE = new Map([
   [GlobalPositionInt.MSG_ID, GlobalPositionInt],
   [Attitude.MSG_ID, Attitude],
+  [SysStatus.MSG_ID, SysStatus],
+  [BatteryStatus.MSG_ID, BatteryStatus],
 ]);
 
 // node-mavlink'in serialization.js#DESERIALIZERS'ının DataView tabanlı,
-// tarayıcı-güvenli karşılığı — GLOBAL_POSITION_INT/ATTITUDE'ın kullandığı
-// skaler tiplerle sınırlı (bu iki mesajda hiç dizi alan yok, bkz. FIELDS).
+// tarayıcı-güvenli karşılığı. GLOBAL_POSITION_INT/ATTITUDE/SYS_STATUS'ta hiç
+// dizi alan yok. BATTERY_STATUS'ta VAR (voltages/voltages_ext) — ama bunlar
+// bizim TEK ilgilendiğimiz `battery_remaining` skaler alanını (kendi sabit
+// `field.offset`'inden okunur, dizi alanların konumundan ETKİLENMEZ)
+// etkilemiyor; tipleri (`uint16_t[]`) burada YOK, bu yüzden aşağıdaki
+// deserialize() döngüsü onları sessizce atlar (instance'ta boş/varsayılan
+// kalırlar) — TEK ihtiyacımız olan alan yine de doğru okunur.
 const DESERIALIZERS = {
   int8_t: (v, o) => v.getInt8(o),
   uint8_t: (v, o) => v.getUint8(o),
@@ -148,26 +155,48 @@ export function decodeMavlinkBatch(arrayBuffer) {
   return messages;
 }
 
-// `GlobalPositionInt` mesajlarını mevcut iç "wire row" şekline
-// ([aircraftId, swarmId, lat, lon, alt, heading, speed] — bkz.
-// telemetryReconciler.js#mergeFrame) çevirir; bu sayede mergeFrame HİÇ
-// DEĞİŞTİRİLMEDEN yeniden kullanılabiliyor. Attitude gibi diğer çözülmüş
-// mesajlar bu adaptörden geçmez (şu anki şema roll/pitch taşımıyor —
-// bkz. mergeFrame'deki placeholder alanlar).
+// `GlobalPositionInt` (konum), `SysStatus` (pil) ve `BatteryStatus` (yakıt)
+// mesajlarını, AYNI sysid'e ait olanları BİRLEŞTİREREK mevcut iç "wire row"
+// şekline ([aircraftId, swarmId, lat, lon, alt, heading, speed, fuel,
+// battery] — bkz. telemetryReconciler.js#mergeFrame) çevirir. Backend her
+// tick'te HER uçak için ÜÇÜNÜ de AYNI batch'te gönderiyor (bkz.
+// main.py#encode_swarm_mavlink_batch), bu yüzden tek bir batch içinde
+// gruplamak yeterli — mesajlar arası state SAKLANMAZ. Attitude gibi diğer
+// çözülmüş mesajlar bu adaptörden geçmez (şu anki şema roll/pitch taşımıyor
+// — bkz. mergeFrame'deki placeholder alanlar). Risk skoru, battery/fuel
+// ETA'sı ve mission ilerlemesi ARTIK bu (yüksek frekanslı, 50Hz) MAVLink
+// akışından DEĞİL, ayrı ve seyrek bir REST anketinden (bkz.
+// backendMissionClient.js#fetchMissionTelemetryExtra) geliyor — bu yüzden
+// wire row'da riskScore'a hiç yer YOK.
 export function mavlinkMessagesToWireRows(messages, sysidToAircraftId, swarmId) {
-  const rows = [];
+  const bySysid = new Map(); // sysid -> { pos, battery, fuel }
   for (const { sysid, message } of messages) {
-    if (!(message instanceof GlobalPositionInt)) continue;
+    let entry = bySysid.get(sysid);
+    if (!entry) { entry = {}; bySysid.set(sysid, entry); }
+    if (message instanceof GlobalPositionInt) entry.pos = message;
+    else if (message instanceof SysStatus) entry.battery = message;
+    else if (message instanceof BatteryStatus) entry.fuel = message;
+  }
+
+  const rows = [];
+  for (const [sysid, { pos, battery, fuel }] of bySysid) {
+    if (!pos) continue; // konum yoksa bu sysid için satır oluşturulamaz
     const aircraftId = sysidToAircraftId.get(sysid);
     if (aircraftId == null) continue;
+    // battery_remaining: -1 = "bilinmiyor" (MAVLink sentinel'i) — bu durumda
+    // undefined bırakılır, mergeFrame kendi placeholder'ına düşer.
+    const batteryPct = battery && battery.batteryRemaining >= 0 ? battery.batteryRemaining : undefined;
+    const fuelPct = fuel && fuel.batteryRemaining >= 0 ? fuel.batteryRemaining : undefined;
     rows.push([
       aircraftId,
       swarmId,
-      message.lat / 1e7,
-      message.lon / 1e7,
-      message.alt / 1000,
-      message.hdg / 100,
-      Math.hypot(message.vx, message.vy) / 100 * 3.6,
+      pos.lat / 1e7,
+      pos.lon / 1e7,
+      pos.alt / 1000,
+      pos.hdg / 100,
+      Math.hypot(pos.vx, pos.vy) / 100 * 3.6,
+      fuelPct,
+      batteryPct,
     ]);
   }
   return rows;

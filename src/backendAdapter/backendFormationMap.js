@@ -1,4 +1,4 @@
-// engine/backendFormationMap.js
+// backendAdapter/backendFormationMap.js
 // Bizim FORMATION_MODES id'lerimizi (bkz. services/TelemetryData.js) gerçek
 // Python backend'inin (simülasyon-backend/formation.py#FORMATIONS) beklediği
 // formasyon adlarına eşler — saf, React'tan bağımsız küçük bir tablo.

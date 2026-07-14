@@ -290,7 +290,10 @@ export default function MapWindow() {
   const selCount    = selection.selectedIds.size;
   const movingCount = acs.filter(a => a.moving).length;
   const rtbCount    = acs.filter(a => a.rtb).length;
-  const alertCount  = acs.filter(a => a.geofenceAlert).length;
+  // Backend'in ürettiği (bkz. kinematik/alarms/ paketi) aktif alarm sayısı —
+  // /alarms/{mission_id} zaten SADECE aktif alarmları döndürür (bkz.
+  // useHybridEngine.js#alarmsRef), ekstra bir active filtresine gerek yok.
+  const alertCount  = engine.alarmsRef.current.length;
   const singleAc    = selCount === 1 ? acs.find(a => a.selected) : null;
 
   return (
@@ -319,6 +322,7 @@ export default function MapWindow() {
         onOpenReport={blackbox.open}
         onSelectMany={selection.selectMany}
         alertLogRef={engine.alertLogRef}
+        backendAlarmsRef={engine.alarmsRef}
         aircraftCount={aircraftCount}
         aircraftCountOptions={AIRCRAFT_COUNT_OPTIONS}
         onAircraftCountChange={handleAircraftCountChange}
