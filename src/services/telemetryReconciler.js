@@ -7,7 +7,7 @@
 // biriktirilir, kalanlar backend henüz göndermediği için sabit placeholder değerler
 // alır. Saf fonksiyonlar — React'tan ve WebSocket'ten bağımsız, test edilebilir.
 //
-// YERİNDE MUTASYON: mergeFrame/applyDetection eskiden HER FRAME'DE tüm filoyu
+// YERİNDE MUTASYON: mergeFrame eskiden HER FRAME'DE tüm filoyu
 // `{...prev, ...}` ile yeniden kuruyordu — 250 İHA @ 30Hz'de bu, saniyede
 // ~7500 tam-uçak nesnesi tahsisi demekti (ana GC baskısının asıl kaynağı).
 // Artık mergeFrame kalıcı bir `state` (Map<id,aircraft>) alır ve kayıtları
@@ -18,10 +18,10 @@
 // — `{...ac, selected}` render'a giden veriyi canlı mutasyondan ZATEN
 // yalıtıyor, bu dosyada ekstra bir şey yapmaya gerek yok).
 
-import { geoDist, inGeofence, detectCollisions } from "./RouteOptimizer.js";
+import { geoDist } from "./RouteOptimizer.js";
 import { TRAIL_MAX } from "../engine/simulationEngine.js";
 import {
-  ATATURK_COORDS, ADANA_COORDS, IDLE_TASK, COLLISION_DIST_DEG, makeAircraftName, makeTailNumber,
+  ATATURK_COORDS, ADANA_COORDS, IDLE_TASK, makeAircraftName, makeTailNumber,
   riskLevelFromScore,
 } from "./TelemetryData.js";
 
@@ -146,7 +146,7 @@ export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
         heading, speed, altitude: alt, fuel, riskScore, riskLevel: riskLevelFromScore(riskScore),
         // PLACEHOLDER: backend henüz göndermiyor
         pitch: 0, roll: 0, battery: 100, signalStrength: 100,
-        moving: true, rtb: false, geofenceAlert: false, collisionAlert: false,
+        moving: true, rtb: false, geofenceAlert: false,
         currentTask: IDLE_TASK, selected: false,
       };
       setTrailRing(ac, ring);
@@ -189,34 +189,4 @@ export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
   }
 
   return state;
-}
-
-// Geofence/çarpışma tespiti — pozisyondan bağımsız fonksiyonlar, simülasyon
-// motorunun kullandığı algoritmaların aynısı WS'den gelen konumlara da uygulanır.
-// YERİNDE MUTASYON: eskiden `{...ac, geofenceAlert, collisionAlert}` ile tüm
-// filo her frame'de yeniden kuruluyordu — artık mevcut nesnelerin SADECE bu
-// iki alanı yazılır. NOT: engine/simulationEngine.js'in KENDİ markCollisions'ı
-// (SIM motoru tarafından, immutable-list mimarisiyle kullanılıyor) kasıtlı
-// olarak BURADA yeniden kullanılmıyor — o fonksiyon yeni nesneler DÖNDÜRÜR,
-// bu dosyanın "yerinde mutasyon" hedefiyle çelişir; bu yüzden küçük, yerel bir
-// eşdeğeri (markCollisionsInPlace) tanımlanıyor.
-function markCollisionsInPlace(list, pairs, onAlert) {
-  const byId = new Map(list.map(ac => [ac.id, ac]));
-  pairs.forEach(([idA, idB]) => {
-    const a = byId.get(idA);
-    const b = byId.get(idB);
-    if (a) a.collisionAlert = true;
-    if (b) b.collisionAlert = true;
-    if (a && b) onAlert(`COL:${idA}-${idB}`, `CRITICAL DISTANCE — ${a.name} ↔ ${b.name}`, "danger");
-  });
-}
-
-export function applyDetection(list, onAlert = () => {}) {
-  list.forEach(ac => {
-    ac.geofenceAlert = !inGeofence(ac.currentCoords, ac.origin);
-    ac.collisionAlert = false; // her frame sıfırlanır, aşağıda sadece güncel çarpışan çiftler yeniden işaretlenir
-  });
-  const pairs = detectCollisions(list, COLLISION_DIST_DEG);
-  if (pairs.length) markCollisionsInPlace(list, pairs, onAlert);
-  return list;
 }

@@ -1,15 +1,17 @@
 // hooks/usePointerActions.js
 // Always-on map actions: right-click cancel/details, middle-click commands,
-// middle-drag panning, and target hover detection.
+// middle-drag panning. (Hedef/Yer İşareti Go-to butonları eskiden burada
+// hover ile tetikleniyordu — sürekli fare-konumu izleme + eşik civarında
+// titreme sorunluydu, TIKLAMA tabanlı bir modele taşındı; bkz.
+// useLeftClickTool.js#handleEntityClick ve useMapInteractions.js#clickedTargetId.)
 
-import { useEffect, useRef } from "react";
+import { useEffect } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, classifyEntityId, pixelDistance } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, classifyEntityId } from "../engine/cesiumInteraction.js";
 
 const DOUBLE_CLICK_MS = 350;
 const DOUBLE_CLICK_PX = 12;
 const DRAG_THRESHOLD_PX = 4;
-const TARGET_HOVER_MARGIN_PX = 12;
 
 function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
   const currentGroundPoint = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
@@ -30,11 +32,8 @@ function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
 
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
-  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, targets = [], setGcsClass,
+  onCancelToolRef, onOpenContextMenuRef, setGcsClass,
 }) {
-  const targetsRef = useRef(targets);
-  targetsRef.current = targets;
-
   useEffect(() => {
     if (!viewer) return;
 
@@ -47,8 +46,6 @@ export function usePointerActions({
     const pan = { down: null, anchor: null, dragging: false };
     let singleClickTimer = null;
     let lastClick = null;
-    let lastHoverPickAt = 0;
-    let lastHoveredTargetId = null;
 
     const clearPendingSingleClick = () => {
       if (!singleClickTimer) return;
@@ -109,40 +106,18 @@ export function usePointerActions({
     }, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
 
     screenSpaceHandler.setInputAction((event) => {
-      if (pan.down) {
-        const distanceFromDown = Math.hypot(event.endPosition.x - pan.down.x, event.endPosition.y - pan.down.y);
-        if (!pan.dragging && distanceFromDown < DRAG_THRESHOLD_PX) return;
+      if (!pan.down) return;
+      const distanceFromDown = Math.hypot(event.endPosition.x - pan.down.x, event.endPosition.y - pan.down.y);
+      if (!pan.dragging && distanceFromDown < DRAG_THRESHOLD_PX) return;
 
-        if (!pan.dragging) {
-          clearPendingSingleClick();
-          lastClick = null;
-          pan.dragging = true;
-          setGcsClass("pan-active");
-        }
-
-        if (pan.anchor) rotateCameraToKeepGroundAnchor(viewer, pan.anchor, event.endPosition);
-        return;
+      if (!pan.dragging) {
+        clearPendingSingleClick();
+        lastClick = null;
+        pan.dragging = true;
+        setGcsClass("pan-active");
       }
 
-      const now = performance.now();
-      if (now - lastHoverPickAt <= 50) return;
-      lastHoverPickAt = now;
-
-      let hoveredId = null;
-      let nearestDistance = TARGET_HOVER_MARGIN_PX;
-
-      targetsRef.current.forEach((target) => {
-        const distance = pixelDistance(viewer, target.coordinates, event.endPosition);
-        if (distance <= nearestDistance) {
-          nearestDistance = distance;
-          hoveredId = target.id;
-        }
-      });
-
-      if (hoveredId !== lastHoveredTargetId) {
-        lastHoveredTargetId = hoveredId;
-        onTargetHoverRef.current(hoveredId);
-      }
+      if (pan.anchor) rotateCameraToKeepGroundAnchor(viewer, pan.anchor, event.endPosition);
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
     screenSpaceHandler.setInputAction((event) => {
@@ -157,7 +132,6 @@ export function usePointerActions({
       canvas.removeEventListener("contextmenu", suppressContextMenu);
       clearPendingSingleClick();
       resetPan();
-      onTargetHoverRef.current(null);
     };
   }, [viewer, setGcsClass]);
 }

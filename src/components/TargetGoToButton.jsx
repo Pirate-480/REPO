@@ -1,20 +1,21 @@
 // components/TargetGoToButton.jsx
-// Fare bir Hedef'in üzerine gelince (hover) VE seçili bir sürü varken beliren
-// "Hedefe Git" butonu — sürüyü o hedefin koordinatına göndermenin keşfedilebilir
-// yolu (bkz. MapLasso.jsx'in dosya başı yorumu — eskiden bu sessizce tıklamada
-// oluyordu, artık tıklama HER ZAMAN detay panelini açıyor, gönderme SADECE
-// buradan). CesiumLabelOverlay.jsx'teki AYNI scene.postRender senkronizasyon
-// deseniyle ekran konumu her karede güncellenir.
+// Bir Hedef'e TIKLANINCA (artık hover DEĞİL — bkz. MapLasso.jsx'in dosya başı
+// yorumu, hover sürekli fare-konumu izleme + eşik civarında titreme
+// sorunluydu) VE seçili bir sürü varken beliren "Hedefe Git" butonu — sürüyü
+// o hedefin koordinatına göndermenin keşfedilebilir yolu. Aynı tıklama detay
+// panelini de açar (bkz. useLeftClickTool.js#handleEntityClick), ikisi
+// birbirini engellemez. CesiumLabelOverlay.jsx'teki AYNI scene.postRender
+// senkronizasyon deseniyle ekran konumu her karede güncellenir.
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
-import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, groundElevationMeters } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
-export default function TargetGoToButton({ viewer, targets, hoveredTargetId, hasSelection, onGoTo }) {
+export default function TargetGoToButton({ viewer, targets, activeTargetId, hasSelection, onGoTo }) {
   const elRef = useRef(null);
-  const target = hasSelection && hoveredTargetId != null
-    ? targets.find(t => t.id === hoveredTargetId) ?? null
+  const target = hasSelection && activeTargetId != null
+    ? targets.find(t => t.id === activeTargetId) ?? null
     : null;
 
   useEffect(() => {
@@ -22,7 +23,14 @@ export default function TargetGoToButton({ viewer, targets, hoveredTargetId, has
     const update = () => {
       const el = elRef.current;
       if (!el) return;
-      const win = Cesium.SceneTransforms.worldToWindowCoordinates(viewer.scene, latLngToCartesian(target.coordinates));
+      // CesiumLabelOverlay.jsx'teki AYNI düzeltme: height:0 (deniz seviyesi)
+      // ile projekte etmek, eğik kamerada gerçek arazi yüzeyine yapışık
+      // (CLAMP_TO_GROUND) render edilen noktadan yatay olarak kaymış bir
+      // ekran konumu üretiyordu — buton hedefin GÖRÜNDÜĞÜ yerden uzakta
+      // beliriyordu. Anchor'ı gerçek arazi yüksekliğinde projekte etmek bu
+      // kaymayı giderir.
+      const targetHeight = groundElevationMeters(viewer, target.coordinates) ?? 0;
+      const win = Cesium.SceneTransforms.worldToWindowCoordinates(viewer.scene, latLngToCartesian(target.coordinates, targetHeight));
       if (!win) { el.style.display = "none"; return; }
       el.style.display = "flex";
       el.style.left = `${win.x}px`;

@@ -1,5 +1,5 @@
 import { describe, it, expect } from "vitest";
-import { geoDist, calcBearing, inGeofence, randomWind, calcNextPosition, detectCollisions } from "./RouteOptimizer.js";
+import { geoDist, calcBearing, inGeofence, randomWind, calcNextPosition } from "./RouteOptimizer.js";
 import { GEOFENCE_BOUNDS, GEOFENCE_BOUNDS_ADANA } from "./TelemetryData.js";
 
 describe("geoDist", () => {
@@ -105,15 +105,5 @@ describe("calcNextPosition", () => {
     const result = calcNextPosition([0, 0], [0, 1], moveSpeed, 0);
     expect(result.coords[0]).toBeCloseTo(0, 10); // enlem değişmemeli (tam doğuya gidiyor)
     expect(result.coords[1]).toBeCloseTo(moveSpeed, 5);
-  });
-});
-
-describe("detectCollisions", () => {
-  it("eşik altındaki bir çifti bulur (spatialGrid'e delege eder)", () => {
-    const list = [
-      { id: 1, currentCoords: [0, 0] },
-      { id: 2, currentCoords: [0.0001, 0] },
-    ];
-    expect(detectCollisions(list, 0.001)).toEqual([[1, 2]]);
   });
 });

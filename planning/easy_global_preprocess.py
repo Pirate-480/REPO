@@ -24,6 +24,7 @@ from global_graph_store import (
     store_summary,
     upsert_raster_tiles,
 )
+from materialize_compact_csr_store import materialize_compact_csr_store
 from global_offline_builder import (
     _lonlat_by_local_id,
     _terrain_kwargs,
@@ -397,6 +398,11 @@ def main() -> None:
     parser.add_argument("--inter-max-source-nodes", type=int, default=128)
     parser.add_argument("--inter-max-edges-per-node", type=int, default=4)
     parser.add_argument("--inter-limit-pairs", type=int)
+    parser.add_argument(
+        "--compact-store",
+        help="Write a compact CSR runtime SQLite after preprocessing; copies metadata, raster_tiles, tile_adjacency, tile_graphs only",
+    )
+    parser.add_argument("--overwrite-compact", action="store_true", help="Replace existing --compact-store output")
     args = parser.parse_args()
 
     output_dir = Path(args.output_dir)
@@ -432,6 +438,27 @@ def main() -> None:
         )
     if not args.skip_inter:
         _build_inter_stage(args, selected, checkpoint_path, checkpoint)
+    if args.compact_store:
+        t0 = time.perf_counter()
+        result = materialize_compact_csr_store(
+            args.store,
+            args.compact_store,
+            overwrite=bool(args.overwrite_compact),
+        )
+        checkpoint["stages"]["compact_csr_store"] = {
+            "done": True,
+            "time_s": time.time(),
+            "duration_s": time.perf_counter() - t0,
+            **result,
+        }
+        _write_checkpoint(checkpoint_path, checkpoint)
+        print(
+            f"[PREPROCESS] compact CSR store complete | "
+            f"csr_tiles={result['tile_graph_count']} "
+            f"csr_blob={result['tile_graph_bytes'] / (1024 ** 3):.3f} GiB "
+            f"file={result['file_bytes'] / (1024 ** 3):.3f} GiB "
+            f"path={result['compact']}"
+        )
 
     _write_summary(output_dir, selected, args.store, checkpoint)
     summary = store_summary(args.store)

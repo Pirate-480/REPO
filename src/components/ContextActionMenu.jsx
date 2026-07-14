@@ -13,7 +13,7 @@ import Icon from "./icons/Icon.jsx";
 
 export default function ContextActionMenu({
   x, y, hasSelection,
-  onGoToPoint, onCreateTarget, onCreateMarker, onCreateZone, onDrawPolygonZone, onClose,
+  onGoToPoint, onCreateTarget, onCreateMarker, onCreateZone, onDrawPolygonZone, onOrbitHere, onClose,
 }) {
   const [step, setStep] = useState("MENU"); // MENU | MARKER | SHAPE | CIRCLE | RECT
   const [markerLabel, setMarkerLabel] = useState("");
@@ -75,6 +75,14 @@ export default function ContextActionMenu({
             onClick={() => { onGoToPoint(); onClose(); }}
           >
             <Icon name="pin-goto" size={14}/> Go to Point
+          </button>
+          <button
+            className="context-menu__item"
+            disabled={!hasSelection}
+            title={hasSelection ? "" : "Select an aircraft/swarm first"}
+            onClick={() => { onOrbitHere(); onClose(); }}
+          >
+            <Icon name="circle-shape" size={14}/> Orbit Here
           </button>
           <button className="context-menu__item" onClick={() => { onCreateTarget(); onClose(); }}>
             <Icon name="target" size={14}/> Define Target

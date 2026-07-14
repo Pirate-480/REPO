@@ -28,12 +28,15 @@ const TRAIL_UPDATE_EVERY_N_TICKS = 6;
 // Throttle edilir (~6/sn @33ms tick) — worldToWindowPx her uçak için matris
 // dönüşümü gerektirir, her karede koşulsuz çağırmak gereksiz maliyet olurdu.
 const CLUSTER_UPDATE_EVERY_N_TICKS = 5;
-// Hücre boyutu billboard genişliğine (34px) yakın tutulur — daha büyük bir
-// hücre, ikonlar ekranda birbirine henüz DEĞMEDEN kümelemeyi tetikliyordu
-// ("kümeleme çok erken oluyor" şikayeti). CLUSTER_MIN_COUNT de 3'ten 4'e
-// çıkarıldı — 3 uçaklık küçük gruplar artık kümeye düşmeden kendi
-// ikonlarıyla görünür kalır, kümeleme sadece gerçekten kalabalık noktalarda devreye girer.
-const CLUSTER_CELL_PX = 34;
+// Uçak ikonu boyutu (px) — büyük monitörlerde 34px çok küçük kalıyordu
+// ("uçakların boyutu monitörüme küçük geldi" şikayeti). Hücre boyutu bu
+// değere yakın tutulur — daha büyük bir hücre, ikonlar ekranda birbirine
+// henüz DEĞMEDEN kümelemeyi tetikliyordu ("kümeleme çok erken oluyor"
+// şikayeti). CLUSTER_MIN_COUNT de 3'ten 4'e çıkarıldı — 3 uçaklık küçük
+// gruplar artık kümeye düşmeden kendi ikonlarıyla görünür kalır, kümeleme
+// sadece gerçekten kalabalık noktalarda devreye girer.
+const AIRCRAFT_ICON_SIZE_PX = 46;
+const CLUSTER_CELL_PX = AIRCRAFT_ICON_SIZE_PX;
 const CLUSTER_MIN_COUNT = 4; // 1-3'lük gruplar normal billboard olarak kalır
 // Zaten kümeli bir uçak, ızgara hücre sınırında bir-iki komşusunu geçici
 // kaybetse bile kümede KALIR (CLUSTER_MIN_COUNT'a değil bu daha düşük eşiğe
@@ -42,7 +45,7 @@ const CLUSTER_MIN_COUNT = 4; // 1-3'lük gruplar normal billboard olarak kalır
 // küme rozeti açılıp kapanıyordu ("yanıp sönme", özellikle uzaktan bakışta
 // birçok uçağın birbirine yakın düştüğü durumda belirgindi).
 const CLUSTER_MIN_COUNT_STICKY = CLUSTER_MIN_COUNT - 1;
-const CLUSTER_BADGE_OFFSET = new Cesium.Cartesian2(14, -14); // ikonun sağ-üst köşesi
+const CLUSTER_BADGE_OFFSET = new Cesium.Cartesian2(19, -19); // ikonun sağ-üst köşesi (AIRCRAFT_ICON_SIZE_PX ile orantılı)
 // Küme rozeti/ikonu tek bir sabit "küme rengi" kullanır — içindeki uçaklar
 // farklı sürülerden gelip farklı iz renklerine sahip olabildiği için (ekran-
 // uzayı kümeleme sürüden bağımsız), karışık renkler yerine tutarlı tek renk.
@@ -133,11 +136,14 @@ function trailPositions(trail, height, scratchPool, aircraftId) {
 }
 
 // Sürüler arası yer değiştirme (SwarmSwapModal.jsx) sırasında önizlemedeki
-// iki uçağı vurgulamak için — idle/selected/rtb tint mantığını EZER (en
-// yüksek öncelik), yeni bir ikon canvas'ı GEREKMEZ, sadece renk override.
-const SWAP_PREVIEW_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
+// iki uçağı BİRBİRİNDEN AYIRT EDİLEBİLİR şekilde vurgulamak için (kaynak ≠
+// aday rengi — "hangisi hangisi" ayrımı olmadan iki uçak da aynı pembe olunca
+// kafa karıştırıyordu) — idle/selected/rtb tint mantığını EZER (en yüksek
+// öncelik), yeni bir ikon canvas'ı GEREKMEZ, sadece renk override.
+const SWAP_SOURCE_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
+const SWAP_CANDIDATE_COLOR = Cesium.Color.fromCssColorString("#2effc7");
 
-export default function AircraftLayer({ viewer, engine, selection, aircraftCount, swapPreviewIds }) {
+export default function AircraftLayer({ viewer, engine, selection, aircraftCount, swapPreviewSourceId, swapPreviewCandidateId }) {
   const billboardByIdRef = useRef(new Map());
   const polylineByIdRef  = useRef(new Map());
   const stateKeyByIdRef  = useRef(new Map());
@@ -145,7 +151,12 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
   const clusterBadgesRef = useRef(null);
   const lastClusteredIdsRef = useRef(new Set());
   const clusterStickyKeyRef = useRef(new Map()); // bkz. clustering.js'in stickyKeyById yorumu
-  const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
+  // Bir önceki turun küme imzaları (üye id kümesi) — bkz. applyFrame'in
+  // "sameComposition" kontrolü: üyelik değişmediyse billboard/rozet
+  // koleksiyonları SİLİNİP YENİDEN OLUŞTURULMAZ, sadece konumları güncellenir.
+  const clusterGroupSignaturesRef = useRef([]);
+  const swapPreviewSourceIdRef = useRef(swapPreviewSourceId); swapPreviewSourceIdRef.current = swapPreviewSourceId;
+  const swapPreviewCandidateIdRef = useRef(swapPreviewCandidateId); swapPreviewCandidateIdRef.current = swapPreviewCandidateId;
   const trailScratchPoolRef = useRef(new Map());
 
   // ── Billboard/polyline kurulumu — SADECE filo değiştiğinde (uçak sayısı/reset) ──
@@ -167,6 +178,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
     stateKeyByIdRef.current.clear();
     lastClusteredIdsRef.current = new Set();
     clusterStickyKeyRef.current = new Map();
+    clusterGroupSignaturesRef.current = [];
     trailScratchPoolRef.current = new Map();
 
     engine.acRef.current.forEach(ac => {
@@ -185,7 +197,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
 
       const billboard = billboards.add({
         position: Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac), undefined, scratchBillboardPos),
-        width: 34, height: 34,
+        width: AIRCRAFT_ICON_SIZE_PX, height: AIRCRAFT_ICON_SIZE_PX,
         rotation: Cesium.Math.toRadians(-ac.heading),
         alignedAxis: Cesium.Cartesian3.ZERO, // ekran-uzayı rotasyon (kuzey/heading tabanlı, dünya ekseni değil)
         disableDepthTestDistance: Number.POSITIVE_INFINITY, // zemin/bölge poligonlarının arkasında kaybolmasın
@@ -254,8 +266,7 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
         // Düzeltme: kümeli sayılma kararı VE rozet render'ı AYNI döngüde, AYNI
         // veriden yapılır — ikisi hiçbir zaman birbirinden sapamaz.
         const rawClustered = new Set();
-        clusterBillboardsRef.current.removeAll();
-        clusterBadgesRef.current.removeAll();
+        const clusterGroups = [];
         for (const g of groups) {
           // Schmitt-trigger: yeni bir küme CLUSTER_MIN_COUNT ister, ama bir
           // önceki turda zaten kümeli olan üyeler içeren bir grup, sınırda bir
@@ -268,25 +279,65 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
 
           const avgLat = g.reduce((s, m) => s + m.ac.currentCoords[0], 0) / g.length;
           const avgLng = g.reduce((s, m) => s + m.ac.currentCoords[1], 0) / g.length;
-          const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, 0, undefined, scratchClusterPos);
+          // signature: bu kümenin üye kimliği — bir SONRAKİ turda AYNI üye
+          // kümesi tekrar oluşursa (bkz. aşağısı) hiçbir şey değişmemiş
+          // sayılır ve mevcut billboard/rozet SADECE konumu güncellenerek
+          // yeniden kullanılır.
+          const signature = g.map(m => m.id).sort((a, b) => a - b).join(",");
+          clusterGroups.push({ signature, avgLat, avgLng, count: g.length });
+        }
+        // İmzaya göre sırala — Map iterasyon sırası (groupByScreenGrid'in
+        // döndürdüğü sıra) turdan tura değişebilir; sabit bir sıralama
+        // olmadan AYNI üye kümesi bile "farklı" sayılıp gereksiz yeniden
+        // oluşturmaya yol açardı.
+        clusterGroups.sort((a, b) => a.signature < b.signature ? -1 : a.signature > b.signature ? 1 : 0);
 
-          clusterBillboardsRef.current.add({
-            position, width: 34, height: 34,
-            image: AIRCRAFT_ICON_CANVASES.idle,
-            color: CLUSTER_COLOR, // tek/tutarlı küme rengi — içindeki uçakların karışık sürü renkleri DEĞİL
-            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        const newSignatures = clusterGroups.map(c => c.signature);
+        const prevSignatures = clusterGroupSignaturesRef.current;
+        const sameComposition = newSignatures.length === prevSignatures.length &&
+          newSignatures.every((s, i) => s === prevSignatures[i]);
+
+        if (sameComposition) {
+          // ÖNEMLİ (yeni "yanıp sönme" kaynağı): üyelik AYNI kalsa bile eski
+          // kod her turda (~5 tick'te bir) TÜM küme billboard/rozetlerini
+          // silip SIFIRDAN yeniden oluşturuyordu — Cesium primitive'lerinin
+          // bu şekilde sürekli yok edilip yaratılması, hiçbir şey görsel
+          // olarak DEĞİŞMESE bile periyodik bir çakışma/titreme izlenimi
+          // veriyordu (özellikle sabit/birlikte hareket eden bir kümede,
+          // saniyede 6-10 kez tekrarlanan bir "yok/var" döngüsü). Düzeltme:
+          // üye kümesi (imzalar) aynıysa hiçbir şey silinip yeniden
+          // oluşturulmaz, SADECE konumlar (ortalama kayabileceği için) yerinde güncellenir.
+          clusterGroups.forEach((c, i) => {
+            const position = Cesium.Cartesian3.fromDegrees(c.avgLng, c.avgLat, 0, undefined, scratchClusterPos);
+            const bb = clusterBillboardsRef.current.get(i);
+            const badge = clusterBadgesRef.current.get(i);
+            if (bb) bb.position = position;
+            if (badge) badge.position = position;
           });
-          clusterBadgesRef.current.add({
-            position,
-            text: `${g.length}`,
-            font: "700 12px monospace",
-            pixelOffset: CLUSTER_BADGE_OFFSET,
-            showBackground: true,
-            backgroundColor: CLUSTER_COLOR.withAlpha(0.95),
-            backgroundPadding: new Cesium.Cartesian2(4, 2),
-            fillColor: Cesium.Color.WHITE,
-            disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        } else {
+          clusterBillboardsRef.current.removeAll();
+          clusterBadgesRef.current.removeAll();
+          clusterGroups.forEach(c => {
+            const position = Cesium.Cartesian3.fromDegrees(c.avgLng, c.avgLat, 0, undefined, scratchClusterPos);
+            clusterBillboardsRef.current.add({
+              position, width: AIRCRAFT_ICON_SIZE_PX, height: AIRCRAFT_ICON_SIZE_PX,
+              image: AIRCRAFT_ICON_CANVASES.idle,
+              color: CLUSTER_COLOR, // tek/tutarlı küme rengi — içindeki uçakların karışık sürü renkleri DEĞİL
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            });
+            clusterBadgesRef.current.add({
+              position,
+              text: `${c.count}`,
+              font: "700 12px monospace",
+              pixelOffset: CLUSTER_BADGE_OFFSET,
+              showBackground: true,
+              backgroundColor: CLUSTER_COLOR.withAlpha(0.95),
+              backgroundPadding: new Cesium.Cartesian2(4, 2),
+              fillColor: Cesium.Color.WHITE,
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            });
           });
+          clusterGroupSignaturesRef.current = newSignatures;
         }
         lastClusteredIdsRef.current = rawClustered;
       }
@@ -312,9 +363,13 @@ export default function AircraftLayer({ viewer, engine, selection, aircraftCount
         // selected/rtb kendi baskılı rengini korur (tint uygulanmaz = beyaz çarpan).
         billboard.color = key === "idle" ? swarmColorObj(ac.swarmId) : Cesium.Color.WHITE;
         // Sürü-değiştirme önizlemesi (SwarmSwapModal.jsx) EN YÜKSEK öncelikle
-        // yukarıdaki idle/selected/rtb tint'ini ezer — geçici, en fazla 2 uçak.
-        if (swapPreviewIdsRef.current?.has(ac.id)) billboard.color = SWAP_PREVIEW_COLOR;
-        billboard.scale = isSel || swapPreviewIdsRef.current?.has(ac.id) ? 1.15 : 1;
+        // yukarıdaki idle/selected/rtb tint'ini ezer — kaynak/aday FARKLI
+        // renklerle (bkz. dosya başı yorumu), geçici, en fazla 2 uçak.
+        const isSwapSource = ac.id === swapPreviewSourceIdRef.current;
+        const isSwapCandidate = ac.id === swapPreviewCandidateIdRef.current;
+        if (isSwapSource) billboard.color = SWAP_SOURCE_COLOR;
+        else if (isSwapCandidate) billboard.color = SWAP_CANDIDATE_COLOR;
+        billboard.scale = isSel || isSwapSource || isSwapCandidate ? 1.15 : 1;
 
         // Uçak başına yayılmış iz güncellemesi — bkz. TRAIL_UPDATE_EVERY_N_TICKS yorumu.
         if (frame % TRAIL_UPDATE_EVERY_N_TICKS === ac.id % TRAIL_UPDATE_EVERY_N_TICKS) {

@@ -27,6 +27,16 @@ export default defineConfig({
   resolve: {
     extensions: ['.jsx', '.js', '.tsx', '.ts']
   },
+  server: {
+    watch: {
+      // kinematik/ ve planning/ Python backend'i — frontend hiçbirini import
+      // etmez, ama Vite varsayılan olarak proje kökündeki her şeyi izliyor.
+      // Bu klasörlere düşen büyük/kilitli veri dosyaları (terrain, sqlite,
+      // 7z arşivleri) dosya izleyicisini EBUSY hatasıyla çökertebiliyor —
+      // bkz. kinematik/turkey_los_off_30k_compact_csr.7z olayı.
+      ignored: ['**/kinematik/**', '**/planning/**'],
+    },
+  },
   test: {
     environment: 'jsdom',
     globals: false,

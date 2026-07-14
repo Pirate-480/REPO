@@ -18,6 +18,12 @@
   "available": [
     [
       {
+        "startX": 0,
+        "startY": 0,
+        "endX": 0,
+        "endY": 0
+      },
+      {
         "startX": 1,
         "startY": 0,
         "endX": 1,
@@ -25,6 +31,12 @@
       }
     ],
     [
+      {
+        "startX": 0,
+        "startY": 0,
+        "endX": 1,
+        "endY": 1
+      },
       {
         "startX": 2,
         "startY": 0,
@@ -34,6 +46,12 @@
     ],
     [
       {
+        "startX": 0,
+        "startY": 0,
+        "endX": 3,
+        "endY": 3
+      },
+      {
         "startX": 4,
         "startY": 1,
         "endX": 5,
@@ -42,6 +60,12 @@
     ],
     [
       {
+        "startX": 0,
+        "startY": 0,
+        "endX": 7,
+        "endY": 7
+      },
+      {
         "startX": 9,
         "startY": 2,
         "endX": 10,
@@ -49,6 +73,12 @@
       }
     ],
     [
+      {
+        "startX": 0,
+        "startY": 0,
+        "endX": 15,
+        "endY": 15
+      },
       {
         "startX": 18,
         "startY": 4,

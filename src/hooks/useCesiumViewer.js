@@ -111,6 +111,19 @@ export function useCesiumViewer(mapDivRef) {
     // Işıklandırma olmadan arazi sadece düz doku ile kaplanır — tepe/vadi
     // gölgelenmesi olmaz ve alçak açıda dağ silueti algılamak zorlaşır.
     v.scene.globe.enableLighting = true;
+    // ÖNEMLİ: enableLighting=true varsayılan olarak Cesium.SunLight kullanır —
+    // yani GERÇEK güneş konumuna göre aydınlatır. Kamera Dünya'yı uzaktan
+    // görecek kadar uzaklaşınca bu, gezegenin "gece" yarısını TAMAMEN SİYAH
+    // gösterir (skyAtmosphere kapalı olduğundan yumuşatma da yok) — bir C2
+    // operasyon haritasında haritanın yarısının rastgele bir gerçek-zamanlı
+    // güneş konumuna göre kararması istenmiyor ("dünyanın yarısı yok" gibi
+    // görünen şikayetin kök nedeni buydu, VERİ eksikliği DEĞİLDİ). Sabit
+    // yönlü bir ışık kaynağına geçmek, tepe/vadi gölgelendirmesini (relief
+    // shading) HER YERDE korurken gece/gündüz terminatörünü tamamen ortadan
+    // kaldırır — ışık artık gerçek saate/güneşe değil, sabit bir yöne bağlı.
+    v.scene.light = new Cesium.DirectionalLight({
+      direction: Cesium.Cartesian3.normalize(new Cesium.Cartesian3(1, -0.4, -0.6), new Cesium.Cartesian3()),
+    });
     v.cesiumWidget.creditContainer.style.display = "none"; // orijinal Leaflet sürümünde de attributionControl={false} idi
 
     // Kamera her zaman NORMAL/DRAW modundan bağımsız aynı davranmalı — bu

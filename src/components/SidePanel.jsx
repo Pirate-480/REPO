@@ -116,7 +116,7 @@ export default function SidePanel({
   const { items: markers = [], remove: onRemoveMarker = () => {} } = markerTool;
 
   const activeMissions = missions.filter(m => m.status === "ACTIVE");
-  const alarmedCount = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
+  const alarmedCount = acs.filter(a => a.geofenceAlert).length;
   const lowBatCount = acs.filter(a => a.battery < 20).length;
 
   // Inline sub-mode row for the Ruler/Draw tools: null | "RULER" | "DRAW".
@@ -138,7 +138,7 @@ export default function SidePanel({
   }, [zoneDrawActive, routeDrawActive, measureActive]);
 
   const handleSelectAll    = () => onSelectMany(acs.map(a => a.id));
-  const handleSelectAlarm  = () => onSelectMany(acs.filter(a => a.geofenceAlert || a.collisionAlert).map(a => a.id));
+  const handleSelectAlarm  = () => onSelectMany(acs.filter(a => a.geofenceAlert).map(a => a.id));
   const handleSelectLowBat = () => onSelectMany(acs.filter(a => a.battery < 20).map(a => a.id));
 
   // Ruler/Draw sub-mode rows render INLINE (not in a portal popup), so unlike

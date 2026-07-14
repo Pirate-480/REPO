@@ -3,12 +3,21 @@
 // olunca drawingStore'a kaydetme, ve panelden düzenlenen bölgenin (editingId)
 // kendi state'i. drawingStore'daki "zone" tipi kayıtların TEK sahibi bu hook.
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 
 export function useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode }) {
   const [editingId, setEditingId] = useState(null);
 
-  const items = drawingStore.drawings.filter(d => d.type === "zone");
+  // useMemo ŞART: filter() her çağrıda yeni bir dizi referansı üretir —
+  // memoize edilmezse ZoneDrawLayer'ın entity-rebuild efekti (routes/zones
+  // referansına bağlı) MapWindow'un her throttled re-render'ında (bkz.
+  // useThrottledSnapshot, ~5Hz) yeniden tetiklenir ve TÜM köşe noktaları
+  // silinip yeniden kurulur — ekranda "yanıp sönme/büyüyüp küçülme" olarak
+  // görünen gereksiz flicker'ın kök nedeni buydu.
+  const items = useMemo(
+    () => drawingStore.drawings.filter(d => d.type === "zone"),
+    [drawingStore.drawings]
+  );
 
   const onFinish = (points) => {
     if (points && points.length >= 3) {

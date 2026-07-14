@@ -6,6 +6,9 @@ import sqlite3
 from contextlib import closing
 from pathlib import Path
 
+import numpy as np
+from pyproj import Transformer
+
 from global_tile_index import RasterTileMetadata
 
 
@@ -159,6 +162,14 @@ def init_global_graph_store(path: str | Path) -> None:
             )
             """
         )
+        conn.execute(
+            """
+            CREATE TABLE IF NOT EXISTS tile_graphs (
+                tile_id TEXT PRIMARY KEY,
+                tile_graph BLOB NOT NULL
+            )
+            """
+        )
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tile_adj_a ON tile_adjacency(tile_a)")
         conn.execute("CREATE INDEX IF NOT EXISTS idx_tile_adj_b ON tile_adjacency(tile_b)")
         conn.execute(
@@ -271,6 +282,7 @@ def set_tile_status(
 def clear_tile_graph(path: str | Path, tile_id: str) -> None:
     init_global_graph_store(path)
     with closing(sqlite3.connect(path)) as conn:
+        conn.execute("DELETE FROM tile_graphs WHERE tile_id = ?", (tile_id,))
         conn.execute(
             """
             DELETE FROM edges 
@@ -285,6 +297,112 @@ def clear_tile_graph(path: str | Path, tile_id: str) -> None:
             (tile_id,),
         )
         conn.commit()
+
+
+def _global_metric_transformer(conn) -> Transformer:
+    bounds = conn.execute("SELECT MIN(west), MIN(south), MAX(east), MAX(north) FROM raster_tiles").fetchone()
+    if bounds is None or bounds[0] is None:
+        raise ValueError("Global metric CRS icin raster_tiles bounds bulunamadi.")
+    west, south, east, north = (float(v) for v in bounds)
+    proj4 = (
+        f"+proj=aeqd +lat_0={(south + north) / 2.0} "
+        f"+lon_0={(west + east) / 2.0} +datum=WGS84 +units=m +no_defs"
+    )
+    return Transformer.from_crs("EPSG:4326", proj4, always_xy=True)
+
+
+def _pack_csr(
+    node_ids,
+    node_coords,
+    node_lons,
+    node_lats,
+    csr_offsets,
+    csr_targets,
+    csr_weights,
+    border_u=None,
+    border_v=None,
+    border_w=None,
+) -> bytes:
+    border_u = np.asarray([] if border_u is None else border_u, dtype=np.int32)
+    border_v = np.asarray([] if border_v is None else border_v, dtype=np.int32)
+    border_w = np.asarray([] if border_w is None else border_w, dtype=np.float32)
+    node_ids = np.asarray(node_ids, dtype=np.int32)
+    node_coords = np.asarray(node_coords, dtype=np.float32)
+    node_lons = np.asarray(node_lons, dtype=np.float64)
+    node_lats = np.asarray(node_lats, dtype=np.float64)
+    csr_offsets = np.asarray(csr_offsets, dtype=np.int32)
+    csr_targets = np.asarray(csr_targets, dtype=np.int32)
+    csr_weights = np.asarray(csr_weights, dtype=np.float32)
+    header = np.array([len(node_ids), len(csr_targets), len(border_u)], dtype=np.int32)
+    return b"".join(
+        [
+            header.tobytes(),
+            node_ids.tobytes(),
+            node_coords.tobytes(),
+            node_lons.tobytes(),
+            node_lats.tobytes(),
+            csr_offsets.tobytes(),
+            csr_targets.tobytes(),
+            csr_weights.tobytes(),
+            border_u.tobytes(),
+            border_v.tobytes(),
+            border_w.tobytes(),
+        ]
+    )
+
+
+def _build_tile_csr_blob(
+    conn,
+    tile_id: str,
+    nodes,
+    graph,
+    local_to_global: dict[int, int],
+    lonlat_by_local_id: dict[int, tuple[float, float]],
+) -> bytes:
+    local_ids = sorted(local_to_global)
+    node_ids = np.asarray([local_to_global[local_id] for local_id in local_ids], dtype=np.int32)
+    node_lons = np.asarray([lonlat_by_local_id[int(local_id)][0] for local_id in local_ids], dtype=np.float64)
+    node_lats = np.asarray([lonlat_by_local_id[int(local_id)][1] for local_id in local_ids], dtype=np.float64)
+    node_alts = np.asarray([float(nodes[int(local_id)][2]) for local_id in local_ids], dtype=np.float32)
+
+    transformer = _global_metric_transformer(conn)
+    xs, ys = transformer.transform(node_lons, node_lats)
+    node_coords = np.column_stack((xs, ys, node_alts)).astype(np.float32)
+
+    local_index = {local_id: idx for idx, local_id in enumerate(local_ids)}
+    edge_u = []
+    edge_v = []
+    edge_w = []
+    for u, v, data in graph.edges(data=True):
+        u = int(u)
+        v = int(v)
+        if u not in local_index or v not in local_index:
+            continue
+        lu = local_index[u]
+        lv = local_index[v]
+        weight = float(data.get("weight", 1.0))
+        edge_u.extend([lu, lv])
+        edge_v.extend([lv, lu])
+        edge_w.extend([weight, weight])
+
+    if edge_u:
+        edge_u = np.asarray(edge_u, dtype=np.int32)
+        edge_v = np.asarray(edge_v, dtype=np.int32)
+        edge_w = np.asarray(edge_w, dtype=np.float32)
+        order = np.lexsort((edge_v, edge_u))
+        edge_u = edge_u[order]
+        edge_v = edge_v[order]
+        edge_w = edge_w[order]
+        csr_offsets = np.zeros(len(node_ids) + 1, dtype=np.int32)
+        csr_offsets[1:] = np.cumsum(np.bincount(edge_u, minlength=len(node_ids)))
+        csr_targets = edge_v
+        csr_weights = edge_w
+    else:
+        csr_offsets = np.zeros(len(node_ids) + 1, dtype=np.int32)
+        csr_targets = np.asarray([], dtype=np.int32)
+        csr_weights = np.asarray([], dtype=np.float32)
+
+    return _pack_csr(node_ids, node_coords, node_lons, node_lats, csr_offsets, csr_targets, csr_weights)
 
 
 def clear_inter_tile_edges(path: str | Path, tile_ids: set[str] | None = None) -> None:
@@ -371,6 +489,23 @@ def insert_tile_graph(
             """,
             edge_rows,
         )
+        if len(lonlat_by_local_id) >= len(local_ids):
+            csr_blob = _build_tile_csr_blob(
+                conn,
+                str(tile_id),
+                nodes,
+                graph,
+                local_to_global,
+                lonlat_by_local_id,
+            )
+            cur.execute(
+                """
+                INSERT INTO tile_graphs(tile_id, tile_graph)
+                VALUES (?, ?)
+                ON CONFLICT(tile_id) DO UPDATE SET tile_graph = excluded.tile_graph
+                """,
+                (str(tile_id), csr_blob),
+            )
         cur.execute(
             """
             UPDATE raster_tiles

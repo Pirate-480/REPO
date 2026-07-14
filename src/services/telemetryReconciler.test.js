@@ -1,6 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
-import { mergeFrame, applyDetection, STALE_TIMEOUT_MS } from "./telemetryReconciler.js";
-import { ATATURK_COORDS } from "./TelemetryData.js";
+import { mergeFrame, STALE_TIMEOUT_MS } from "./telemetryReconciler.js";
 import { TRAIL_MAX } from "../engine/simulationEngine.js";
 
 describe("mergeFrame — yeni ve mevcut uçak birleştirme", () => {
@@ -160,38 +159,5 @@ describe("mergeFrame — geçersiz satır doğrulaması (veri kontrolleri)", () 
     const row = [1, null, 40.9, 28.8, 2000, 90, 150];
     const next = mergeFrame(new Map(), [row], new Map());
     expect(next.has(1)).toBe(true);
-  });
-});
-
-describe("applyDetection", () => {
-  it("yerinde mutasyon yapar — dönen dizi/nesneler VERİLEN listeyle AYNI referanslardır", () => {
-    const ac1 = { id: 1, origin: "ATATÜRK", currentCoords: [0, 0] };
-    const list = [ac1];
-    const result = applyDetection(list);
-    expect(result).toBe(list); // aynı dizi referansı
-    expect(result[0]).toBe(ac1); // aynı nesne referansı — spread ile yeni nesne YOK
-  });
-
-  it("geofence dışındaki uçak için geofenceAlert=true işaretler", () => {
-    const list = [{ id: 1, origin: "ATATÜRK", currentCoords: [0, 0] }];
-    const [ac] = applyDetection(list);
-    expect(ac.geofenceAlert).toBe(true);
-  });
-
-  it("geofence içindeki uçak için geofenceAlert=false işaretler", () => {
-    const list = [{ id: 1, origin: "ATATÜRK", currentCoords: [...ATATURK_COORDS] }];
-    const [ac] = applyDetection(list);
-    expect(ac.geofenceAlert).toBe(false);
-  });
-
-  it("çarpışma eşiği altındaki bir çifti collisionAlert=true yapar", () => {
-    const list = [
-      { id: 1, origin: "ATATÜRK", currentCoords: [...ATATURK_COORDS] },
-      { id: 2, origin: "ATATÜRK", currentCoords: [ATATURK_COORDS[0] + 0.0001, ATATURK_COORDS[1]] },
-    ];
-    const onAlert = vi.fn();
-    const result = applyDetection(list, onAlert);
-    expect(result.find(a => a.id === 1).collisionAlert).toBe(true);
-    expect(result.find(a => a.id === 2).collisionAlert).toBe(true);
   });
 });

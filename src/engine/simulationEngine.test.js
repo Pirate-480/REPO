@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from "vitest";
-import { stepSimulation, markCollisions, computeRtbTarget, summarizeMissions } from "./simulationEngine.js";
-import { ATATURK_COORDS, ADANA_COORDS, RTB_BATTERY_THRESHOLD, IDLE_TASK, GEOFENCE_BOUNDS } from "../services/TelemetryData.js";
+import { stepSimulation, computeRtbTarget, summarizeMissions } from "./simulationEngine.js";
+import { ATATURK_COORDS, ADANA_COORDS, RTB_BATTERY_THRESHOLD, IDLE_TASK, ORBIT_TASK, GEOFENCE_BOUNDS } from "../services/TelemetryData.js";
+import { haversineMeters } from "./geometry.js";
 
 function makeAc(overrides = {}) {
   return {
@@ -9,7 +10,7 @@ function makeAc(overrides = {}) {
     waypoints: [], speed: 150, altitude: 2000, pitch: 0, roll: 0,
     battery: 80, fuel: 80, heading: 0, signalStrength: 90,
     selected: false, moving: false, rtb: false,
-    geofenceAlert: false, collisionAlert: false,
+    geofenceAlert: false,
     trail: [[...ATATURK_COORDS]], currentTask: IDLE_TASK,
     ...overrides,
   };
@@ -106,6 +107,46 @@ describe("stepSimulation — varış ve waypoint ilerleme", () => {
   });
 });
 
+describe("stepSimulation — çember (orbit) modu", () => {
+  it("orbitEngaged=true olan bir uçak asla 'arrived' olmaz, çember üzerinde kalmaya devam eder", () => {
+    const center = [40, 29];
+    const radiusM = 500;
+    // Çemberin kenarında (bearing=0, yani merkezin tam kuzeyinde) başlıyor.
+    const ac = makeAc({
+      moving: true, currentTask: ORBIT_TASK,
+      orbitEngaged: true, orbitAngleDeg: 0,
+      orbitCenter: center, orbitRadiusM: radiusM,
+      currentCoords: [40.0045, 29], targetCoords: [40.0045, 29],
+    });
+    const { aircraftList, arrivedIds } = stepSimulation([ac], { speed: 10 }, { onAlert: noop, onBlackboxSample: noop });
+    expect(arrivedIds).toHaveLength(0);
+    const next = aircraftList[0];
+    expect(next.moving).toBe(true);
+    expect(next.currentTask).toBe(ORBIT_TASK);
+    expect(next.orbitAngleDeg).toBeGreaterThan(0); // açı ilerlemiş
+    // Merkeze olan mesafe (yaklaşık) hâlâ yarıçapa eşit — çemberden kopmamış.
+    expect(haversineMeters(center, next.currentCoords)).toBeCloseTo(radiusM, 0);
+  });
+
+  it("çemberin kenar noktasına ULAŞAN (henüz orbitEngaged olmayan) bir uçak IDLE'a düşmez, orbitEngaged=true olur", () => {
+    const center = [40, 29];
+    const radiusM = 500;
+    const edgePoint = [40.0045, 29]; // ~500m kuzey
+    const ac = makeAc({
+      moving: true, currentTask: ORBIT_TASK,
+      orbitEngaged: false, orbitAngleDeg: 0,
+      orbitCenter: center, orbitRadiusM: radiusM,
+      currentCoords: edgePoint, targetCoords: edgePoint, // zaten kenarda — bu tick "arrived" tetikler
+    });
+    const { aircraftList, arrivedIds } = stepSimulation([ac], { speed: 10 }, { onAlert: noop, onBlackboxSample: noop });
+    expect(arrivedIds).toHaveLength(0); // IDLE'a düşmedi
+    const next = aircraftList[0];
+    expect(next.moving).toBe(true);
+    expect(next.currentTask).toBe(ORBIT_TASK);
+    expect(next.orbitEngaged).toBe(true);
+  });
+});
+
 describe("stepSimulation — geofence ve yasak bölge alarmları", () => {
   it("geofence dışına çıkan bir uçak için geofenceAlert=true ve GEO alarmı üretir", () => {
     const ac = makeAc({ currentCoords: [50, 50] }); // ATATÜRK geofence'in çok dışında
@@ -128,18 +169,6 @@ describe("stepSimulation — geofence ve yasak bölge alarmları", () => {
     const onAlert = vi.fn();
     stepSimulation([ac], { speed: 10 }, { onAlert, onBlackboxSample: noop }, [zone]);
     expect(onAlert).toHaveBeenCalledWith(expect.stringContaining("ZONE:"), expect.any(String), "danger");
-  });
-});
-
-describe("markCollisions", () => {
-  it("verilen çiftlerdeki her iki uçağı da collisionAlert=true yapar", () => {
-    const list = [makeAc({ id: 1 }), makeAc({ id: 2 }), makeAc({ id: 3 })];
-    const onAlert = vi.fn();
-    const next = markCollisions(list, [[1, 2]], onAlert);
-    expect(next.find(a => a.id === 1).collisionAlert).toBe(true);
-    expect(next.find(a => a.id === 2).collisionAlert).toBe(true);
-    expect(next.find(a => a.id === 3).collisionAlert).toBe(false);
-    expect(onAlert).toHaveBeenCalledWith(expect.stringContaining("COL:1-2"), expect.any(String), "danger");
   });
 });
 

@@ -6,7 +6,7 @@
 // sadece isteyen taraf (AircraftLayer = 30fps, UI paneller = ~5Hz) abone olur.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { generateInitialAircraftData, getFormationOffsets } from "../services/TelemetryData.js";
+import { generateInitialAircraftData, makeAdditionalAircraft, getFormationOffsets, ORBIT_TASK, IDLE_TASK } from "../services/TelemetryData.js";
 import { randomWind, geoDist } from "../services/RouteOptimizer.js";
 import { stepSimulation, computeRtbTarget, TICK_MS } from "../engine/simulationEngine.js";
 import { buildAvoidingRoute } from "../engine/geometry.js";
@@ -34,6 +34,10 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   const missionsRef   = useRef([]);
   const missionIdRef  = useRef(0);
   const swarmIdCounterRef = useRef(0); // "Sürü Oluştur" ile atanan sıradaki sürü numarası
+  // swarmId -> en son kullanılan formationMode. disbandSwarm bir sürüden
+  // alt grup/tekil uçak koparınca KALAN üyeleri BU formasyona göre yeniden
+  // dizmek için (bkz. disbandSwarm) — dispatchRoute her dispatch'te günceller.
+  const swarmFormationModeRef = useRef(new Map());
   // AircraftLayer'ın billboard koleksiyonunu ne zaman yeniden kuracağını bilmesi
   // için filo kompozisyonu değiştiğinde (resetFleet) artan sayaç — WS motoruyla
   // ortak bir sözleşme (bkz. useTelemetrySocket.js'in fleetVersion'ı).
@@ -143,6 +147,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       const sharedSwarmId = selected[0].swarmId;
       const allShareSwarm = sharedSwarmId != null && selected.every(ac => ac.swarmId === sharedSwarmId);
       dispatchSwarmId = allShareSwarm ? sharedSwarmId : ++swarmIdCounterRef.current;
+      swarmFormationModeRef.current.set(dispatchSwarmId, formationMode);
     }
 
     // Lider HER ZAMAN selected[0] — kendi formasyon slotuna (offsets[0]) göre
@@ -171,7 +176,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       if (ac.id === leader.id) {
         return {
           ...ac, targetCoords: leaderRoute[0], waypoints: leaderRoute.slice(1),
-          moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
+          moving: true, rtb: false, geofenceAlert: false,
           currentTask: task, swarmId: dispatchSwarmId ?? ac.swarmId,
           formationLeaderId: null, formationOffset: null, // lider asla takipçi değildir
         };
@@ -181,7 +186,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       const [dLat, dLng] = offsets[idx] ?? [0, 0];
       return {
         ...ac,
-        moving: true, rtb: false, collisionAlert: false, geofenceAlert: false,
+        moving: true, rtb: false, geofenceAlert: false,
         currentTask: task, swarmId: dispatchSwarmId ?? ac.swarmId,
         // Liderin KENDİ slotuna göre GÖRELİ ofset — hangi formasyonun "sıfır"
         // indeksi neresi olursa olsun (bkz. TelemetryData.js'in CRESCENT/WALL
@@ -219,6 +224,64 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     dispatchRoute(waypoints, selectedIds, formationMode, waypoints[waypoints.length - 1]);
   }, [dispatchRoute]);
 
+  // "Çember At" komutu — dispatchRoute'un lider-takipçi/kaçınma mantığının
+  // AYNISINI kullanır ama tek farkla: lider hedefine (çemberin kenar noktası)
+  // vardığında IDLE'a düşmez, ORBIT_TASK dalı (bkz. simulationEngine.js#stepAircraft)
+  // onu sürekli daire moduna geçirir — yeni bir komut (Hedefe Git/Rota/Üsse
+  // Dönüş/Sürü Dağıt) verilene kadar sonsuza dek döner. edgePoint SADECE
+  // yaklaşım hedefidir; gerçek yarıçap/merkez ayrıca (metre cinsinden) geçilir.
+  const sendOrbit = useCallback((center, radiusMeters, edgePoint, selectedIds, formationMode) => {
+    const selected = acRef.current.filter(ac => selectedIds.has(ac.id));
+    if (selected.length === 0) return;
+    const offsets = getFormationOffsets(selected.length, formationMode);
+
+    let dispatchSwarmId = null;
+    if (selected.length > 1) {
+      const sharedSwarmId = selected[0].swarmId;
+      const allShareSwarm = sharedSwarmId != null && selected.every(ac => ac.swarmId === sharedSwarmId);
+      dispatchSwarmId = allShareSwarm ? sharedSwarmId : ++swarmIdCounterRef.current;
+      swarmFormationModeRef.current.set(dispatchSwarmId, formationMode);
+    }
+
+    const leader = selected[0];
+    const [leadDLat, leadDLng] = offsets[0] ?? [0, 0];
+    const leaderEdgePoint = [edgePoint[0] + leadDLat, edgePoint[1] + leadDLng];
+    const leaderRoute = buildAvoidingRoute(leader.currentCoords, [leaderEdgePoint], getZones());
+
+    if (!leaderRoute) {
+      safeAlert(
+        `ROUTE_BLOCKED:${leader.name}`,
+        `ORBIT PLANNING FAILED — zone obstruction: ${leader.name}`,
+        "warning"
+      );
+      return;
+    }
+
+    acRef.current = acRef.current.map(ac => {
+      if (ac.id === leader.id) {
+        return {
+          ...ac, targetCoords: leaderRoute[0], waypoints: leaderRoute.slice(1),
+          moving: true, rtb: false, geofenceAlert: false,
+          currentTask: ORBIT_TASK, swarmId: dispatchSwarmId ?? ac.swarmId,
+          formationLeaderId: null, formationOffset: null,
+          orbitCenter: center, orbitRadiusM: radiusMeters, orbitEngaged: false, orbitAngleDeg: 0,
+        };
+      }
+      if (!selectedIds.has(ac.id)) return ac;
+      const idx = selected.findIndex(s => s.id === ac.id);
+      const [dLat, dLng] = offsets[idx] ?? [0, 0];
+      return {
+        ...ac,
+        moving: true, rtb: false, geofenceAlert: false,
+        currentTask: ORBIT_TASK, swarmId: dispatchSwarmId ?? ac.swarmId,
+        formationLeaderId: leader.id,
+        formationOffset: [dLat - leadDLat, dLng - leadDLng],
+      };
+    });
+
+    notify();
+  }, [notify, getZones, safeAlert]);
+
   const sendRTB = useCallback((selectedIds) => {
     acRef.current = acRef.current.map(ac => {
       if (!selectedIds.has(ac.id)) return ac;
@@ -248,14 +311,130 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     notify();
   }, [notify]);
 
+  // Canlı uygulamada filo boyutunu DEĞİŞTİRİR — resetFleet'in AKSİNE hiçbir
+  // şeyi (aktif mission'lar, kara kutu, seçim, uyarı geçmişi) silmez, sadece
+  // idle havuzu büyütür/küçültür:
+  //  - BÜYÜTME: makeAdditionalAircraft ile mevcut en yüksek id'den devam eden
+  //    yeni idle uçaklar eklenir (üslerde belirir).
+  //  - KÜÇÜLTME: SADECE gerçekten idle (moving=false, currentTask=IDLE_TASK,
+  //    hiçbir sürüye bağlı değil) uçaklar çıkarılır, en yüksek id'den başlanır
+  //    (en son eklenenler önce gider) — hareket hâlindeki/sürüye bağlı/mission
+  //    uçaklarına ASLA dokunulmaz. Yeterli idle uçak yoksa istenen sayıya
+  //    tam inilemez, mevcut kadarı çıkarılıp bir uyarı basılır.
+  const adjustFleetSize = useCallback((newCount) => {
+    const current = acRef.current;
+    const diff = newCount - current.length;
+    if (diff === 0) return;
+
+    if (diff > 0) {
+      const maxId = current.reduce((m, ac) => Math.max(m, ac.id), 0);
+      acRef.current = [...current, ...makeAdditionalAircraft(diff, maxId + 1)];
+    } else {
+      const toRemove = -diff;
+      const removableIds = current
+        .filter(ac => !ac.moving && ac.currentTask === IDLE_TASK && ac.swarmId == null)
+        .sort((a, b) => b.id - a.id)
+        .slice(0, toRemove)
+        .map(ac => ac.id);
+      if (removableIds.length < toRemove) {
+        safeAlert(
+          "FLEET_RESIZE",
+          `Only ${removableIds.length}/${toRemove} aircraft could be removed — the rest are active/dispatched/in a swarm.`,
+          "warning"
+        );
+      }
+      const removeSet = new Set(removableIds);
+      acRef.current = current.filter(ac => !removeSet.has(ac.id));
+    }
+    setFleetVersion(v => v + 1);
+    notify();
+  }, [notify, safeAlert]);
+
   // Seçili uçakları (hangi sürüde olurlarsa olsunlar) tekrar nötr yapar VE
   // formasyon bağını (varsa) koparır — sürü dağılınca takipçilerin bir
   // lidere kilitli kalması anlamsız olurdu.
   const disbandSwarm = useCallback((selectedIds) => {
     if (!selectedIds || selectedIds.size === 0) return;
-    acRef.current = acRef.current.map(ac => selectedIds.has(ac.id)
-      ? { ...ac, swarmId: null, formationLeaderId: null, formationOffset: null }
-      : ac);
+
+    // Eylemden ÖNCEKİ kararlı görüntü — takipçilerin kendi targetCoords/
+    // waypoints'i hiçbir zaman güncellenmez (bkz. stepFollowerAircraft),
+    // gerçek rota verisi SADECE formationLeaderId==null olan GERÇEK liderde
+    // yaşar. Kimin "gerçek lider" olduğunu ayrılan uçakları null'lamadan
+    // ÖNCE tespit etmemiz gerekiyor.
+    const before = acRef.current;
+
+    // Ayrılan uçakların (eylemden ÖNCEKİ) swarmId'lerini topla — sadece
+    // bunlar için KALAN üyeleri yeniden dizmemiz gerekiyor.
+    const affectedSwarmIds = new Set(
+      before.filter(ac => selectedIds.has(ac.id) && ac.swarmId != null).map(ac => ac.swarmId)
+    );
+
+    // Ayrılan bir uçak GERÇEK lider DEĞİLSE (yani bir takipçiyse) kendi
+    // targetCoords/waypoints'i bayat/eski kalmıştır (formasyondayken hiç
+    // güncellenmedi) — bağımsız olunca o bayat hedefe doğru aniden
+    // fırlamasın diye OLDUĞU YERDE dondurulur (targetCoords=currentCoords,
+    // moving:false). GERÇEK lider ayrılıyorsa kendi hâlihazırda geçerli
+    // rotasını korumaya devam eder (dokunulmaz).
+    let next = before.map(ac => {
+      if (!selectedIds.has(ac.id)) return ac;
+      const wasRealLeader = ac.formationLeaderId == null;
+      const base = { ...ac, swarmId: null, formationLeaderId: null, formationOffset: null };
+      if (wasRealLeader) return base;
+      return { ...base, targetCoords: ac.currentCoords, waypoints: [], moving: false, currentTask: IDLE_TASK };
+    });
+
+    // Bir alt grup/tekil uçak ayrılınca KALAN üyeler ESKİ formasyon
+    // slotlarında (boşluk bırakarak) kalıyordu — artık swarmFormationModeRef'te
+    // saklanan son formasyon moduna göre YENİ (küçülmüş) sayıya uyacak
+    // şekilde yeniden diziliyorlar. Sürü hiç dispatch edilmemişse (yalnızca
+    // formSwarm ile kurulmuş, hiç uçmamışsa) swarmFormationModeRef'te kayıt
+    // yoktur — o durumda yeniden dizecek bir formasyon YOKTUR, atlanır.
+    affectedSwarmIds.forEach(swarmId => {
+      const formationMode = swarmFormationModeRef.current.get(swarmId);
+
+      // GERÇEK lider (eylemden ÖNCE, tüm grup içinde formationLeaderId==null
+      // olan TEK uçak) ayrılan grubun içindeyse KALAN takipçilerin uçacak
+      // gerçek bir rotası kalmaz — yeni lider bu gerçek liderin O ANKİ uçuş
+      // durumunu (hedef/waypoint/görev) DEVRALMALI, aksi halde hepsi bayat
+      // hedeflere doğru dağılır (screenshot'taki kaos budur).
+      const realLeaderBefore = before.find(ac => ac.swarmId === swarmId && ac.formationLeaderId == null);
+      const leaderRemoved = !!realLeaderBefore && selectedIds.has(realLeaderBefore.id);
+      const inheritFromRealLeader = (ac) => leaderRemoved
+        ? { ...ac, targetCoords: realLeaderBefore.targetCoords, waypoints: realLeaderBefore.waypoints, moving: realLeaderBefore.moving, currentTask: realLeaderBefore.currentTask, rtb: realLeaderBefore.rtb }
+        : ac;
+
+      const remaining = next.filter(ac => ac.swarmId === swarmId);
+      if (remaining.length === 0) {
+        swarmFormationModeRef.current.delete(swarmId);
+        return;
+      }
+      if (remaining.length === 1) {
+        // Tek kalan uçak artık "takipçi" olamaz — bağımsız/lider olur.
+        next = next.map(ac => ac.id === remaining[0].id
+          ? inheritFromRealLeader({ ...ac, formationLeaderId: null, formationOffset: null })
+          : ac);
+        return;
+      }
+      if (!formationMode) return;
+
+      const offsets = getFormationOffsets(remaining.length, formationMode);
+      const [leadDLat, leadDLng] = offsets[0] ?? [0, 0];
+      // Gerçek lider hâlâ kalan grupta ise o kalır; ayrıldıysa remaining[0]
+      // yeni lider olur ve gerçek liderin uçuş durumunu devralır.
+      const oldLeader = (!leaderRemoved && realLeaderBefore) ? realLeaderBefore : remaining[0];
+      const idxById = new Map(remaining.map((ac, idx) => [ac.id, idx]));
+
+      next = next.map(ac => {
+        if (ac.swarmId !== swarmId) return ac;
+        if (ac.id === oldLeader.id) {
+          return inheritFromRealLeader({ ...ac, formationLeaderId: null, formationOffset: null });
+        }
+        const [dLat, dLng] = offsets[idxById.get(ac.id)] ?? [0, 0];
+        return { ...ac, formationLeaderId: oldLeader.id, formationOffset: [dLat - leadDLat, dLng - leadDLng] };
+      });
+    });
+
+    acRef.current = next;
     notify();
   }, [notify]);
 
@@ -299,6 +478,6 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   // gereksiz yere abonelikten çıkıp yeniden abone olurdu.
   return useMemo(() => ({
     acRef, subscribe, blackboxRef, alertLogRef, missionsRef, weatherRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion]);
+    sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion,
+  }), [subscribe, sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion]);
 }

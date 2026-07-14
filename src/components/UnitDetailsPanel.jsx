@@ -11,12 +11,10 @@ import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/
 import { getSwarmColor } from "../engine/swarmColors.js";
 import Icon from "./icons/Icon.jsx";
 
-// targets/markers: drawingStore's type==="target"/"marker" drawings — feed the
-// "Marker/Target Distance" dropdown.
 // weatherRef: the wind ref returned by useSimulationEngine/useTelemetrySocket.
 // onCenterAircraft([lat,lng]) / onOpenSwapModal(aircraftId): actions from MapWindow.
 export default function UnitDetailsPanel({
-  displayData, missions = [], targets = [], markers = [],
+  displayData, missions = [],
   weatherRef, onCenterAircraft = () => {}, onOpenSwapModal = () => {},
   followAircraftId = null, onToggleFollow = () => {},
 }) {
@@ -27,7 +25,7 @@ export default function UnitDetailsPanel({
 
   const single = count === 1 ? selected[0] : null;
   const cardProps = {
-    missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
+    missions, weatherRef, onCenterAircraft, onOpenSwapModal,
     followAircraftId, onToggleFollow,
   };
 
@@ -86,28 +84,19 @@ const WIND_DIR_DEGREES = { N: 0, NE: 45, E: 90, SE: 135, S: 180, SW: 225, W: 270
 // (same complete data either way) — every selected aircraft's data stays
 // reachable, not flattened into a summary table.
 function AircraftCard({
-  ac, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
+  ac, missions, weatherRef, onCenterAircraft, onOpenSwapModal,
   followAircraftId = null, onToggleFollow = () => {}, title = "Active Telemetry",
 }) {
-  const [distTargetKey, setDistTargetKey] = useState("");
-
   const batClass = ac.battery < RTB_BATTERY_THRESHOLD ? "crit" : ac.battery < 25 ? "warn" : "";
   const fuelClass = ac.fuel < 15 ? "crit" : ac.fuel < 30 ? "warn" : "";
   const sigClass = ac.signalStrength < LOW_SIGNAL_THRESHOLD ? "crit"
                  : ac.signalStrength < 50 ? "warn" : "good";
   const status   = ac.geofenceAlert  ? "GEOFENCE BREACH"
-                 : ac.collisionAlert ? "COLLISION RISK"
                  : ac.rtb            ? "RETURNING TO BASE"
                  : ac.moving         ? "EN ROUTE"
                  :                     "IDLE";
 
   const activeMission = missions.find(m => m.status === "ACTIVE" && m.aircraftIds.includes(ac.id));
-
-  const distanceOptions = [
-    ...targets.map(t => ({ key: `target-${t.id}`, label: t.properties?.name || "Target", coordinates: t.coordinates })),
-    ...markers.map(m => ({ key: `marker-${m.id}`, label: m.properties?.label || "Marker", coordinates: m.coordinates })),
-  ];
-  const selectedDistTarget = distanceOptions.find(o => o.key === distTargetKey) || null;
 
   const wind = weatherRef?.current;
   // wind.degree: precise degree from the real backend (WS mode) — absent in
@@ -118,10 +107,9 @@ function AircraftCard({
   const riskScore = ac.riskScore ?? 0;
   const riskLevel = RISK_LEVELS[ac.riskLevel] ?? RISK_LEVELS.NONE;
 
-  const hasAlert = ac.geofenceAlert || ac.collisionAlert;
+  const hasAlert = ac.geofenceAlert;
   const alertParts = [];
   if (ac.geofenceAlert) alertParts.push("Geofence Breach");
-  if (ac.collisionAlert) alertParts.push("Collision Risk");
 
   return (
     <>
@@ -225,27 +213,6 @@ function AircraftCard({
         )}
       </TelemetrySection>
 
-      {/* Marker/target distance — free-pick dropdown */}
-      {distanceOptions.length > 0 && (
-        <TelemetrySection title="Marker/Target Distance">
-          <select
-            value={distTargetKey}
-            onChange={e => setDistTargetKey(e.target.value)}
-            className="telemetry-select"
-          >
-            <option value="" style={{ background:"#080b10" }}>— Select —</option>
-            {distanceOptions.map(o => (
-              <option key={o.key} value={o.key} style={{ background:"#080b10" }}>{o.label}</option>
-            ))}
-          </select>
-          {selectedDistTarget && (
-            <div className="telemetry-distance-result">
-              <Metric label="Distance" value={distKm(ac.currentCoords, selectedDistTarget.coordinates).toFixed(1)} unit=" km"/>
-            </div>
-          )}
-        </TelemetrySection>
-      )}
-
       {/* Mission info */}
       {activeMission && (
         <TelemetrySection title="Assigned Mission">
@@ -290,7 +257,7 @@ function AircraftCard({
 // A short swarm summary up top, a single full aircraft card below — the
 // ◀/▶ controls and dropdown switch between selected aircraft at any time.
 function MultiSummary({
-  aircraft, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
+  aircraft, missions, weatherRef, onCenterAircraft, onOpenSwapModal,
   followAircraftId = null, onToggleFollow = () => {},
 }) {
   const [idx, setIdx] = useState(0);
@@ -300,22 +267,11 @@ function MultiSummary({
   const goNext = () => setIdx(i => (i + 1) % aircraft.length);
   const goPrev = () => setIdx(i => (i - 1 + aircraft.length) % aircraft.length);
 
-  const avgBat  = (aircraft.reduce((s,a) => s + a.battery, 0)  / aircraft.length).toFixed(0);
-  const avgSpd  = Math.round(aircraft.reduce((s,a) => s + a.speed, 0)   / aircraft.length);
-  const moving  = aircraft.filter(a => a.moving).length;
-  const alerts  = aircraft.filter(a => a.geofenceAlert || a.collisionAlert).length;
-
   return (
     <>
-      <TelemetrySection title={`Swarm Summary (${aircraft.length} aircraft)`} compact>
-        <div className="telemetry-panel__grid telemetry-panel__grid--summary">
-          <Metric label="Units"     value={aircraft.length} unit=""/>
-          <Metric label="En Route" value={moving}          unit=""/>
-          <Metric label="Avg. Battery"  value={avgBat}          unit="%" cls={avgBat<20?"crit":avgBat<30?"warn":""}/>
-          <Metric label="Avg. Speed"   value={avgSpd}          unit=" km/h"/>
-          {alerts > 0 && <Metric label="Alerts" value={alerts} unit="" cls="crit"/>}
-        </div>
-      </TelemetrySection>
+      {/* Sürü toplamı/ortalama istatistikleri artık burada DEĞİL — sol
+          taraftaki katlanır SwarmSummary.jsx'te (bkz. SidePanel.jsx) tek bir
+          yerde toplandı, bu panel SADECE seçili tekil uçağın bilgisini taşır. */}
 
       {/* If the selected aircraft belongs to a swarm, it's marked on the map in
           the SELECTION color (cyan — see AircraftLayer.jsx's SELECTED_COLOR
@@ -339,7 +295,7 @@ function MultiSummary({
           {aircraft.map((a, i) => (
             <option key={a.id} value={i} style={{ background:"#080b10" }}>
               {i === safeIdx ? "▶ " : "  "}{a.name}
-              {a.rtb ? " — RTB" : a.collisionAlert || a.geofenceAlert ? " — ALARM" : ""}
+              {a.rtb ? " — RTB" : a.geofenceAlert ? " — ALARM" : ""}
             </option>
           ))}
         </select>
@@ -351,7 +307,7 @@ function MultiSummary({
 
       {current && (
         <AircraftCard
-          ac={current} missions={missions} targets={targets} markers={markers}
+          ac={current} missions={missions}
           weatherRef={weatherRef} onCenterAircraft={onCenterAircraft} onOpenSwapModal={onOpenSwapModal}
           followAircraftId={followAircraftId} onToggleFollow={onToggleFollow}
           title={null}

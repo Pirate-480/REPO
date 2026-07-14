@@ -9,13 +9,17 @@ import ContextActionMenu from "./ContextActionMenu.jsx";
 import MeasurementDeleteMenu from "./MeasurementDeleteMenu.jsx";
 
 export default function MapCommandPanel({
-  contextMenu, onCloseContextMenu, onGoToPoint,
+  contextMenu, onCloseContextMenu, onGoToPoint, onOrbitHere,
   measureContextMenu, onCloseMeasureContextMenu, onDeleteMeasurement,
   hasSelection, drawingStore, onEditTarget, onDrawPolygonZone,
 }) {
   const handleGoToPoint = () => {
     if (!contextMenu) return;
     onGoToPoint(contextMenu.latlng);
+  };
+  const handleOrbitHere = () => {
+    if (!contextMenu) return;
+    onOrbitHere(contextMenu.latlng);
   };
   const handleCreateTarget = () => {
     if (!contextMenu) return;
@@ -46,6 +50,7 @@ export default function MapCommandPanel({
           y={contextMenu.y}
           hasSelection={hasSelection}
           onGoToPoint={handleGoToPoint}
+          onOrbitHere={handleOrbitHere}
           onCreateTarget={handleCreateTarget}
           onCreateMarker={handleCreateMarker}
           onCreateZone={handleCreateZone}

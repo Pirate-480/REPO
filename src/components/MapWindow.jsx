@@ -6,7 +6,7 @@
 // useRouteTool, useTargetTool, useMeasureTool). Cesium viewer'ın kurulumu
 // useCesiumViewer'da, tick döngüsü/çarpışma tespiti/marker render'ı ve fare
 // yönetimi kendi modüllerinde (engine/, AircraftLayer, MapLasso) yaşıyor.
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import { latLngToCartesian, groundElevationMeters } from "../engine/cesiumInteraction.js";
@@ -23,6 +23,7 @@ import { useInteractionMode } from "../hooks/useInteractionMode.js";
 import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
 import { useRouteTool } from "../hooks/useRouteTool.js";
+import { useOrbitTool } from "../hooks/useOrbitTool.js";
 import { useTargetTool } from "../hooks/useTargetTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
 import { useBlackboxReport } from "../hooks/useBlackboxReport.js";
@@ -37,6 +38,7 @@ import AircraftLayer  from "./AircraftLayer.jsx";
 import MapLasso       from "./MapLasso.jsx";
 import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
+import OrbitDrawLayer from "./OrbitDrawLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
 import RouteDetailsPanel from "./RouteDetailsPanel.jsx";
@@ -48,6 +50,10 @@ import MapCommandPanel from "./MapCommandPanel.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
+import MarkerGoToButton from "./MarkerGoToButton.jsx";
+import RouteSendButton from "./RouteSendButton.jsx";
+import RouteGoToButton from "./RouteGoToButton.jsx";
+import MissionRouteLayer from "./MissionRouteLayer.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import SwarmSwapModal from "./SwarmSwapModal.jsx";
@@ -63,13 +69,18 @@ export default function MapWindow() {
   const simEngine = useSimulationEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "SIM");
   // "Canlı (WS)" artık GERÇEK Python backend'ine bağlanır (bkz. hooks/useHybridEngine.js
   // dosya başı yorumu) — hibrit model: bekleyen filo yerel SIM motorundan,
-  // dispatch edilen uçaklar gerçek backend mission'ından gelir. Eski mock WS
-  // (useTelemetrySocket.js) silinmedi ama artık burada çağrılmıyor.
+  // dispatch edilen uçaklar gerçek backend mission'ından gelir.
   const wsEngine  = useHybridEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "WS");
   const engine    = dataSource === "SIM" ? simEngine : wsEngine;
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
-  const markers = drawingStore.drawings.filter(d => d.type === "marker");
+  // useMemo ŞART — bkz. useZoneTool.js#items yorumu: memoize edilmezse
+  // MarkerLayer'ın entity'leri bu bileşenin her throttled re-render'ında
+  // (~5Hz) yeniden kurulur, görsel flicker olur.
+  const markers = useMemo(
+    () => drawingStore.drawings.filter(d => d.type === "marker"),
+    [drawingStore.drawings]
+  );
 
   const [targetCoord, setTargetCoord] = useState(null);
   const [clock,       setClock]       = useState(new Date());
@@ -81,11 +92,14 @@ export default function MapWindow() {
   // çarpardı" tahmininin haritada gösterilip gösterilmeyeceği — opsiyonel,
   // FormationBar'daki "Dalış Tahmini" butonuyla açılıp kapanır.
   const [diveEnabled, setDiveEnabled] = useState(false);
-  // Sürüler arası HA yer değiştirme modalı — hangi HA'dan başlatıldığı ve
-  // (varsa) önizlemedeki aday, haritada AircraftLayer'ın vurgulaması için
-  // ayrı bir Set olarak tutulur (bkz. SwarmSwapModal.jsx#onPreviewChange).
+  // Sürüler arası HA yer değiştirme modalı — swapModalSourceId modalın açık
+  // olup olmadığını VE başlangıç kaynağını belirler (kaynak modal içinde
+  // dropdown'la değiştirilebilir, bkz. SwarmSwapModal.jsx). Kaynak/aday ayrı
+  // state'lerde tutulur — AircraftLayer ikisini FARKLI renklerle vurgular
+  // (bkz. SwarmSwapModal.jsx#onPreviewChange).
   const [swapModalSourceId, setSwapModalSourceId] = useState(null);
-  const [swapPreviewIds, setSwapPreviewIds] = useState(new Set());
+  const [swapPreviewSourceId, setSwapPreviewSourceId] = useState(null);
+  const [swapPreviewCandidateId, setSwapPreviewCandidateId] = useState(null);
   // "Sürü Oluştur" onay modalı (bkz. SwarmCreateModal.jsx / eksikler.md #8) —
   // seçim zaten FormationBar'da tutuluyor, burada sadece modalın açık/kapalı
   // durumu tutulur. swarmNames: swarmId → kullanıcının verdiği (opsiyonel)
@@ -131,6 +145,10 @@ export default function MapWindow() {
     drawingStore, interactionMode, toggle, setInteractionMode,
     engine, selection, formationRef, notify: routeNotice.show,
   });
+  const orbitTool   = useOrbitTool({
+    interactionMode, setInteractionMode,
+    engine, selection, formationRef, notify: routeNotice.show,
+  });
 
   const blackbox = useBlackboxReport({ engine });
   const fileIO   = useDrawingFileIO({ drawingStore });
@@ -143,10 +161,12 @@ export default function MapWindow() {
     mouseCoord, mouseElevation,
     onTargetRef, onBoxSelectRef, onAircraftClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef,
+    onTargetGoToClickRef, onMarkerGoToClickRef, onRouteGoToClickRef, onClearGoToRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
-    hoveredTargetId,
+    clickedTargetId, clickedMarkerId, clickedRouteId,
+    hoveredTargetId, hoveredMarkerId,
   } = useMapInteractions({
     viewer, engine, selection, formationRef,
     setInteractionMode,
@@ -241,28 +261,29 @@ export default function MapWindow() {
 
   const handleOpenSwapModal = (aircraftId) => {
     setSwapModalSourceId(aircraftId);
-    setSwapPreviewIds(new Set([aircraftId]));
+    setSwapPreviewSourceId(aircraftId);
+    setSwapPreviewCandidateId(null);
   };
   const handleCloseSwapModal = () => {
     setSwapModalSourceId(null);
-    setSwapPreviewIds(new Set());
+    setSwapPreviewSourceId(null);
+    setSwapPreviewCandidateId(null);
   };
-  const handleSwapPreviewChange = (candidateId) => {
-    if (swapModalSourceId == null) return;
-    setSwapPreviewIds(candidateId == null ? new Set([swapModalSourceId]) : new Set([swapModalSourceId, candidateId]));
+  const handleSwapPreviewChange = (sourceId, candidateId) => {
+    setSwapPreviewSourceId(sourceId);
+    setSwapPreviewCandidateId(candidateId);
   };
   const handleConfirmSwap = (idA, idB) => {
     engine.swapSwarmMembership(idA, idB);
     handleCloseSwapModal();
   };
 
+  // Canlı filo boyutu değişimi — resetFleet'in AKSİNE hiçbir şeyi (aktif
+  // mission'lar, kara kutu, seçim, formasyon modu) silmez, sadece idle
+  // havuzu büyütür/küçültür (bkz. useSimulationEngine.js#adjustFleetSize).
   const handleAircraftCountChange = (count) => {
     setAircraftCount(count);
-    engine.resetFleet(count);
-    selection.clearSelection();
-    setTargetCoord(null);
-    blackbox.close();
-    handleFormationChange("NONE");
+    engine.adjustFleetSize(count);
   };
 
   const handleDataSourceChange = (next) => {
@@ -284,7 +305,7 @@ export default function MapWindow() {
   const selCount    = selection.selectedIds.size;
   const movingCount = acs.filter(a => a.moving).length;
   const rtbCount    = acs.filter(a => a.rtb).length;
-  const alertCount  = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
+  const alertCount  = acs.filter(a => a.geofenceAlert).length;
   const singleAc    = selCount === 1 ? acs.find(a => a.selected) : null;
 
   return (
@@ -350,7 +371,7 @@ export default function MapWindow() {
           </div>
           <div className="side-panel-right__body">
             <UnitDetailsPanel
-              displayData={acs} missions={missions} targets={targetTool.items} markers={markers}
+              displayData={acs} missions={missions}
               weatherRef={engine.weatherRef} onCenterAircraft={handleCenterAircraft} onOpenSwapModal={handleOpenSwapModal}
               followAircraftId={followAircraftId} onToggleFollow={handleToggleFollow}
             />
@@ -374,7 +395,10 @@ export default function MapWindow() {
               onMeasurementContextRef={onMeasurementContextRef}
               onCancelToolRef={onCancelToolRef}
               onOpenContextMenuRef={onOpenContextMenuRef}
-              onTargetHoverRef={onTargetHoverRef}
+              onTargetGoToClickRef={onTargetGoToClickRef}
+              onMarkerGoToClickRef={onMarkerGoToClickRef}
+              onRouteGoToClickRef={onRouteGoToClickRef}
+              onClearGoToRef={onClearGoToRef}
               acRef={engine.acRef}
               targets={targetTool.items}
               zones={zoneTool.items}
@@ -415,7 +439,9 @@ export default function MapWindow() {
 
             <MarkerLayer viewer={viewer} markers={markers}/>
 
-            <AircraftLayer viewer={viewer} engine={engine} selection={selection} aircraftCount={aircraftCount} swapPreviewIds={swapPreviewIds}/>
+            <AircraftLayer viewer={viewer} engine={engine} selection={selection} aircraftCount={aircraftCount} swapPreviewSourceId={swapPreviewSourceId} swapPreviewCandidateId={swapPreviewCandidateId}/>
+
+            <MissionRouteLayer viewer={viewer} engine={engine}/>
 
             <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
 
@@ -426,9 +452,44 @@ export default function MapWindow() {
             <TargetGoToButton
               viewer={viewer}
               targets={targetTool.items}
-              hoveredTargetId={hoveredTargetId}
+              activeTargetId={hoveredTargetId ?? clickedTargetId}
               hasSelection={selCount > 0}
               onGoTo={(latlng) => onTargetRef.current(latlng)}
+            />
+
+            <MarkerGoToButton
+              viewer={viewer}
+              markers={markers}
+              activeMarkerId={hoveredMarkerId ?? clickedMarkerId}
+              hasSelection={selCount > 0}
+              onGoTo={(latlng) => onTargetRef.current(latlng)}
+            />
+
+            <RouteSendButton
+              viewer={viewer}
+              routes={routeTool.items}
+              pendingRouteId={routeTool.pendingSendRouteId}
+              onConfirmSend={routeTool.confirmPendingSend}
+            />
+
+            <RouteGoToButton
+              viewer={viewer}
+              routes={routeTool.items}
+              activeRouteId={clickedRouteId}
+              hasSelection={selCount > 0}
+              onGoTo={(waypoints) => {
+                routeTool.sendToSelection(waypoints);
+                onClearGoToRef.current(); // gönderim tamamlandı — açık kalmış butonu kapat
+              }}
+            />
+
+            <OrbitDrawLayer
+              viewer={viewer}
+              active={orbitTool.active}
+              center={orbitTool.center}
+              mouseCoord={mouseCoord}
+              onFinish={orbitTool.onFinish}
+              onCancel={orbitTool.onCancel}
             />
           </>
         )}
@@ -437,6 +498,7 @@ export default function MapWindow() {
           contextMenu={contextMenu}
           onCloseContextMenu={() => setContextMenu(null)}
           onGoToPoint={(latlng) => onTargetRef.current(latlng)}
+          onOrbitHere={(latlng) => orbitTool.start(latlng)}
           measureContextMenu={measureContextMenu}
           onCloseMeasureContextMenu={() => setMeasureContextMenu(null)}
           onDeleteMeasurement={drawingStore.remove}
@@ -546,20 +608,15 @@ export default function MapWindow() {
         />
       )}
 
-      {swapModalSourceId != null && (() => {
-        const sourceAc = acs.find(a => a.id === swapModalSourceId);
-        if (!sourceAc) return null;
-        const candidates = acs.filter(a => a.swarmId != null && a.swarmId !== sourceAc.swarmId);
-        return (
-          <SwarmSwapModal
-            sourceAc={sourceAc}
-            candidates={candidates}
-            onPreviewChange={handleSwapPreviewChange}
-            onConfirm={handleConfirmSwap}
-            onClose={handleCloseSwapModal}
-          />
-        );
-      })()}
+      {swapModalSourceId != null && (
+        <SwarmSwapModal
+          aircraft={acs.filter(a => a.swarmId != null)}
+          initialSourceId={swapModalSourceId}
+          onPreviewChange={handleSwapPreviewChange}
+          onConfirm={handleConfirmSwap}
+          onClose={handleCloseSwapModal}
+        />
+      )}
 
       <CameraFeed
         displayData={acs}

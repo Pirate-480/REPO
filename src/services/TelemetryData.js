@@ -1,18 +1,8 @@
 // services/TelemetryData.js
 // Uçak verisi üretimi, sabitler, formasyon algoritmaları
 
-// NOT: bu iki üs, gerçek Python backend'inin (simülasyon-backend/) terrain.tif
-// kapsama alanına (lat 39.0-39.5, lon 32.5-33.0 — Ankara/Polatlı bandı) göre
-// konumlandırılmıştır — backend'e bir mission gönderildiğinde (WS/hibrit mod,
-// bkz. hooks/useHybridEngine.js) uçağın GERÇEK başlangıç konumu bu aralığın
-// dışındaysa backend "terrain sınırları dışında" hatasıyla planlamayı
-// reddediyor. Değerler backend'in kendi referans istemcisinde (simülasyon-
-// backend/index.html) kullanılan, sınırlar içinde olduğu doğrulanmış
-// koordinatlarla AYNIDIR. Adlar ("ATATÜRK"/"ADANA") tarihi/orijinal isimlerdir,
-// coğrafi olarak artık gerçek Atatürk/Adana havalimanlarını TEMSİL ETMEZLER.
-export const ATATURK_COORDS       = [39.42, 32.90];
-export const ADANA_COORDS         = [39.08, 32.58];
-export const COLLISION_DIST_DEG   = 0.00045;   // ~50m
+export const ATATURK_COORDS       = [40.9769, 28.8146]; // İstanbul Atatürk Havalimanı
+export const ADANA_COORDS         = [37.0035, 35.3289];  // Adana Havalimanı
 export const RTB_BATTERY_THRESHOLD = 15;        // %
 export const LOW_SIGNAL_THRESHOLD  = 30;        // RSSI
 export const LOW_FUEL_THRESHOLD    = 20;        // %
@@ -96,8 +86,14 @@ export const TASK_TYPES = [
   // still visible/parked but no longer "idle" either; this intermediate
   // state gets its own label (otherwise it would fall back to "Idle").
   { id:"GOREV_PLANLANIYOR", label:"Planning Mission" },
+  // "Çember At" komutu — seçili grup önce çemberin kenar noktasına gider,
+  // oraya varınca YENİ bir komut (Hedefe Git/Rota/Üsse Dönüş) verilene kadar
+  // sonsuza dek o çemberde döner (bkz. engine/simulationEngine.js'in
+  // ORBIT_TASK dalı, kinematik/main.py'nin orbit mission desteği).
+  { id:"CEMBER_ATILDI", label:"Orbiting" },
 ];
 export const IDLE_TASK = "IDLE";
+export const ORBIT_TASK = "CEMBER_ATILDI";
 
 // "Target" tool — three priority levels, each with a default color (the user
 // can change it from the Target Details screen).
@@ -229,9 +225,21 @@ export function generateInitialAircraftData(count = 16) {
       moving:         false,
       rtb:            false,
       geofenceAlert:  false,
-      collisionAlert: false,
       trail:          [[lat, lng]],
       currentTask:    IDLE_TASK,
     };
+  });
+}
+
+// Canlı uygulamada filo boyutu ARTIRILDIĞINDA (bkz. useSimulationEngine.js#
+// adjustFleetSize) kullanılır — generateInitialAircraftData'nın ürettiği
+// yarı-yarıya ATATÜRK/ADANA ızgara düzenini AYNEN kullanır (o fonksiyonu
+// TEKRAR yazmak yerine `count` kadar taze uçak üretip id/isim/kuyruk
+// numarasını `startId`'den devam edecek şekilde yeniden etiketler) — ama
+// mevcut filoya dokunmaz, sadece EKLENEN kısmı döndürür.
+export function makeAdditionalAircraft(count, startId) {
+  return generateInitialAircraftData(count).map((ac, i) => {
+    const id = startId + i;
+    return { ...ac, id, name: makeAircraftName(id - 1), tailNumber: makeTailNumber(id - 1) };
   });
 }

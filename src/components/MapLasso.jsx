@@ -3,17 +3,19 @@
 // kurar/söker):
 //   • usePointerActions.js — moddan bağımsız: sağ tık (entity-aware menü/
 //     iptal), orta tık (tek: hedefe gönder / çift: eylem menüsü / basılı-
-//     sürükle: harita KAYDIRMA), hedef hover tespiti.
+//     sürükle: harita KAYDIRMA).
 //   • useLeftClickTool.js  — mode==="SELECT"/"NORMAL"'a göre sol tık: seçim/
-//     box-select veya sadece tıklama (DRAW_* modlarında hiç kurulmaz).
+//     box-select veya sadece tıklama (DRAW_* modlarında hiç kurulmaz); hedef/
+//     yer işareti tıklaması Go-to butonlarını da tetikler (bkz. dosya başı
+//     notu — hover DEĞİL tıklama tabanlı).
 //
 // SOL TIK HİÇBİR MODDA HARİTAYI KAYDIRMAZ — panlamanın tek yolu orta tık
-// basılı sürükleme (bkz. usePointerActions.js). Hedefe tıklamak HER ZAMAN
-// (seçim olsun olmasın) detay panelini açar — sürüyü hedefe gönderme eylemi
-// artık sessiz bir tık yan etkisi DEĞİL, keşfedilebilir bir eylem: fare
-// hedefin üzerine gelince (hover) ve seçili bir sürü varken beliren
-// "Hedefe Git" butonu (bkz. TargetGoToButton.jsx, usePointerActions'ın
-// sürdüğü onTargetHoverRef).
+// basılı sürükleme (bkz. usePointerActions.js). Hedefe/yer işaretine tıklamak
+// HER ZAMAN (seçim olsun olmasın) o türün paneli/Go-to butonunu açar —
+// sürüyü hedefe gönderme eylemi artık sessiz bir tık yan etkisi DEĞİL,
+// keşfedilebilir bir eylem: tıklanan hedef/işaret VE seçili bir sürü varken
+// beliren "Hedefe Git" butonu (bkz. TargetGoToButton.jsx/MarkerGoToButton.jsx,
+// useLeftClickTool'un sürdüğü onTargetGoToClickRef/onMarkerGoToClickRef).
 
 import { usePointerActions } from "../hooks/usePointerActions.js";
 import { useLeftClickTool } from "../hooks/useLeftClickTool.js";
@@ -21,18 +23,20 @@ import { useLeftClickTool } from "../hooks/useLeftClickTool.js";
 export default function MapLasso({
   viewer, onTargetRef, onBoxSelectRef, onAircraftClickRef, onSelectTargetRef,
   onSelectZoneRef, onSelectRouteRef, onMeasurementContextRef,
-  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
+  onCancelToolRef, onOpenContextMenuRef,
+  onTargetGoToClickRef, onMarkerGoToClickRef, onRouteGoToClickRef, onClearGoToRef,
   acRef, targets = [], zones = [], routes = [],
   setGcsClass, mode = "NORMAL",
 }) {
   usePointerActions({
     viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
-    onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, targets, setGcsClass,
+    onCancelToolRef, onOpenContextMenuRef, setGcsClass,
   });
 
   useLeftClickTool({
     viewer, mode, onBoxSelectRef, onAircraftClickRef, onSelectTargetRef,
-    onSelectZoneRef, onSelectRouteRef, acRef, targets, zones, routes,
+    onSelectZoneRef, onSelectRouteRef, onTargetGoToClickRef, onMarkerGoToClickRef, onRouteGoToClickRef, onClearGoToRef,
+    acRef, targets, zones, routes,
     setGcsClass,
   });
 

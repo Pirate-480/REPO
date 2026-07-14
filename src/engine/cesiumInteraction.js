@@ -123,6 +123,7 @@ export function aircraftDisplayHeight(ac) {
 export function classifyEntityId(id) {
   if (typeof id !== "string") return null;
   if (id.startsWith("target-"))      return { kind: "target",      rawId: id.slice("target-".length) };
+  if (id.startsWith("marker-"))      return { kind: "marker",      rawId: id.slice("marker-".length) };
   if (id.startsWith("zone-"))        return { kind: "zone",        rawId: id.slice("zone-".length) };
   if (id.startsWith("route-"))       return { kind: "route",       rawId: id.slice("route-".length) };
   if (id.startsWith("measurement-")) return { kind: "measurement", rawId: id.slice("measurement-".length) };

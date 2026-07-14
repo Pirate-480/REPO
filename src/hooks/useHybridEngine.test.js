@@ -1,12 +1,34 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { renderHook, act } from "@testing-library/react";
+import { MavLinkProtocolV2 } from "node-mavlink";
+import { common } from "mavlink-mappings";
 import { useHybridEngine } from "./useHybridEngine.js";
+
+const { GlobalPositionInt } = common;
 
 class FakeWebSocket {
   constructor(url) { this.url = url; FakeWebSocket.instances.push(this); }
   close() { this.onclose?.(); }
 }
 FakeWebSocket.instances = [];
+
+// mavlinkDecoder.test.js'teki AYNI desen — gerçek node-mavlink serialize
+// yolunu kullanır, backend'in main.py#encode_swarm_mavlink_batch'inin
+// ürettiği GERÇEK MAVLink v2 çerçevelemesini/CRC'sini doğrular.
+function makeGlobalPositionInt({ lat, lon, alt, hdg, vx = 0, vy = 0 }) {
+  const msg = new GlobalPositionInt();
+  Object.assign(msg, {
+    timeBootMs: 1000, lat: Math.round(lat * 1e7), lon: Math.round(lon * 1e7),
+    alt: Math.round(alt * 1000), relativeAlt: Math.round(alt * 1000), vx, vy, vz: 0, hdg: Math.round(hdg * 100),
+  });
+  return msg;
+}
+
+function encodeMavlinkBatch(rows) {
+  const frames = rows.map(({ sysid, ...fields }) =>
+    new MavLinkProtocolV2(sysid, 1).serialize(makeGlobalPositionInt(fields), 0));
+  return Buffer.concat(frames.map(f => Buffer.from(f)));
+}
 
 function mockFetchSequence({ planOk = true, planDetail = "Gecersiz formasyon", statusSequence = ["READY"] } = {}) {
   let statusIdx = 0;
@@ -86,12 +108,10 @@ describe("useHybridEngine", () => {
     expect(ws.url).toContain("mission-1");
 
     act(() => {
-      ws.onmessage({ data: JSON.stringify({
-        rows: [
-          [1, "V", 41.001, 30.001, 2000, 90, 150, 95, 0],
-          [2, "V", 41.002, 30.002, 2000, 91, 151, 94, 0],
-        ],
-      }) });
+      ws.onmessage({ data: encodeMavlinkBatch([
+        { sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90 },
+        { sysid: 2, lat: 41.002, lon: 30.002, alt: 2000, hdg: 91 },
+      ]) });
     });
 
     const combined = result.current.acRef.current;
@@ -123,27 +143,103 @@ describe("useHybridEngine", () => {
     expect(result.current.blackboxRef.current.alerts.some(a => a.msg.includes("Gecersiz formasyon"))).toBe(true);
   });
 
-  it("aktif bir mission varken ikinci dispatch reddedilir (yeni POST /plan atılmaz)", async () => {
+  it("aynı anda birden fazla mission dispatch edilebilir (her biri kendi POST /plan + WS bağlantısını açar)", async () => {
     global.fetch = mockFetchSequence();
     const { result } = renderHook(() => useHybridEngine(5, drawingsRef, true));
     const idle = result.current.acRef.current;
+    const countPlanCalls = () => global.fetch.mock.calls.filter(([url, opts]) => url.endsWith("/plan") && opts?.method === "POST").length;
 
     await act(async () => {
       result.current.sendToTarget([41, 30], new Set([idle[0].id]), "V");
+      await flushMany();
+    });
+    expect(countPlanCalls()).toBe(1);
+    expect(FakeWebSocket.instances).toHaveLength(1);
+
+    await act(async () => {
+      result.current.sendToTarget([42, 31], new Set([idle[1].id]), "V");
+      await flushMany();
+    });
+    expect(countPlanCalls()).toBe(2); // ikinci mission için de bağımsız bir POST /plan atıldı
+    expect(FakeWebSocket.instances).toHaveLength(2); // iki bağımsız WS bağlantısı
+  });
+
+  it("zaten bir mission'a bağlı (henüz handoff olmamış) bir uçak ikinci kez dispatch edilmez", async () => {
+    global.fetch = mockFetchSequence();
+    const { result } = renderHook(() => useHybridEngine(5, drawingsRef, true));
+    const idle = result.current.acRef.current;
+    const targetId = idle[0].id;
+
+    await act(async () => {
+      result.current.sendToTarget([41, 30], new Set([targetId]), "V");
       await flushMany();
     });
 
     const countPlanCalls = () => global.fetch.mock.calls.filter(([url, opts]) => url.endsWith("/plan") && opts?.method === "POST").length;
     const before = countPlanCalls();
 
-    act(() => { result.current.sendToTarget([42, 31], new Set([idle[1].id]), "V"); });
+    act(() => { result.current.sendToTarget([42, 31], new Set([targetId]), "V"); }); // AYNI uçağı tekrar seç
 
-    expect(countPlanCalls()).toBe(before);
+    expect(countPlanCalls()).toBe(before); // yeni POST /plan atılmadı
+    expect(result.current.alertLogRef.current.some(a => a.msg.includes("already belong"))).toBe(true);
   });
 
-  it("RTB sadece idle uçaklara uygulanır, mission'a bağlı uçak için konsola uyarı basar", async () => {
+  it("handoff olmuş (canlı) bir mission uçağı seçilip farklı bir hedefe yönlendirilebilir — eski mission'ın diğer uçağı etkilenmez", async () => {
     global.fetch = mockFetchSequence();
-    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const { result } = renderHook(() => useHybridEngine(3, drawingsRef, true));
+    const idle = result.current.acRef.current;
+    const [idA, idB] = [idle[0].id, idle[1].id];
+
+    // Mission A: idA + idB birlikte dispatch edilir ve handoff olur.
+    await act(async () => {
+      result.current.sendToTarget([41, 30], new Set([idA, idB]), "V");
+      await flushMany();
+    });
+    const wsA = FakeWebSocket.instances[0];
+    act(() => {
+      wsA.onmessage({ data: encodeMavlinkBatch([
+        { sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90 },
+        { sysid: 2, lat: 41.002, lon: 30.002, alt: 2000, hdg: 90 },
+      ]) });
+    });
+    expect(result.current.acRef.current.find(ac => ac.id === idA).currentCoords).toEqual([41.001, 30.001]);
+
+    // idA (hâlâ Mission A'nın canlı verisiyle güncellenen bir uçak) şimdi
+    // TEK BAŞINA seçilip YENİ bir hedefe yönlendiriliyor — Mission B.
+    const countPlanCalls = () => global.fetch.mock.calls.filter(([url, opts]) => url.endsWith("/plan") && opts?.method === "POST").length;
+    const before = countPlanCalls();
+    await act(async () => {
+      result.current.sendToTarget([50, 40], new Set([idA]), "V");
+      await flushMany();
+    });
+    expect(countPlanCalls()).toBe(before + 1); // Mission B için bağımsız bir POST /plan atıldı
+    expect(FakeWebSocket.instances).toHaveLength(2);
+
+    const wsB = FakeWebSocket.instances[1];
+    act(() => {
+      wsB.onmessage({ data: encodeMavlinkBatch([
+        { sysid: 1, lat: 50.001, lon: 40.001, alt: 2000, hdg: 0 },
+      ]) });
+    });
+    // idA artık Mission B'nin konumunu yansıtıyor.
+    expect(result.current.acRef.current.find(ac => ac.id === idA).currentCoords).toEqual([50.001, 40.001]);
+
+    // Mission A'dan (ESKİ mission) yeni bir kare gelirse: idB (hâlâ Mission
+    // A'ya ait) güncellenmeli, ama idA (artık Mission B'ye devretmiş) bu
+    // ESKİ mission'ın satırıyla ARTIK GÜNCELLENMEMELİ (sahiplik devri).
+    act(() => {
+      wsA.onmessage({ data: encodeMavlinkBatch([
+        { sysid: 1, lat: 41.999, lon: 30.999, alt: 2000, hdg: 90 },
+        { sysid: 2, lat: 41.500, lon: 30.500, alt: 2000, hdg: 90 },
+      ]) });
+    });
+    const combined = result.current.acRef.current;
+    expect(combined.find(ac => ac.id === idA).currentCoords).toEqual([50.001, 40.001]); // DEĞİŞMEDİ
+    expect(combined.find(ac => ac.id === idB).currentCoords).toEqual([41.5, 30.5]); // Mission A hâlâ akıyor
+  });
+
+  it("RTB, halihazırda handoff olmamış (bekleyen) bir mission uçağını sessizce atlar", async () => {
+    global.fetch = mockFetchSequence();
     const { result } = renderHook(() => useHybridEngine(3, drawingsRef, true));
     const idle = result.current.acRef.current;
     const dispatchedId = idle[0].id;
@@ -154,8 +250,39 @@ describe("useHybridEngine", () => {
       await flushMany();
     });
 
+    const countPlanCalls = () => global.fetch.mock.calls.filter(([url, opts]) => url.endsWith("/plan") && opts?.method === "POST").length;
+    const before = countPlanCalls();
     act(() => { result.current.sendRTB(new Set([dispatchedId, stillIdleId])); });
+    // Henüz handoff olmamış uçak için ne yeni bir POST /plan (RTB redirect)
+    // ne de SIM'in sendRTB'si tetiklenir — sadece stillIdleId üsse döner.
+    expect(countPlanCalls()).toBe(before);
+    expect(result.current.acRef.current.find(ac => ac.id === stillIdleId).currentTask).toBe("PISTE_DON");
+  });
 
-    expect(warnSpy).toHaveBeenCalled();
+  it("RTB, handoff olmuş (canlı) bir mission uçağını da üsse yönlendirir (redirect)", async () => {
+    global.fetch = mockFetchSequence();
+    const { result } = renderHook(() => useHybridEngine(3, drawingsRef, true));
+    const idle = result.current.acRef.current;
+    const liveId = idle[0].id;
+    const stillIdleId = idle[1].id;
+
+    await act(async () => {
+      result.current.sendToTarget([41, 30], new Set([liveId]), "V");
+      await flushMany();
+    });
+    const ws = FakeWebSocket.instances[0];
+    act(() => {
+      ws.onmessage({ data: encodeMavlinkBatch([{ sysid: 1, lat: 41.001, lon: 30.001, alt: 2000, hdg: 90 }]) });
+    });
+    expect(result.current.acRef.current.find(ac => ac.id === liveId)).toBeDefined(); // artık canlı
+
+    const countPlanCalls = () => global.fetch.mock.calls.filter(([url, opts]) => url.endsWith("/plan") && opts?.method === "POST").length;
+    const before = countPlanCalls();
+    await act(async () => {
+      result.current.sendRTB(new Set([liveId, stillIdleId]));
+      await flushMany();
+    });
+    expect(countPlanCalls()).toBe(before + 1); // liveId için üsse dönüş mission'ı POST edildi
+    expect(result.current.acRef.current.find(ac => ac.id === stillIdleId).currentTask).toBe("PISTE_DON"); // idle uçak da AYRICA döndü
   });
 });

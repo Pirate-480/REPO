@@ -3,6 +3,7 @@ import json
 import time
 import math
 import sqlite3
+from dataclasses import replace
 import numpy as np
 import pandas as pd
 import networkx as nx
@@ -12,7 +13,8 @@ from shapely.geometry import LineString, shape
 from shapely.ops import transform as shapely_transform, unary_union
 from TerrainMap3D import TerrainMap3D
 from global_array_graph import ArrayGraph
-from global_corridor_loader import load_corridor_graph
+from global_corridor_loader import load_corridor_graph, load_moving_window_graph
+from landmark_alt import load_landmark_index
 from global_terrain import GlobalTerrainMosaic
 from hierarchical_roadmap import (
     build_macro_hub_labels,
@@ -78,6 +80,51 @@ def get_last_query_profile():
 
 def get_last_failure_debug():
     return dict(LAST_FAILURE_DEBUG)
+
+
+class NoSafeRawPathError(RuntimeError):
+    """The graph produced a route, but it cannot be made terrain-safe."""
+
+    def __init__(self, reason, details):
+        self.reason = str(reason)
+        self.details = dict(details or {})
+        super().__init__(f"no-safe-raw-path: {self.reason}")
+
+
+def _classify_raw_path_failure(raw_report, zone_report=None):
+    counts = (raw_report or {}).get("counts", {})
+    if counts.get("point", 0) or counts.get("segment", 0):
+        return "terrain_collision"
+    if counts.get("gamma", 0):
+        return "climb_angle_violation"
+    if counts.get("ceiling_breach", 0):
+        return "altitude_ceiling_violation"
+    if counts.get("restricted_zone", 0) or (zone_report or {}).get("intersects"):
+        return "restricted_zone_intersection"
+    return "unknown_raw_path_violation"
+
+
+def add_mission_restricted_zone(zone_id, geometry, buffer_m=None):
+    import global_corridor_loader
+    if buffer_m is None:
+        buffer_m = CONFIG.footprint_buffer_m
+    return global_corridor_loader.add_runtime_restricted_zone(zone_id, geometry, GLOBAL_GRAPH, buffer_m=buffer_m)
+
+
+def remove_mission_restricted_zone(zone_id):
+    import global_corridor_loader
+    return global_corridor_loader.remove_runtime_restricted_zone(zone_id, GLOBAL_GRAPH)
+
+
+def clear_mission_restricted_zones():
+    import global_corridor_loader
+    return global_corridor_loader.clear_runtime_restricted_zones(GLOBAL_GRAPH)
+
+
+def _begin_mission_terrain_context(terrain_map):
+    if hasattr(terrain_map, "clear_mission_safe_cruise_ceiling"):
+        terrain_map.clear_mission_safe_cruise_ceiling()
+
 
 
 def _roadmap_bounds(nodes):
@@ -262,8 +309,28 @@ def _runtime_roadmap_settings(terrain_map):
         "z_floor_extra",
     }
     settings = (ROADMAP_METADATA or {}).get("settings", {})
+
+    def _global_mosaic_settings(resolved):
+        """Avoid deriving a query ceiling from the mosaic's catalog placeholder.
+
+        A GlobalTerrainMosaic intentionally has no eager, country-wide DEM
+        statistics. Its cached ``max_z=0`` is therefore not a terrain height.
+        The active moving-window tiles configure the real query-scoped ceiling
+        immediately after loading.
+        """
+        if not isinstance(terrain_map, GlobalTerrainMosaic):
+            return resolved
+        adjusted = dict(resolved)
+        adjusted["safe_cruise_ceiling"] = float(adjusted["z_ceil"])
+        adjusted["safe_cruise_ceiling_source"] = "global_mosaic_query_tiles"
+        return adjusted
+
     if required.issubset(settings):
-        return settings
+        if settings.get("safe_cruise_ceiling", 0.0) <= terrain_map.clearance_margin:
+            filled = dict(settings)
+            filled["safe_cruise_ceiling"] = float(settings.get("z_ceil", 0.0))
+            return _global_mosaic_settings(filled)
+        return _global_mosaic_settings(settings)
     legacy_required = {"connection_radius", "num_samples", "z_ceil"}
     if legacy_required.issubset(settings):
         bounds = (ROADMAP_METADATA or {}).get("terrain_bounds") or [
@@ -277,8 +344,8 @@ def _runtime_roadmap_settings(terrain_map):
         filled.setdefault("typical_spacing", math.sqrt(area_m2 / max(int(settings["num_samples"]), 1)))
         filled.setdefault("z_floor_extra", max(5.0, terrain_map.clearance_margin))
         filled.setdefault("safe_cruise_ceiling", float(settings["z_ceil"]))
-        return filled
-    return derive_roadmap_settings(terrain_map, CONFIG)
+        return _global_mosaic_settings(filled)
+    return _global_mosaic_settings(derive_roadmap_settings(terrain_map, CONFIG))
 
 
 def _segment_energy(p1, p2, v_cruise, energy_params):
@@ -365,6 +432,11 @@ def _find_climb_over_bypass(p_i, p_j, terrain_map, max_altitude=None,
 
     if terrain_map.is_colliding(mid[0], mid[1], mid[2]):
         return None
+    import global_corridor_loader
+    if global_corridor_loader.runtime_restricted_segment_intersects(p_i.tolist(), mid):
+        return None
+    if global_corridor_loader.runtime_restricted_segment_intersects(mid, p_j.tolist()):
+        return None
     if not terrain_map.line_of_sight_3d(p_i, np.array(mid)):
         return None
     if not terrain_map.line_of_sight_3d(np.array(mid), p_j):
@@ -448,6 +520,11 @@ def _fix_steep_segments(path, terrain_map, gamma_margin=0.92, max_expand_factor=
                     c = [cx, cy, mid_z]
 
                     if terrain_map.is_colliding(c[0], c[1], c[2]):
+                        continue
+                    import global_corridor_loader
+                    if global_corridor_loader.runtime_restricted_segment_intersects(a.tolist(), c):
+                        continue
+                    if global_corridor_loader.runtime_restricted_segment_intersects(c, b.tolist()):
                         continue
                     if not terrain_map.line_of_sight_3d(a, np.array(c)):
                         continue
@@ -748,8 +825,10 @@ def shortcut_path_by_visibility(waypoints, terrain_map, max_altitude=None,
             farthest_flat = i + 1
             while lo <= hi:
                 mid = (lo + hi) // 2
+                import global_corridor_loader
                 if (terrain_map.line_of_sight_3d(p_i, np.array(pts[mid]))
-                        and terrain_map.check_climb_rate(pts[i], pts[mid])):
+                        and terrain_map.check_climb_rate(pts[i], pts[mid])
+                        and not global_corridor_loader.runtime_restricted_segment_intersects(pts[i], pts[mid])):
                     farthest_flat = mid
                     lo = mid + 1
                 else:
@@ -849,6 +928,7 @@ def inspect_path_against_terrain(path, terrain_map, max_examples=10):
         "segment": 0,
         "gamma": 0,
         "ceiling_breach": 0,
+        "restricted_zone": 0,
     }
 
     for idx, p in enumerate(path):
@@ -862,6 +942,18 @@ def inspect_path_against_terrain(path, terrain_map, max_examples=10):
                 examples.append(("point", idx, [float(p[0]), float(p[1]), float(p[2])]))
 
     for idx, (a, b) in enumerate(zip(path[:-1], path[1:])):
+        import global_corridor_loader
+        if global_corridor_loader.runtime_restricted_segment_intersects(a, b):
+            counts["restricted_zone"] += 1
+            if len(examples) < max_examples:
+                examples.append((
+                    "restricted_zone",
+                    idx,
+                    (
+                        [float(a[0]), float(a[1]), float(a[2])],
+                        [float(b[0]), float(b[1]), float(b[2])],
+                    ),
+                ))
         if not terrain_map.line_of_sight_3d(np.array(a), np.array(b)):
             counts["segment"] += 1
             if len(examples) < max_examples:
@@ -915,6 +1007,9 @@ def validate_path_against_terrain(path, terrain_map, label=""):
         elif terrain_map.is_colliding(p[0], p[1], p[2]):
             problems.append(('point', idx, p))
     for idx, (a, b) in enumerate(zip(path[:-1], path[1:])):
+        import global_corridor_loader
+        if global_corridor_loader.runtime_restricted_segment_intersects(a, b):
+            problems.append(('restricted_zone', idx, (a, b)))
         if not terrain_map.line_of_sight_3d(np.array(a), np.array(b)):
             problems.append(('segment', idx, (a, b)))
         if not terrain_map.check_climb_rate(a, b):
@@ -1036,6 +1131,7 @@ def _query_spatial_node_ids(coord, k, spatial_index=None, index_node_ids=None):
 
 def _connect_virtual_endpoint(graph, virtual_node, coord, candidate_ids, terrain_map, checked_ids=None):
     added = 0
+    profile_prefix = "endpoint_start" if virtual_node == VIRTUAL_START_NODE else "endpoint_goal"
     graph.add_node(virtual_node)
     if checked_ids is None:
         checked_ids = set()
@@ -1044,10 +1140,18 @@ def _connect_virtual_endpoint(graph, virtual_node, coord, candidate_ids, terrain
         if node_id in checked_ids:
             continue
         checked_ids.add(node_id)
+        _profile_add(f"{profile_prefix}_candidates_checked", 1.0)
         node_coord = NODES_COORDS[node_id]
-        if not terrain_map.check_climb_rate(coord, node_coord):
+        import global_corridor_loader
+        if global_corridor_loader.runtime_restricted_segment_intersects(coord, node_coord):
+            _profile_add(f"{profile_prefix}_restricted_rejected", 1.0)
             continue
+        if not terrain_map.check_climb_rate(coord, node_coord):
+            _profile_add(f"{profile_prefix}_climb_rejected", 1.0)
+            continue
+        _profile_add(f"{profile_prefix}_los_checked", 1.0)
         if not terrain_map.line_of_sight_3d(np.array(coord), np.array(node_coord)):
+            _profile_add(f"{profile_prefix}_los_rejected", 1.0)
             continue
         graph.add_edge(
             virtual_node,
@@ -1055,6 +1159,7 @@ def _connect_virtual_endpoint(graph, virtual_node, coord, candidate_ids, terrain
             weight=_segment_energy(coord, node_coord, CONFIG.v_cruise, CONFIG.energy_params),
         )
         added += 1
+        _profile_add(f"{profile_prefix}_accepted", 1.0)
     return added
 
 
@@ -1066,7 +1171,10 @@ def _endpoint_candidate_counts(total_nodes):
     initial = max(1, int(getattr(CONFIG, "endpoint_connection_initial_candidates", 48)))
     configured_max = getattr(CONFIG, "endpoint_connection_max_candidates", None)
     if configured_max is None:
-        max_candidates = max(initial, int(CONFIG.roadmap_max_neighbors) * 2)
+        # Keep the hot path at ``initial`` candidates.  Only endpoints that
+        # cannot form the minimum safe connector set expand to 96/192; the old
+        # formula accidentally capped the adaptive loop at its first batch.
+        max_candidates = max(initial * 4, int(CONFIG.roadmap_max_neighbors) * 8)
     else:
         max_candidates = max(initial, int(configured_max))
     max_candidates = min(max_candidates, total_nodes)
@@ -1081,6 +1189,9 @@ def _endpoint_candidate_counts(total_nodes):
 
 
 def _add_checked_edge(graph, a_id, a_coord, b_id, b_coord, terrain_map):
+    import global_corridor_loader
+    if global_corridor_loader.runtime_restricted_segment_intersects(a_coord, b_coord):
+        return False
     if not terrain_map.check_climb_rate(a_coord, b_coord):
         return False
     if not terrain_map.line_of_sight_3d(np.array(a_coord), np.array(b_coord)):
@@ -1377,16 +1488,23 @@ def _attempt_graph_astar(
                     and GLOBAL_ARRAY_GRAPH is not None
                     and graph is GLOBAL_GRAPH
                 )
+                LAST_QUERY_PROFILE["can_use_array"] = float(can_use_array)
+                LAST_QUERY_PROFILE["start_edge_count"] = float(start_edges)
+                LAST_QUERY_PROFILE["goal_edge_count"] = float(goal_edges)
+                LAST_QUERY_PROFILE["active_node_count"] = float(graph.number_of_nodes())
+                LAST_QUERY_PROFILE["active_edge_count"] = float(graph.number_of_edges())
+                LAST_QUERY_PROFILE["networkx_fallback_used"] = 0.0
+
                 if can_use_array:
                     start_edge_list = [
-                        (int(nbr), float(graph[VIRTUAL_START_NODE][nbr].get("weight", 1.0)))
+                        (int(nbr) if isinstance(nbr, (int, np.integer)) else nbr,
+                         float(graph[VIRTUAL_START_NODE][nbr].get("weight", 1.0)))
                         for nbr in graph.neighbors(VIRTUAL_START_NODE)
-                        if isinstance(nbr, (int, np.integer))
                     ]
                     goal_edge_list = [
-                        (int(nbr), float(graph[VIRTUAL_GOAL_NODE][nbr].get("weight", 1.0)))
+                        (int(nbr) if isinstance(nbr, (int, np.integer)) else nbr,
+                         float(graph[VIRTUAL_GOAL_NODE][nbr].get("weight", 1.0)))
                         for nbr in graph.neighbors(VIRTUAL_GOAL_NODE)
-                        if isinstance(nbr, (int, np.integer))
                     ]
                     t_search = time.perf_counter()
                     if backend == "array_astar":
@@ -1416,7 +1534,8 @@ def _attempt_graph_astar(
                         _profile_add("array_astar_search_s", elapsed_search)
                     else:
                         _profile_add("array_graph_search_s", elapsed_search)
-                if raw_graph_path_ids is None:
+                if raw_graph_path_ids is None and not can_use_array:
+                    LAST_QUERY_PROFILE["networkx_fallback_used"] = 1.0
                     t_search = time.perf_counter()
                     raw_graph_path_ids = nx.astar_path(
                         graph,
@@ -1589,6 +1708,11 @@ def _ensure_global_sqlite_roadmap_loaded(terrain_map):
     restricted_geom = None
     if bool(getattr(CONFIG, "global_restricted_edge_mask_enabled", True)):
         restricted_geom = _restricted_geometry_wgs84(CONFIG.restricted_geojson_path)
+        if restricted_geom is not None:
+            restricted_geom = shapely_transform(transformer.transform, restricted_geom)
+            footprint = float(getattr(CONFIG, "footprint_buffer_m", 0.0))
+            if footprint > 0.0:
+                restricted_geom = restricted_geom.buffer(footprint)
     id_to_local = {}
     local_lonlat = {}
     nodes = []
@@ -1621,9 +1745,7 @@ def _ensure_global_sqlite_roadmap_loaded(terrain_map):
             skipped_edges += 1
             continue
         if restricted_geom is not None:
-            lonlat_u = local_lonlat[u_local]
-            lonlat_v = local_lonlat[v_local]
-            if LineString([lonlat_u, lonlat_v]).intersects(restricted_geom):
+            if LineString([nodes[u_local][:2], nodes[v_local][:2]]).intersects(restricted_geom):
                 restricted_edges += 1
                 continue
         if validate_global_edges:
@@ -1687,6 +1809,20 @@ def _ensure_global_sqlite_roadmap_loaded(terrain_map):
     )
 
 
+def _moving_window_horizon_goal(start_coord, goal_coord, lookahead_m, fraction=0.75):
+    fraction = min(0.95, max(0.05, float(fraction)))
+    horizon_m = float(lookahead_m) * fraction
+    start = np.asarray(start_coord, dtype=float)
+    goal = np.asarray(goal_coord, dtype=float)
+    delta = goal[:2] - start[:2]
+    mission_distance_m = float(np.linalg.norm(delta))
+    if mission_distance_m <= horizon_m or mission_distance_m <= 1e-9:
+        return goal.tolist(), True
+    planning_goal = start.copy()
+    planning_goal[:2] = start[:2] + delta / mission_distance_m * horizon_m
+    return planning_goal.tolist(), False
+
+
 def _ensure_global_sqlite_corridor_loaded(terrain_map, start_coord, goal_coord):
     global NODES_COORDS, GLOBAL_GRAPH, SPATIAL_INDEX, ROADMAP_METADATA, MACRO_ROADMAP, MACRO_HUB_LABELS
     global GLOBAL_SQLITE_ROUTE_GRAPH, GLOBAL_ARRAY_GRAPH, GLOBAL_BLOCKED_NODES, GLOBAL_BLOCKED_EDGES
@@ -1697,13 +1833,41 @@ def _ensure_global_sqlite_corridor_loaded(terrain_map, start_coord, goal_coord):
     if not os.path.exists(store_path):
         raise FileNotFoundError(f"Global roadmap store bulunamadi: {store_path}")
 
-    loaded = load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, CONFIG)
+    if bool(getattr(CONFIG, "moving_window_enabled", False)):
+        loaded = load_moving_window_graph(
+            store_path,
+            terrain_map,
+            start_coord,
+            goal_coord=goal_coord,
+            speed_mps=float(getattr(CONFIG, "v_cruise", 40.0)),
+            config=CONFIG,
+        )
+        if isinstance(terrain_map, GlobalTerrainMosaic):
+            terrain_map.configure_mission_safe_cruise_ceiling(loaded["selected_tile_ids"])
+        source_label = "global_sqlite_moving_window"
+    else:
+        loaded = load_corridor_graph(store_path, terrain_map, start_coord, goal_coord, CONFIG)
+        source_label = "global_sqlite_corridor"
+
+    planning_goal_coord = list(goal_coord)
+    route_complete = True
+    if source_label == "global_sqlite_moving_window":
+        window = loaded["moving_window"]
+        planning_goal_coord, route_complete = _moving_window_horizon_goal(
+            start_coord,
+            goal_coord,
+            window.lookahead_m,
+            getattr(CONFIG, "moving_window_goal_fraction", 0.75),
+        )
 
     # Check if the currently built graph matches these selected tiles
     if (GLOBAL_SQLITE_ROUTE_GRAPH is not None and 
         GLOBAL_SQLITE_ROUTE_GRAPH.get("selected_tile_ids") == loaded["selected_tile_ids"] and
         GLOBAL_SQLITE_ROUTE_GRAPH.get("store_path") == store_path and
         GLOBAL_SQLITE_ROUTE_GRAPH.get("terrain_crs") == terrain_crs):
+        GLOBAL_SQLITE_ROUTE_GRAPH["planning_goal_coord"] = planning_goal_coord
+        GLOBAL_SQLITE_ROUTE_GRAPH["mission_goal_coord"] = list(goal_coord)
+        GLOBAL_SQLITE_ROUTE_GRAPH["route_complete"] = route_complete
         return
 
     print(f"[GLOBAL] SQLite tile corridor yukleniyor: {store_path}")
@@ -1713,7 +1877,7 @@ def _ensure_global_sqlite_corridor_loaded(terrain_map, start_coord, goal_coord):
     GLOBAL_BLOCKED_NODES = set()
     GLOBAL_BLOCKED_EDGES = set()
     ROADMAP_METADATA = {
-        "source": "global_sqlite_corridor",
+        "source": source_label,
         "store_path": store_path,
         "tile_path": loaded["tile_path"],
         "selected_tile_ids": loaded["selected_tile_ids"],
@@ -1738,22 +1902,35 @@ def _ensure_global_sqlite_corridor_loaded(terrain_map, start_coord, goal_coord):
         MACRO_ROADMAP = None
         MACRO_HUB_LABELS = None
 
+    landmark_distances = None
+    if bool(getattr(CONFIG, "alt_landmark_enabled", False)):
+        index_path = getattr(CONFIG, "alt_landmark_index_path", None)
+        if not index_path:
+            raise ValueError("alt_landmark_enabled requires alt_landmark_index_path")
+        alt_index = load_landmark_index(index_path, GLOBAL_GRAPH, loaded["selected_tile_ids"])
+        landmark_distances = alt_index.distances
+
     GLOBAL_ARRAY_GRAPH = ArrayGraph(
         GLOBAL_GRAPH,
         NODES_COORDS,
         config=CONFIG,
         node_to_cell=None if MACRO_ROADMAP is None else MACRO_ROADMAP.get("node_to_cell"),
         hub_labels=MACRO_HUB_LABELS,
+        landmark_distances=landmark_distances,
     )
     GLOBAL_SQLITE_ROUTE_GRAPH = {
         "store_path": store_path,
         "terrain_crs": terrain_crs,
         "selected_tile_ids": loaded["selected_tile_ids"],
         "tile_path": loaded["tile_path"],
+        "source": source_label,
+        "planning_goal_coord": planning_goal_coord,
+        "mission_goal_coord": list(goal_coord),
+        "route_complete": route_complete,
     }
 
     print(
-        f"--> Global corridor RAM'de: tile_path={len(loaded['tile_path'])}, "
+        f"--> Global {source_label} RAM'de: tile_path={len(loaded['tile_path'])}, "
         f"selected_tiles={len(loaded['selected_tile_ids'])}, "
         f"{GLOBAL_GRAPH.number_of_nodes()} dugum, {GLOBAL_GRAPH.number_of_edges()} kenar "
         f"(skipped_nodes={loaded['skipped_nodes']}, skipped_edges={loaded['skipped_edges']}, "
@@ -1837,13 +2014,26 @@ def _get_path_tiled(start_coord, goal_coord, terrain_map, collision_fn):
     )
 
 
-def get_path_in_milliseconds(start_coord, goal_coord, terrain_map, collision_fn, force_loaded_graph=False):
+def _get_path_in_milliseconds_once(start_coord, goal_coord, terrain_map, collision_fn, force_loaded_graph=False):
     global TEMP_VIRTUAL_COORDS
+    _begin_mission_terrain_context(terrain_map)
     _profile_reset()
     t0 = time.time()
     if CONFIG.global_planning_enabled and not force_loaded_graph:
         if bool(getattr(CONFIG, "global_corridor_loading_enabled", False)):
             _ensure_global_sqlite_corridor_loaded(terrain_map, start_coord, goal_coord)
+            if bool(getattr(CONFIG, "moving_window_enabled", False)) and GLOBAL_SQLITE_ROUTE_GRAPH is not None:
+                requested_goal = list(goal_coord)
+                goal_coord = list(GLOBAL_SQLITE_ROUTE_GRAPH.get("planning_goal_coord", goal_coord))
+                LAST_QUERY_PROFILE["moving_window_route_complete"] = float(
+                    bool(GLOBAL_SQLITE_ROUTE_GRAPH.get("route_complete", True))
+                )
+                LAST_QUERY_PROFILE["moving_window_requested_distance_m"] = float(
+                    np.linalg.norm(np.asarray(requested_goal[:2], dtype=float) - np.asarray(start_coord[:2], dtype=float))
+                )
+                LAST_QUERY_PROFILE["moving_window_planning_distance_m"] = float(
+                    np.linalg.norm(np.asarray(goal_coord[:2], dtype=float) - np.asarray(start_coord[:2], dtype=float))
+                )
         else:
             _ensure_global_sqlite_roadmap_loaded(terrain_map)
     elif CONFIG.tiled_planning_enabled and not force_loaded_graph:
@@ -1959,6 +2149,15 @@ def get_path_in_milliseconds(start_coord, goal_coord, terrain_map, collision_fn,
                 f"Baslangic edges={astar_status['start_edges']} (k={astar_status['start_k']}), "
                 f"hedef edges={astar_status['goal_edges']} (k={astar_status['goal_k']})."
             )
+    if not raw_report["ok"]:
+        TEMP_VIRTUAL_COORDS.clear()
+        reason = _classify_raw_path_failure(raw_report)
+        LAST_FAILURE_DEBUG["no_safe_raw_path"] = {
+            "reason": reason,
+            "repair_attempts": repair_attempt + 1,
+            "raw": raw_report,
+        }
+        raise NoSafeRawPathError(reason, LAST_FAILURE_DEBUG["no_safe_raw_path"])
     _profile_add("raw_waypoint_build_s", time.perf_counter() - t_phase)
     
     # -------------------------------------------------------------------------
@@ -1993,7 +2192,11 @@ def get_path_in_milliseconds(start_coord, goal_coord, terrain_map, collision_fn,
     # TerrainMap3D.line_of_sight_3d artık bu tavanı biliyorsa, iki nokta da
     # tavanın üstündeyse zemine hiç bakmadan anında True dönüyor (eski inline
     # bloktaki hızlı-çıkış mantığı artık terrain_map seviyesinde, vektörize).
-    terrain_map.safe_cruise_ceiling = safe_cruise_ceiling
+    # A GlobalTerrainMosaic has already configured this from the active DEM
+    # tiles. Replacing it with roadmap metadata would reintroduce the stale
+    # country-catalog placeholder (historically 5 m).
+    if not isinstance(terrain_map, GlobalTerrainMosaic):
+        terrain_map.safe_cruise_ceiling = safe_cruise_ceiling
 
     pruned_waypoints = shortcut_path_by_visibility(
         raw_waypoints, terrain_map,
@@ -2083,6 +2286,90 @@ def get_path_in_milliseconds(start_coord, goal_coord, terrain_map, collision_fn,
     print(f"--> Optimize Edilmiş Google Maps Rota Motoru! Süre: {elapsed:.2f} ms")
     return final_smoothed_path, returned_graph_path
 
+def get_path_in_milliseconds(start_coord, goal_coord, terrain_map, collision_fn, force_loaded_graph=False):
+    """Plan once, then widen only an exhausted moving-window search."""
+    global CONFIG, GLOBAL_SQLITE_ROUTE_GRAPH
+    base_config = CONFIG
+    mission_distance_m = float(
+        np.linalg.norm(np.asarray(goal_coord[:2], dtype=float) - np.asarray(start_coord[:2], dtype=float))
+    )
+    should_start_session = (
+        not force_loaded_graph
+        and bool(getattr(base_config, "macro_guided_session_enabled", False))
+        and bool(getattr(base_config, "global_planning_enabled", False))
+        and bool(getattr(base_config, "global_corridor_loading_enabled", False))
+        and bool(getattr(base_config, "moving_window_enabled", False))
+        and mission_distance_m >= float(getattr(base_config, "macro_guided_session_trigger_distance_m", math.inf))
+    )
+    if should_start_session:
+        from macro_guided_executor import plan_macro_guided_session
+
+        return plan_macro_guided_session(
+            start_coord,
+            goal_coord,
+            terrain_map,
+            collision_fn,
+            base_config=base_config,
+        )
+    eligible = (
+        not force_loaded_graph
+        and bool(getattr(base_config, "global_planning_enabled", False))
+        and bool(getattr(base_config, "global_corridor_loading_enabled", False))
+        and bool(getattr(base_config, "moving_window_enabled", False))
+    )
+    scales = (1.0,) if not eligible else (1.0, *tuple(getattr(base_config, "moving_window_restricted_fallback_scales", (2.0, 4.0, 8.0))))
+    last_error = None
+    try:
+        for scale in dict.fromkeys(float(value) for value in scales):
+            if scale != 1.0:
+                CONFIG = replace(
+                    base_config,
+                    moving_window_min_lookahead_m=float(base_config.moving_window_min_lookahead_m) * scale,
+                    moving_window_max_lookahead_m=None if base_config.moving_window_max_lookahead_m is None else float(base_config.moving_window_max_lookahead_m) * scale,
+                    moving_window_lateral_margin_m=float(base_config.moving_window_lateral_margin_m) * scale,
+                    moving_window_trailing_margin_m=float(base_config.moving_window_trailing_margin_m) * scale,
+                    moving_window_max_pinned_tiles=None,
+                )
+                GLOBAL_SQLITE_ROUTE_GRAPH = None
+            try:
+                result = _get_path_in_milliseconds_once(start_coord, goal_coord, terrain_map, collision_fn, force_loaded_graph)
+                if scale != 1.0:
+                    LAST_QUERY_PROFILE["moving_window_fallback_scale"] = scale
+                return result
+            except nx.NetworkXNoPath as exc:
+                last_error = exc
+                if scale == scales[-1]:
+                    raise
+                continue
+        raise last_error
+    except (nx.NetworkXNoPath, NoSafeRawPathError):
+        can_use_session = (
+            not force_loaded_graph
+            and bool(getattr(base_config, "macro_guided_session_enabled", False))
+            and bool(getattr(base_config, "global_planning_enabled", False))
+            and bool(getattr(base_config, "global_corridor_loading_enabled", False))
+            and bool(getattr(base_config, "moving_window_enabled", False))
+            and mission_distance_m >= float(getattr(base_config, "macro_guided_session_trigger_distance_m", math.inf))
+        )
+        if not can_use_session:
+            raise
+        # The session owns a series of ordinary safe local calls. It disables
+        # itself inside those calls, so this is a bounded fallback not recursion.
+        CONFIG = base_config
+        GLOBAL_SQLITE_ROUTE_GRAPH = None
+        from macro_guided_executor import plan_macro_guided_session
+
+        return plan_macro_guided_session(
+            start_coord,
+            goal_coord,
+            terrain_map,
+            collision_fn,
+            base_config=base_config,
+        )
+    finally:
+        CONFIG = base_config
+
+
 def main():
     if not CONFIG.global_planning_enabled:
         require_map_path(CONFIG)
@@ -2093,7 +2380,7 @@ def main():
             CONFIG.global_roadmap_store,
             clearance_margin=CONFIG.clearance_margin,
             gamma_max_deg=CONFIG.gamma_max_deg,
-            horizontal_safety_distance=CONFIG.horizontal_safety_distance,
+            horizontal_safety_distance=CONFIG.effective_horizontal_safety_distance_m,
             restricted_geojson_path=CONFIG.restricted_geojson_path,
             restricted_area_height=(
                 CONFIG.absolute_altitude_ceiling_msl + CONFIG.restricted_area_height_buffer
@@ -2118,7 +2405,7 @@ def main():
             tiff_path=CONFIG.map_path,
             clearance_margin=CONFIG.clearance_margin,
             gamma_max_deg=CONFIG.gamma_max_deg,
-            horizontal_safety_distance=CONFIG.horizontal_safety_distance,
+            horizontal_safety_distance=CONFIG.effective_horizontal_safety_distance_m,
             restricted_geojson_path=CONFIG.restricted_geojson_path,
             restricted_area_height=(
                 CONFIG.absolute_altitude_ceiling_msl + CONFIG.restricted_area_height_buffer

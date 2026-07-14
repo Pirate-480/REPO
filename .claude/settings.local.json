@@ -15,7 +15,9 @@
       "Skill(run)",
       "Skill(run:*)",
       "PowerShell(npx vitest run src/engine/simulationEngine.test.js 2>&1)",
-      "PowerShell(Get-ChildItem -Path \"$env:USERPROFILE\\\\Downloads\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime; Write-Host \"---Desktop---\"; Get-ChildItem -Path \"$env:USERPROFILE\\\\Desktop\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime)"
+      "PowerShell(Get-ChildItem -Path \"$env:USERPROFILE\\\\Downloads\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime; Write-Host \"---Desktop---\"; Get-ChildItem -Path \"$env:USERPROFILE\\\\Desktop\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime)",
+      "Read(//c/Users/PC_4238/Desktop/kinematik/**)",
+      "Bash(\"c:\\\\Users\\\\PC_4238\\\\Desktop\\\\kinematik\\\\venv\\\\Scripts\\\\python.exe\" -m pip list)"
     ]
   }
 }

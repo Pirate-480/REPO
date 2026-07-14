@@ -1,6 +1,5 @@
 import asyncio
 import math
-import random
 import struct
 import time
 import uuid
@@ -17,6 +16,7 @@ from fastapi import FastAPI, WebSocket, WebSocketDisconnect, BackgroundTasks, HT
 from fastapi.middleware.cors import CORSMiddleware
 from dataclasses import replace
 import numpy as np
+from pymavlink.dialects.v20 import common as mavlink2
 
 # Add project root, planning, and kinematik directories to Python's system path to resolve imports
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -56,6 +56,17 @@ class MissionPayload(BaseModel):
     formation: str = "V"
     N: int = 5
     restricted_areas: Optional[List[Dict[str, Any]]] = None
+    # Kullanıcının haritada çizdiği çok noktalı rotanın start/goal ARASINDAKİ ara
+    # noktaları (sırayla ziyaret edilir) — bkz. _plan_chained_path. None/boş ise
+    # eskisi gibi start->goal arası backend'in kendi roadmap'i doğrudan planlar.
+    waypoints: Optional[List[GeoPoint]] = None
+    # "Çember At" komutu — verilirse `goal` çemberin KENAR (yaklaşım) noktası
+    # sayılır: sürü önce oraya normal rota/kaçınmayla gider, vardığında YENİ
+    # bir komut verilene kadar bu merkez etrafında sonsuza dek döner (bkz.
+    # _run_global_planner_in_process'in dairesel kuyruk eklemesi,
+    # CoordinatedUAVEngine.orbit_loop_start_idx).
+    orbit_center: Optional[GeoPoint] = None
+    orbit_radius_m: Optional[float] = None
 
 
 def validate_mission_payload(payload: MissionPayload):
@@ -66,7 +77,13 @@ def validate_mission_payload(payload: MissionPayload):
         raise ValueError("N en az 1 olmali.")
     if payload.N > 50:
         raise ValueError("Prototip backend icin N en fazla 50 olmali.")
-    for label, point in (("baslangic", payload.start), ("hedef", payload.goal)):
+    named_points = [("baslangic", payload.start), ("hedef", payload.goal)]
+    named_points += [(f"ara nokta {i + 1}", wp) for i, wp in enumerate(payload.waypoints or [])]
+    if payload.orbit_center is not None:
+        named_points.append(("cember merkezi", payload.orbit_center))
+        if payload.orbit_radius_m is None or not math.isfinite(payload.orbit_radius_m) or payload.orbit_radius_m <= 0:
+            raise ValueError("Cember yaricapi (orbit_radius_m) pozitif ve sonlu bir sayi olmali.")
+    for label, point in named_points:
         if not (-90 <= point.lat <= 90 and -180 <= point.lon <= 180):
             raise ValueError(f"{label} koordinati gecersiz lat/lon araliginda.")
         if not math.isfinite(point.alt):
@@ -95,6 +112,43 @@ def point_in_map_bounds(terrain_map: TerrainMap3D, x: float, y: float):
 active_missions: dict[str, 'SwarmEngine'] = {}
 mission_statuses: dict[str, str] = {}
 mission_route_packets: dict[str, bytes] = {}
+# Frontend'den /plan'e GERÇEKTEN gelen ham payload'ı (formation, N, start/goal,
+# yasak bölgeler, ara noktalar, çember bilgisi) mission_id'ye göre saklar —
+# SADECE /debug/missions görünümü için (bkz. api_plan), hiçbir planlama
+# mantığı buna bağlı değil. dict insertion-order (Python 3.7+) sayesinde en
+# son eklenen mission son sırada durur, view bunu ters çevirip gösterir.
+MISSION_REQUEST_LOG_MAX = 200
+mission_requests: dict[str, dict] = {}
+# NoSafeRawPathError'ın (bkz. plan_mission_task'in except bloğu) örnek nokta/
+# segmentlerini lat/lon'a çevrilmiş hâliyle saklar — SADECE /debug/missions'ın
+# haritada gösterebilmesi için, hiçbir planlama mantığı buna bağlı değil.
+mission_failure_geometry: dict[str, dict] = {}
+
+
+def _convert_failure_examples(examples, inverse_transformer):
+    """e.details['raw']['examples'] içindeki UTM/AEQD (yerel projeksiyon)
+    noktalarını [lat, lon, alt] listelerine çevirir — kayıt şekli örneğin
+    türüne göre değişir (bkz. fast_create_path.py#inspect_path_against_terrain):
+    "point"/"ceiling_breach" -> tek [x,y,z]; "segment"/"restricted_zone" ->
+    ([x,y,z],[x,y,z]) çift; "gamma" -> {"gamma_deg":..., "segment": (...)}.
+    """
+    def to_latlon(xyz):
+        lon, lat = inverse_transformer.transform(float(xyz[0]), float(xyz[1]))
+        return [lat, lon, float(xyz[2])]
+
+    converted = []
+    for kind, idx, data in examples:
+        if kind == "gamma":
+            seg = data["segment"]
+            converted.append({
+                "kind": kind, "idx": idx, "gamma_deg": data["gamma_deg"],
+                "points": [to_latlon(seg[0]), to_latlon(seg[1])],
+            })
+        elif isinstance(data[0], (list, tuple)):
+            converted.append({"kind": kind, "idx": idx, "points": [to_latlon(data[0]), to_latlon(data[1])]})
+        else:
+            converted.append({"kind": kind, "idx": idx, "points": [to_latlon(data)]})
+    return converted
 # Global CONFIG ve PRM yapısını ezerken race-condition olmaması için kilit
 planning_lock = threading.Lock()
 
@@ -159,10 +213,142 @@ def encode_route_packet(latlon_rows):
     return bytes(payload)
 
 
+# frontend'in mavlinkDecoder.js'i (mavlink-mappings kütüphanesinden üretilmiş
+# gerçek CRC_EXTRA/alan tablolarını kullanır) ile birebir bit-uyumlu olduğu
+# doğrulandı: GLOBAL_POSITION_INT (msgid 33) için pymavlink'in crc_extra'sı
+# (104) ile frontend'in MSG_ID_MAGIC_NUMBER[33]'ü (104) eşleşiyor, alan
+# sırası/tipleri de (time_boot_ms, lat, lon, alt, relative_alt, vx, vy, vz,
+# hdg) aynı. Eskiden burada backend'in kendi uydurma "SWM" binary paketi
+# gönderiliyordu (gerçek MAVLink DEĞİLDİ) — frontend'in zaten hazır olan
+# gerçek MAVLink v2 çözücüsü hiç kullanılamıyordu.
+_mavlink = mavlink2.MAVLink(None, srcSystem=1, srcComponent=1)
+_mavlink_seq = 0
+
+
+def encode_swarm_mavlink_batch(swarm) -> bytes:
+    """Sürüdeki her UAV için bir GLOBAL_POSITION_INT MAVLink v2 çerçevesi üretir,
+    hepsini tek bir WS mesajında ardışık olarak birleştirir (mavlinkDecoder.js#
+    decodeMavlinkBatch'in beklediği format). sysid = i+1 — frontend'in
+    useHybridEngine.js#sysidToAircraftId eşlemesiyle (orijinal filo dizisindeki
+    1-tabanlı indeks) aynı kural.
+    """
+    global _mavlink_seq
+    now_ms = int(time.time() * 1000) & 0xFFFFFFFF
+    frames = bytearray()
+
+    for i, uav in enumerate(swarm.uavs):
+        lon, lat = swarm.geo_transformer.transform(float(uav.x), float(uav.y))
+        # yaw, CoordinatedUAVEngine.update()'te AYNI atan2(dy,dx) kuralıyla
+        # üretiliyor (bkz. main.py'nin fly_towards'ı) — burada tersine
+        # çevirip vx/vy'yi speed*cos/sin(yaw) ile yeniden kurmak, frontend'in
+        # Math.hypot(vx,vy) ile hesapladığı hız büyüklüğünün uav.speed'e
+        # (m/s) tam eşit çıkmasını sağlar.
+        vx_ms = uav.speed * math.cos(uav.yaw)
+        vy_ms = uav.speed * math.sin(uav.yaw)
+        # ÖNEMLİ: uav.yaw MATEMATİK açısı (0°=Doğu, SAAT YÖNÜNÜN TERSİNE artar —
+        # atan2(dy,dx), UTM x/y üzerinde). MAVLink'in hdg alanı VE frontend'in
+        # AircraftLayer.jsx'i PUSULA açısı bekler (0°=Kuzey, SAAT YÖNÜNDE artar
+        # — bkz. RouteOptimizer.js#calcBearing, SIM motorunun kullandığı AYNI
+        # kural). Bu dönüşüm olmadan uçak ikonları ~90° yanlış yöne (gerçek
+        # rotanın dikine) bakıyordu.
+        hdg_deg = (90.0 - math.degrees(uav.yaw)) % 360.0
+
+        _mavlink.srcSystem = i + 1
+        _mavlink_seq = (_mavlink_seq + 1) & 0xFF
+        _mavlink.seq = _mavlink_seq
+
+        msg = _mavlink.global_position_int_encode(
+            now_ms,
+            int(round(lat * 1e7)),
+            int(round(lon * 1e7)),
+            int(round(float(uav.z) * 1000)),      # alt: mm
+            int(round(float(uav.z) * 1000)),      # relative_alt: mm (zemin referansı ayrı taşınmıyor)
+            int(round(vx_ms * 100)),               # cm/s
+            int(round(vy_ms * 100)),               # cm/s
+            0,                                       # vz: cm/s (dikey hız ayrı izlenmiyor)
+            int(round(hdg_deg * 100)) % 36000,     # centidegree
+        )
+        frames.extend(msg.pack(_mavlink))
+
+    return bytes(frames)
+
+
 def _mission_restricted_geojson(payload: MissionPayload):
     if not payload.restricted_areas:
         return None
     return {"type": "FeatureCollection", "features": payload.restricted_areas}
+
+
+def _plan_chained_path(leg_coords, terrain_map, collision_fn, label=""):
+    """leg_coords: [[x,y,z], ...] en az 2 nokta (start, *ara noktalar, goal) —
+    her ardışık çift için ayrı ayrı get_path_in_milliseconds çağrılıp sonuçlar
+    TEK bir smoothed/raw rotada birleştirilir.
+
+    2+ bacak varsa (yani en az bir ara nokta verildiyse) bacaklar arası
+    ekleme noktalarında (her bacağın kendi endpoint-rampası ayrı
+    hesaplandığından) kalabilecek keskin "dikiş" köşelerini gidermek için,
+    birleştirilmiş TAM rota üzerinde get_path_in_milliseconds'ın kendi içinde
+    kullandığı AYNI fillet-arc yumuşatması (trajectory_planning.
+    smooth_trajectory_fillet_arc) TEKRAR uygulanır. ÖNEMLİ: bu, kullanıcının
+    çizdiği ara noktaları SİLMEZ/atlamaz (shortcut_path_by_visibility'nin
+    aksine) — her ara nokta civarında minimum dönüş yarıçapı (R_min)
+    garantili dairesel bir yay ile köşeyi yuvarlar, rota o noktanın YAKININDAN
+    hâlâ geçer, sadece yön değişimi ani bir açı yerine yumuşak bir kavis
+    olur. Çarpışma/tırmanma kontrolü sağlanamayan bir köşede fillet
+    uygulanmaz, orijinal (keskin) köşe GÜVENLİK İÇİN olduğu gibi kalır.
+    """
+    smoothed_all, raw_all = [], []
+    for i in range(len(leg_coords) - 1):
+        leg_label = f"{label} (bacak {i + 1}/{len(leg_coords) - 1})" if label else None
+        leg_smoothed, leg_raw = fast_create_path.get_path_in_milliseconds(
+            leg_coords[i], leg_coords[i + 1], terrain_map, collision_fn
+        )
+        if not fast_create_path.validate_path_against_terrain(leg_smoothed, terrain_map, label=leg_label or ""):
+            raise RuntimeError(f"Guvenli rota uretilemedi: bacak {i + 1}/{len(leg_coords) - 1}.")
+        if i == 0:
+            smoothed_all.extend(leg_smoothed)
+            raw_all.extend(leg_raw)
+        else:
+            # Bu bacağın ilk noktası bir önceki bacağın son noktasıyla (ara
+            # nokta) aynı konumu temsil eder — rotada aynı noktayı iki kez
+            # yazmamak için atlanır.
+            smoothed_all.extend(leg_smoothed[1:])
+            raw_all.extend(leg_raw[1:])
+
+    if len(leg_coords) > 2:
+        collision_fn_local = lambda p: terrain_map.is_colliding(p[0], p[1], p[2])
+        R_min = fast_create_path.tp.compute_min_turn_radius(
+            fast_create_path.CONFIG.v_cruise, fast_create_path.CONFIG.max_bank
+        )
+        merged_smoothed = fast_create_path.tp.smooth_trajectory_fillet_arc(
+            smoothed_all, R_min=R_min, num_points=12,
+            collision_check_fn=collision_fn_local,
+            climb_check_fn=terrain_map.check_climb_rate,
+        )
+        merged_smoothed = fast_create_path._fix_steep_segments(merged_smoothed, terrain_map)
+        merge_label = f"{label} (bacaklar arasi fillet yumusatma)" if label else ""
+        if fast_create_path.validate_path_against_terrain(merged_smoothed, terrain_map, label=merge_label):
+            smoothed_all = merged_smoothed
+        # Fillet geçişi (beklenmedik şekilde) güvensiz bir sonuç üretirse
+        # sessizce ATLANIR — bacak bazlı (zaten doğrulanmış) rota korunur,
+        # tüm mission FAILED olmaz.
+
+    return smoothed_all, raw_all
+
+
+def _circle_utm_points(cx, cy, radius_m, start_x, start_y, z, sides=36):
+    """"Çember At" komutu için UTM/aeqd düzleminde (yerel ölçekte metrik
+    doğru) bir daire üretir — start_x/start_y (yaklaşım/goal noktası) TAM
+    çemberin üzerinde olduğundan, üretilen ilk nokta start noktasıyla
+    ÇAKIŞIR (sıçrama yok, bkz. çağıran taraf). Yön matematiksel (saat
+    yönünün tersi, artan theta) — simetrik bir daire için önemli değil."""
+    start_theta = math.atan2(start_y - cy, start_x - cx)
+    return [
+        [cx + radius_m * math.cos(start_theta + 2 * math.pi * i / sides),
+         cy + radius_m * math.sin(start_theta + 2 * math.pi * i / sides),
+         z]
+        for i in range(sides)
+    ]
 
 
 def _point_payload(point: GeoPoint):
@@ -189,12 +375,40 @@ def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv
     request = {
         "start": _point_payload(payload.start),
         "goal": _point_payload(payload.goal),
+        "waypoints": [_point_payload(wp) for wp in (payload.waypoints or [])],
         "restricted_geojson_path": restricted_for_request,
+        "orbit_center": _point_payload(payload.orbit_center) if payload.orbit_center is not None else None,
+        "orbit_radius_m": payload.orbit_radius_m,
     }
     with open(request_path, "w", encoding="utf-8") as f:
         json.dump(request, f, ensure_ascii=False, indent=2)
 
     # 1. Update config dynamically in-process
+    # formation_radius_m: yeni pipeline_config şeması, sürünün formasyon
+    # genişliğini (+ araç/GPS belirsizliği, burada 0 bırakılıyor — o veriler
+    # elimizde yok) footprint_buffer_m'e katıp effective_horizontal_safety_
+    # distance_m'i türetiyor (bkz. planning/global_mission_pipeline.py'nin
+    # REFERANS entegrasyonu). Eskiden form_radius SADECE (yerel/legacy
+    # planlayıcı dalında) clearance_margin'e (dikey) ekleniyordu — küçük yasak
+    # bölgelerin geniş bir formasyonun kanat açıklığını hesaba katmayan dar
+    # bir yatay payla "atlanabilmesi" sorununun bir parçası buydu.
+    form_radius = formation_bounding_radius(payload.formation, payload.N, 15.0)
+    # ÖNEMLİ (canlı testte doğrulandı, iki katmanlı hata):
+    # 1) clearance_margin BURADA açıkça verilmezse pipeline_config.CONFIG'in
+    #    üzerine yazılmadan KALIR — paylaşılan, değişebilir (mutable) tek bir
+    #    modül-seviyesi nesne, legacy/yerel planlayıcı dalı (aşağıda, ~satır 888)
+    #    onu KENDİ hesabıyla HER SEFERİNDE YENİDEN YAZIYOR. Bu dal çalıştığında
+    #    hâlâ bir ÖNCEKİ mission'dan kalma clearance_margin'i miras alabiliyordu.
+    # 2) form_radius'u (formation_bounding_radius) clearance_margin'e (DİKEY)
+    #    eklemek YANLIŞ — formation.py'deki TÜM formasyonların (V/wall/turan/
+    #    echelon) offset'lerinin z bileşeni HER ZAMAN 0.0: sürü, liderle AYNI
+    #    irtifada, sadece YATAY olarak yayılıyor. form_radius zaten (doğru
+    #    şekilde) formation_radius_m üzerinden effective_horizontal_safety_
+    #    distance_m'e ekleniyor — burada AYRICA dikey clearance_margin'e
+    #    eklemek aynı büyüklüğü YANLIŞ eksende bir daha sayıp (double-count)
+    #    geniş formasyonlarda (N=5 V testinde ~42m) gayet güvenli, gerçek
+    #    zeminden yeterli mesafedeki waypoint'leri "çarpışma" diye reddettiriyordu.
+    #    clearance_margin sabit tabanında (5.0) kalmalı.
     config = replace(
         pipeline_config.CONFIG,
         global_planning_enabled=True,
@@ -205,21 +419,53 @@ def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv
         restricted_geojson_path=restricted_for_request,
         smoothed_csv=str(Path(csv_path).resolve()),
         smoothed_latlon_csv=str(latlon_csv),
+        formation_radius_m=form_radius,
+        clearance_margin=5.0,
+        # moving_window_enabled: canlı testte doğrulandı — bu KAPALIYKEN uzak/
+        # imkansız bir hedef (örn. yanlışlıkla girilmiş çok uzak bir nokta)
+        # get_path_in_milliseconds'ı SINIRSIZ sürede tam-graf aramasında
+        # takılı bırakabiliyordu (95+ saniye sonra bile bitmemişti) — bu süre
+        # boyunca planning_lock TÜM yeni mission'ları da bekletiyor. Açılınca
+        # (1) başarısız bir arama moving_window_restricted_fallback_scales
+        # ile birkaç kez daha (2x/4x/8x daha geniş pencere) denenir, (2) mesafe
+        # macro_guided_session_trigger_distance_m'i (30km) aşarsa
+        # macro_guided_session_enabled (zaten varsayılan True) devreye girip
+        # yolu macro_guided_session_total_budget_s (45sn) ile SINIRLI bir
+        # bütçede güvenli yerel bacaklara böler — sınırsız asılı kalma yerine
+        # makul sürede ya READY ya da net bir FAILED. Kısa/normal (birkaç km)
+        # mission'larımız zaten scale=1.0'da başarılı olduğundan bu ek
+        # denemeler hiç tetiklenmiyor — mevcut davranış DEĞİŞMİYOR, sadece
+        # şu ana kadar hiç bitmeyen uç durumlara bir üst sınır ekleniyor.
+        moving_window_enabled=True,
     )
     pipeline_config.CONFIG = config
     fast_create_path.CONFIG = config
 
     # 2. Reuse or Initialize GlobalTerrainMosaic (RAM Cache for TIFF maps)
-    if (GLOBAL_TERRAIN_MOSAIC is None or 
+    # ÖNEMLİ: horizontal_safety_distance artık config.effective_horizontal_
+    # safety_distance_m (clearance_margin gibi mission'a göre değişir, bkz.
+    # yukarısı) — RAM önbellek yeniden-kullanım kontrolü bunu da karşılaştırmalı,
+    # aksi halde küçük bir formasyonla planlanmış bir mosaic, daha büyük bir
+    # formasyonun gerektirdiği daha geniş yatay payı YANLIŞLIKLA miras alır.
+    # restricted_geojson_path karşılaştırması da ŞART — bu alan yoktu, ve
+    # canlı testte tam olarak bunun sonucu görüldü: yasak-bölgeli bir mission'dan
+    # SONRA gelen bölgesiz (ya da FARKLI bölgeli) bir mission, N/formasyon
+    # değişmediği sürece AYNI (önceki bölgenin raster maskesi hâlâ İÇİNDE
+    # PİŞMİŞ) mosaic'i yeniden kullanıyordu — start noktası bile "güvenli
+    # irtifaya yerleştirilemedi" diye başarısız oluyordu, oysa BU mission'ın
+    # hiç yasak bölgesi yoktu.
+    if (GLOBAL_TERRAIN_MOSAIC is None or
         GLOBAL_TERRAIN_STORE_PATH != store_path or
-        GLOBAL_TERRAIN_MOSAIC.clearance_margin != config.clearance_margin):
-        
+        GLOBAL_TERRAIN_MOSAIC.clearance_margin != config.clearance_margin or
+        GLOBAL_TERRAIN_MOSAIC.horizontal_safety_distance != config.effective_horizontal_safety_distance_m or
+        GLOBAL_TERRAIN_MOSAIC.restricted_geojson_path != config.restricted_geojson_path):
+
         print("[TERRAIN] Yeni GlobalTerrainMosaic baslatiliyor...")
         GLOBAL_TERRAIN_MOSAIC = GlobalTerrainMosaic(
             str(store_path),
             clearance_margin=config.clearance_margin,
             gamma_max_deg=config.gamma_max_deg,
-            horizontal_safety_distance=config.horizontal_safety_distance,
+            horizontal_safety_distance=config.effective_horizontal_safety_distance_m,
             restricted_geojson_path=config.restricted_geojson_path,
             restricted_area_height=(
                 config.absolute_altitude_ceiling_msl + config.restricted_area_height_buffer
@@ -234,6 +480,37 @@ def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv
 
     terrain = GLOBAL_TERRAIN_MOSAIC
     terrain.altitude_ceiling = config.absolute_altitude_ceiling_msl
+
+    # 2b. Yasak bölgeyi YENİ vektör-tabanlı runtime registry'ye kaydet — bkz.
+    # planning/global_mission_pipeline.py#plan_mission'ın REFERANS deseni.
+    # fast_create_path.get_path_in_milliseconds'ın shortcut/fillet-arc
+    # yumuşatma adımları artık raster maskesi yerine (ya da onun yanında)
+    # global_corridor_loader.runtime_restricted_segment_intersects ile GERÇEK
+    # poligon kesişimi kontrol ediyor — bu kayıt yapılmazsa o kontrol her
+    # zaman "kesişme yok" döner (kaba raster'ın küçük bölgeleri kaçırma
+    # sorununun tam olarak konusu buydu).
+    #
+    # ÖNEMLİ: fast_create_path.add_mission_restricted_zone(...) HER ZAMAN
+    # fast_create_path.GLOBAL_GRAPH'ı (modül-seviyesi, ÖNCEKİ mission'dan
+    # kalma) kullanarak bölgeyi hemen CSR kenar-maskesine de uygulamaya
+    # çalışıyor — sunucumuz TEK bir süreçte ART ARDA birçok mission işlediği
+    # için (bu upstream kod muhtemelen tek-seferlik script/benchmark kullanımı
+    # varsayıyor) bu, BAŞKA bir mission'ın (farklı boyutlu) graf'ına karşı
+    # şekil uyuşmazlığı (numpy broadcast hatası, canlı testte doğrulandı) ile
+    # HER YASAK BÖLGELİ GÖREVİ ÇÖKERTİYORDU. Bunun yerine düşük seviyeli
+    # fonksiyon graph=None ile çağrılıyor — bölge yine self.zones'a kaydedilip
+    # yukarıdaki segment/path kesişim kontrollerinde tam olarak uygulanıyor,
+    # sadece (bu mission'ın KENDİ grafiği henüz kurulmadığından) erken kenar-
+    # maskeleme optimizasyonu atlanıyor — arama biraz daha fazla aday
+    # deneyebilir ama SONUÇ güvenliği bundan etkilenmez.
+    from global_corridor_loader import clear_runtime_restricted_zones, add_runtime_restricted_zone, geometry_from_geojson
+    clear_runtime_restricted_zones()
+    if config.restricted_geojson_path:
+        restricted_geometry = geometry_from_geojson(config.restricted_geojson_path, terrain.dst_crs)
+        if restricted_geometry is not None:
+            add_runtime_restricted_zone(
+                "mission_restricted_geojson", restricted_geometry, graph=None, buffer_m=config.footprint_buffer_m
+            )
 
     # Local mapper helper from WGS84 coordinates to metric projection
     def _coord_from_lonlat_local(point):
@@ -254,14 +531,35 @@ def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv
             raise ValueError(f"Nokta guvenli irtifaya yerlestirilemedi: lat={lat}, lon={lon}, alt={alt}")
         return coord
 
-    start = _coord_from_lonlat_local(request["start"])
-    goal = _coord_from_lonlat_local(request["goal"])
+    # start -> ara nokta(lar) -> goal: kullanıcının çizdiği rota sırasıyla
+    # kendi bacağı olarak planlanır (bkz. _plan_chained_path).
+    leg_points = [request["start"], *request["waypoints"], request["goal"]]
+    leg_coords = [_coord_from_lonlat_local(p) for p in leg_points]
     collision_fn = lambda p: terrain.is_colliding(p[0], p[1], p[2])
 
     # 3. Calculate path in-process (allowing RAM cache reuse)
-    smoothed, raw = fast_create_path.get_path_in_milliseconds(start, goal, terrain, collision_fn)
-    if not fast_create_path.validate_path_against_terrain(smoothed, terrain, label="Simulator global path"):
-        raise RuntimeError("Simulator icin guvenli global rota uretilemedi.")
+    smoothed, raw = _plan_chained_path(leg_coords, terrain, collision_fn, label="Simulator global path")
+
+    # 3b. "Çember At" — goal'e (yaklaşım noktasına) ULAŞILDIKTAN SONRA sonsuza
+    # dek dönülecek dairesel kuyruk. goal ZATEN çemberin kenarında bir nokta
+    # olduğundan (frontend'in ikinci tıklaması), dairenin ilk noktası
+    # smoothed'in son noktasıyla ÇAKIŞIR — sıçrama olmaz. orbit_loop_start_idx,
+    # CoordinatedUAVEngine'e (main.py) bu dairenin CSV'DEKİ başlangıç indeksini
+    # bildirir; SwarmEngine oraya iletir (bkz. plan_mission_task).
+    orbit_loop_start_idx = None
+    if request["orbit_center"] is not None:
+        center_coord = _coord_from_lonlat_local(request["orbit_center"])
+        last = smoothed[-1]
+        circle_points = _circle_utm_points(
+            center_coord[0], center_coord[1], request["orbit_radius_m"],
+            last[0], last[1], last[2],
+        )
+        if not fast_create_path.validate_path_against_terrain(
+            circle_points + [circle_points[0]], terrain, label="Orbit circle"
+        ):
+            raise RuntimeError("Cember (orbit) bu yaricapta/irtifada guvenli degil (arazi/carpisma).")
+        orbit_loop_start_idx = len(smoothed)
+        smoothed = smoothed + circle_points
 
     # 4. Save CSV
     output_csv = Path(csv_path).resolve()
@@ -283,6 +581,10 @@ def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv
         "dst_crs": str(terrain.dst_crs),
         "waypoints": int(len(smoothed)),
         "raw_waypoints": int(len(raw)),
+        "via_points": len(request["waypoints"]),
+        "orbit_loop_start_idx": orbit_loop_start_idx,
+        # NOT: birden fazla bacak varsa bu profil sadece SON bacağa ait
+        # (_profile_reset her get_path_in_milliseconds çağrısında sıfırlanır).
         "profile": fast_create_path.get_last_query_profile(),
         "store": str(store_path.resolve()),
         "validate_edges": GLOBAL_VALIDATE_EDGES,
@@ -296,31 +598,20 @@ def _run_global_planner_in_process(mission_id: str, payload: MissionPayload, csv
 # ==============================================================================
 # 3. KİNEMATİK MOTORLAR
 # ==============================================================================
-# Yakıt tüketimi — mevcut "battery" (avionik/sistem bataryası) alanından
-# BAĞIMSIZ, telemetri/risk skoru için izlenen ayrı bir kaynak. Uçuş fiziğini
-# (x/y/z/hız integrasyonu) ETKİLEMEZ, sadece hıza+tırmanışa bağlı ek bir sayaç.
-FUEL_CAPACITY = 100.0
-FUEL_BASE_BURN_PCT_S = 0.05
-FUEL_SPEED_COEFF = 0.02
-FUEL_CLIMB_COEFF = 0.4
-
-# Risk eşiği alarm algoritması eşikleri
-RISK_LOW_FUEL_PCT = 20.0
-RISK_LOW_BATTERY_PCT = 20.0
-RISK_MIN_SEPARATION_M = 15.0
-RISK_WARNING_SCORE = 50.0
-RISK_ALARM_SCORE = 80.0
-
-# Rüzgar — sadece telemetri/görüntü amaçlı yavaş bir salınım, uçuş dinamiğini ETKİLEMEZ.
-WIND_SPEED_MPS = 12.0
-WIND_DIRECTION_DEG = 270.0  # meteorolojik: rüzgarın estiği yön
-WIND_VARIABILITY = 0.2
-
-
 class CoordinatedUAVEngine:
-    def __init__(self, utm_csv_path: str):
+    # orbit_loop_start_idx: verilirse (bkz. main.py'nin orbit mission desteği,
+    # _run_global_planner_in_process'in path'e eklediği dairesel kuyruk),
+    # rota bittiğinde uçak DURMAK yerine bu indekse SARAR — yani CSV'nin son
+    # kısmı (dairesel kuyruk) sonsuza dek tekrar tekrar dolanılır. Takipçiler
+    # bu döngüyü AYRICA bilmek zorunda değil: onlar kendi .update()'lerini hiç
+    # çağırmaz, SADECE bu (lider/center_uav) nesnenin x/y/yaw'ına göre
+    # SwarmEngine._fly_towards ile göreli formasyon offsetini takip ederler —
+    # lider sonsuza dek dönerse takipçiler de (mevcut rotate_offset/feedforward
+    # mekanizmasıyla, bkz. SwarmEngine.update) doğal olarak onunla dönmeye devam eder.
+    def __init__(self, utm_csv_path: str, orbit_loop_start_idx: int | None = None):
         self.df_utm = pd.read_csv(utm_csv_path)
         self.total_points = len(self.df_utm)
+        self.orbit_loop_start_idx = orbit_loop_start_idx
 
         self.x = self.df_utm.iloc[0]['x']
         self.y = self.df_utm.iloc[0]['y']
@@ -332,23 +623,30 @@ class CoordinatedUAVEngine:
         self.current_idx = 0
         self.status = "READY"
         self.battery = 100.0
-        self.fuel = FUEL_CAPACITY
-        self.risk_score = 0.0
 
         self.V_max = 25.0
+        self.speed = 0.0  # Smooth dynamic speed
         self.gamma_max = math.radians(15)
         self.roll_max = math.radians(30)
         self.g = 9.81
         self.look_ahead_distance = 12.0
 
-    def _consume_fuel(self, vx: float, vy: float, vz: float, dt: float):
-        speed_mag = math.hypot(vx, vy, vz)
-        burn_rate = FUEL_BASE_BURN_PCT_S + FUEL_SPEED_COEFF * speed_mag + FUEL_CLIMB_COEFF * max(0.0, vz)
-        self.fuel = max(0.0, self.fuel - burn_rate * dt)
-
     def update(self, dt: float):
-        if self.status != "FLYING" or self.current_idx >= self.total_points:
+        if self.status != "FLYING":
+            self.speed = 0.0
             return
+        if self.current_idx >= self.total_points:
+            if self.orbit_loop_start_idx is not None:
+                # Çember (orbit) modu — rota bitince BAŞA (dairesel kuyruğun
+                # başlangıcına) SAR, durma. Yeni bir komut (backend'de bu
+                # mission'ın WS bağlantısı kapatılıp yerine yenisi açılana
+                # kadar) gelmez, frontend zaten "yeni hedef" verildiğinde bu
+                # mission'ı terk edip yeni bir POST /plan başlatıyor (bkz.
+                # useHybridEngine.js#dispatchToBackend'in redirect mantığı).
+                self.current_idx = self.orbit_loop_start_idx
+            else:
+                self.speed = 0.0
+                return
 
         target_x = self.df_utm.iloc[self.current_idx]['x']
         target_y = self.df_utm.iloc[self.current_idx]['y']
@@ -363,15 +661,32 @@ class CoordinatedUAVEngine:
             self.current_idx += 1
             return
 
-        vx = (dx / distance) * self.V_max
-        vy = (dy / distance) * self.V_max
-        vz = (dz / distance) * self.V_max
+        # 1. Coordinated Turn Speed Limit based on turn rate
+        # V_safe = g * tan(roll_max) / |yaw_rate|
+        if abs(self.yaw_rate) > 0.01:
+            v_safe = (self.g * math.tan(self.roll_max)) / abs(self.yaw_rate)
+            V_target = min(self.V_max, max(5.0, v_safe))
+        else:
+            V_target = self.V_max
+
+        # 2. Smooth Acceleration/Deceleration (max_accel = 4.0 m/s^2)
+        max_accel = 4.0
+        dv = V_target - self.speed
+        accel_step = max_accel * dt
+        if abs(dv) > accel_step:
+            self.speed += math.copysign(accel_step, dv)
+        else:
+            self.speed = V_target
+
+        vx = (dx / distance) * self.speed
+        vy = (dy / distance) * self.speed
+        vz = (dz / distance) * self.speed
         
-        actual_gamma = math.asin(vz / self.V_max)
+        actual_gamma = math.asin(vz / self.speed) if self.speed > 0 else 0.0
         if abs(actual_gamma) > self.gamma_max:
             actual_gamma = math.copysign(self.gamma_max, actual_gamma)
-            vz = self.V_max * math.sin(actual_gamma)
-            v_xy_mag = self.V_max * math.cos(actual_gamma)
+            vz = self.speed * math.sin(actual_gamma)
+            v_xy_mag = self.speed * math.cos(actual_gamma)
             old_v_xy_mag = math.sqrt(vx**2 + vy**2)
             if old_v_xy_mag > 0:
                 vx = (vx / old_v_xy_mag) * v_xy_mag
@@ -381,31 +696,44 @@ class CoordinatedUAVEngine:
         self.y += vy * dt
         self.z += vz * dt
         self.battery = max(0.0, self.battery - 0.01 * dt)
-        self._consume_fuel(vx, vy, vz, dt)
 
         if math.fabs(vx) > 0.01 or math.fabs(vy) > 0.01:
             old_yaw = self.yaw
             self.yaw = math.atan2(vy, vx)
             self.yaw_rate = (self.yaw - old_yaw) / dt
-
-            calculated_roll = math.atan2(self.yaw_rate * self.V_max, self.g)
+            
+            calculated_roll = math.atan2(self.yaw_rate * self.speed, self.g)
             self.roll = max(-self.roll_max, min(self.roll_max, calculated_roll))
-
+            
         self.pitch = actual_gamma
 
 
 class SwarmEngine:
-    def __init__(self, utm_csv_path: str, N: int, formation_name: str, d: float, crs):
+    def __init__(self, utm_csv_path: str, N: int, formation_name: str, d: float, crs, orbit_loop_start_idx: int | None = None):
         self.N = N
         self.d = d
-        self.center_uav = CoordinatedUAVEngine(utm_csv_path)
+        # SADECE lider (center_uav) döngüyü bilir — takipçiler kendi
+        # .update()'lerini hiç çağırmaz (bkz. CoordinatedUAVEngine'in dosya
+        # başı yorumu), o yüzden onlara orbit_loop_start_idx VERİLMEZ.
+        self.center_uav = CoordinatedUAVEngine(utm_csv_path, orbit_loop_start_idx=orbit_loop_start_idx)
         self.uavs = [CoordinatedUAVEngine(utm_csv_path) for _ in range(N)]
+        # ÖNEMLİ (DÜZELTME 3 — asıl kök neden): takipçiler eskiden liderle
+        # AYNI V_max'a (25.0) sahipti. Lider tepe hızda seyrederken bir
+        # takipçinin (formasyon slotuna göre) yanal/boyuna KONUM HATASINI
+        # düzeltebilmesi için liderin hızının ÜSTÜNDE bir hız payına ihtiyacı
+        # var — aksi halde "istenen hız" (lider hızı + düzeltme terimi) her
+        # zaman V_max'a KIRPILIYOR, düzeltme bileşeni SEYRELİYOR ve takipçi
+        # asla tam offsete YERLEŞEMİYOR. Bu, özden BÜYÜK (echelon/hilal gibi
+        # geniş yarıçaplı) formasyonlarda kalıcı, yarıçapla orantılı bir
+        # sapma olarak görünüyordu ("V/eşkiyat/hilal her yönde doğru şekli
+        # almalı" şikayeti) — yön DEĞİL, formasyonun o yöndeki rotada ne kadar
+        # düzeltme gerektirdiği belirleyiciydi. %35 hız payı, tipik formasyon
+        # yarıçaplarında (100m'ye kadar) saniyeler içinde tam yakınsama için yeterli.
+        for uav in self.uavs:
+            uav.V_max = self.center_uav.V_max * 1.35
         self.geo_transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
 
         self.center_uav.yaw_rate = 0.0
-        self.wind_dir_deg = WIND_DIRECTION_DEG
-        self.wind_speed_mps = WIND_SPEED_MPS
-        self._wind_t0 = time.monotonic()
         self.set_formation(formation_name)
 
     def set_formation(self, formation_name: str):
@@ -424,46 +752,9 @@ class SwarmEngine:
         for uav in self.uavs:
             uav.status = "FLYING"
 
-    def _update_wind(self):
-        # Sadece telemetri/görüntü amaçlı yavaş bir salınım — uçuş dinamiğini etkilemez.
-        elapsed = time.monotonic() - self._wind_t0
-        amp = WIND_VARIABILITY
-        self.wind_dir_deg = (
-            WIND_DIRECTION_DEG
-            + 25.0 * amp * math.sin(elapsed / 47.0)
-            + random.uniform(-1.0, 1.0) * amp * 5.0
-        ) % 360.0
-        self.wind_speed_mps = max(
-            0.0,
-            WIND_SPEED_MPS
-            + 3.0 * amp * math.sin(elapsed / 29.0 + 1.3)
-            + random.uniform(-0.3, 0.3) * amp,
-        )
-
-    def _compute_risk(self, uav, peers):
-        fuel_ratio = max(0.0, (RISK_LOW_FUEL_PCT - uav.fuel) / max(RISK_LOW_FUEL_PCT, 1e-6))
-        battery_ratio = max(0.0, (RISK_LOW_BATTERY_PCT - uav.battery) / max(RISK_LOW_BATTERY_PCT, 1e-6))
-
-        nearest_dist = None
-        for other in peers:
-            if other is uav:
-                continue
-            d = math.hypot(other.x - uav.x, other.y - uav.y, other.z - uav.z)
-            if nearest_dist is None or d < nearest_dist:
-                nearest_dist = d
-        if nearest_dist is not None and RISK_MIN_SEPARATION_M > 0:
-            separation_ratio = max(0.0, (RISK_MIN_SEPARATION_M - nearest_dist) / RISK_MIN_SEPARATION_M)
-        else:
-            separation_ratio = 0.0
-
-        worst = max(fuel_ratio, battery_ratio, separation_ratio)
-        return round(min(100.0, worst * 100.0), 1)
-
     def update(self, dt: float):
         if self.center_uav.status != "FLYING":
             return
-
-        self._update_wind()
 
         original_v_max = self.center_uav.V_max
         if abs(self.center_uav.yaw_rate) > 1e-3:
@@ -474,77 +765,115 @@ class SwarmEngine:
         self.center_uav.update(dt)
         self.center_uav.V_max = original_v_max
 
+        # Takipçilerin izlediği formasyon "slotu" lider ilerledikçe SÜREKLİ
+        # ileri kayar — _fly_towards'a liderin o anki hızını feedforward
+        # olarak veriyoruz (bkz. o fonksiyonun dosya başı yorumu).
+        leader_vx = self.center_uav.speed * math.cos(self.center_uav.yaw)
+        leader_vy = self.center_uav.speed * math.sin(self.center_uav.yaw)
+        # ÖNEMLİ (DÜZELTME 2): rota tam düz bir çizgi DEĞİL — roadmap tabanlı
+        # gerçek rotalar her zaman az da olsa kavis içerir (lider yaw_rate'i
+        # tam sıfır değildir). Lider dönerken formasyon offseti de ONUNLA
+        # BİRLİKTE döner (rotate_offset her tick yeniden hesaplanıyor) — bu,
+        # merkezden UZAK uçaklar için (büyük yarıçap × açısal hız) ekstra bir
+        # TEĞETSEL hız gerektirir. Sadece düz-hareket feedforward'ı (yukarısı)
+        # bunu karşılamadığından, SADECE-ORANTISAL denetleyici sabit açısal
+        # hızlı bir dönüşte KALICI bir gecikme hatası biriktiriyordu (yarıçapla
+        # orantılı — tam "uzak uçaklar V/eşkiyat/hilalden dışarı taşıyor"
+        # şikayetiyle örtüşüyordu, yönle DEĞİL rotanın o yöndeki kavis
+        # miktarıyla ilişkiliydi). Rijit-cisim kinematiği: offset (ox,oy)
+        # noktasının ω açısal hızlı dönüşten kaynaklanan ek hızı ω×(ox,oy) =
+        # (-ω·oy, ω·ox)'tir — bu, aşağıda her uçağın feedforward'ına ayrı
+        # ayrı eklenir (offset büyüklüğüne göre otomatik ölçeklenir).
+        omega = self.center_uav.yaw_rate
+
         for i in range(self.N):
             target_offset = rotate_offset(self.offsets[i], self.center_uav.yaw)
             target_x = self.center_uav.x + target_offset[0]
             target_y = self.center_uav.y + target_offset[1]
             target_z = self.center_uav.z + target_offset[2]
-            self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt)
+            ff_vx = leader_vx - omega * target_offset[1]
+            ff_vy = leader_vy + omega * target_offset[0]
+            self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt, ff_vx, ff_vy)
 
-        for uav in self.uavs:
-            uav.risk_score = self._compute_risk(uav, self.uavs)
-
-    def _fly_towards(self, uav, tx, ty, tz, dt):
+    def _fly_towards(self, uav, tx, ty, tz, dt, base_vx=0.0, base_vy=0.0):
+        """
+        ÖNEMLİ (DÜZELTME): Hedef (tx,ty,tz) formasyon uçuşunda SABİT bir nokta
+        DEĞİL — lider ilerledikçe sürekli aynı yönde kayan bir slottur. Eski
+        kod hızı SADECE ham mesafeye göre (`distance / dt`) hesaplıyordu; bu,
+        hedefin SABİT olduğu varsayımıyla doğrudur ama HAREKETLİ bir hedef
+        için yanlıştır: takipçi yaklaştıkça `distance` küçülür, hesaplanan hız
+        da küçülür — takipçi TAM YETİŞECEĞİ ANDA yavaşlıyordu, ama slot aynı
+        hızda kaçmaya devam ettiğinden hemen geride kalıyor, mesafe yeniden
+        açılıyor, tekrar hızlanıyordu. Bu sonsuz salınım, DÜZ UÇUŞTA BİLE
+        formasyonun hiçbir zaman sabit bir V şeklinde oturmayıp dağınık
+        görünmesine yol açıyordu ("V formasyonu bozuk" şikâyeti).
+        Düzeltme: istenen hıza, liderin o anki hızı (base_vx/base_vy,
+        FEEDFORWARD) eklenir — pozisyon hatası sıfır olsa bile takipçi zaten
+        doğru hızda hareket eder; ham mesafe terimi (k_pos ile) SADECE
+        yetişme (geri-besleme) düzeltmesi olarak üstüne eklenir.
+        """
         dx, dy, dz = tx - uav.x, ty - uav.y, tz - uav.z
         distance = math.sqrt(dx**2 + dy**2 + dz**2)
 
-        if distance < 0.1:
+        k_pos = 1.5  # pozisyon hatası kazancı (1/s) — yetişme agresifliği
+        desired_vx = base_vx + k_pos * dx
+        desired_vy = base_vy + k_pos * dy
+        desired_vz = k_pos * dz
+        desired_speed = math.sqrt(desired_vx**2 + desired_vy**2 + desired_vz**2)
+
+        # Sadece hem konum hatası HEM de istenen hız sıfıra yakınsa dur —
+        # lider hareket ederken (base_vx/vy sıfır değilken) burası hiç
+        # tetiklenmez, takipçi liderle birlikte hareket etmeye devam eder.
+        if distance < 0.1 and desired_speed < 0.1:
+            uav.speed = 0.0
             uav.battery = max(0.0, uav.battery - 0.01 * dt)
-            uav._consume_fuel(0.0, 0.0, 0.0, dt)
             return
 
-        speed = min(uav.V_max, distance / dt)
-        vx = (dx / distance) * speed
-        vy = (dy / distance) * speed
-        vz = (dz / distance) * speed
+        speed = min(uav.V_max, desired_speed)
+
+        # Smooth follower acceleration/deceleration (max_accel = 6.0 m/s^2)
+        max_accel = 6.0
+        dv = speed - uav.speed
+        accel_step = max_accel * dt
+        if abs(dv) > accel_step:
+            uav.speed += math.copysign(accel_step, dv)
+        else:
+            uav.speed = speed
+
+        if desired_speed > 1e-6:
+            vx = (desired_vx / desired_speed) * uav.speed
+            vy = (desired_vy / desired_speed) * uav.speed
+            vz = (desired_vz / desired_speed) * uav.speed
+        else:
+            vx = vy = vz = 0.0
 
         uav.x += vx * dt
         uav.y += vy * dt
         uav.z += vz * dt
         uav.battery = max(0.0, uav.battery - 0.01 * dt)
-        uav._consume_fuel(vx, vy, vz, dt)
 
         if abs(vx) > 0.01 or abs(vy) > 0.01:
             uav.yaw = math.atan2(vy, vx)
-            uav.pitch = math.asin(vz / speed) if speed > 0 else 0.0
+            uav.pitch = math.asin(vz / uav.speed) if uav.speed > 0 else 0.0
             uav.roll = 0.0
 
     def telemetry_rows(self):
         rows = []
         for i, uav in enumerate(self.uavs):
             lon, lat = self.geo_transformer.transform(float(uav.x), float(uav.y))
+            speed_val = self.center_uav.speed if i == 0 else uav.speed
             rows.append([
                 i + 1,
                 self.formation_name,
                 float(lat),
                 float(lon),
                 float(uav.z),
-                float(math.degrees(uav.yaw)),
-                float(uav.V_max if uav.status == "FLYING" else 0.0),
-                float(round(uav.fuel, 1)),
-                float(getattr(uav, "risk_score", 0.0)),
+                # uav.yaw matematik açısı — encode_swarm_mavlink_batch'teki AYNI
+                # dönüşüm: pusula açısına (0°=Kuzey, saat yönünde) çevrilir.
+                (90.0 - math.degrees(uav.yaw)) % 360.0,
+                float(speed_val if uav.status == "FLYING" else 0.0),
             ])
         return rows
-
-    def environment_payload(self):
-        if self.uavs:
-            cx = sum(u.x for u in self.uavs) / len(self.uavs)
-            cy = sum(u.y for u in self.uavs) / len(self.uavs)
-            cz = sum(u.z for u in self.uavs) / len(self.uavs)
-        else:
-            cx, cy, cz = self.center_uav.x, self.center_uav.y, self.center_uav.z
-        lon, lat = self.geo_transformer.transform(float(cx), float(cy))
-        return {
-            "wind": {
-                "direction_deg": round(self.wind_dir_deg, 1),
-                "speed_mps": round(self.wind_speed_mps, 1),
-            },
-            "center_of_mass": {
-                "lat": float(lat),
-                "lon": float(lon),
-                "alt": float(cz),
-            },
-        }
 
 
 # ==============================================================================
@@ -571,9 +900,14 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             smoothed_csv = csv_path
             
             # 2. Formasyona Özel Güvenlik Çemberi
+            # form_radius YATAY bir mesafedir (formation.py'deki tüm offsetlerin
+            # z bileşeni hep 0.0) — DİKEY clearance_margin'e eklenmez, bkz.
+            # _run_global_planner_in_process'teki (gerçek aktif yol) AYNI
+            # düzeltmenin gerekçesi. Bu dal (legacy/yerel, global store
+            # bulunamazsa devreye girer) tutarlılık için aynı şekilde düzeltildi.
             base_clearance = 5.0
             form_radius = formation_bounding_radius(payload.formation, payload.N, 15.0)
-            clearance_margin = base_clearance + form_radius
+            clearance_margin = base_clearance
 
             # Update frozen CONFIG via replace
             new_config = replace(
@@ -603,6 +937,7 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
                     formation_name=payload.formation,
                     d=15.0,
                     crs=meta["dst_crs"],
+                    orbit_loop_start_idx=meta.get("orbit_loop_start_idx"),
                 )
                 mission_statuses[mission_id] = "READY"
                 print(
@@ -653,7 +988,15 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             
             start_coord = [float(sx), float(sy), float(final_start_alt)]
             goal_coord = [float(gx), float(gy), float(final_goal_alt)]
-            
+            # NOT: bu YEREL (global store bulunamadığında devreye giren)
+            # fallback yol, payload.waypoints'i (ara noktaları) VE
+            # payload.orbit_center'ı (çember komutu) HENÜZ desteklemiyor —
+            # sadece start->goal tek bacak planlanır (orbit istenmiş olsa
+            # bile hedefe varınca DURUR, dönmez). Zaten bu dal
+            # mission_route_packets üretmiyor (fetchMissionRoute burada da
+            # 404 döner), bu prototipte aktif yol her zaman global planlayıcı
+            # (_run_global_planner_in_process, waypoints+orbit destekli).
+
             # 5. Roadmap Üretimi ve Path Arama
             build_roadmap.main()
             reset_fast_path_cache()
@@ -675,19 +1018,58 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             mission_statuses[mission_id] = "READY"
             print(f"[BAŞARILI] Görev {mission_id} başarıyla planlandı.")
             
+        except fast_create_path.NoSafeRawPathError as e:
+            # Yeni planning/'in sınıflandırılmış hata türü (bkz. main.py'nin
+            # başındaki bu oturumdaki restricted-zone soruşturması) — artık
+            # "path bulunamadı" düz bir mesaj değil, e.details içinde HANGİ
+            # kısıtlamanın (terrain_collision/climb_angle_violation/
+            # altitude_ceiling_violation/restricted_zone_intersection) engel
+            # olduğu bilgisini taşıyor; kullanıcıya/loglara olduğu gibi geçiriyoruz.
+            mission_statuses[mission_id] = f"FAILED: {e.reason} ({e.details})"
+            print(f"[HATA] Görev planlama yarıda kaldı (no-safe-raw-path): {e.reason} — {e.details}")
+            # /debug/missions haritada gösterebilsin diye — e.details["raw"]["examples"]
+            # içindeki noktalar terrain'in yerel (UTM/AEQD) izdüşümünde, doğrudan
+            # haritada kullanılamaz. GLOBAL_TERRAIN_MOSAIC hâlâ bu mission'ın
+            # kullandığı projeksiyonu taşıdığından (modül-seviyesi, planning_lock
+            # altında bu mission için en son kurulan hâliyle) burada lat/lon'a
+            # çevrilip ayrıca saklanıyor.
+            try:
+                if GLOBAL_TERRAIN_MOSAIC is not None:
+                    inv = Transformer.from_crs(GLOBAL_TERRAIN_MOSAIC.dst_crs, "EPSG:4326", always_xy=True)
+                    mission_failure_geometry[mission_id] = {
+                        "reason": e.reason,
+                        "points": _convert_failure_examples(e.details.get("raw", {}).get("examples", []), inv),
+                    }
+            except Exception as geo_err:
+                print(f"[UYARI] Hata geometrisi lat/lon'a cevrilemedi: {geo_err}")
         except Exception as e:
             mission_statuses[mission_id] = f"FAILED: {str(e)}"
             print(f"[HATA] Görev planlama yarıda kaldı: {e}")
 # ==============================================================================
 # 5. FASTAPI ENDPOINT'LERİ (Faz E ve F)
 # ==============================================================================
+def _record_mission_request(mission_id: str, payload: MissionPayload) -> None:
+    """/debug/missions görünümü için — frontend'den GERÇEKTEN gelen ham
+    payload'ı (doğrulamadan/planlamadan ÖNCE, geçerli ya da geçersiz fark
+    etmez) saklar. Sadece teşhis amaçlı, hiçbir planlama akışını etkilemez."""
+    mission_requests[mission_id] = {
+        "received_at": time.time(),
+        "payload": payload.model_dump(),
+    }
+    if len(mission_requests) > MISSION_REQUEST_LOG_MAX:
+        oldest_id = next(iter(mission_requests))
+        mission_requests.pop(oldest_id, None)
+
+
 @app.post("/plan")
 async def api_plan(payload: MissionPayload, bg_tasks: BackgroundTasks):
+    mission_id = str(uuid.uuid4())[:8] # Örn: 'a1b2c3d4'
+    _record_mission_request(mission_id, payload)
     try:
         validate_mission_payload(payload)
     except ValueError as e:
+        mission_statuses[mission_id] = f"REJECTED: {e}"
         raise HTTPException(status_code=400, detail=str(e))
-    mission_id = str(uuid.uuid4())[:8] # Örn: 'a1b2c3d4'
     mission_statuses[mission_id] = "ACCEPTED"
     bg_tasks.add_task(plan_mission_task, mission_id, payload)
     return {"mission_id": mission_id, "status": "ACCEPTED"}
@@ -712,6 +1094,188 @@ async def api_status(mission_id: str):
     status = mission_statuses.get(mission_id, "NOT_FOUND")
     return {"mission_id": mission_id, "status": status}
 
+# ==============================================================================
+# 6. DEBUG GÖRÜNÜMÜ — frontend'den /plan'e gelen ham paketleri (seçili uçak
+# sayısı/formasyon, yasak bölge koordinatları, hedef, ara noktalar, çember
+# bilgisi) canlı izlemek için. SADECE teşhis amaçlı — hiçbir planlama/uçuş
+# mantığını etkilemez, mission_requests'i (yukarısı) okur.
+# ==============================================================================
+def _restricted_areas_summary(restricted_areas):
+    if not restricted_areas:
+        return None
+    features = []
+    for feature in restricted_areas:
+        geometry = (feature or {}).get("geometry") or {}
+        coords = geometry.get("coordinates") or []
+        # Polygon: coordinates[0] = dış halka [[lon,lat], ...] — bkz.
+        # zoneToRestrictedFeature (frontend/useHybridEngine.js).
+        ring = coords[0] if coords else []
+        features.append({
+            "name": (feature or {}).get("properties", {}).get("name", ""),
+            "point_count": len(ring),
+            "points_lonlat": ring,
+        })
+    return features
+
+
+@app.get("/debug/missions/data")
+async def api_debug_missions_data():
+    rows = []
+    for mission_id, entry in mission_requests.items():
+        payload = entry["payload"]
+        rows.append({
+            "mission_id": mission_id,
+            "status": mission_statuses.get(mission_id, "?"),
+            "received_at": entry["received_at"],
+            "formation": payload.get("formation"),
+            "N": payload.get("N"),
+            "start": payload.get("start"),
+            "goal": payload.get("goal"),
+            "waypoints": payload.get("waypoints") or [],
+            "restricted_areas": _restricted_areas_summary(payload.get("restricted_areas")),
+            "orbit_center": payload.get("orbit_center"),
+            "orbit_radius_m": payload.get("orbit_radius_m"),
+            "failure_geometry": mission_failure_geometry.get(mission_id),
+        })
+    rows.reverse()  # en yeni mission en üstte
+    return {"missions": rows}
+
+
+@app.get("/debug/missions")
+async def api_debug_missions_page():
+    html = """<!doctype html>
+<html lang="tr"><head><meta charset="utf-8">
+<title>Mission Paket İzleyici</title>
+<style>
+  body { font-family: ui-monospace, monospace; background:#0b0e14; color:#d7dde5; margin:0; padding:16px; }
+  h1 { font-size:15px; color:#8ab4f8; margin:0 0 12px; }
+  .mission { border:1px solid #2a3040; border-radius:6px; margin-bottom:10px; padding:10px 14px; background:#12151d; }
+  .mission summary { cursor:pointer; display:flex; gap:14px; align-items:center; list-style:none; }
+  .mission summary::-webkit-details-marker { display:none; }
+  .id { color:#8ab4f8; font-weight:700; }
+  .status { padding:1px 8px; border-radius:10px; font-size:11px; font-weight:700; }
+  .st-READY, .st-ACCEPTED { background:#1e3a2a; color:#4ade80; }
+  .st-FAILED, .st-REJECTED { background:#3a1e1e; color:#f87171; }
+  .st-other { background:#2a2a1e; color:#facc15; }
+  .meta { color:#8a94a6; font-size:12px; }
+  pre { white-space:pre-wrap; word-break:break-all; background:#0b0e14; border:1px solid #232838; border-radius:4px; padding:8px; margin-top:8px; font-size:12px; }
+  #empty { color:#8a94a6; }
+  .mapwrap { background:#0b0e14; border:1px solid #232838; border-radius:4px; margin-top:8px; padding:6px; }
+  .maplegend { display:flex; gap:12px; font-size:10px; color:#8a94a6; padding:2px 4px 4px; }
+  .maplegend span { display:inline-flex; align-items:center; gap:4px; }
+  .dot { width:8px; height:8px; border-radius:50%; display:inline-block; }
+</style></head>
+<body>
+<h1>/plan paket izleyici — frontend'den gelen ham istekler (en yeni üstte, otomatik yenilenir)</h1>
+<div id="list"><div id="empty">Henüz mission yok…</div></div>
+<script>
+function statusClass(s) {
+  if (!s) return "st-other";
+  if (s.startsWith("FAILED") || s.startsWith("REJECTED")) return "st-FAILED";
+  if (s === "READY" || s === "ACCEPTED") return "st-READY";
+  return "st-other";
+}
+
+// Basit ekvidistant (enlem/boylam düz) projeksiyon — gerçek bir harita altlığı
+// YOK (bu araç tamamen offline/bağımlılıksız), sadece göreli geometriyi
+// (başlangıç/hedef/yasak bölge/hata noktaları) doğru ORANLARLA göstermek için
+// yeterli — küçük alanlarda (birkaç km) bozulma ihmal edilebilir.
+function renderMapSVG(m) {
+  const pts = []; // {lat, lon, kind, label}
+  if (m.start) pts.push({ lat: m.start.lat, lon: m.start.lon, kind: "start", label: "Başlangıç" });
+  if (m.goal) pts.push({ lat: m.goal.lat, lon: m.goal.lon, kind: "goal", label: "Hedef" });
+  (m.waypoints || []).forEach((wp, i) => pts.push({ lat: wp.lat, lon: wp.lon, kind: "wp", label: `Ara nokta ${i + 1}` }));
+  const zoneRings = (m.restricted_areas || []).map(z => z.points_lonlat.map(([lon, lat]) => ({ lat, lon })));
+  zoneRings.forEach(ring => ring.forEach(p => pts.push({ ...p, kind: "zone" })));
+  const failSegments = []; // [{a:{lat,lon}, b:{lat,lon}|null, kind, label}]
+  if (m.failure_geometry) {
+    for (const ex of m.failure_geometry.points) {
+      const a = { lat: ex.points[0][0], lon: ex.points[0][1] };
+      const b = ex.points[1] ? { lat: ex.points[1][0], lon: ex.points[1][1] } : null;
+      pts.push(a); if (b) pts.push(b);
+      failSegments.push({ a, b, kind: ex.kind, label: ex.gamma_deg ? `${ex.kind} (${ex.gamma_deg.toFixed(1)}°)` : ex.kind });
+    }
+  }
+  if (pts.length < 2) return "";
+
+  const lats = pts.map(p => p.lat), lons = pts.map(p => p.lon);
+  const latMin = Math.min(...lats), latMax = Math.max(...lats);
+  const lonMin = Math.min(...lons), lonMax = Math.max(...lons);
+  const padLat = Math.max((latMax - latMin) * 0.15, 0.0005);
+  const padLon = Math.max((lonMax - lonMin) * 0.15, 0.0005);
+  const W = 420, H = 300;
+  const cosLat = Math.cos((latMin + latMax) / 2 * Math.PI / 180); // boylam sıkışmasını kabaca telafi eder
+  const lonSpan = (lonMax - lonMin + 2 * padLon) * cosLat || 1;
+  const latSpan = (latMax - latMin + 2 * padLat) || 1;
+  const scale = Math.min(W / lonSpan, H / latSpan);
+  const ox = (W - lonSpan * scale) / 2, oy = (H - latSpan * scale) / 2;
+  const px = lon => ox + ((lon - (lonMin - padLon)) * cosLat) * scale;
+  const py = lat => H - (oy + (lat - (latMin - padLat)) * scale); // lat yukarı = ekranda yukarı
+
+  let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:520px;display:block">`;
+  svg += `<rect x="0" y="0" width="${W}" height="${H}" fill="#0b0e14"/>`;
+
+  zoneRings.forEach(ring => {
+    if (ring.length < 3) return;
+    const d = ring.map(p => `${px(p.lon)},${py(p.lat)}`).join(" ");
+    svg += `<polygon points="${d}" fill="#ff3b55" fill-opacity="0.12" stroke="#ff3b55" stroke-width="1.5" stroke-dasharray="4,3"/>`;
+  });
+
+  if (m.start && m.goal) {
+    svg += `<line x1="${px(m.start.lon)}" y1="${py(m.start.lat)}" x2="${px(m.goal.lon)}" y2="${py(m.goal.lat)}" stroke="#3a4256" stroke-width="1" stroke-dasharray="2,3"/>`;
+  }
+
+  failSegments.forEach(seg => {
+    const color = seg.kind === "restricted_zone" ? "#ff3b55" : "#f59e0b";
+    if (seg.b) {
+      svg += `<line x1="${px(seg.a.lon)}" y1="${py(seg.a.lat)}" x2="${px(seg.b.lon)}" y2="${py(seg.b.lat)}" stroke="${color}" stroke-width="3"/>`;
+    }
+    const mid = seg.b ? { lat: (seg.a.lat + seg.b.lat) / 2, lon: (seg.a.lon + seg.b.lon) / 2 } : seg.a;
+    svg += `<circle cx="${px(mid.lon)}" cy="${py(mid.lat)}" r="4" fill="${color}"/>`;
+    svg += `<text x="${px(mid.lon) + 6}" y="${py(mid.lat) - 6}" fill="${color}" font-size="9">${seg.label}</text>`;
+  });
+
+  if (m.start) svg += `<circle cx="${px(m.start.lon)}" cy="${py(m.start.lat)}" r="6" fill="#4ade80" stroke="#0b0e14" stroke-width="1.5"/>`;
+  if (m.goal) svg += `<circle cx="${px(m.goal.lon)}" cy="${py(m.goal.lat)}" r="6" fill="#f87171" stroke="#0b0e14" stroke-width="1.5"/>`;
+  (m.waypoints || []).forEach(wp => svg += `<circle cx="${px(wp.lon)}" cy="${py(wp.lat)}" r="4" fill="#8ab4f8" stroke="#0b0e14" stroke-width="1"/>`);
+
+  svg += "</svg>";
+  return `<div class="mapwrap">${svg}
+    <div class="maplegend">
+      <span><i class="dot" style="background:#4ade80"></i>Başlangıç</span>
+      <span><i class="dot" style="background:#f87171"></i>Hedef</span>
+      ${zoneRings.length ? '<span><i class="dot" style="background:#ff3b55"></i>Yasak bölge</span>' : ""}
+      ${failSegments.length ? '<span><i class="dot" style="background:#f59e0b"></i>Hata noktası (tırmanma/çarpışma)</span>' : ""}
+    </div>
+  </div>`;
+}
+
+async function refresh() {
+  const res = await fetch("/debug/missions/data");
+  const data = await res.json();
+  const list = document.getElementById("list");
+  if (!data.missions.length) { list.innerHTML = '<div id="empty">Henüz mission yok…</div>'; return; }
+  const openIds = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.id));
+  list.innerHTML = data.missions.map(m => {
+    const t = new Date(m.received_at * 1000).toLocaleTimeString("tr-TR", { hour12: false });
+    const openAttr = openIds.has(m.mission_id) ? "open" : "";
+    return `<details class="mission" data-id="${m.mission_id}" ${openAttr}>
+      <summary>
+        <span class="id">${m.mission_id}</span>
+        <span class="status ${statusClass(m.status)}">${m.status}</span>
+        <span class="meta">${t} · N=${m.N} · ${m.formation} · wp=${m.waypoints.length}${m.restricted_areas ? " · yasak bölge=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ÇEMBER r=" + m.orbit_radius_m + "m" : ""}</span>
+      </summary>
+      ${renderMapSVG(m)}
+      <pre>${JSON.stringify(m, null, 2).replace(/</g, "&lt;")}</pre>
+    </details>`;
+  }).join("");
+}
+refresh();
+setInterval(refresh, 1500);
+</script>
+</body></html>"""
+    return Response(content=html, media_type="text/html")
+
 @app.get("/plan/path-bytes/{mission_id}")
 async def api_path_bytes(mission_id: str):
     packet = mission_route_packets.get(mission_id)
@@ -732,23 +1296,9 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
     
     try:
         while True:
-            packet_header = struct.pack('<3sH', b'SWM', swarm.N)
-            payload = bytearray(packet_header)
-            
-            for i, uav in enumerate(swarm.uavs):
-                uav_data = struct.pack(
-                    '<Bfffffff', 
-                    i, 
-                    float(uav.x), float(uav.y), float(uav.z), 
-                    float(math.degrees(uav.roll)), float(math.degrees(uav.pitch)), float(math.degrees(uav.yaw)), 
-                    float(uav.battery)
-                )
-                payload.extend(uav_data)
-                
-            payload.extend(struct.pack('<2s', b'OK'))
-            await websocket.send_bytes(bytes(payload))
+            await websocket.send_bytes(encode_swarm_mavlink_batch(swarm))
             await asyncio.sleep(0.02)
-            
+
     except WebSocketDisconnect:
         print(f"[SOKET] {mission_id} istemcisi ayrildi.")
 
@@ -765,8 +1315,7 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
 
     try:
         while True:
-            frame = {"rows": swarm.telemetry_rows(), **swarm.environment_payload()}
-            await websocket.send_text(json.dumps(frame))
+            await websocket.send_text(json.dumps(swarm.telemetry_rows()))
             await asyncio.sleep(0.05)
     except WebSocketDisconnect:
         print(f"[SOKET] JSON {mission_id} istemcisi ayrildi.")

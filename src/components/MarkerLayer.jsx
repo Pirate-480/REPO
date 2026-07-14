@@ -15,6 +15,7 @@ export default function MarkerLayer({ viewer, markers }) {
   useEffect(() => {
     if (!viewer) return;
     const entities = markers.map(m => viewer.entities.add({
+      id: `marker-${m.id}`,
       position: latLngToCartesian(m.coordinates),
       point: {
         pixelSize: 10,

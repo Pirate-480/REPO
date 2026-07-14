@@ -40,7 +40,7 @@ def _make_terrain(config):
         config.global_roadmap_store,
         clearance_margin=config.clearance_margin,
         gamma_max_deg=config.gamma_max_deg,
-        horizontal_safety_distance=config.horizontal_safety_distance,
+        horizontal_safety_distance=config.effective_horizontal_safety_distance_m,
         restricted_geojson_path=config.restricted_geojson_path,
         restricted_area_height=(
             config.absolute_altitude_ceiling_msl + config.restricted_area_height_buffer
