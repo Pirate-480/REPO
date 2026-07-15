@@ -15,10 +15,29 @@ import { buildCircularLoiter, normalizeFreeformLoop } from "../engine/loiter.js"
 const ALERT_COOLDOWN_MS = 8000;
 const ALERT_LOG_MAX      = 50;
 const BLACKBOX_RECORD_MAX = 5000;
-const MISSION_HISTORY_MAX = 20;
+const COMPLETED_MISSION_HISTORY_MAX = 20;
 
 function makeBlackbox() {
   return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
+}
+
+function commandGroupsFor(selectedAircraft) {
+  const groups = new Map();
+  selectedAircraft.forEach(aircraft => {
+    const key = aircraft.swarmId == null ? "unassigned" : `swarm:${aircraft.swarmId}`;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(aircraft);
+  });
+  return [...groups.values()];
+}
+
+function retainMissionHistory(missions) {
+  let completedToDrop = Math.max(0, missions.filter(mission => mission.status !== "ACTIVE").length - COMPLETED_MISSION_HISTORY_MAX);
+  return missions.filter(mission => {
+    if (mission.status === "ACTIVE" || completedToDrop === 0) return true;
+    completedToDrop -= 1;
+    return false;
+  });
 }
 
 // drawingsRef: DrawingStore'un senkron ref'i (bkz. hooks/useDrawingStore.js) —
@@ -44,6 +63,16 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     () => (drawingsRef?.current ?? []).filter(d => d.type === "zone"),
     [drawingsRef]
   );
+
+  const nextSwarmId = useCallback(() => {
+    const highestExistingId = acRef.current.reduce((highest, aircraft) => {
+      const swarmId = Number(aircraft.swarmId);
+      return Number.isSafeInteger(swarmId) && swarmId > highest ? swarmId : highest;
+    }, 0);
+    const nextId = Math.max(swarmIdCounterRef.current, highestExistingId) + 1;
+    swarmIdCounterRef.current = nextId;
+    return nextId;
+  }, []);
 
   // event: opsiyonel — örn. { arrivedIds } — ilgilenmeyen abone yok sayar
   const notify = useCallback((event) => {
@@ -96,7 +125,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
         // Görev varış takibi — bu tick'te varan uçaklar hangi göreve aitse işaretle
         if (arrivedIds.length && missionsRef.current.some(m => m.status === "ACTIVE")) {
           const arrivedSet = new Set(arrivedIds);
-          missionsRef.current = missionsRef.current.map(m => {
+          missionsRef.current = retainMissionHistory(missionsRef.current.map(m => {
             if (m.status !== "ACTIVE") return m;
             const newlyArrived = m.aircraftIds.filter(id => arrivedSet.has(id) && !m.arrivedIds.has(id));
             if (!newlyArrived.length) return m;
@@ -104,7 +133,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
             newlyArrived.forEach(id => nextArrived.add(id));
             const status = nextArrived.size >= m.aircraftIds.length ? "DONE" : "ACTIVE";
             return { ...m, arrivedIds: nextArrived, status };
-          });
+          }));
         }
 
         notify({ arrivedIds });
@@ -143,7 +172,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     if (selected.length > 1) {
       const sharedSwarmId = selected[0].swarmId;
       const allShareSwarm = sharedSwarmId != null && selected.every(ac => ac.swarmId === sharedSwarmId);
-      dispatchSwarmId = allShareSwarm ? sharedSwarmId : ++swarmIdCounterRef.current;
+      dispatchSwarmId = allShareSwarm ? sharedSwarmId : nextSwarmId();
     }
 
     // Lider HER ZAMAN selected[0] — kendi formasyon slotuna (offsets[0]) göre
@@ -178,7 +207,19 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
           formationLeaderId: null, formationOffset: null, // lider asla takipçi değildir
         };
       }
-      if (!selectedIds.has(ac.id)) return ac;
+      if (!selectedIds.has(ac.id)) {
+        if (!selectedIds.has(ac.formationLeaderId)) return ac;
+        return {
+          ...ac,
+          moving: false,
+          targetCoords: [...ac.currentCoords],
+          waypoints: [],
+          loopWaypoints: [],
+          currentTask: "IDLE",
+          formationLeaderId: null,
+          formationOffset: null,
+        };
+      }
       const idx = selected.findIndex(s => s.id === ac.id);
       const [dLat, dLng] = offsets[idx] ?? [0, 0];
       return {
@@ -195,7 +236,7 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
     });
 
     missionIdRef.current += 1;
-    missionsRef.current = [
+    missionsRef.current = retainMissionHistory([
       ...missionsRef.current,
       {
         id: missionIdRef.current,
@@ -209,42 +250,70 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
         loop: Boolean(options.loop),
         loiterMode: options.loiterMode ?? null,
       },
-    ].slice(-MISSION_HISTORY_MAX);
+    ]);
 
-    notify();
-  }, [notify, getZones, safeAlert]);
+    if (!options.deferNotify) notify();
+  }, [notify, getZones, safeAlert, nextSwarmId]);
+
+  const dispatchSelection = useCallback(({ points, selectedIds, formationMode, missionTarget, options = {} }) => {
+    const selected = acRef.current.filter(aircraft => selectedIds.has(aircraft.id));
+    const groups = commandGroupsFor(selected);
+    groups.forEach(group => {
+      dispatchRoute(points, new Set(group.map(aircraft => aircraft.id)), formationMode, missionTarget, {
+        ...options,
+        deferNotify: true,
+      });
+    });
+    if (groups.length > 0) notify();
+  }, [dispatchRoute, notify]);
 
   const sendToTarget = useCallback((latlng, selectedIds, formationMode) => {
-    dispatchRoute([latlng], selectedIds, formationMode, latlng);
-  }, [dispatchRoute]);
+    dispatchSelection({ points: [latlng], selectedIds, formationMode, missionTarget: latlng });
+  }, [dispatchSelection]);
 
   // Serbest çizimle oluşturulan çok noktalı rota — waypoints: [[lat,lng], ...]
   const sendRoute = useCallback((waypoints, selectedIds, formationMode) => {
     if (!waypoints || waypoints.length === 0) return;
-    dispatchRoute(waypoints, selectedIds, formationMode, waypoints[waypoints.length - 1]);
-  }, [dispatchRoute]);
+    dispatchSelection({
+      points: waypoints,
+      selectedIds,
+      formationMode,
+      missionTarget: waypoints[waypoints.length - 1],
+    });
+  }, [dispatchSelection]);
 
   const sendLoiter = useCallback((config, selectedIds, formationMode) => {
     const selected = acRef.current.filter(ac => selectedIds.has(ac.id));
     if (selected.length === 0) return;
 
-    let points;
     if (config?.mode === "CIRCULAR") {
-      const center = selected.reduce((sum, ac) => [
-        sum[0] + ac.currentCoords[0] / selected.length,
-        sum[1] + ac.currentCoords[1] / selected.length,
-      ], [0, 0]);
-      points = buildCircularLoiter(center, config.radiusMeters, selected[0].currentCoords);
-    } else {
-      points = normalizeFreeformLoop(config?.waypoints);
+      const groups = commandGroupsFor(selected);
+      groups.forEach(group => {
+        const center = group.reduce((sum, aircraft) => [
+          sum[0] + aircraft.currentCoords[0] / group.length,
+          sum[1] + aircraft.currentCoords[1] / group.length,
+        ], [0, 0]);
+        const points = buildCircularLoiter(center, config.radiusMeters, group[0].currentCoords);
+        dispatchRoute(points, new Set(group.map(aircraft => aircraft.id)), formationMode, points[0], {
+          loop: true,
+          loiterMode: "CIRCULAR",
+          deferNotify: true,
+        });
+      });
+      if (groups.length > 0) notify();
+      return;
     }
 
+    const points = normalizeFreeformLoop(config?.waypoints);
     if (points.length < 3) return;
-    dispatchRoute(points, selectedIds, formationMode, points[0], {
-      loop: true,
-      loiterMode: config?.mode === "CIRCULAR" ? "CIRCULAR" : "FREEFORM",
+    dispatchSelection({
+      points,
+      selectedIds,
+      formationMode,
+      missionTarget: points[0],
+      options: { loop: true, loiterMode: "FREEFORM" },
     });
-  }, [dispatchRoute]);
+  }, [dispatchRoute, dispatchSelection, notify]);
 
   const stopLoiter = useCallback((selectedIds) => {
     acRef.current = acRef.current.map(ac => selectedIds.has(ac.id) ? {
@@ -258,13 +327,13 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
       formationOffset: null,
     } : ac);
     const stoppedAt = Date.now();
-    missionsRef.current = missionsRef.current.map(mission => {
+    missionsRef.current = retainMissionHistory(missionsRef.current.map(mission => {
       if (!mission.loop || mission.status !== "ACTIVE") return mission;
       const remainingIds = mission.aircraftIds.filter(id => !selectedIds.has(id));
       if (remainingIds.length === mission.aircraftIds.length) return mission;
       if (remainingIds.length > 0) return { ...mission, aircraftIds: remainingIds };
       return { ...mission, status: "STOPPED", completedAt: stoppedAt };
-    });
+    }));
     notify();
   }, [notify]);
 
@@ -319,12 +388,11 @@ export function useSimulationEngine(initialCount, drawingsRef, active = true) {
   // dönüş değerini görmezden gelen çağıranlar etkilenmez.
   const formSwarm = useCallback((selectedIds) => {
     if (!selectedIds || selectedIds.size < 2) return undefined;
-    swarmIdCounterRef.current += 1;
-    const newSwarmId = swarmIdCounterRef.current;
+    const newSwarmId = nextSwarmId();
     acRef.current = acRef.current.map(ac => selectedIds.has(ac.id) ? { ...ac, swarmId: newSwarmId } : ac);
     notify();
     return newSwarmId;
-  }, [notify]);
+  }, [notify, nextSwarmId]);
 
   // Sürüler arası HA yer değiştirme — iki uçağın swarmId'sini takas eder
   // (SwarmSwapModal.jsx'in onay akışının sonucu). formationLeaderId/Offset

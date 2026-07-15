@@ -37,9 +37,15 @@ import { analyzeRoutePreflight } from "../engine/routePreflight.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../config/hudConfig.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
+import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
+import { getSwarmColor } from "../engine/swarmColors.js";
 
 import FormationBar   from "./FormationBar.jsx";
 import SidePanel, { SIDEBAR_WIDTH } from "./SidePanel.jsx";
+import SidebarPopup from "./SidebarPopup.jsx";
+import SidebarCollapseButton from "./SidebarCollapseButton.jsx";
+import SwarmRosterPanel from "./SwarmRosterPanel.jsx";
+import SwarmDetailsPanel from "./SwarmDetailsPanel.jsx";
 import UnitDetailsPanel from "./UnitDetailsPanel.jsx";
 import CameraFeed     from "./CameraFeed.jsx";
 import BlackboxReport from "./BlackboxReport.jsx";
@@ -72,6 +78,42 @@ import EditComparisonModal from "./EditComparisonModal.jsx";
 const isMarker = (d) => d.type === "marker";
 
 const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
+
+function nextPopupSlot(popups) {
+  const usedSlots = new Set(popups.map(popup => popup.slot));
+  let slot = 0;
+  while (usedSlots.has(slot)) slot += 1;
+  return slot;
+}
+
+function focusInspectionPopup(popups, newPopup) {
+  const existingIndex = popups.findIndex(popup => popup.subjectId === newPopup.subjectId);
+  if (existingIndex >= 0) {
+    if (existingIndex === popups.length - 1) return popups;
+    const existing = popups[existingIndex];
+    return [...popups.filter(popup => popup.subjectId !== newPopup.subjectId), existing];
+  }
+
+  const transient = popups.find(popup => !popup.pinned);
+  const pinned = popups.filter(popup => popup.pinned);
+  return [
+    ...pinned,
+    { ...newPopup, slot: transient?.slot ?? nextPopupSlot(pinned) },
+  ];
+}
+
+function toggleInspectionPin(popups, subjectId) {
+  const target = popups.find(popup => popup.subjectId === subjectId);
+  if (!target) return popups;
+  if (!target.pinned) {
+    return popups.map(popup => popup.subjectId === subjectId ? { ...popup, pinned: true } : popup);
+  }
+  return [
+    ...popups.filter(popup => popup.subjectId !== subjectId && popup.pinned),
+    { ...target, pinned: false },
+  ];
+}
+
 export default function MapWindow() {
   //Sistem ayaga kalktiginda kac adet ucan arac olacagini belirler.
   const [aircraftCount, setAircraftCount] = useState(25);
@@ -123,6 +165,7 @@ export default function MapWindow() {
   const [swarmCreateOpen, setSwarmCreateOpen] = useState(false);
   const [swarmNames, setSwarmNames] = useState({});
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
   // HUD CFG (SidePanel footer) — display density/accent theme + optional-
   // panel visibility + alert severity filter. Density/accent apply as
   // modifier classes on .gcs-root (see index.css); the rest are read
@@ -137,6 +180,16 @@ export default function MapWindow() {
   // ortalar; null ise takip kapalı. UnitDetailsPanel'deki "Ortala" butonunun
   // yanına eklenen toggle bunu besler.
   const [followAircraftId, setFollowAircraftId] = useState(null);
+  const [swarmPopups, setSwarmPopups] = useState([]);
+  const [unitPopups, setUnitPopups] = useState([]);
+  const inspectAircraft = (aircraftId) => {
+    if (aircraftId == null) return;
+    setUnitPopups(current => focusInspectionPopup(current, { subjectId: aircraftId, pinned: false }));
+  };
+  const inspectSwarm = (swarmId) => {
+    if (swarmId == null) return;
+    setSwarmPopups(current => focusInspectionPopup(current, { subjectId: swarmId, pinned: true }));
+  };
 
   const formationRef = useRef("NONE");
   formationRef.current = formation;
@@ -273,6 +326,7 @@ export default function MapWindow() {
     setEditingRouteId: routeTool.edit,
     setEditingMeasurementId: measureTool.edit,
     setSelectedAirportId,
+    onInspectAircraft: inspectAircraft,
     setTargetCoord,
     setExpanderOpen,
   });
@@ -357,6 +411,32 @@ export default function MapWindow() {
     );
     viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
   };
+  const focusCameraOnGeometry = (coordinates) => {
+    if (!viewer) return;
+    const points = Array.isArray(coordinates?.[0]) ? coordinates : [coordinates];
+    const validPoints = points.filter(point =>
+      Array.isArray(point) && Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1]))
+    );
+    if (validPoints.length === 0) return;
+    if (validPoints.length === 1) {
+      focusCameraOnPoint(validPoints[0]);
+      return;
+    }
+
+    const positions = validPoints.map(point =>
+      latLngToCartesian(point, groundRenderHeightMeters(viewer, point) ?? 0)
+    );
+    const bounds = Cesium.BoundingSphere.fromPoints(positions);
+    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    viewer.camera.flyToBoundingSphere(bounds, {
+      duration: 0.55,
+      offset: new Cesium.HeadingPitchRange(
+        0,
+        Cesium.Math.toRadians(-45),
+        Math.max(1200, bounds.radius * 3.2),
+      ),
+    });
+  };
   const handleCenterAircraft = (coords) => focusCameraOnPoint(coords);
 
   // "Takip Et" toggle — aynı id'ye tekrar basmak takibi kapatır.
@@ -412,6 +492,7 @@ export default function MapWindow() {
     setAircraftCount(count);
     engine.resetFleet(count);
     selection.clearSelection();
+    setUnitPopups([]);
     setTargetCoord(null);
     blackbox.close();
     handleFormationChange("NONE");
@@ -421,6 +502,7 @@ export default function MapWindow() {
     if (next === dataSource) return;
     setDataSource(next);
     selection.clearSelection();
+    setUnitPopups([]);
     setTargetCoord(null);
     blackbox.close();
     handleFormationChange("NONE");
@@ -438,10 +520,44 @@ export default function MapWindow() {
   const rtbCount    = acs.filter(a => a.rtb).length;
   const alertCount  = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
   const singleAc    = selCount === 1 ? acs.find(a => a.selected) : null;
+  const singleAcId  = singleAc?.id ?? null;
+  const activeSwarmGroups = useMemo(
+    () => buildSwarmGroups(acs, new Set(), swarmNames),
+    [acs, swarmNames],
+  );
+  const activeSwarmIds = new Set(activeSwarmGroups.map(group => group.swarmId));
+  const selectedSwarmIds = new Set(acs.flatMap(aircraft => (
+    aircraft.swarmId != null && selection.selectedIds.has(aircraft.id) ? [aircraft.swarmId] : []
+  )));
+  const showSwarmMonitor = activeSwarmIds.size > 0 || selCount > 0;
+  const rightSidebarWidth = rightSidebarCollapsed ? 38 : 282;
+  const inspectedAircraftId = unitPopups[unitPopups.length - 1]?.subjectId ?? null;
+  const openSwarmIds = new Set(swarmPopups.map(popup => popup.subjectId));
+  const previousSingleAcIdRef = useRef(singleAcId);
+
+  const activeSwarmSignature = activeSwarmGroups.map(group => group.swarmId).join(",");
+  useEffect(() => {
+    const currentSwarmIds = new Set(activeSwarmSignature.split(",").filter(Boolean).map(Number));
+    setSwarmPopups(current => {
+      const next = current.filter(popup => currentSwarmIds.has(popup.subjectId));
+      return next.length === current.length ? current : next;
+    });
+  }, [activeSwarmSignature]);
+
+  useEffect(() => {
+    const selectionChanged = previousSingleAcIdRef.current !== singleAcId;
+    previousSingleAcIdRef.current = singleAcId;
+    if (!selectionChanged) return;
+    setUnitPopups(current => {
+      if (singleAcId != null) return focusInspectionPopup(current, { subjectId: singleAcId, pinned: false });
+      const pinned = current.filter(popup => popup.pinned);
+      return pinned.length === current.length ? current : pinned;
+    });
+  }, [singleAcId]);
 
   return (
     <div
-      className={`gcs-root ${selCount > 0 ? "has-command-bar has-right-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} density-${hudConfig.density} accent-${hudConfig.accent} ${gcsClass}`}
+      className={`gcs-root ${selCount > 0 ? "has-command-bar" : ""} ${showSwarmMonitor ? "has-right-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${rightSidebarCollapsed ? "right-sidebar-collapsed" : ""} density-${hudConfig.density} accent-${hudConfig.accent} ${gcsClass}`}
       onContextMenu={suppressBrowserContextMenu}
     >
 
@@ -496,38 +612,142 @@ export default function MapWindow() {
         snapToGeometry={snapToGeometry}
         onSnapToGeometryChange={(value) => setHudConfig(prev => ({ ...prev, snapToGeometry: value }))}
         routePreflightById={routePreflightById}
-        onGoToLocation={focusCameraOnPoint}
+        onGoToLocation={focusCameraOnGeometry}
         onSendRouteToSelection={routeTool.sendToSelection}
         onStartCircularLoiter={handleCircularLoiter}
         onStartFreeformLoiter={handleFreeformLoiter}
         onStopLoiter={handleStopLoiter}
       />
 
-      {selCount > 0 && (
-        <aside className="side-panel-right">
+      {showSwarmMonitor && (
+        <aside className={`side-panel-right ${rightSidebarCollapsed ? "side-panel-right--collapsed" : ""}`}>
           <div className="side-panel-right__header">
-            <div className="side-panel-right__heading">
-              <span className="side-panel-right__title">Unit Details</span>
-              <span className="side-panel-right__selection">
-                {singleAc ? `${singleAc.name} · ${singleAc.tailNumber}` : `${selCount} units selected`}
-              </span>
+            {!rightSidebarCollapsed && (
+              <div className="side-panel-right__heading">
+                <span className="side-panel-right__title">Swarm Monitor</span>
+                <span className="side-panel-right__selection">
+                  {selCount > 0
+                    ? `${selectedSwarmIds.size} swarm${selectedSwarmIds.size === 1 ? "" : "s"} / ${selCount} unit${selCount === 1 ? "" : "s"} selected`
+                    : `${activeSwarmIds.size} active swarm${activeSwarmIds.size === 1 ? "" : "s"}`}
+                </span>
+              </div>
+            )}
+            <div className="side-panel-right__actions">
+              {!rightSidebarCollapsed && selCount > 0 && (
+                <button className="side-panel-right__close" onClick={selection.clearSelection} title="Clear Selection">
+                  <Icon name="close" size={12}/>
+                </button>
+              )}
+              <SidebarCollapseButton
+                direction={rightSidebarCollapsed ? "left" : "right"}
+                label={rightSidebarCollapsed ? "Expand Swarm Monitor" : "Collapse Swarm Monitor"}
+                onClick={() => setRightSidebarCollapsed(current => !current)}
+              />
             </div>
-            <button className="side-panel-right__close" onClick={selection.clearSelection} title="Clear Selection">
-              <Icon name="close" size={12}/>
-            </button>
           </div>
-          <div className="side-panel-right__body">
+          {!rightSidebarCollapsed && (
+            <div className="side-panel-right__body">
+              <SwarmRosterPanel
+                aircraft={acs}
+                selectedIds={selection.selectedIds}
+                inspectedAircraftId={inspectedAircraftId}
+                swarmNames={swarmNames}
+                onInspectAircraft={inspectAircraft}
+                onToggleGroupSelection={selection.toggleMany}
+              />
+            </div>
+          )}
+          {rightSidebarCollapsed && (
+            <div className="side-panel-right__rail" aria-label="Swarm popup launchers">
+              {activeSwarmGroups.map(group => {
+                const summary = summarizeSwarm(group.members);
+                const color = getSwarmColor(group.swarmId);
+                return (
+                  <button
+                    key={group.id}
+                    type="button"
+                    className={`side-panel-right__swarm-launch ${openSwarmIds.has(group.swarmId) ? "is-open" : ""} ${summary.alerts > 0 ? "has-alert" : ""}`}
+                    style={{ "--swarm-color": color }}
+                    onClick={() => inspectSwarm(group.swarmId)}
+                    title={`${group.label} · ${group.members.length} units${summary.alerts ? ` · ${summary.alerts} alerts` : ""}`}
+                    aria-label={`Open ${group.label} details`}
+                  >
+                    <Icon name="plane-send" size={14}/>
+                    <span>{group.members.length}</span>
+                  </button>
+                );
+              })}
+            </div>
+          )}
+        </aside>
+      )}
+
+      {swarmPopups.map((popup, index) => {
+        const group = activeSwarmGroups.find(candidate => candidate.swarmId === popup.subjectId);
+        if (!group) return null;
+        return (
+          <SidebarPopup
+            key={`swarm-${popup.subjectId}`}
+            title={<span><Icon name="plane-send" size={11}/> {group.label} Operations</span>}
+            onClose={() => setSwarmPopups(current => current.filter(item => item.subjectId !== popup.subjectId))}
+            pinned={popup.pinned}
+            onTogglePin={() => setSwarmPopups(current => toggleInspectionPin(current, popup.subjectId))}
+            onFocus={() => setSwarmPopups(current => focusInspectionPopup(current, popup))}
+            sidebarWidth={showSwarmMonitor ? rightSidebarWidth : 0}
+            topOffset={52}
+            stackIndex={popup.slot}
+            zIndexBoost={200 + index}
+            isActive={index === swarmPopups.length - 1}
+            width={440}
+            anchorSide="right"
+          >
+            <SwarmDetailsPanel
+              group={group}
+              selectedIds={selection.selectedIds}
+              inspectedAircraftId={inspectedAircraftId}
+              onInspectAircraft={inspectAircraft}
+              onToggleSelection={() => selection.toggleMany(group.members.map(unit => unit.id))}
+            />
+          </SidebarPopup>
+        );
+      })}
+
+      {unitPopups.map((popup, index) => {
+        const popupAircraft = acs.find(aircraft => aircraft.id === popup.subjectId);
+        if (!popupAircraft) return null;
+        return (
+          <SidebarPopup
+            key={popup.subjectId}
+            title={<span><Icon name="plane-send" size={11}/> {popupAircraft.name} Telemetry</span>}
+            onClose={() => setUnitPopups(current => current.filter(item => item.subjectId !== popup.subjectId))}
+            pinned={popup.pinned}
+            onTogglePin={() => setUnitPopups(current => toggleInspectionPin(current, popup.subjectId))}
+            onFocus={() => setUnitPopups(current => focusInspectionPopup(current, popup))}
+            sidebarWidth={showSwarmMonitor ? rightSidebarWidth : 0}
+            topOffset={52}
+            stackIndex={swarmPopups.length + popup.slot}
+            zIndexBoost={400 + index}
+            isActive={index === unitPopups.length - 1}
+            width={340}
+            anchorSide="right"
+          >
             <UnitDetailsPanel
-              displayData={acs} missions={missions} targets={targetTool.items} markers={markers}
-              weatherRef={engine.weatherRef} onCenterAircraft={handleCenterAircraft} onOpenSwapModal={handleOpenSwapModal}
-              followAircraftId={followAircraftId} onToggleFollow={handleToggleFollow}
+              displayData={[{ ...popupAircraft, selected: true }]}
+              missions={missions}
+              targets={targetTool.items}
+              markers={markers}
+              weatherRef={engine.weatherRef}
+              onCenterAircraft={handleCenterAircraft}
+              onOpenSwapModal={handleOpenSwapModal}
+              followAircraftId={followAircraftId}
+              onToggleFollow={handleToggleFollow}
               viewer={viewer}
               barometer={effectiveBarometer}
               datumMode={hudConfig.datumMode}
             />
-          </div>
-        </aside>
-      )}
+          </SidebarPopup>
+        );
+      })}
 
       <div className={`map-container ${mainView === "CAMERA" ? "map-container--mini" : ""}`}>
         <div ref={mapDivRef} className="cesium-mount"/>

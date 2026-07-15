@@ -14,6 +14,7 @@ export function useMapInteractions({
   viewer, engine, selection, formationRef,
   setInteractionMode, setEditingTargetId, setEditingZoneId, setEditingRouteId, setEditingMeasurementId = () => {},
   setSelectedAirportId = () => {},
+  onInspectAircraft = () => {},
   setTargetCoord, setExpanderOpen = () => {},
 }) {
   const [mouseCoord, setMouseCoord] = useState(null);
@@ -94,7 +95,10 @@ export function useMapInteractions({
   const onAircraftClickRef = useRef(null);
   onAircraftClickRef.current = (id, additive = false) => {
     if (additive) selection.toggleAircraft(id);
-    else selection.selectAircraft(id);
+    else {
+      selection.selectAircraft(id);
+      onInspectAircraft(id);
+    }
   };
 
   // Clicking an airport selects it (persistent tooltip — see

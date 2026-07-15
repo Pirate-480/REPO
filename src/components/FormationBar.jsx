@@ -41,17 +41,17 @@ export default function FormationBar({
 
       {/* Center: formation — shown at 2+ selected */}
       {count > 1 && (
-        <div className="command-bar__formations">
-          <span className="command-bar__section-label">FORMATION</span>
+        <div className="command-bar__formations" role="group" aria-label="Formation controls">
           {FORMATION_MODES.map(fm => (
             <button
               key={fm.id}
               className={`formation-btn ${activeFormation === fm.id ? "active" : ""}`}
               onClick={() => onFormationChange(fm.id)}
               title={fm.label}
+              aria-label={fm.label}
+              aria-pressed={activeFormation === fm.id}
             >
               <span className="formation-btn__icon">{fm.icon}</span>
-              <span className="formation-btn__label">{fm.label}</span>
             </button>
           ))}
         </div>

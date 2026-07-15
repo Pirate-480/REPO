@@ -1,6 +1,6 @@
 // components/SidebarPopup.jsx
 // Portal flyout for SidePanel category buttons with pin, drag, and maximize.
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "./icons/Icon.jsx";
 
@@ -26,14 +26,30 @@ export default function SidebarPopup({
   zIndexBoost = 0,
   layout = null,
   onLayoutChange,
+  anchorSide = "left",
+  isActive = true,
 }) {
   const rootRef = useRef(null);
   const [maximized, setMaximized] = useState(false);
   const [mounted, setMounted] = useState(false);
+  const [closing, setClosing] = useState(false);
   const [dragOffset, setDragOffset] = useState(layout?.dragOffset ?? null);
   const [popupWidthState, setPopupWidthState] = useState(layout?.width ?? width);
   const dragStateRef = useRef(null);
   const pendingLayoutRef = useRef(null);
+  const closeTimerRef = useRef(null);
+  const closingRef = useRef(false);
+  const onCloseRef = useRef(onClose);
+  onCloseRef.current = onClose;
+
+  const requestClose = useCallback(() => {
+    if (closingRef.current) return;
+    closingRef.current = true;
+    setClosing(true);
+    closeTimerRef.current = window.setTimeout(() => onCloseRef.current(), 100);
+  }, []);
+
+  useEffect(() => () => window.clearTimeout(closeTimerRef.current), []);
 
   useEffect(() => {
     setDragOffset(layout?.dragOffset ?? null);
@@ -47,31 +63,41 @@ export default function SidebarPopup({
 
   useEffect(() => {
     const onKey = (e) => {
-      if (e.key !== "Escape") return;
+      if (!isActive || e.key !== "Escape") return;
+      const topmostPopup = Array.from(document.querySelectorAll(".sidebar-flyout:not(.sidebar-flyout--closing)"))
+        .reduce((topmost, candidate) => {
+          if (!topmost) return candidate;
+          const topmostZ = Number.parseInt(window.getComputedStyle(topmost).zIndex, 10) || 0;
+          const candidateZ = Number.parseInt(window.getComputedStyle(candidate).zIndex, 10) || 0;
+          return candidateZ >= topmostZ ? candidate : topmost;
+        }, null);
+      if (topmostPopup !== rootRef.current) return;
       if (maximized) setMaximized(false);
-      else onClose();
+      else requestClose();
     };
     document.addEventListener("keydown", onKey);
     return () => document.removeEventListener("keydown", onKey);
-  }, [onClose, maximized]);
+  }, [isActive, maximized, requestClose]);
 
   useEffect(() => {
     if (maximized || pinned) return;
     const onDown = (e) => {
       if (rootRef.current?.contains(e.target)) return;
-      onClose();
+      requestClose();
     };
     const id = setTimeout(() => document.addEventListener("mousedown", onDown), 180);
     return () => {
       clearTimeout(id);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [onClose, maximized, pinned]);
+  }, [maximized, pinned, requestClose]);
 
   const viewportWidth = typeof window === "undefined" ? 1024 : window.innerWidth;
   const viewportHeight = typeof window === "undefined" ? 768 : window.innerHeight;
   const popupWidth = clamp(popupWidthState, 240, Math.max(240, viewportWidth - EDGE_MARGIN * 2));
-  const baseLeft = sidebarWidth + stackIndex * 18;
+  const baseLeft = anchorSide === "right"
+    ? viewportWidth - sidebarWidth - popupWidth - EDGE_MARGIN - stackIndex * 18
+    : sidebarWidth + stackIndex * 18;
   const baseTop = Math.max(topOffset, EDGE_MARGIN) + stackIndex * 18;
   const rawLeft = baseLeft + (dragOffset?.x ?? 0);
   const rawTop = baseTop + (dragOffset?.y ?? 0);
@@ -142,9 +168,9 @@ export default function SidebarPopup({
   };
   const maxStyle = {
     top: 16,
-    right: 16,
+    right: anchorSide === "right" ? sidebarWidth + 16 : 16,
     bottom: 16,
-    left: sidebarWidth + 16,
+    left: anchorSide === "right" ? 16 : sidebarWidth + 16,
     opacity: mounted ? 1 : 0,
     transform: "none",
   };
@@ -154,7 +180,7 @@ export default function SidebarPopup({
   return createPortal(
     <div
       ref={rootRef}
-      className={`sidebar-flyout ${maximized ? "sidebar-flyout--maximized" : ""} ${pinned ? "sidebar-flyout--pinned" : ""}`}
+      className={`sidebar-flyout ${maximized ? "sidebar-flyout--maximized" : ""} ${pinned ? "sidebar-flyout--pinned" : ""} ${isActive ? "sidebar-flyout--active" : ""} ${closing ? "sidebar-flyout--closing" : ""}`}
       style={maximized ? maxStyle : normalStyle}
       onMouseDown={onFocus}
     >
@@ -180,7 +206,7 @@ export default function SidebarPopup({
           </button>
           <button
             className="sidebar-flyout__iconbtn sidebar-flyout__iconbtn--close"
-            onClick={onClose}
+            onClick={requestClose}
             title="Close (Esc)"
           >
             <Icon name="close" size={11}/>

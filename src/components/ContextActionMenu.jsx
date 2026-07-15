@@ -11,6 +11,14 @@
 import { useEffect, useRef, useState } from "react";
 import Icon from "./icons/Icon.jsx";
 
+const STEP_TITLES = {
+  MENU: "Map Actions",
+  MARKER: "Add Marker",
+  SHAPE: "Zone Shape",
+  CIRCLE: "Circular Zone",
+  RECT: "Rectangular Zone",
+};
+
 export default function ContextActionMenu({
   x, y, hasSelection,
   onGoToPoint, onCreateTarget, onCreateMarker, onCreateZone, onDrawPolygonZone, onClose,
@@ -66,6 +74,12 @@ export default function ContextActionMenu({
       style={{ left: x, top: y }}
       onMouseDown={e => e.stopPropagation()}
     >
+      <div className="context-menu__header">
+        <span>{STEP_TITLES[step]}</span>
+        <button type="button" className="context-menu__close" onClick={onClose} title="Close (Esc)" aria-label="Close map actions">
+          <Icon name="close" size={11}/>
+        </button>
+      </div>
       {step === "MENU" && (
         <>
           <button

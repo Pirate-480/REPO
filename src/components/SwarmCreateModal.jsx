@@ -17,6 +17,10 @@ export default function SwarmCreateModal({ selectedAircraft, onConfirm, onClose 
 
   if (!selectedAircraft || selectedAircraft.length < 2) return null;
 
+  const existingSwarmIds = new Set(selectedAircraft.flatMap(ac => ac.swarmId == null ? [] : [ac.swarmId]));
+  const includesUnassigned = selectedAircraft.some(ac => ac.swarmId == null);
+  const mergesMembership = existingSwarmIds.size > 1 || (existingSwarmIds.size > 0 && includesUnassigned);
+
   const handleConfirm = () => {
     onConfirm(name.trim());
   };
@@ -26,13 +30,20 @@ export default function SwarmCreateModal({ selectedAircraft, onConfirm, onClose 
       <div className="modal-box" style={{ maxWidth: 380 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Create swarm">
         <div className="modal-header">
           <span className="modal-title"><Icon name="plus"/> CREATE SWARM</span>
-          <button className="modal-close" onClick={onClose}>CLOSE</button>
+          <button className="modal-close" onClick={onClose} title="Close (Esc)" aria-label="Close create swarm"><Icon name="close" size={12}/></button>
         </div>
         <div className="modal-body">
           <div className="report-row">
             <span className="report-row__label">Selected Units</span>
             <span className="report-row__val">{selectedAircraft.length} UAV{selectedAircraft.length !== 1 ? "s" : ""}</span>
           </div>
+
+          {mergesMembership && (
+            <div className="swarm-create__merge-warning">
+              This explicit action merges the selected members from {existingSwarmIds.size} existing swarm{existingSwarmIds.size === 1 ? "" : "s"}
+              {includesUnassigned ? " and the selected unassigned units" : ""} into one new swarm.
+            </div>
+          )}
 
           <div style={{ marginTop: 12 }}>
             <div className="report-section__title">Members</div>

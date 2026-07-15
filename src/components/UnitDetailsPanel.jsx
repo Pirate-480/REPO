@@ -14,6 +14,7 @@ import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { barometerReading } from "../engine/barometer.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { feetToMeters, metersToFeet } from "../engine/units.js";
+import DisclosureSection from "./DisclosureSection.jsx";
 import Icon from "./icons/Icon.jsx";
 
 // targets/markers: drawingStore's type==="target"/"marker" drawings — feed the
@@ -97,6 +98,7 @@ function AircraftCard({
   title = "Active Telemetry",
 }) {
   const [distTargetKey, setDistTargetKey] = useState("");
+  const [activeTab, setActiveTab] = useState("flight");
 
   const batClass = ac.battery < RTB_BATTERY_THRESHOLD ? "crit" : ac.battery < 25 ? "warn" : "";
   const fuelClass = ac.fuel < 15 ? "crit" : ac.fuel < 30 ? "warn" : "";
@@ -156,24 +158,28 @@ function AircraftCard({
         </span>
       </div>
 
-      <div className="telemetry-panel__grid">
-        <Metric label="Speed"    value={ac.speed}                  unit=" km/h"/>
-        <Metric
-          label={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "Altitude WGS84" : "Altitude MSL"}
-          value={datumMode === DATUM_DISPLAY_MODE.WGS84
-            ? Math.round(altitudeEllipsoidFt).toLocaleString()
-            : altitudeMslFt.toLocaleString()}
-          unit=" FT"
-        />
-        <Metric label="Battery" value={`${ac.battery.toFixed(0)}`} unit="%" cls={batClass}/>
-        <Metric label="Fuel" value={`${ac.fuel.toFixed(0)}`} unit="%" cls={fuelClass}/>
-        <Metric label="Range" value={estimateFuelRangeKm(ac.fuel, ac.speed).toFixed(0)} unit=" km"/>
-        <Metric label="Heading" value={`${ac.heading}`}           unit="°"/>
-        <Metric label="Signal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
-        <Metric label="Origin"   value={ac.origin}                  unit="" small/>
-      </div>
+      <TelemetryTabs activeTab={activeTab} onTabChange={setActiveTab}/>
 
-      <TelemetrySection title={datumMode === DATUM_DISPLAY_MODE.COMBINED ? "Altitude References" : "Altitude Reference"}>
+      {activeTab === "flight" && <TelemetrySection title="Primary Flight Data" compact>
+        <div className="telemetry-panel__grid">
+          <Metric label="Speed"    value={ac.speed}                  unit=" km/h"/>
+          <Metric
+            label={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "Altitude WGS84" : "Altitude MSL"}
+            value={datumMode === DATUM_DISPLAY_MODE.WGS84
+              ? Math.round(altitudeEllipsoidFt).toLocaleString()
+              : altitudeMslFt.toLocaleString()}
+            unit=" FT"
+          />
+          <Metric label="Battery" value={`${ac.battery.toFixed(0)}`} unit="%" cls={batClass}/>
+          <Metric label="Fuel" value={`${ac.fuel.toFixed(0)}`} unit="%" cls={fuelClass}/>
+          <Metric label="Range" value={estimateFuelRangeKm(ac.fuel, ac.speed).toFixed(0)} unit=" km"/>
+          <Metric label="Heading" value={`${ac.heading}`}           unit="°"/>
+          <Metric label="Signal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
+          <Metric label="Origin"   value={ac.origin}                  unit="" small/>
+        </div>
+      </TelemetrySection>}
+
+      {activeTab === "flight" && <TelemetrySection title={datumMode === DATUM_DISPLAY_MODE.COMBINED ? "Altitude References" : "Altitude Reference"}>
         <div className="telemetry-panel__grid">
           {datumMode !== DATUM_DISPLAY_MODE.WGS84 && (
             <Metric label="MSL (EGM96)" value={Math.round(altitudeMslFt).toLocaleString()} unit=" FT"/>
@@ -186,30 +192,32 @@ function AircraftCard({
           <Metric label="Pressure Altitude" value={Math.round(baro.pressureAltitudeFt).toLocaleString()} unit=" FT"/>
           <Metric label="Altimeter" value={baro.qnhHpa.toFixed(2)} unit={` hPa / ${baro.mode === "STANDARD" ? "STD" : baro.mode === "MANUAL_QNH" ? "MAN" : "AUTO"}`}/>
         </div>
-      </TelemetrySection>
+      </TelemetrySection>}
 
-      {/* Risk score — same scale as the backend's (kinematik/main.py#_compute_risk);
-          SIM mode uses the client-side equivalent (computeFuelBatteryRisk). */}
-      <TelemetryMeter
-        label="Risk Score"
-        value={`${riskScore.toFixed(0)} - ${riskLevel.label}`}
-        width={riskScore}
-        color={riskLevel.color}
-      />
-
-      {/* Signal bar */}
-      <TelemetryMeter
-        label="Signal (RSSI)"
-        value={ac.signalStrength}
-        width={ac.signalStrength}
-        fillClass={sigClass}
-      />
-      {ac.signalStrength < LOW_SIGNAL_THRESHOLD && (
-        <div className="link-warn"><Icon name="warning" size={12}/> Link Loss Risk</div>
-      )}
+      {activeTab === "systems" && <TelemetrySection title="Safety & Link" compact>
+        <TelemetryMeter
+          label="Risk Score"
+          value={`${riskScore.toFixed(0)} - ${riskLevel.label}`}
+          width={riskScore}
+          color={riskLevel.color}
+        />
+        <TelemetryMeter
+          label="Signal (RSSI)"
+          value={ac.signalStrength}
+          width={ac.signalStrength}
+          fillClass={sigClass}
+        />
+        {ac.signalStrength < LOW_SIGNAL_THRESHOLD && (
+          <div className="link-warn"><Icon name="warning" size={12}/> Link Loss Risk</div>
+        )}
+        <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`}>
+          <Icon name={hasAlert ? "warning" : "check"} size={12}/>
+          {hasAlert ? alertParts.join(" · ") : "No Alerts"}
+        </div>
+      </TelemetrySection>}
 
       {/* Position / route info */}
-      <TelemetrySection title="Position & Route">
+      {activeTab === "mission" && <TelemetrySection title="Position & Route" compact>
         <div className="telemetry-panel__grid">
           <Metric label="Current Position"
             value={`${ac.currentCoords[0].toFixed(4)}`}
@@ -230,10 +238,10 @@ function AircraftCard({
             <Metric label="Status" value="Holding position" unit="" small/>
           )}
         </div>
-      </TelemetrySection>
+      </TelemetrySection>}
 
       {/* Flight status — safety, battery life left, distance to base */}
-      <TelemetrySection title="Flight Status">
+      {activeTab === "mission" && <TelemetrySection title="Flight Status">
         <div className="telemetry-panel__grid">
           <Metric label="Distance to Base"
             value={distKm(ac.currentCoords, originBaseCoords(ac.origin)).toFixed(1)} unit=" km"/>
@@ -244,18 +252,10 @@ function AircraftCard({
           <Metric label="Logged Trail Points" value={ac.trail?.length ?? 0} unit=""/>
           <Metric label="Fleet No." value={ac.id} unit=""/>
         </div>
-      </TelemetrySection>
-
-      {/* Alert/fault — one compact line instead of two detailed metric boxes.
-          The "alert-strip" class name was deliberately NOT reused here — it
-          would collide with AlertStrip.jsx's scrollable alert-log box. */}
-      <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`}>
-        <Icon name={hasAlert ? "warning" : "check"} size={12}/>
-        {hasAlert ? alertParts.join(" · ") : "No Alerts"}
-      </div>
+      </TelemetrySection>}
 
       {/* Wind */}
-      <TelemetrySection title="Wind">
+      {activeTab === "systems" && <TelemetrySection title="Wind">
         {windDeg != null ? (
           <div className="telemetry-panel__grid">
             <Metric label="Direction" value={`${Math.round(windDeg)}°`} unit={windDirLabel ? ` (${windDirLabel})` : ""} small/>
@@ -264,10 +264,10 @@ function AircraftCard({
         ) : (
           <div className="telemetry-empty">No wind data</div>
         )}
-      </TelemetrySection>
+      </TelemetrySection>}
 
       {/* Marker/target distance — free-pick dropdown */}
-      {distanceOptions.length > 0 && (
+      {activeTab === "mission" && distanceOptions.length > 0 && (
         <TelemetrySection title="Marker/Target Distance">
           <select
             value={distTargetKey}
@@ -288,7 +288,7 @@ function AircraftCard({
       )}
 
       {/* Mission info */}
-      {activeMission && (
+      {activeTab === "mission" && activeMission && (
         <TelemetrySection title="Assigned Mission">
           <div className="mission-item telemetry-mission">
             <div className="mission-item__header">
@@ -305,24 +305,25 @@ function AircraftCard({
         </TelemetrySection>
       )}
 
-      {/* Actions */}
-      <div className="telemetry-actions">
-        <button className="cmd-btn ghost" onClick={() => onCenterAircraft(ac.currentCoords)}>
-          <Icon name="locate" size={13}/> Center
-        </button>
-        <button
-          className={`cmd-btn ghost ${followAircraftId === ac.id ? "active" : ""}`}
-          onClick={() => onToggleFollow(ac.id)}
-          title="Keep the map locked onto this aircraft while it moves"
-        >
-          <Icon name="locate" size={13}/> {followAircraftId === ac.id ? "Following" : "Follow"}
-        </button>
-        {ac.swarmId != null && (
-          <button className="cmd-btn ghost" onClick={() => onOpenSwapModal(ac.id)}>
-            <Icon name="swap" size={13}/> Swap Swarm
+      <TelemetrySection title="Unit Actions">
+        <div className="telemetry-actions">
+          <button className="cmd-btn ghost" onClick={() => onCenterAircraft(ac.currentCoords)}>
+            <Icon name="locate" size={13}/> Center
           </button>
-        )}
-      </div>
+          <button
+            className={`cmd-btn ghost ${followAircraftId === ac.id ? "active" : ""}`}
+            onClick={() => onToggleFollow(ac.id)}
+            title="Keep the map locked onto this aircraft while it moves"
+          >
+            <Icon name="locate" size={13}/> {followAircraftId === ac.id ? "Following" : "Follow"}
+          </button>
+          {ac.swarmId != null && (
+            <button className="cmd-btn ghost" onClick={() => onOpenSwapModal(ac.id)}>
+              <Icon name="swap" size={13}/> Swap Swarm
+            </button>
+          )}
+        </div>
+      </TelemetrySection>
     </>
   );
 }
@@ -332,7 +333,7 @@ function AircraftCard({
 // ◀/▶ controls and dropdown switch between selected aircraft at any time.
 function MultiSummary({
   aircraft, missions, targets, markers, weatherRef, onCenterAircraft, onOpenSwapModal,
-  followAircraftId = null, onToggleFollow = () => {}, viewer = null, barometer = {},
+  followAircraftId = null, onToggleFollow = () => {}, viewer = null, barometer = {}, datumMode = DATUM_DISPLAY_MODE.COMBINED,
 }) {
   const [idx, setIdx] = useState(0);
   const safeIdx  = aircraft.length > 0 ? idx % aircraft.length : 0;
@@ -396,7 +397,7 @@ function MultiSummary({
           ac={current} missions={missions} targets={targets} markers={markers}
           weatherRef={weatherRef} onCenterAircraft={onCenterAircraft} onOpenSwapModal={onOpenSwapModal}
           followAircraftId={followAircraftId} onToggleFollow={onToggleFollow}
-          viewer={viewer} barometer={barometer}
+          viewer={viewer} barometer={barometer} datumMode={datumMode}
           title={null}
         />
       )}
@@ -404,12 +405,41 @@ function MultiSummary({
   );
 }
 
+const TELEMETRY_TABS = [
+  { id: "flight", label: "Flight" },
+  { id: "mission", label: "Mission" },
+  { id: "systems", label: "Systems" },
+];
+
+function TelemetryTabs({ activeTab, onTabChange }) {
+  return (
+    <div className="telemetry-tabs" role="tablist" aria-label="Aircraft telemetry views">
+      {TELEMETRY_TABS.map(tab => (
+        <button
+          key={tab.id}
+          type="button"
+          role="tab"
+          className={`telemetry-tab ${activeTab === tab.id ? "active" : ""}`}
+          aria-selected={activeTab === tab.id}
+          onClick={() => onTabChange(tab.id)}
+        >
+          {tab.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
 function TelemetrySection({ title, children, compact = false }) {
   return (
-    <section className={`telemetry-section ${compact ? "telemetry-section--compact" : ""}`}>
-      <div className="telemetry-panel__title">{title}</div>
+    <DisclosureSection
+      title={title}
+      className={`telemetry-section ${compact ? "telemetry-section--compact" : ""}`}
+      toggleClassName="telemetry-panel__title"
+      contentClassName="telemetry-section__content"
+    >
       {children}
-    </section>
+    </DisclosureSection>
   );
 }
 

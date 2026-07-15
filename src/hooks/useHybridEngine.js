@@ -254,6 +254,11 @@ export function useHybridEngine(initialCount, drawingsRef, active = false) {
     }
     const selected = sim.acRef.current.filter(ac => selectedIds.has(ac.id));
     if (selected.length === 0) return;
+    const commandGroups = new Set(selected.map(ac => ac.swarmId == null ? "unassigned" : `swarm:${ac.swarmId}`));
+    if (commandGroups.size > 1) {
+      pushAlert("Live backend accepts one swarm group per mission. Multi-swarm selection is preserved; dispatch each selected group separately.", "warning");
+      return;
+    }
     if (selected.length > MAX_BACKEND_N) {
       pushAlert(`Backend prototype supports at most ${MAX_BACKEND_N} UAVs — select a smaller group.`, "warning");
       return;

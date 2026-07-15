@@ -124,6 +124,28 @@ function screenHeadingRotation(viewer, heading) {
   return Cesium.Math.toRadians(-(Number(heading) || 0)) + cameraHeading;
 }
 
+function dominantClusterHeading(group) {
+  const withHeading = group.filter(member => Number.isFinite(Number(member.ac?.heading)));
+  const moving = withHeading.filter(member => member.ac?.moving);
+  const candidates = moving.length > 0 ? moving : withHeading;
+  if (candidates.length === 0) return 0;
+
+  const sectorFor = (heading) => Math.floor(((((heading % 360) + 360) % 360) + 22.5) % 360 / 45);
+  const sectorCounts = Array(8).fill(0);
+  candidates.forEach(member => {
+    sectorCounts[sectorFor(Number(member.ac.heading))] += 1;
+  });
+  const dominantSector = sectorCounts.indexOf(Math.max(...sectorCounts));
+  const dominantMembers = candidates.filter(member => sectorFor(Number(member.ac.heading)) === dominantSector);
+  const vector = dominantMembers.reduce((sum, member) => {
+    const radians = Cesium.Math.toRadians(Number(member.ac.heading));
+    sum.x += Math.sin(radians);
+    sum.y += Math.cos(radians);
+    return sum;
+  }, { x: 0, y: 0 });
+  return (Cesium.Math.toDegrees(Math.atan2(vector.x, vector.y)) + 360) % 360;
+}
+
 function hasGuidanceTarget(ac) {
   return Boolean(
     ac?.moving &&
@@ -141,6 +163,7 @@ function createClusterSlot(clusterBillboards, clusterBadges) {
     height: 34,
     image: AIRCRAFT_ICON_CANVASES.idle,
     color: CLUSTER_COLOR,
+    alignedAxis: Cesium.Cartesian3.ZERO,
     disableDepthTestDistance: Number.POSITIVE_INFINITY,
     show: false,
   });
@@ -197,7 +220,7 @@ export default function AircraftLayer({
   swapPreviewIds,
   showTrails = true,
   showRouteGuidance = true,
-  showClusters = false,
+  showClusters = true,
 }) {
   const billboardByIdRef = useRef(new Map());
   const polylineByIdRef  = useRef(new Map());
@@ -381,6 +404,7 @@ export default function AircraftLayer({
             clusterSlotsRef.current[visibleClusterCount] = slot;
           }
           slot.billboard.position = position;
+          slot.billboard.rotation = screenHeadingRotation(viewer, dominantClusterHeading(g));
           slot.billboard.show = true;
           slot.badge.position = position;
           slot.badge.text = `${g.length}`;

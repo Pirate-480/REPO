@@ -48,7 +48,7 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
       <div className="modal-box" style={{ maxWidth: 420 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Swap swarm membership">
         <div className="modal-header">
           <span className="modal-title"><Icon name="swap"/> SWAP BETWEEN SWARMS</span>
-          <button className="modal-close" onClick={handleClose}>CLOSE</button>
+          <button className="modal-close" onClick={handleClose} title="Close (Esc)" aria-label="Close swarm swap"><Icon name="close" size={12}/></button>
         </div>
         <div className="modal-body">
           <div className="report-row">
@@ -94,7 +94,7 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
 }
 
 const selectStyle = {
-  width: "100%", background: "rgba(0,15,40,0.8)", border: "1px solid var(--c-border)", borderRadius: 4,
-  color: "var(--c-accent)", fontSize: 12, fontFamily: "var(--font-mono)", fontWeight: 700,
-  padding: "6px 8px", letterSpacing: "0.04em", cursor: "pointer", appearance: "none", marginTop: 6,
+  width: "100%", background: "#080d11", border: "1px solid var(--c-border-strong)",
+  color: "var(--c-text)", fontSize: 11, fontFamily: "var(--font-mono)", fontWeight: 700,
+  padding: "7px 8px", letterSpacing: "0.04em", cursor: "pointer", appearance: "none", marginTop: 6,
 };

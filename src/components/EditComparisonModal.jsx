@@ -76,7 +76,7 @@ export default function EditComparisonModal({ original, next, kind, onApply, onD
       <div className="modal-box" style={{ maxWidth: 560 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Compare edit">
         <div className="modal-header">
           <span className="modal-title"><Icon name="reverse" size={13}/> REVIEW CHANGES — {(kind || "drawing").toUpperCase()}</span>
-          <button className="modal-close" onClick={onKeepEditing}>CLOSE</button>
+          <button className="modal-close" onClick={onKeepEditing} title="Close (Esc)" aria-label="Close edit comparison"><Icon name="close" size={12}/></button>
         </div>
         <div className="modal-body">
           <div className="edit-compare__grid">

@@ -35,6 +35,15 @@ export function useSelection(aircraftRef) {
     applySelection(next);
   }, [applySelection]);
 
+  const toggleMany = useCallback((ids) => {
+    const groupIds = new Set(ids);
+    if (groupIds.size === 0) return;
+    const next = new Set(selectedRef.current);
+    const removeGroup = [...groupIds].every(id => next.has(id));
+    groupIds.forEach(id => removeGroup ? next.delete(id) : next.add(id));
+    applySelection(next);
+  }, [applySelection]);
+
   // Birden fazla id'yi tek seferde seç
   const selectMany = useCallback((ids) => {
     applySelection(new Set(ids));
@@ -48,6 +57,7 @@ export function useSelection(aircraftRef) {
   // Kimlik yalnızca selectedIds değişince değişir — AircraftLayer gibi 30fps
   // abonelerin gereksiz yere her render'da yeniden abone olmasını önler.
   return useMemo(() => ({
+    toggleMany,
     selectedIds,     // React state — UI render için
     selectedRef,     // Ref — animasyon motoru / event handler için
     selectAircraft,  // (id) → void — düz tık, seçimin üzerine yazar
@@ -55,5 +65,5 @@ export function useSelection(aircraftRef) {
     selectMany,      // (id[]) → void
     clearSelection,  // () → void
     applySelection,  // (Set) → void  — gerektiğinde doğrudan
-  }), [selectedIds, selectAircraft, toggleAircraft, selectMany, clearSelection, applySelection]);
+  }), [selectedIds, selectAircraft, toggleAircraft, toggleMany, selectMany, clearSelection, applySelection]);
 }

@@ -2,13 +2,14 @@
 import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import SidebarPopup from "./SidebarPopup.jsx";
+import SidebarCollapseButton from "./SidebarCollapseButton.jsx";
 import MissionHistoryPanel from "./MissionHistoryPanel.jsx";
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
-import { centroid } from "../engine/geometry.js";
 import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY } from "../config/hudConfig.js";
+import DisclosureSection from "./DisclosureSection.jsx";
 import Icon from "./icons/Icon.jsx";
 
 const MEASURE_MODES = [
@@ -94,13 +95,13 @@ const LAYER_PRESETS = [
     id: "planning",
     label: "Planning",
     hint: "Routes, zones, labels, measurements",
-    visibility: { zones: true, routes: true, targets: true, measurements: true, markers: true, airports: true, airspaces: true, labels: true, trails: false, routeGuidance: true, aircraftClusters: false },
+    visibility: { zones: true, routes: true, targets: true, measurements: true, markers: true, airports: true, airspaces: true, labels: true, trails: false, routeGuidance: true, aircraftClusters: true },
   },
   {
     id: "operations",
     label: "Ops",
     hint: "Live aircraft context and essential geometry",
-    visibility: { zones: true, routes: true, targets: true, measurements: false, markers: true, airports: true, airspaces: false, labels: true, trails: true, routeGuidance: true, aircraftClusters: false },
+    visibility: { zones: true, routes: true, targets: true, measurements: false, markers: true, airports: true, airspaces: false, labels: true, trails: true, routeGuidance: true, aircraftClusters: true },
   },
   {
     id: "clean",
@@ -425,7 +426,7 @@ export default function SidePanel({
             meta={`${z.coordinates.length} pts`}
             onClick={() => onEditZone(z.id)}
             onDelete={() => onRemoveZone(z.id)}
-            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(centroid(z.coordinates)) }]}
+            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(z.coordinates) }]}
           />
         ), "No zones drawn yet.") };
       case "ROUTES":
@@ -441,7 +442,7 @@ export default function SidePanel({
             onClick={() => onEditRoute(r.id)}
             onDelete={() => onRemoveRoute(r.id)}
             actions={[
-              { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(centroid(r.coordinates)) },
+              { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(r.coordinates) },
               selCount > 0 && {
                 icon: "plane-send",
                 title: `Send ${selCount} selected UAV${selCount > 1 ? "s" : ""} to this route`,
@@ -491,7 +492,7 @@ export default function SidePanel({
           <AssetRow key={m.id}
             title={m.id.replace("measurement-", "MEASURE-")}
             meta={measurementLabel(m)}
-            onClick={() => onGoToLocation(centroid(m.coordinates))}
+            onClick={() => onGoToLocation(m.coordinates)}
             onDelete={() => onRemoveMeasurement(m.id)}
           />
         ), "No measurements yet.") };
@@ -674,9 +675,11 @@ export default function SidePanel({
             <div className="side-panel__title">Tactical Swarm Command</div>
           </div>
         )}
-        <button className="side-panel__toggle" onClick={onToggleCollapse} title={collapsed ? "Expand Panel" : "Collapse Panel"}>
-          {collapsed ? "▶" : "◀"}
-        </button>
+        <SidebarCollapseButton
+          direction={collapsed ? "right" : "left"}
+          label={collapsed ? "Expand left sidebar" : "Collapse left sidebar"}
+          onClick={onToggleCollapse}
+        />
       </div>
 
       <div className="side-panel__body">
@@ -719,6 +722,7 @@ export default function SidePanel({
             onClose={() => closePopup(p.id)}
             onFocus={() => focusPopup(p.id)}
             zIndexBoost={p.z}
+            isActive={p.z === Math.max(...openPopups.map(popup => popup.z))}
             layout={popupLayouts[p.id]}
             onLayoutChange={(layout) => rememberPopupLayout(p.id, layout)}
             width={width}
@@ -767,8 +771,7 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
       </div>
 
       <div className="hud-cfg-overlay__body">
-        <div className="hud-cfg-block">
-          <div className="hud-cfg-block__title">Display Density</div>
+        <HudConfigSection title="Display Density">
           <div className="hud-density-grid">
             {DENSITY_OPTIONS.map(o => (
               <button key={o.id} type="button"
@@ -780,10 +783,9 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
               </button>
             ))}
           </div>
-        </div>
+        </HudConfigSection>
 
-        <div className="hud-cfg-block">
-          <div className="hud-cfg-block__title">Accent Color</div>
+        <HudConfigSection title="Accent Color">
           <div className="hud-accent-row">
             {ACCENT_OPTIONS.map(o => (
               <button key={o.id} type="button"
@@ -795,26 +797,23 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
               </button>
             ))}
           </div>
-        </div>
+        </HudConfigSection>
 
-        <div className="hud-cfg-block">
-          <div className="hud-cfg-block__title">Panel Visibility</div>
+        <HudConfigSection title="Panel Visibility">
           <ToggleRow label="Swarm Summary" hint="Top-right fleet roster card"
             checked={hudConfig.showSwarmSummary} onChange={v => setHudConfig({ showSwarmSummary: v })}/>
           <ToggleRow label="Command Bar Hint" hint="Middle-click hint in the top bar"
             checked={hudConfig.showCommandHint} onChange={v => setHudConfig({ showCommandHint: v })}/>
           <ToggleRow label="Bottom Bar Hint" hint="Interaction hint in the footer"
             checked={hudConfig.showBottomHint} onChange={v => setHudConfig({ showBottomHint: v })}/>
-        </div>
+        </HudConfigSection>
 
-        <div className="hud-cfg-block">
-          <div className="hud-cfg-block__title">Editing</div>
+        <HudConfigSection title="Editing">
           <ToggleRow label="Edit Review Mode" hint="Zone/route/measurement edits are staged with undo/redo — an old-vs-new comparison opens before applying. Off: edits save immediately, as before."
             checked={hudConfig.editReviewMode} onChange={v => setHudConfig({ editReviewMode: v })}/>
-        </div>
+        </HudConfigSection>
 
-        <div className="hud-cfg-block">
-          <div className="hud-cfg-block__title">Altitude Datum</div>
+        <HudConfigSection title="Altitude Datum">
           <div className="hud-barometer-modes" role="group" aria-label="Altitude datum display">
             {[
               { id: DATUM_DISPLAY_MODE.WGS84, label: "WGS84" },
@@ -834,10 +833,9 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
           <div className="hud-cfg-inline-note">
             The map renders WGS84 ellipsoid height internally. EGM96 changes operator readouts; Combined shows both references.
           </div>
-        </div>
+        </HudConfigSection>
 
-        <div className="hud-cfg-block">
-          <div className="hud-cfg-block__title">Barometer</div>
+        <HudConfigSection title="Barometer">
           <div className="hud-barometer-modes" role="group" aria-label="Barometer mode">
             {[
               { id: BAROMETER_MODE.AUTO_QNH, label: "Auto QNH" },
@@ -886,20 +884,32 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
           <div className="hud-cfg-inline-note">
             Auto QNH follows the active weather reference. STD uses 1013.25 hPa.
           </div>
-        </div>
+        </HudConfigSection>
 
-        <div className="hud-cfg-block">
-          <div className="hud-cfg-block__title">Alert Filters</div>
+        <HudConfigSection title="Alert Filters">
           <ToggleRow label="Info"
             checked={hudConfig.alertFilter.info} onChange={v => setHudConfig(prev => ({ alertFilter: { ...prev.alertFilter, info: v } }))}/>
           <ToggleRow label="Warning"
             checked={hudConfig.alertFilter.warning} onChange={v => setHudConfig(prev => ({ alertFilter: { ...prev.alertFilter, warning: v } }))}/>
           <ToggleRow label="Critical"
             checked={hudConfig.alertFilter.danger} onChange={v => setHudConfig(prev => ({ alertFilter: { ...prev.alertFilter, danger: v } }))}/>
-        </div>
+        </HudConfigSection>
       </div>
     </div>,
     document.body
+  );
+}
+
+function HudConfigSection({ title, children }) {
+  return (
+    <DisclosureSection
+      title={title}
+      className="hud-cfg-block"
+      toggleClassName="hud-cfg-block__title"
+      contentClassName="hud-cfg-block__content"
+    >
+      {children}
+    </DisclosureSection>
   );
 }
 

@@ -28,6 +28,12 @@ export default function MeasurementDeleteMenu({ x, y, onDelete, onClose }) {
       style={{ left: x, top: y }}
       onMouseDown={e => e.stopPropagation()}
     >
+      <div className="context-menu__header">
+        <span>Measurement</span>
+        <button type="button" className="context-menu__close" onClick={onClose} title="Close (Esc)" aria-label="Close measurement actions">
+          <Icon name="close" size={11}/>
+        </button>
+      </div>
       <button className="context-menu__item" onClick={onDelete}>
         <Icon name="trash" size={14}/> Delete Measurement
       </button>
