@@ -17,12 +17,17 @@ import Icon from "./icons/Icon.jsx";
 export default function TargetDetailsPanel({
   target, onSave, onDelete, onClose, onGoTo = () => {}, sidebarWidth = 208,
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
+  selectedAircraftCount = 0,
+  commandEnabled = false,
+  commandUnavailableReason = "MAVLink command link unavailable",
+  onSendSelected = () => {},
 }) {
   const [name, setName] = useState(target.properties.name || "");
   const [color, setColor] = useState(target.properties.color);
   const [importance, setImportance] = useState(target.properties.importance);
   const [altitude, setAltitude] = useState(target.properties.altitude ?? 0);
   const [pinned, setPinned] = useState(true);
+  const [sending, setSending] = useState(false);
 
   // Farklı bir hedef seçildiğinde formu onunla senkronla
   useEffect(() => {
@@ -84,6 +89,25 @@ export default function TargetDetailsPanel({
         <div style={{ padding: 12 }}>
           <button className="btn" style={{ width:"100%", marginBottom:12 }} onClick={onGoTo} title="Focus the camera on this target">
             <Icon name="locate" size={13}/> Show on Map
+          </button>
+
+          <button
+            className="btn"
+            style={{ width:"100%", marginBottom:12 }}
+            disabled={!commandEnabled || selectedAircraftCount === 0 || sending}
+            onClick={async () => {
+              setSending(true);
+              try { await onSendSelected(target.coordinates); }
+              finally { setSending(false); }
+            }}
+            title={!commandEnabled
+              ? commandUnavailableReason
+              : selectedAircraftCount === 0
+                ? "Select at least one aircraft"
+                : `Send ${selectedAircraftCount} selected aircraft to this target`}
+          >
+            <Icon name="target" size={13}/>{" "}
+            {sending ? "Awaiting Command ACK" : `Go to Target (${selectedAircraftCount})`}
           </button>
 
           <FormRow label="Name">

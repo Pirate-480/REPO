@@ -288,8 +288,14 @@ button, input, select, textarea { font-family: var(--font-ui); }
 .mission-replay-speeds button.active { border-color:var(--c-accent); color:var(--c-accent); }
 .mission-history__events { max-height:140px; overflow-y:auto; border:1px solid var(--c-border); }
 .mission-history__section-title { position:sticky; top:0; padding:5px 7px; background:var(--c-panel-2); border-bottom:1px solid var(--c-border); color:var(--c-accent); font:800 8px var(--font-mono); text-transform:uppercase; }
+.mission-history__event-filters { display:grid; grid-template-columns:1fr 1fr 1.4fr; gap:6px; padding:6px; border-bottom:1px solid var(--c-border); background:var(--c-bg-deep); }
+.mission-history__event-filters label { display:flex; flex-direction:column; gap:3px; min-width:0; color:var(--c-muted); font:800 7px var(--font-mono); letter-spacing:.06em; text-transform:uppercase; }
+.mission-history__event-filters select,
+.mission-history__event-filters input { min-width:0; width:100%; height:26px; border:1px solid var(--c-border); background:#080d11; color:var(--c-text); padding:0 6px; font:8.5px var(--font-mono); }
 .mission-history__event { display:grid; grid-template-columns:58px 1fr; gap:7px; padding:4px 7px; border-bottom:1px solid color-mix(in srgb, var(--c-border) 60%, transparent); color:var(--c-text); font-size:9px; }
 .mission-history__event time { color:var(--c-muted); font-family:var(--font-mono); }
+.operational-feed-meta { display:grid; gap:4px; margin-top:7px; padding-top:7px; border-top:1px solid var(--c-border); color:var(--c-muted); font:8px/1.35 var(--font-mono); overflow-wrap:anywhere; }
+.operational-feed-meta strong { color:var(--c-text); font-weight:700; }
 .sidebar-flyout__resize-grip {
   position: absolute;
   right: 0;

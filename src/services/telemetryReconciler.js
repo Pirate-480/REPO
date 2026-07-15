@@ -1,222 +1,333 @@
-// services/telemetryReconciler.js
-// WS wire protokolü sadece [UAV_ID, Swarm_ID, Lat, Lon, Alt, Heading, Speed] taşıyor
-// (7 alan), ama uygulamanın uçak şeması ~20 alan bekliyor (bkz. TelemetryData.js'in
-// generateInitialAircraftData'sı). Bu modül, gelen dar wire satırlarını mevcut geniş
-// şemayla birleştirir: bazı alanlar wire'dan her frame'de gelir, bazıları ilk
-// görüldüğünde türetilip donar, bazıları (trail, selected) lokal olarak korunur/
-// biriktirilir, kalanlar backend henüz göndermediği için sabit placeholder değerler
-// alır. Saf fonksiyonlar — React'tan ve WebSocket'ten bağımsız, test edilebilir.
-//
-// YERİNDE MUTASYON: mergeFrame/applyDetection eskiden HER FRAME'DE tüm filoyu
-// `{...prev, ...}` ile yeniden kuruyordu — 250 İHA @ 30Hz'de bu, saniyede
-// ~7500 tam-uçak nesnesi tahsisi demekti (ana GC baskısının asıl kaynağı).
-// Artık mergeFrame kalıcı bir `state` (Map<id,aircraft>) alır ve kayıtları
-// YERİNDE günceller; yeni bir uçağın nesnesi (ve iz halka tamponu) sadece BİR
-// KEZ kurulur. Mimari zaten buna hazırdı: tüketiciler ya alanları doğrudan
-// engine.acRef üzerinden okuyor (AircraftLayer) ya da 200ms'de bir KENDİ
-// (shallow-copy'li) anlık görüntüsünü alıyor (useThrottledSnapshot#mergeSelected
-// — `{...ac, selected}` render'a giden veriyi canlı mutasyondan ZATEN
-// yalıtıyor, bu dosyada ekstra bir şey yapmaya gerek yok).
+import { metersToFeet } from "../engine/units.js";
+import { makeAircraftName, makeTailNumber } from "./TelemetryData.js";
+import { detectCollisionsGrid } from "../engine/spatialGrid.js";
 
-import { geoDist, inGeofence, detectCollisions } from "./RouteOptimizer.js";
-import { TRAIL_MAX } from "../engine/simulationEngine.js";
-import {
-  ATATURK_COORDS, ADANA_COORDS, IDLE_TASK, COLLISION_DIST_DEG, makeAircraftName, makeTailNumber,
-  riskLevelFromScore,
-} from "./TelemetryData.js";
+const DEFAULT_TRAIL_POINT_LIMIT = 600;
+const MIN_TRAIL_DISTANCE_METERS = 1;
+const STATIONARY_POSITION_TOLERANCE_METERS = 3;
+const MAX_TRAIL_SAMPLE_GAP_MS = 5000;
+const COLLISION_HORIZONTAL_METERS = 50;
+const COLLISION_VERTICAL_METERS = 30;
+const DEGREES_PER_METER = 1 / 111_320;
 
-// Bir UAV art arda kaç ms görünmezse filodan düşürülür — paket kaybı/jitter
-// toleransı için kısa süreli yoklukta son bilinen konum korunur.
-export const STALE_TIMEOUT_MS = 5000;
+export const STALE_TIMEOUT_MS = 15_000;
+export const TRAIL_MAX = clampInteger(
+  Number(import.meta.env.VITE_TRAIL_POINT_LIMIT),
+  20,
+  5000,
+  DEFAULT_TRAIL_POINT_LIMIT,
+);
 
-function nearestOrigin(coords) {
-  return geoDist(coords, ATATURK_COORDS) <= geoDist(coords, ADANA_COORDS) ? "ATATÜRK" : "ADANA";
+function clampInteger(value, min, max, fallback) {
+  if (!Number.isFinite(value)) return fallback;
+  return Math.max(min, Math.min(max, Math.round(value)));
 }
 
-// ── İz halka tamponu ─────────────────────────────────────────────────────
-// Eskiden her tick'te `[...prev.trail, coords].slice(-TRAIL_MAX)` ile TÜM iz
-// (110 noktaya kadar) yeniden tahsis ediliyordu — 250 İHA @ 30Hz'de saniyede
-// ~825.000 nokta kopyalama demekti. Şimdi sabit boyutlu bir dairesel dizi +
-// yazma imleci kullanılıyor: her tick'te tek bir O(1) yazma. Dışa (AircraftLayer,
-// UnitDetailsPanel, testler) hâlâ SIRALI (en eski→en yeni) düz bir `ac.trail`
-// dizisi görünür — bu dönüşüm SADECE gerçekten okunduğunda (ve son push'tan beri
-// değişmişse) yapılır (bkz. defineTrailProperty'nin getter'ı), yazma sıklığından
-// (30Hz) çok daha seyrek bir okuma sıklığında (AircraftLayer'ın kendi throttle'ı,
-// useThrottledSnapshot'ın 5Hz'i) çalışır.
+function finite(value) {
+  return Number.isFinite(Number(value)) ? Number(value) : null;
+}
+
+function validLatitude(value) {
+  return Number.isFinite(value) && value >= -90 && value <= 90;
+}
+
+function validLongitude(value) {
+  return Number.isFinite(value) && value >= -180 && value <= 180;
+}
+
+function normalizeHeading(value) {
+  if (!Number.isFinite(value) || value === 655.35 || value === 36000) return null;
+  return ((value % 360) + 360) % 360;
+}
+
+function haversineMeters(a, b) {
+  const lat1 = a[0] * Math.PI / 180;
+  const lat2 = b[0] * Math.PI / 180;
+  const dLat = lat2 - lat1;
+  const dLon = (b[1] - a[1]) * Math.PI / 180;
+  const h = Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6_371_008.8 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+}
+
 function createTrailRing() {
-  return { buffer: Array.from({ length: TRAIL_MAX }), cursor: 0, count: 0, cachedLinear: null };
+  return {
+    buffer: Array.from({ length: TRAIL_MAX }),
+    cursor: 0,
+    count: 0,
+    cachedLinear: null,
+    lastPoint: null,
+    lastSampleAt: 0,
+  };
 }
 
-function pushTrailPoint(ring, point) {
+function pushTrailPoint(ring, point, now) {
+  if (ring.lastPoint) {
+    const moved = haversineMeters(ring.lastPoint, point);
+    if (moved < MIN_TRAIL_DISTANCE_METERS && now - ring.lastSampleAt < MAX_TRAIL_SAMPLE_GAP_MS) return;
+  }
   ring.buffer[ring.cursor] = point;
   ring.cursor = (ring.cursor + 1) % TRAIL_MAX;
-  if (ring.count < TRAIL_MAX) ring.count++;
-  ring.cachedLinear = null; // önbellek geçersizleşti — bir sonraki okuma yeniden hesaplar
+  if (ring.count < TRAIL_MAX) ring.count += 1;
+  ring.cachedLinear = null;
+  ring.lastPoint = point;
+  ring.lastSampleAt = now;
 }
 
 function materializeTrail(ring) {
   if (ring.cachedLinear) return ring.cachedLinear;
-  const { buffer, cursor, count } = ring;
-  const start = count < TRAIL_MAX ? 0 : cursor;
-  const linear = Array.from({ length: count });
-  for (let i = 0; i < count; i++) linear[i] = buffer[(start + i) % TRAIL_MAX];
-  ring.cachedLinear = linear;
-  return linear;
+  const start = ring.count < TRAIL_MAX ? 0 : ring.cursor;
+  ring.cachedLinear = Array.from(
+    { length: ring.count },
+    (_, index) => ring.buffer[(start + index) % TRAIL_MAX],
+  );
+  return ring.cachedLinear;
 }
 
-// Reconciler DIŞINDA oluşturulmuş bir uçak (örn. elle kurulmuş bir test
-// fixture'ı ya da henüz ring'i olmayan eski bir kayıt) için mevcut düz
-// `trail` dizisinden bir halka tampon tohumlar — böylece bir sonraki
-// çağrıdan itibaren her zaman hızlı (ring tabanlı) yola geçilir.
-function seedTrailRing(existingTrail) {
-  const ring = createTrailRing();
-  (existingTrail || []).slice(-TRAIL_MAX).forEach(p => pushTrailPoint(ring, p));
-  return ring;
-}
-
-// `ac.trail`'i, AŞAĞIDA anlatılan yardımcı üzerinden lazy/memoized bir
-// getter'a bağlar — AircraftLayer/UnitDetailsPanel/testler bunun ring
-// tabanlı olduğunu hiç bilmeden `ac.trail` okumaya devam eder. configurable:true
-// sayesinde hem YENİ nesnelerde hem de düz bir `trail` alanına sahip mevcut
-// (reconciler-dışı) nesnelerde güvenle (yeniden) tanımlanabilir.
-function defineTrailProperty(ac) {
+function attachTrail(ac, ring) {
+  Object.defineProperty(ac, "_trailRing", {
+    value: ring,
+    writable: true,
+    enumerable: false,
+    configurable: true,
+  });
   Object.defineProperty(ac, "trail", {
     enumerable: true,
     configurable: true,
-    get() { return materializeTrail(ac._trailRing); },
+    get: () => materializeTrail(ac._trailRing),
   });
 }
 
-// `_trailRing` bilerek enumerable:false — sadece bu dosyanın bildiği bir iç
-// uygulama detayı. useThrottledSnapshot#mergeSelected'in `{...ac, selected}`
-// shallow-copy'si (render'a giden anlık görüntü) bu sayede `_trailRing`'i
-// TAŞIMAZ, sadece (getter üzerinden zaten materialize edilmiş) düz `trail`
-// dizisini taşır — iç ring nesnesinin canlı/mutasyona açık referansı asla
-// UI'ya sızmaz.
-function setTrailRing(ac, ring) {
-  Object.defineProperty(ac, "_trailRing", { value: ring, writable: true, enumerable: false, configurable: true });
+function makeAircraft(sysid, now) {
+  const ac = {
+    id: sysid,
+    systemId: sysid,
+    componentIds: [],
+    swarmId: null,
+    name: makeAircraftName(sysid - 1),
+    tailNumber: makeTailNumber(sysid - 1),
+    origin: null,
+    currentCoords: null,
+    targetCoords: null,
+    waypoints: [],
+    speed: null,
+    airspeed: null,
+    climbRate: null,
+    altitude: null,
+    altitudeMslFt: null,
+    altitudeEllipsoidFt: null,
+    relativeAltitudeFt: null,
+    pitch: null,
+    roll: null,
+    heading: null,
+    yaw: null,
+    battery: null,
+    batteryTimeRemainingSeconds: null,
+    batteryVoltageV: null,
+    batteryCurrentA: null,
+    fuel: null,
+    signalStrength: null,
+    signalRssiRaw: null,
+    packetDropRatePercent: null,
+    riskScore: null,
+    riskLevel: null,
+    moving: false,
+    landedState: null,
+    rtb: false,
+    geofenceAlert: false,
+    collisionAlert: false,
+    selected: false,
+    currentTask: null,
+    telemetryProtocol: "MAVLink",
+    lastTelemetryAt: now,
+  };
+  attachTrail(ac, createTrailRing());
+  return ac;
 }
 
-// Wire satırı [id, swarmId, lat, lon, alt, heading, speed] hiçbir tip/aralık
-// garantisi olmayan bir 3. parti kaynaktan (WS sunucusu) geliyor — `id` tanımlı
-// ve konum/telemetri alanları sonlu sayı değilse satır sessizce state'e
-// basılırdı (NaN koordinatlar haritayı/Cesium render'ını bozabilirdi).
-function isValidWireRow(row) {
-  if (!Array.isArray(row) || row.length < 7) return false;
-  const [id, , lat, lon, alt, heading, speed] = row;
-  if (id == null) return false;
-  return [lat, lon, alt, heading, speed].every(Number.isFinite);
+function ensureUpdate(updates, sysid) {
+  let update = updates.get(sysid);
+  if (!update) {
+    update = { sysid, componentIds: new Set(), hasPosition: false };
+    updates.set(sysid, update);
+  }
+  return update;
 }
 
-// state: Map<id, aircraft> — KALICI durum, YERİNDE güncellenir (bkz. dosya başı
-//   "YERİNDE MUTASYON" notu). Çağıran taraf (useTelemetrySocket.js) bu AYNI
-//   Map'i tick'ler arasında saklar; dönüş değeri sadece zincirleme/okunabilirlik
-//   için AYNI referansı verir, YENİ bir Map DEĞİLDİR.
-// wireRows: [[id, swarmId, lat, lon, alt, heading, speed], ...]
-// lastSeenAt: Map<id, timestamp> — çağıran taraf bu Map'i tick'ler arasında saklar
-// Dönüş: `state` (aynı referans, mutasyona uğramış)
-export function mergeFrame(state, wireRows, lastSeenAt, now = Date.now()) {
-  const seenIds = new Set();
+function setPosition(update, lat, lon, options = {}) {
+  if (!validLatitude(lat) || !validLongitude(lon)) return;
+  update.currentCoords = [lat, lon];
+  update.hasPosition = true;
+  if (Number.isFinite(options.altitudeMslFt)) update.altitudeMslFt = options.altitudeMslFt;
+  if (Number.isFinite(options.altitudeEllipsoidFt)) update.altitudeEllipsoidFt = options.altitudeEllipsoidFt;
+  if (Number.isFinite(options.relativeAltitudeFt)) update.relativeAltitudeFt = options.relativeAltitudeFt;
+  if (Number.isFinite(options.speedKmh)) update.speed = options.speedKmh;
+  if (Number.isFinite(options.climbRateMps)) update.climbRate = options.climbRateMps;
+  const heading = normalizeHeading(options.headingDeg);
+  if (heading != null) update.heading = heading;
+}
 
-  for (const row of wireRows) {
-    if (!isValidWireRow(row)) {
-      console.warn("Geçersiz telemetri satırı atlandı:", row);
-      continue;
-    }
-    // fuel/riskScore (8./9. alan) wire v2 ile eklendi — eksikse (v1 kaynak)
-    // placeholder değerlere düşülür, geriye dönük uyumluluk korunur.
-    const [id, swarmId, lat, lon, alt, heading, speed, rawFuel, rawRiskScore] = row;
-    const hasFuel = Number.isFinite(rawFuel);
-    const hasRisk = Number.isFinite(rawRiskScore);
-    const fuel = hasFuel ? rawFuel : 100;
-    const riskScore = hasRisk ? rawRiskScore : 0;
-    seenIds.add(id);
-    lastSeenAt.set(id, now);
-    const currentCoords = [lat, lon];
-    const prev = state.get(id);
+function collectUpdates(frames) {
+  const updates = new Map();
+  for (const frame of frames) {
+    if (!Number.isInteger(frame.sysid) || frame.sysid <= 0 || frame.sysid >= 255) continue;
+    const update = ensureUpdate(updates, frame.sysid);
+    update.componentIds.add(frame.compid);
+    update.protocolVersion = frame.version;
+    update.signed = Boolean(frame.signed);
+    update.signatureVerified = Boolean(frame.signatureVerified);
+    const message = frame.message;
 
-    if (!prev) {
-      // Yeni uçak — nesne (ve iz halka tamponu) BİR KEZ kurulur.
-      const ring = createTrailRing();
-      pushTrailPoint(ring, currentCoords);
-      const ac = {
-        id, swarmId, name: makeAircraftName(id - 1), tailNumber: makeTailNumber(id - 1),
-        origin: nearestOrigin(currentCoords),
-        currentCoords, targetCoords: currentCoords, waypoints: [],
-        heading, speed, altitude: alt, fuel, riskScore, riskLevel: riskLevelFromScore(riskScore),
-        // PLACEHOLDER: backend henüz göndermiyor
-        pitch: 0, roll: 0, battery: 100, signalStrength: 100,
-        moving: true, rtb: false, geofenceAlert: false, collisionAlert: false,
-        currentTask: IDLE_TASK, selected: false,
-      };
-      setTrailRing(ac, ring);
-      defineTrailProperty(ac);
-      state.set(id, ac);
-    } else {
-      // Mevcut uçak — nesne YERİNDE güncellenir (spread YOK). origin/name/
-      // selected gibi burada YAZILMAYAN alanlar dokunulmadan kalır.
-      if (!prev._trailRing) {
-        // Reconciler dışında oluşturulmuş (örn. test fixture) bir kayıt —
-        // mevcut düz trail dizisinden tohumlanır, bir sonraki çağrıdan
-        // itibaren hızlı (ring tabanlı) yola geçilir.
-        setTrailRing(prev, seedTrailRing(prev.trail));
-      }
-      pushTrailPoint(prev._trailRing, currentCoords);
-      defineTrailProperty(prev); // idempotent — getter zaten varsa yeniden tanımlamak zararsız
-
-      prev.swarmId = swarmId;
-      prev.currentCoords = currentCoords;
-      prev.targetCoords = currentCoords; // WS modunda bağımsız bir hedef kavramı yok
-      prev.heading = heading;
-      prev.speed = speed;
-      prev.altitude = alt;
-      if (hasFuel) prev.fuel = fuel;
-      if (hasRisk) { prev.riskScore = riskScore; prev.riskLevel = riskLevelFromScore(riskScore); }
-      prev.moving = true;
+    switch (frame.messageName) {
+      case "GLOBAL_POSITION_INT":
+        setPosition(update, message.lat / 1e7, message.lon / 1e7, {
+          altitudeMslFt: metersToFeet(message.alt / 1000),
+          relativeAltitudeFt: metersToFeet(message.relativeAlt / 1000),
+          speedKmh: Math.hypot(message.vx, message.vy) / 100 * 3.6,
+          climbRateMps: -message.vz / 100,
+          headingDeg: message.hdg === 65535 ? null : message.hdg / 100,
+        });
+        break;
+      case "GPS_RAW_INT":
+      case "GPS2_RAW":
+        if (message.altEllipsoid && message.altEllipsoid !== 0) {
+          update.altitudeEllipsoidFt = metersToFeet(message.altEllipsoid / 1000);
+        }
+        if (!update.hasPosition) {
+          setPosition(update, message.lat / 1e7, message.lon / 1e7, {
+            altitudeMslFt: metersToFeet(message.alt / 1000),
+            altitudeEllipsoidFt: update.altitudeEllipsoidFt,
+            speedKmh: message.vel === 65535 ? null : message.vel / 100 * 3.6,
+            headingDeg: message.cog === 65535 ? null : message.cog / 100,
+          });
+        }
+        update.gpsFixType = finite(message.fixType);
+        update.satellitesVisible = message.satellitesVisible === 255 ? null : finite(message.satellitesVisible);
+        break;
+      case "ATTITUDE":
+        update.roll = Number.isFinite(message.roll) ? message.roll * 180 / Math.PI : null;
+        update.pitch = Number.isFinite(message.pitch) ? message.pitch * 180 / Math.PI : null;
+        update.yaw = Number.isFinite(message.yaw) ? message.yaw * 180 / Math.PI : null;
+        if (update.heading == null) update.heading = normalizeHeading(update.yaw);
+        break;
+      case "VFR_HUD":
+        if (Number.isFinite(message.groundspeed)) update.speed = message.groundspeed * 3.6;
+        if (Number.isFinite(message.airspeed) && message.airspeed >= 0) update.airspeed = message.airspeed * 3.6;
+        if (Number.isFinite(message.alt)) update.altitudeMslFt = metersToFeet(message.alt);
+        if (Number.isFinite(message.climb)) update.climbRate = message.climb;
+        if (update.heading == null) update.heading = normalizeHeading(message.heading);
+        break;
+      case "ALTITUDE":
+        if (Number.isFinite(message.altitudeAmsl)) update.altitudeMslFt = metersToFeet(message.altitudeAmsl);
+        if (Number.isFinite(message.altitudeRelative)) update.relativeAltitudeFt = metersToFeet(message.altitudeRelative);
+        if (Number.isFinite(message.altitudeTerrain)) update.terrainAltitudeFt = metersToFeet(message.altitudeTerrain);
+        if (Number.isFinite(message.bottomClearance)) update.bottomClearanceFt = metersToFeet(message.bottomClearance);
+        break;
+      case "SYS_STATUS":
+        if (message.batteryRemaining >= 0) update.battery = message.batteryRemaining;
+        if (message.voltageBattery !== 65535) update.batteryVoltageV = message.voltageBattery / 1000;
+        if (message.currentBattery !== -1) update.batteryCurrentA = message.currentBattery / 100;
+        update.packetDropRatePercent = message.dropRateComm / 100;
+        break;
+      case "BATTERY_STATUS":
+        if (message.batteryRemaining >= 0) update.battery = message.batteryRemaining;
+        if (message.timeRemaining >= 0) update.batteryTimeRemainingSeconds = message.timeRemaining;
+        if (message.currentBattery !== -1) update.batteryCurrentA = message.currentBattery / 100;
+        break;
+      case "RADIO_STATUS":
+        update.signalRssiRaw = finite(message.rssi);
+        update.signalStrength = Number.isFinite(message.rssi)
+          ? Math.round(Math.max(0, Math.min(100, message.rssi / 254 * 100)))
+          : null;
+        break;
+      case "EXTENDED_SYS_STATE":
+        update.landedState = finite(message.landedState);
+        break;
+      default:
+        break;
     }
   }
+  return updates;
+}
 
-  // Bu frame'de görünmeyen ama daha önce bilinen uçaklar: kısa süreli yoklukta
-  // HİÇBİR ŞEY yapılmaz (zaten `state`'te duruyorlar, kopyalamaya gerek yok) —
-  // SADECE STALE_TIMEOUT_MS aşılırsa filodan (Map'ten) silinir.
-  for (const [id] of state) {
-    if (seenIds.has(id)) continue;
-    const since = lastSeenAt.get(id) ?? now;
-    if (now - since > STALE_TIMEOUT_MS) {
-      lastSeenAt.delete(id);
-      state.delete(id);
+/** Merge decoded MAVLink messages into stable aircraft objects. */
+export function mergeMavlinkMessages(state, frames, lastSeenAt, now = Date.now()) {
+  if (!Array.isArray(frames)) throw new TypeError("MAVLink frame batch must be an array");
+  const updates = collectUpdates(frames);
+
+  for (const update of updates.values()) {
+    let ac = state.get(update.sysid);
+    if (!ac && !update.hasPosition) continue;
+    if (!ac) {
+      ac = makeAircraft(update.sysid, now);
+      state.set(update.sysid, ac);
     }
+
+    lastSeenAt.set(update.sysid, now);
+    ac.lastTelemetryAt = now;
+    ac.componentIds = [...new Set([...ac.componentIds, ...update.componentIds])].sort((a, b) => a - b);
+    ac.mavlinkVersion = update.protocolVersion ?? ac.mavlinkVersion;
+    ac.signedTelemetry = update.signed ?? ac.signedTelemetry ?? false;
+    ac.signatureVerified = update.signatureVerified ?? ac.signatureVerified ?? false;
+
+    for (const [key, value] of Object.entries(update)) {
+      if (["sysid", "componentIds", "hasPosition", "protocolVersion", "signed", "signatureVerified"].includes(key)) continue;
+      if (value !== undefined) ac[key] = value;
+    }
+
+    if (update.currentCoords) {
+      const previousCoords = ac.currentCoords;
+      const reportedSpeed = finite(update.speed ?? ac.speed);
+      const reportedLandedState = update.landedState ?? ac.landedState;
+      const stationary = reportedLandedState === 1 || (reportedSpeed != null && reportedSpeed < 1);
+      const positionJitter = previousCoords
+        ? haversineMeters(previousCoords, update.currentCoords)
+        : Number.POSITIVE_INFINITY;
+      ac.currentCoords = stationary && positionJitter < STATIONARY_POSITION_TOLERANCE_METERS
+        ? previousCoords
+        : update.currentCoords;
+      pushTrailPoint(ac._trailRing, [
+        ac.currentCoords[0],
+        ac.currentCoords[1],
+        ac.altitudeMslFt,
+        ac.altitudeEllipsoidFt,
+      ], now);
+    }
+    ac.altitude = ac.altitudeMslFt;
+    const speed = finite(ac.speed);
+    ac.moving = ac.landedState === 1 ? false : speed != null && speed >= 1;
+    ac.currentTask = ac.moving ? "EN_ROUTE" : "IDLE";
+  }
+
+  for (const [id] of state) {
+    const lastSeen = lastSeenAt.get(id) ?? now;
+    if (now - lastSeen <= STALE_TIMEOUT_MS) continue;
+    lastSeenAt.delete(id);
+    state.delete(id);
   }
 
   return state;
 }
 
-// Geofence/çarpışma tespiti — pozisyondan bağımsız fonksiyonlar, simülasyon
-// motorunun kullandığı algoritmaların aynısı WS'den gelen konumlara da uygulanır.
-// YERİNDE MUTASYON: eskiden `{...ac, geofenceAlert, collisionAlert}` ile tüm
-// filo her frame'de yeniden kuruluyordu — artık mevcut nesnelerin SADECE bu
-// iki alanı yazılır. NOT: engine/simulationEngine.js'in KENDİ markCollisions'ı
-// (SIM motoru tarafından, immutable-list mimarisiyle kullanılıyor) kasıtlı
-// olarak BURADA yeniden kullanılmıyor — o fonksiyon yeni nesneler DÖNDÜRÜR,
-// bu dosyanın "yerinde mutasyon" hedefiyle çelişir; bu yüzden küçük, yerel bir
-// eşdeğeri (markCollisionsInPlace) tanımlanıyor.
-function markCollisionsInPlace(list, pairs, onAlert) {
-  const byId = new Map(list.map(ac => [ac.id, ac]));
-  pairs.forEach(([idA, idB]) => {
+export function applyOperationalDetection(list, onAlert = () => {}) {
+  for (const ac of list) ac.collisionAlert = false;
+  const positioned = list.filter(ac => Array.isArray(ac.currentCoords));
+  const pairs = detectCollisionsGrid(positioned, COLLISION_HORIZONTAL_METERS * DEGREES_PER_METER);
+  const byId = new Map(positioned.map(ac => [ac.id, ac]));
+
+  for (const [idA, idB] of pairs) {
     const a = byId.get(idA);
     const b = byId.get(idB);
-    if (a) a.collisionAlert = true;
-    if (b) b.collisionAlert = true;
-    if (a && b) onAlert(`COL:${idA}-${idB}`, `CRITICAL DISTANCE — ${a.name} ↔ ${b.name}`, "danger");
-  });
-}
-
-export function applyDetection(list, onAlert = () => {}) {
-  list.forEach(ac => {
-    ac.geofenceAlert = !inGeofence(ac.currentCoords, ac.origin);
-    ac.collisionAlert = false; // her frame sıfırlanır, aşağıda sadece güncel çarpışan çiftler yeniden işaretlenir
-  });
-  const pairs = detectCollisions(list, COLLISION_DIST_DEG);
-  if (pairs.length) markCollisionsInPlace(list, pairs, onAlert);
+    if (!a || !b) continue;
+    const aAlt = finite(a.altitudeMslFt);
+    const bAlt = finite(b.altitudeMslFt);
+    if (aAlt != null && bAlt != null) {
+      const verticalMeters = Math.abs(aAlt - bAlt) / 3.280839895;
+      if (verticalMeters >= COLLISION_VERTICAL_METERS) continue;
+    }
+    a.collisionAlert = true;
+    b.collisionAlert = true;
+    onAlert(`COL:${idA}-${idB}`, `CRITICAL PROXIMITY - ${a.name} / ${b.name}`, "danger");
+  }
   return list;
 }

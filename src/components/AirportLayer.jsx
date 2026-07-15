@@ -20,8 +20,6 @@ import * as Cesium from "cesium";
 import { latLngToCartesian, worldToWindowPx, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { getAirportIconCanvas } from "../engine/iconCache.js";
 import { loadAirports } from "../engine/airportData.js";
-import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
-import { useVerticalDatum } from "../hooks/useVerticalDatum.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 import Icon from "./icons/Icon.jsx";
 
@@ -63,7 +61,6 @@ export default function AirportLayer({
   onSelectAirport = () => {},
   sidebarWidth = 208,
 }) {
-  const verticalDatum = useVerticalDatum();
   const [airports, setAirports] = useState([]);
   const [renderAirports, setRenderAirports] = useState([]);
   const [labelItems, setLabelItems] = useState([]);
@@ -117,12 +114,8 @@ export default function AirportLayer({
 
     renderAirports.forEach(a => {
       const size = ICON_SIZE[a.type] ?? 16;
-      const publishedMslMeters = Number.isFinite(a.elevationFt) ? a.elevationFt * 0.3048 : null;
-      const ellipsoidHeight = publishedMslMeters == null
-        ? null
-        : operatorMslToEllipsoidMeters(publishedMslMeters, a.coordinates[0], a.coordinates[1]);
       const billboard = collection.add({
-        position: latLngToCartesian(a.coordinates, ellipsoidHeight ?? 0),
+        position: latLngToCartesian(a.coordinates),
         // Without this, the billboard sits at literal ellipsoid height 0 (sea
         // level datum) while the real terrain surface under it (see
         // cesiumProviders.js — actual quantized-mesh data is loaded, not the
@@ -131,9 +124,7 @@ export default function AirportLayer({
         // real airport location — it appears shifted to a nearby spot rather
         // than sitting on the airport itself. CLAMP_TO_GROUND re-projects the
         // billboard onto the actual terrain surface at this lat/lng every frame.
-        heightReference: ellipsoidHeight == null
-          ? Cesium.HeightReference.CLAMP_TO_GROUND
-          : Cesium.HeightReference.NONE,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         image: getAirportIconCanvas(a.type, String(a.id) === selectedIdRef.current),
         width: size, height: size,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
@@ -147,7 +138,7 @@ export default function AirportLayer({
       safeViewerCleanup(viewer, () => viewer.scene.primitives.remove(collection));
       billboardByIdRef.current = new Map();
     };
-  }, [viewer, visible, renderAirports, verticalDatum.ready]);
+  }, [viewer, visible, renderAirports]);
 
   useEffect(() => {
     const map = billboardByIdRef.current;
@@ -240,11 +231,7 @@ function AirportTooltip({ viewer, airport, sticky, onClose, sidebarWidth }) {
       // Same fix as the billboard's heightReference above — project from the
       // real terrain height at this airport, not sea level, or the tooltip
       // drifts off the (now correctly clamped) icon on angled camera views.
-      const publishedMslMeters = Number.isFinite(airport.elevationFt) ? airport.elevationFt * 0.3048 : null;
-      const publishedEllipsoidHeight = publishedMslMeters == null
-        ? null
-        : operatorMslToEllipsoidMeters(publishedMslMeters, airport.coordinates[0], airport.coordinates[1]);
-      const anchorHeight = publishedEllipsoidHeight ?? groundRenderHeightMeters(viewer, airport.coordinates) ?? 0;
+      const anchorHeight = groundRenderHeightMeters(viewer, airport.coordinates) ?? 0;
       const win = worldToWindowPx(viewer, airport.coordinates, anchorHeight);
       if (!win || win.x < sidebarWidth) { el.style.display = "none"; return; }
       el.style.display = "flex";

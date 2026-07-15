@@ -6,7 +6,7 @@
 
 import { useEffect, useState } from "react";
 import * as Cesium from "cesium";
-import { ATATURK_COORDS } from "../services/TelemetryData.js";
+import { GEODESY_CONFIG } from "../config/geodesy.js";
 import {
   createImageryProvider, createLocalTerrainProvider, applyTerrainAwareCameraSettings,
 } from "../engine/cesiumProviders.js";
@@ -55,7 +55,12 @@ export function useCesiumViewer(mapDivRef) {
     createLocalTerrainProvider().then((terrainProvider) => {
       if (cancelled) return;
       v.terrainProvider = terrainProvider;
-      setMapSource(s => ({ ...s, terrain: terrainProvider instanceof Cesium.EllipsoidTerrainProvider ? "flat" : "local" }));
+      setMapSource(s => ({
+        ...s,
+        terrain: terrainProvider instanceof Cesium.EllipsoidTerrainProvider
+          ? "flat"
+          : terrainProvider.terrainTier ?? "local",
+      }));
       v.scene.requestRender();
     });
 
@@ -115,9 +120,10 @@ export function useCesiumViewer(mapDivRef) {
     // lookAt is the correct primitive for "keep this point centered while
     // orbiting at a given heading/pitch/range" — it derives the eye position
     // FROM the target instead, so ATATURK_COORDS stays framed in view.
+    const initialView = GEODESY_CONFIG.initialView;
     v.camera.lookAt(
-      Cesium.Cartesian3.fromDegrees(ATATURK_COORDS[1], ATATURK_COORDS[0], 0),
-      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), 6000)
+      Cesium.Cartesian3.fromDegrees(initialView.longitude, initialView.latitude, 0),
+      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), initialView.rangeMeters)
     );
     // KRİTİK: camera.lookAt() sadece BİR KERELİK bir çerçeveleme değil — kamerayı
     // KALICI olarak bu hedefe göreli özel bir `camera.transform` moduna sokar.

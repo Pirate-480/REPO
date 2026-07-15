@@ -18,7 +18,7 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
   // a zone/measurement/target being drag-edited elsewhere.
   const items = useStableFilteredList(drawingStore.drawings, isRoute);
 
-  const onFinish = (waypoints) => {
+  const onFinish = async (waypoints) => {
     if (waypoints && waypoints.length >= 2) {
       drawingStore.add("route", waypoints, {
         name: "",
@@ -26,26 +26,28 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
         altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
       });
     }
+    setInteractionMode("NORMAL");
     if (selection.selectedRef.current.size > 0) {
-      engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
-      selection.clearSelection();
+      const result = await engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
+      if (result?.ok === false) notify(result.error);
+      else selection.clearSelection();
     } else {
       // Sessizce hiçbir şey olmaması ("uçaklar rotayı takip etmiyor" şikayeti)
       // kafa karıştırıcıydı — seçim yokken çizilen rotanın SADECE kaydedildiğini,
       // hiçbir İHA'ya gönderilmediğini açıkça bildir.
       notify("Route saved but not sent to any UAV (nothing was selected) — open it from the Routes list and use \"Send Selected UAVs to This Route\" to assign it later.");
     }
-    setInteractionMode("NORMAL");
   };
 
   // Kayıtlı/düzenlenen bir rotayı (RouteDetailsPanel — ters çevrilmiş veya
   // waypoint'leri elle değiştirilmiş hâliyle) seçili İHA'lara GÖNDERİR.
   // Kaydetme (drawingStore.update) sadece kalıcılığı sağlar, uçan filoya
   // hiçbir komut basmaz.
-  const sendToSelection = (waypoints) => {
+  const sendToSelection = async (waypoints) => {
     if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 2) return;
-    engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
-    selection.clearSelection();
+    const result = await engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
+    if (result?.ok === false) notify(result.error);
+    else selection.clearSelection();
   };
 
   return {

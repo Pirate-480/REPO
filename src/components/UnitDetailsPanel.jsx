@@ -5,9 +5,8 @@
 
 import { useState } from "react";
 import {
-  RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, ATATURK_COORDS, ADANA_COORDS, RISK_LEVELS,
+  RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, RISK_LEVELS,
 } from "../services/TelemetryData.js";
-import { TICK_MS, BATTERY_DRAIN_PER_TICK, FUEL_DRAIN_PER_TICK } from "../engine/simulationEngine.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { groundElevationMeters } from "../engine/cesiumInteraction.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
@@ -19,7 +18,7 @@ import Icon from "./icons/Icon.jsx";
 
 // targets/markers: drawingStore's type==="target"/"marker" drawings — feed the
 // "Marker/Target Distance" dropdown.
-// weatherRef: the wind ref returned by useSimulationEngine/useTelemetrySocket.
+// weatherRef: the latest wind data reported by the telemetry source.
 // onCenterAircraft([lat,lng]) / onOpenSwapModal(aircraftId): actions from MapWindow.
 export default function UnitDetailsPanel({
   displayData, missions = [], targets = [], markers = [],
@@ -51,38 +50,28 @@ export default function UnitDetailsPanel({
 
 // Rough euclidean-degree distance converted to km (1° ≈ 111km) — same formula as geoDist
 function distKm(a, b) {
-  const dl = a[0] - b[0], dn = a[1] - b[1];
-  return Math.sqrt(dl * dl + dn * dn) * 111;
-}
-
-function originBaseCoords(origin) {
-  return origin === "ADANA" ? ADANA_COORDS : ATATURK_COORDS;
-}
-
-// Estimated minutes remaining until the RTB threshold — derived from the real
-// drain rate (BATTERY_DRAIN_PER_TICK).
-function estimateBatteryMinutes(battery) {
-  const remaining = battery - RTB_BATTERY_THRESHOLD;
-  if (remaining <= 0) return 0;
-  const ticksLeft = remaining / BATTERY_DRAIN_PER_TICK;
-  return (ticksLeft * TICK_MS) / 1000 / 60;
-}
-
-// Estimated range (km) at current fuel + speed (assumed constant) — same
-// pattern as estimateBatteryMinutes, just no threshold (fuel doesn't trigger
-// RTB, see simulationEngine.js's FUEL_DRAIN_PER_TICK comment) — runs until fuel hits zero.
-function estimateFuelRangeKm(fuel, speed) {
-  if (fuel <= 0) return 0;
-  const ticksLeft = fuel / FUEL_DRAIN_PER_TICK;
-  const secondsLeft = (ticksLeft * TICK_MS) / 1000;
-  return secondsLeft * (speed / 3600);
+  if (!Array.isArray(a) || !Array.isArray(b)) return null;
+  const lat1 = a[0] * Math.PI / 180;
+  const lat2 = b[0] * Math.PI / 180;
+  const dLat = lat2 - lat1;
+  const dLon = (b[1] - a[1]) * Math.PI / 180;
+  const h = Math.sin(dLat / 2) ** 2
+    + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6371.0088 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
 }
 
 // Formats seconds as "Xm Ys" — same logic as DivePredictionLayer.jsx, kept
 // local since it's not large enough to warrant sharing between the two files.
 function formatEta(seconds) {
+  if (!Number.isFinite(seconds)) return null;
   const s = Math.round(seconds);
   return s >= 60 ? `${Math.floor(s / 60)}m ${s % 60}s` : `${s}s`;
+}
+
+function formatTelemetryNumber(value, digits = 0) {
+  return Number.isFinite(value)
+    ? Number(value).toLocaleString(undefined, { maximumFractionDigits: digits })
+    : null;
 }
 
 // Same order/codes as RouteOptimizer.js's WIND_DIRS (N=0°, clockwise in 45° steps)
@@ -100,10 +89,15 @@ function AircraftCard({
   const [distTargetKey, setDistTargetKey] = useState("");
   const [activeTab, setActiveTab] = useState("flight");
 
-  const batClass = ac.battery < RTB_BATTERY_THRESHOLD ? "crit" : ac.battery < 25 ? "warn" : "";
-  const fuelClass = ac.fuel < 15 ? "crit" : ac.fuel < 30 ? "warn" : "";
-  const sigClass = ac.signalStrength < LOW_SIGNAL_THRESHOLD ? "crit"
-                 : ac.signalStrength < 50 ? "warn" : "good";
+  const batClass = Number.isFinite(ac.battery)
+    ? ac.battery < RTB_BATTERY_THRESHOLD ? "crit" : ac.battery < 25 ? "warn" : ""
+    : "";
+  const fuelClass = Number.isFinite(ac.fuel)
+    ? ac.fuel < 15 ? "crit" : ac.fuel < 30 ? "warn" : ""
+    : "";
+  const sigClass = Number.isFinite(ac.signalStrength)
+    ? ac.signalStrength < LOW_SIGNAL_THRESHOLD ? "crit" : ac.signalStrength < 50 ? "warn" : "good"
+    : "";
   const status   = ac.geofenceAlert  ? "GEOFENCE BREACH"
                  : ac.collisionAlert ? "COLLISION RISK"
                  : ac.rtb            ? "RETURNING TO BASE"
@@ -119,26 +113,26 @@ function AircraftCard({
   const selectedDistTarget = distanceOptions.find(o => o.key === distTargetKey) || null;
 
   const wind = weatherRef?.current;
-  // wind.degree: precise degree from the real backend (WS mode) — absent in
-  // SIM mode, falls back to the 8-point compass code (WIND_DIR_DEGREES).
   const windDeg = wind ? (wind.degree ?? (wind.dir != null ? WIND_DIR_DEGREES[wind.dir] : null)) : null;
   const windDirLabel = wind?.dir ?? null;
 
-  const riskScore = ac.riskScore ?? 0;
-  const riskLevel = RISK_LEVELS[ac.riskLevel] ?? RISK_LEVELS.NONE;
-  const altitudeMslFt = Number(ac.altitude) || 0;
-  const altitudeMslM = feetToMeters(altitudeMslFt);
-  const altitudeEllipsoidM = operatorMslToEllipsoidMeters(
-    altitudeMslM,
-    ac.currentCoords[0],
-    ac.currentCoords[1],
-  ) ?? altitudeMslM;
-  const altitudeEllipsoidFt = metersToFeet(altitudeEllipsoidM);
+  const riskScore = Number.isFinite(ac.riskScore) ? ac.riskScore : null;
+  const riskLevel = riskScore == null ? null : RISK_LEVELS[ac.riskLevel] ?? RISK_LEVELS.NONE;
+  const altitudeMslFt = Number.isFinite(ac.altitudeMslFt)
+    ? ac.altitudeMslFt
+    : Number.isFinite(ac.altitude) ? ac.altitude : null;
+  const altitudeMslM = altitudeMslFt == null ? null : feetToMeters(altitudeMslFt);
+  const convertedEllipsoidM = altitudeMslM == null
+    ? null
+    : operatorMslToEllipsoidMeters(altitudeMslM, ac.currentCoords[0], ac.currentCoords[1]);
+  const altitudeEllipsoidFt = Number.isFinite(ac.altitudeEllipsoidFt)
+    ? ac.altitudeEllipsoidFt
+    : Number.isFinite(convertedEllipsoidM) ? metersToFeet(convertedEllipsoidM) : null;
   const terrainMslM = viewer ? groundElevationMeters(viewer, ac.currentCoords) : null;
-  const altitudeAglFt = Number.isFinite(terrainMslM)
+  const altitudeAglFt = Number.isFinite(terrainMslM) && altitudeMslM != null
     ? Math.max(0, metersToFeet(altitudeMslM - terrainMslM))
     : null;
-  const baro = barometerReading(altitudeMslFt, barometer);
+  const baro = altitudeMslFt == null ? null : barometerReading(altitudeMslFt, barometer);
 
   const hasAlert = ac.geofenceAlert || ac.collisionAlert;
   const alertParts = [];
@@ -166,14 +160,14 @@ function AircraftCard({
           <Metric
             label={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "Altitude WGS84" : "Altitude MSL"}
             value={datumMode === DATUM_DISPLAY_MODE.WGS84
-              ? Math.round(altitudeEllipsoidFt).toLocaleString()
-              : altitudeMslFt.toLocaleString()}
+              ? formatTelemetryNumber(altitudeEllipsoidFt)
+              : formatTelemetryNumber(altitudeMslFt)}
             unit=" FT"
           />
-          <Metric label="Battery" value={`${ac.battery.toFixed(0)}`} unit="%" cls={batClass}/>
-          <Metric label="Fuel" value={`${ac.fuel.toFixed(0)}`} unit="%" cls={fuelClass}/>
-          <Metric label="Range" value={estimateFuelRangeKm(ac.fuel, ac.speed).toFixed(0)} unit=" km"/>
-          <Metric label="Heading" value={`${ac.heading}`}           unit="°"/>
+          <Metric label="Battery" value={formatTelemetryNumber(ac.battery)} unit="%" cls={batClass}/>
+          <Metric label="Fuel" value={formatTelemetryNumber(ac.fuel)} unit="%" cls={fuelClass}/>
+          <Metric label="Range" value={formatTelemetryNumber(ac.rangeKm)} unit=" km"/>
+          <Metric label="Heading" value={formatTelemetryNumber(ac.heading)} unit="°"/>
           <Metric label="Signal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
           <Metric label="Origin"   value={ac.origin}                  unit="" small/>
         </div>
@@ -182,32 +176,32 @@ function AircraftCard({
       {activeTab === "flight" && <TelemetrySection title={datumMode === DATUM_DISPLAY_MODE.COMBINED ? "Altitude References" : "Altitude Reference"}>
         <div className="telemetry-panel__grid">
           {datumMode !== DATUM_DISPLAY_MODE.WGS84 && (
-            <Metric label="MSL (EGM96)" value={Math.round(altitudeMslFt).toLocaleString()} unit=" FT"/>
+            <Metric label="MSL (EGM96)" value={formatTelemetryNumber(altitudeMslFt)} unit=" FT"/>
           )}
           <Metric label="AGL" value={altitudeAglFt == null ? "Terrain pending" : Math.round(altitudeAglFt).toLocaleString()} unit={altitudeAglFt == null ? "" : " FT"} small={altitudeAglFt == null}/>
           {datumMode !== DATUM_DISPLAY_MODE.EGM96 && (
-            <Metric label="WGS84 Ellipsoid h" value={Math.round(altitudeEllipsoidFt).toLocaleString()} unit=" FT"/>
+            <Metric label="WGS84 Ellipsoid h" value={formatTelemetryNumber(altitudeEllipsoidFt)} unit=" FT"/>
           )}
-          <Metric label="Baro Indicated" value={Math.round(baro.indicatedAltitudeFt).toLocaleString()} unit=" FT"/>
-          <Metric label="Pressure Altitude" value={Math.round(baro.pressureAltitudeFt).toLocaleString()} unit=" FT"/>
-          <Metric label="Altimeter" value={baro.qnhHpa.toFixed(2)} unit={` hPa / ${baro.mode === "STANDARD" ? "STD" : baro.mode === "MANUAL_QNH" ? "MAN" : "AUTO"}`}/>
+          <Metric label="Baro Indicated" value={formatTelemetryNumber(baro?.indicatedAltitudeFt)} unit=" FT"/>
+          <Metric label="Pressure Altitude" value={formatTelemetryNumber(baro?.pressureAltitudeFt)} unit=" FT"/>
+          <Metric label="Altimeter" value={Number.isFinite(baro?.qnhHpa) ? baro.qnhHpa.toFixed(2) : null} unit={baro ? ` hPa / ${baro.mode === "STANDARD" ? "STD" : baro.mode === "MANUAL_QNH" ? "MAN" : "AUTO"}` : ""}/>
         </div>
       </TelemetrySection>}
 
       {activeTab === "systems" && <TelemetrySection title="Safety & Link" compact>
         <TelemetryMeter
           label="Risk Score"
-          value={`${riskScore.toFixed(0)} - ${riskLevel.label}`}
-          width={riskScore}
-          color={riskLevel.color}
+          value={riskScore == null ? "Unavailable" : `${riskScore.toFixed(0)} - ${riskLevel.label}`}
+          width={riskScore ?? 0}
+          color={riskLevel?.color ?? "var(--c-muted)"}
         />
         <TelemetryMeter
           label="Signal (RSSI)"
-          value={ac.signalStrength}
-          width={ac.signalStrength}
+          value={Number.isFinite(ac.signalStrength) ? ac.signalStrength : "Unavailable"}
+          width={ac.signalStrength ?? 0}
           fillClass={sigClass}
         />
-        {ac.signalStrength < LOW_SIGNAL_THRESHOLD && (
+        {Number.isFinite(ac.signalStrength) && ac.signalStrength < LOW_SIGNAL_THRESHOLD && (
           <div className="link-warn"><Icon name="warning" size={12}/> Link Loss Risk</div>
         )}
         <div className={`unit-alert-line ${hasAlert ? "crit" : "ok"}`}>
@@ -223,15 +217,17 @@ function AircraftCard({
             value={`${ac.currentCoords[0].toFixed(4)}`}
             unit={`, ${ac.currentCoords[1].toFixed(4)}`}
             small/>
-          {ac.moving ? (
+          {ac.moving && Array.isArray(ac.targetCoords) ? (
             <>
               <Metric label="Target Position"
                 value={`${ac.targetCoords[0].toFixed(4)}`}
                 unit={`, ${ac.targetCoords[1].toFixed(4)}`}
                 small/>
-              <Metric label="Distance to Target" value={distKm(ac.currentCoords, ac.targetCoords).toFixed(1)} unit=" km"/>
+              <Metric label="Distance to Target" value={formatTelemetryNumber(distKm(ac.currentCoords, ac.targetCoords), 1)} unit=" km"/>
               <Metric label="ETA to Target"
-                value={formatEta(distKm(ac.currentCoords, ac.targetCoords) / Math.max(1, ac.speed) * 3600)}
+                value={Number.isFinite(ac.speed) && ac.speed > 0
+                  ? formatEta(distKm(ac.currentCoords, ac.targetCoords) / ac.speed * 3600)
+                  : null}
                 unit=""/>
             </>
           ) : (
@@ -244,10 +240,16 @@ function AircraftCard({
       {activeTab === "mission" && <TelemetrySection title="Flight Status">
         <div className="telemetry-panel__grid">
           <Metric label="Distance to Base"
-            value={distKm(ac.currentCoords, originBaseCoords(ac.origin)).toFixed(1)} unit=" km"/>
+            value={Array.isArray(ac.homeCoords) ? formatTelemetryNumber(distKm(ac.currentCoords, ac.homeCoords), 1) : null} unit=" km"/>
           <Metric label="Battery Life Left"
-            value={ac.rtb ? "Returning" : ac.battery <= RTB_BATTERY_THRESHOLD ? "At Threshold" : Math.round(estimateBatteryMinutes(ac.battery))}
-            unit={ac.rtb || ac.battery <= RTB_BATTERY_THRESHOLD ? "" : " min"}
+            value={ac.rtb
+              ? "Returning"
+              : Number.isFinite(ac.batteryTimeRemainingSeconds)
+                ? formatEta(ac.batteryTimeRemainingSeconds)
+                : Number.isFinite(ac.battery) && ac.battery <= RTB_BATTERY_THRESHOLD
+                  ? "At Threshold"
+                  : null}
+            unit=""
             cls={batClass}/>
           <Metric label="Logged Trail Points" value={ac.trail?.length ?? 0} unit=""/>
           <Metric label="Fleet No." value={ac.id} unit=""/>
@@ -281,7 +283,7 @@ function AircraftCard({
           </select>
           {selectedDistTarget && (
             <div className="telemetry-distance-result">
-              <Metric label="Distance" value={distKm(ac.currentCoords, selectedDistTarget.coordinates).toFixed(1)} unit=" km"/>
+              <Metric label="Distance" value={formatTelemetryNumber(distKm(ac.currentCoords, selectedDistTarget.coordinates), 1)} unit=" km"/>
             </div>
           )}
         </TelemetrySection>
@@ -342,8 +344,14 @@ function MultiSummary({
   const goNext = () => setIdx(i => (i + 1) % aircraft.length);
   const goPrev = () => setIdx(i => (i - 1 + aircraft.length) % aircraft.length);
 
-  const avgBat  = (aircraft.reduce((s,a) => s + a.battery, 0)  / aircraft.length).toFixed(0);
-  const avgSpd  = Math.round(aircraft.reduce((s,a) => s + a.speed, 0)   / aircraft.length);
+  const knownBatteries = aircraft.map(a => a.battery).filter(Number.isFinite);
+  const knownSpeeds = aircraft.map(a => a.speed).filter(Number.isFinite);
+  const avgBat = knownBatteries.length
+    ? knownBatteries.reduce((sum, value) => sum + value, 0) / knownBatteries.length
+    : null;
+  const avgSpd = knownSpeeds.length
+    ? knownSpeeds.reduce((sum, value) => sum + value, 0) / knownSpeeds.length
+    : null;
   const moving  = aircraft.filter(a => a.moving).length;
   const alerts  = aircraft.filter(a => a.geofenceAlert || a.collisionAlert).length;
 
@@ -353,8 +361,8 @@ function MultiSummary({
         <div className="telemetry-panel__grid telemetry-panel__grid--summary">
           <Metric label="Units"     value={aircraft.length} unit=""/>
           <Metric label="En Route" value={moving}          unit=""/>
-          <Metric label="Avg. Battery"  value={avgBat}          unit="%" cls={avgBat<20?"crit":avgBat<30?"warn":""}/>
-          <Metric label="Avg. Speed"   value={avgSpd}          unit=" km/h"/>
+          <Metric label="Avg. Battery" value={formatTelemetryNumber(avgBat)} unit="%" cls={avgBat != null && avgBat < 20 ? "crit" : avgBat != null && avgBat < 30 ? "warn" : ""}/>
+          <Metric label="Avg. Speed" value={formatTelemetryNumber(avgSpd)} unit=" km/h"/>
           {alerts > 0 && <Metric label="Alerts" value={alerts} unit="" cls="crit"/>}
         </div>
       </TelemetrySection>
@@ -444,6 +452,7 @@ function TelemetrySection({ title, children, compact = false }) {
 }
 
 function TelemetryMeter({ label, value, width, color = null, fillClass = "" }) {
+  const safeWidth = Number.isFinite(width) ? Math.max(0, Math.min(100, width)) : 0;
   return (
     <div className="telemetry-meter">
       <div className="telemetry-meter__label">
@@ -453,7 +462,7 @@ function TelemetryMeter({ label, value, width, color = null, fillClass = "" }) {
       <div className="signal-bar">
         <div
           className={`signal-bar__fill ${fillClass}`}
-          style={{ width:`${width}%`, ...(color ? { background: color } : {}) }}
+          style={{ width:`${safeWidth}%`, ...(color ? { background: color } : {}) }}
         />
       </div>
     </div>
@@ -462,11 +471,12 @@ function TelemetryMeter({ label, value, width, color = null, fillClass = "" }) {
 
 // ── Metric box helper ──────────────────────────────────────────
 function Metric({ label, value, unit, cls="", small=false }) {
+  const available = value !== null && value !== undefined && value !== "";
   return (
     <div className="tel-metric">
       <span className="tel-metric__label">{label}</span>
       <span className={`tel-metric__val ${cls} ${small ? "small" : ""}`}>
-        {value}<span className="tel-metric__unit">{unit}</span>
+        {available ? value : "Unavailable"}<span className="tel-metric__unit">{available ? unit : ""}</span>
       </span>
     </div>
   );

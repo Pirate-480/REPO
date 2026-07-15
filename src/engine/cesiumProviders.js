@@ -10,6 +10,7 @@
 
 import * as Cesium from "cesium";
 import { DatumTerrainProvider } from "./datumTerrainProvider.js";
+import { FallbackTerrainProvider } from "./fallbackTerrainProvider.js";
 import { loadVerticalDatumModels } from "./verticalDatum.js";
 import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 
@@ -21,6 +22,14 @@ import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 //   public/assets/terrain/                — quantized-mesh (layer.json + karolar)
 export const LOCAL_TILES_URL_TEMPLATE = "assets/tiles/{z}/{x}/{y}.png";
 export const LOCAL_TERRAIN_URL = "assets/terrain";
+export const LOCAL_TERRAIN_COVERAGE = Object.freeze({
+  west: 25,
+  south: 35,
+  east: 45,
+  north: 43,
+});
+
+const MINIMUM_REGIONAL_TERRAIN_LEVEL = 4;
 
 // Yerel karo sunucusundan okuyan senkron bir ImageryProvider — Cesium Ion'a
 // veya Google'a hiçbir istek atmaz. UrlTemplateImageryProvider'ın kendisi
@@ -140,10 +149,15 @@ export async function createImageryProvider() {
 export async function createLocalTerrainProvider() {
   try {
     const source = await Cesium.CesiumTerrainProvider.fromUrl(LOCAL_TERRAIN_URL, {
-      requestVertexNormals: true,
+      requestVertexNormals: false,
     });
     await loadVerticalDatumModels();
-    return new DatumTerrainProvider(source);
+    const regional = new DatumTerrainProvider(source, { coverage: LOCAL_TERRAIN_COVERAGE });
+    const globalFallback = new Cesium.EllipsoidTerrainProvider({ tilingScheme: source.tilingScheme });
+    return new FallbackTerrainProvider(regional, globalFallback, {
+      coverage: LOCAL_TERRAIN_COVERAGE,
+      minimumPrimaryLevel: MINIMUM_REGIONAL_TERRAIN_LEVEL,
+    });
   } catch (err) {
     console.warn(
       `Yerel arazi sunucusuna ulaşılamadı ("${LOCAL_TERRAIN_URL}") — düz zemine (EllipsoidTerrainProvider) düşülüyor. ` +

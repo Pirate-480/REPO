@@ -1,5 +1,5 @@
 // components/MapWindow.jsx — GCS v4.0 (Cesium 2.5D)
-// İnce orkestratör: simülasyon motoru (useSimulationEngine), seçim (useSelection),
+// Thin orchestrator: live telemetry, selection, map tools, and overlays.
 // throttled snapshot (useThrottledSnapshot) ve harita etkileşimi (useMapInteractions)
 // hook'larını birleştirir; her çizim aracının (bölge/rota/hedef/ölçüm) kendi mod
 // aç/kapa + kaydet/sil/düzenle mantığı kendi hook'unda yaşar (useZoneTool,
@@ -12,8 +12,7 @@ import "cesium/Build/Cesium/Widgets/widgets.css";
 import { latLngToCartesian, groundRenderHeightMeters } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
-import { useSimulationEngine } from "../hooks/useSimulationEngine.js";
-import { useHybridEngine } from "../hooks/useHybridEngine.js";
+import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
@@ -71,13 +70,12 @@ import DrawingEditHandlesLayer from "./DrawingEditHandlesLayer.jsx";
 import PinpointCaptureLayer from "./PinpointCaptureLayer.jsx";
 import AirportLayer from "./AirportLayer.jsx";
 import AirspaceLayer from "./AirspaceLayer.jsx";
+import GraticuleLayer from "./GraticuleLayer.jsx";
 import SwarmSwapModal from "./SwarmSwapModal.jsx";
 import SwarmCreateModal from "./SwarmCreateModal.jsx";
 import EditComparisonModal from "./EditComparisonModal.jsx";
 
 const isMarker = (d) => d.type === "marker";
-
-const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
 
 function nextPopupSlot(popups) {
   const usedSlots = new Set(popups.map(popup => popup.slot));
@@ -115,24 +113,15 @@ function toggleInspectionPin(popups, subjectId) {
 }
 
 export default function MapWindow() {
-  //Sistem ayaga kalktiginda kac adet ucan arac olacagini belirler.
-  const [aircraftCount, setAircraftCount] = useState(25);
-  const [dataSource, setDataSource] = useState("SIM"); 
   const drawingStore = useDrawingStore();
-  const simEngine = useSimulationEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "SIM");
-  // "Canlı (WS)" artık GERÇEK Python backend'ine bağlanır (bkz. hooks/useHybridEngine.js
-  // dosya başı yorumu) — hibrit model: bekleyen filo yerel SIM motorundan,
-  // dispatch edilen uçaklar gerçek backend mission'ından gelir. Eski mock WS
-  // (useTelemetrySocket.js) silinmedi ama artık burada çağrılmıyor.
-  const wsEngine  = useHybridEngine(aircraftCount, drawingStore.drawingsRef, dataSource === "WS");
-  const engine    = dataSource === "SIM" ? simEngine : wsEngine;
+  const engine = useTelemetrySocket(true);
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
   const timeline = useMissionTimeline({
     aircraft: acs,
     missions,
     alertLogRef: engine.alertLogRef,
-    source: dataSource,
+    source: "MAVLINK",
   });
   // See useStableFilteredList.js — stable across unrelated store mutations
   // (a different drawing type/record changing, including every ~30Hz commit
@@ -339,22 +328,47 @@ export default function MapWindow() {
 
   const handleFormationChange = (mode) => setFormation(mode);
 
-  const handleRTB = () => {
-    if (selection.selectedRef.current.size === 0) return;
+  const handleSendSelectedToTarget = async (coordinate) => {
+    if (selection.selectedRef.current.size === 0) return { ok: false };
+    const result = await engine.sendToTarget(coordinate, selection.selectedRef.current, formationRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return result;
+    }
+    setTargetCoord(coordinate);
+    selection.clearSelection();
+    mapNotice.show("Target command acknowledged");
+    return result;
+  };
 
-    engine.sendRTB(selection.selectedRef.current);
+  const handleRTB = async () => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendRTB(selection.selectedRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
     selection.clearSelection();
   };
 
   const handleDisbandSwarm = () => {
     if (selection.selectedRef.current.size === 0) return;
-    engine.disbandSwarm(selection.selectedRef.current);
+    const result = engine.disbandSwarm(selection.selectedRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
     selection.clearSelection();
   };
 
   const handleConfirmSwarmCreate = (name) => {
     if (selection.selectedRef.current.size < 2) return;
-    const newSwarmId = engine.formSwarm(selection.selectedRef.current);
+    const result = engine.formSwarm(selection.selectedRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    const newSwarmId = result?.swarmId ?? result;
     if (newSwarmId != null && name) {
       setSwarmNames(prev => ({ ...prev, [newSwarmId]: name }));
     }
@@ -363,21 +377,33 @@ export default function MapWindow() {
 
   const handleToggleDive = () => setDiveEnabled(v => !v);
 
-  const handleCircularLoiter = (radiusMeters) => {
+  const handleCircularLoiter = async (radiusMeters) => {
     if (selection.selectedRef.current.size === 0) return;
-    engine.sendLoiter({ mode: "CIRCULAR", radiusMeters }, selection.selectedRef.current, formationRef.current);
+    const result = await engine.sendLoiter({ mode: "CIRCULAR", radiusMeters }, selection.selectedRef.current, formationRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
     mapNotice.show(`Circular loiter updated · ${Math.round(radiusMeters)} m radius`);
   };
 
-  const handleFreeformLoiter = (waypoints) => {
+  const handleFreeformLoiter = async (waypoints) => {
     if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 3) return;
-    engine.sendLoiter({ mode: "FREEFORM", waypoints }, selection.selectedRef.current, formationRef.current);
+    const result = await engine.sendLoiter({ mode: "FREEFORM", waypoints }, selection.selectedRef.current, formationRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
     mapNotice.show("Freeform loiter updated from saved route");
   };
 
-  const handleStopLoiter = () => {
+  const handleStopLoiter = async () => {
     if (selection.selectedRef.current.size === 0) return;
-    engine.stopLoiter(selection.selectedRef.current);
+    const result = await engine.stopLoiter(selection.selectedRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
     mapNotice.show("Loiter stopped at current position");
   };
 
@@ -488,28 +514,6 @@ export default function MapWindow() {
     handleCloseSwapModal();
   };
 
-  const handleAircraftCountChange = (count) => {
-    setAircraftCount(count);
-    engine.resetFleet(count);
-    selection.clearSelection();
-    setUnitPopups([]);
-    setTargetCoord(null);
-    blackbox.close();
-    handleFormationChange("NONE");
-  };
-
-  const handleDataSourceChange = (next) => {
-    if (next === dataSource) return;
-    setDataSource(next);
-    selection.clearSelection();
-    setUnitPopups([]);
-    setTargetCoord(null);
-    blackbox.close();
-    handleFormationChange("NONE");
-    // simEngine/wsEngine kendi `active` geçişiyle zaten sıfırlanır (WS bağlanır,
-    // SIM'in interval'i durur) — burada ayrıca resetFleet çağırmaya gerek yok.
-  };
-
   useEffect(() => {
     const clockTimer = setInterval(() => setClock(new Date()), 1000);
     return () => clearInterval(clockTimer);
@@ -573,6 +577,7 @@ export default function MapWindow() {
         diveEnabled={diveEnabled}
         onToggleDive={handleToggleDive}
         showHint={hudConfig.showCommandHint}
+        commandCapabilities={engine.commandCapabilities}
       />
 
       <SidePanel
@@ -585,12 +590,10 @@ export default function MapWindow() {
         onOpenReport={blackbox.open}
         onSelectMany={selection.selectMany}
         alertLogRef={engine.alertLogRef}
-        aircraftCount={aircraftCount}
-        aircraftCountOptions={AIRCRAFT_COUNT_OPTIONS}
-        onAircraftCountChange={handleAircraftCountChange}
-        dataSource={dataSource}
-        onDataSourceChange={handleDataSourceChange}
-        wsStatus={wsEngine.wsStatus}
+        wsStatus={engine.wsStatus}
+        telemetryUrl={engine.telemetryUrl}
+        mavlinkSupport={engine.mavlinkSupport}
+        commandCapabilities={engine.commandCapabilities}
         collapsed={sidebarCollapsed}
         onToggleCollapse={() => setSidebarCollapsed(c => !c)}
         onSaveDrawings={fileIO.save}
@@ -844,6 +847,11 @@ export default function MapWindow() {
             />
 
             <AirspaceLayer viewer={viewer} visible={layerVisibility.airspaces}/>
+            <GraticuleLayer
+              viewer={viewer}
+              visible={layerVisibility.coordinateGrid}
+              showLabels={layerVisibility.coordinateGridLabels}
+            />
 
             <DrawingEditHandlesLayer
               viewer={viewer}
@@ -866,7 +874,6 @@ export default function MapWindow() {
               viewer={viewer}
               engine={engine}
               selection={selection}
-              aircraftCount={aircraftCount}
               swapPreviewIds={swapPreviewIds}
               showTrails={layerVisibility.trails}
               showRouteGuidance={layerVisibility.routeGuidance}
@@ -884,6 +891,8 @@ export default function MapWindow() {
               targets={visibleTargets}
               hoveredTargetId={hoveredTargetId}
               hasSelection={selCount > 0}
+              commandEnabled={engine.commandCapabilities.target}
+              unavailableReason={engine.commandCapabilities.reason}
               onGoTo={(latlng) => onTargetRef.current(latlng)}
             />
           </>
@@ -1004,6 +1013,10 @@ export default function MapWindow() {
           onDelete={targetTool.remove}
           onClose={targetTool.closeEditing}
           onGoTo={() => focusCameraOnPoint(targetTool.editing.coordinates)}
+          selectedAircraftCount={selCount}
+          commandEnabled={engine.commandCapabilities.target}
+          commandUnavailableReason={engine.commandCapabilities.reason}
+          onSendSelected={handleSendSelectedToTarget}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
         />

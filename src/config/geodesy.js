@@ -18,6 +18,7 @@ export const GEODESY_CONFIG = Object.freeze({
   telemetryHeightDatum: HEIGHT_DATUM.EGM96_MSL,
   terrainSourceHeightDatum: HEIGHT_DATUM.EGM2008_MSL,
   geoidCoverage: Object.freeze({ south: -90, west: -180, north: 90, east: 180 }),
+  initialView: Object.freeze({ latitude: 39.0, longitude: 35.0, rangeMeters: 650000 }),
   pressure: Object.freeze({
     standardHpa: 1013.25,
     defaultMode: "AUTO_QNH",

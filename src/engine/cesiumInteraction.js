@@ -86,11 +86,14 @@ export function pickGroundLatLngWithElevation(viewer, screenPosition) {
     const carto = Cesium.Cartographic.fromCartesian(terrainHit);
     const latitude = Cesium.Math.toDegrees(carto.latitude);
     const longitude = Cesium.Math.toDegrees(carto.longitude);
+    const hasRealElevation = typeof viewer.terrainProvider?.hasRealElevationAt === "function"
+      ? viewer.terrainProvider.hasRealElevationAt(latitude, longitude)
+      : !(viewer.terrainProvider instanceof Cesium.EllipsoidTerrainProvider);
     return {
       latlng: [latitude, longitude],
-      elevation: viewer.terrainProvider instanceof Cesium.EllipsoidTerrainProvider
-        ? null
-        : ellipsoidToOperatorMslMeters(carto.height, latitude, longitude),
+      elevation: hasRealElevation
+        ? ellipsoidToOperatorMslMeters(carto.height, latitude, longitude)
+        : null,
       elevationDatum: HEIGHT_DATUM.EGM96_MSL,
       renderHeight: carto.height,
       ellipsoidHeight: carto.height,
@@ -109,6 +112,8 @@ export function pickGroundLatLngWithElevation(viewer, screenPosition) {
 // "—" gösterebilsin (bkz. UI-004 / eksikler.md #1).
 export function groundElevationMeters(viewer, [lat, lng]) {
   if (viewer.terrainProvider instanceof Cesium.EllipsoidTerrainProvider) return null;
+  if (typeof viewer.terrainProvider?.hasRealElevationAt === "function"
+      && !viewer.terrainProvider.hasRealElevationAt(lat, lng)) return null;
   const carto = Cesium.Cartographic.fromDegrees(lng, lat);
   const h = viewer.scene.globe.getHeight(carto);
   return Number.isFinite(h) ? ellipsoidToOperatorMslMeters(h, lat, lng) : null;
@@ -138,9 +143,10 @@ export function pixelDistance(viewer, latlng, screenPosition) {
   return Math.hypot(p.x - screenPosition.x, p.y - screenPosition.y);
 }
 
-// ac.altitude is EGM96 mean-sea-level feet across the simulator/UI. Cesium
-// renders WGS84 ellipsoid meters, so every aircraft is converted at its current
-// latitude/longitude before rendering and hit-testing.
+// Cesium renders WGS84 ellipsoid meters. Prefer a vehicle-reported ellipsoid
+// height; otherwise convert the reported EGM96 MSL height at the aircraft's
+// current coordinate. Missing telemetry or an unloaded geoid model is not a
+// valid zero altitude, so the map uses loaded terrain only as a visual fallback.
 //
 // TEK KAYNAK: AircraftLayer.jsx billboard'ları TAM OLARAK bu yükseklikte
 // render eder; MapLasso.jsx'in bounding-box/tıklama hit-test'i de AYNI
@@ -149,12 +155,28 @@ export function pixelDistance(viewer, latlng, screenPosition) {
 // piksel konumunda değerlendirir; bu sapma özellikle eğik kamerada belirgindir
 // ve bounding-box seçiminin kutunun içindeki uçakları kaçırmasına/kutunun
 // dışındaki bir uçağı yanlışlıkla eşleştirmesine yol açar.
-export function aircraftDisplayHeight(ac) {
-  const mslMeters = feetToMeters(ac?.altitude || 0);
+export function aircraftDisplayHeight(ac, viewer = null) {
   const latitude = ac?.currentCoords?.[0];
   const longitude = ac?.currentCoords?.[1];
-  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return mslMeters;
-  return operatorMslToEllipsoidMeters(mslMeters, latitude, longitude) ?? mslMeters;
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+
+  const ellipsoidFeetRaw = ac?.altitudeEllipsoidFt;
+  if (ellipsoidFeetRaw != null && Number.isFinite(Number(ellipsoidFeetRaw))) {
+    return feetToMeters(Number(ellipsoidFeetRaw));
+  }
+
+  const mslFeetRaw = ac?.altitudeMslFt ?? ac?.altitude;
+  if (mslFeetRaw != null && Number.isFinite(Number(mslFeetRaw))) {
+    const mslFeet = Number(mslFeetRaw);
+    const ellipsoidMeters = operatorMslToEllipsoidMeters(
+      feetToMeters(mslFeet),
+      latitude,
+      longitude,
+    );
+    if (Number.isFinite(ellipsoidMeters)) return ellipsoidMeters;
+  }
+
+  return viewer ? groundRenderHeightMeters(viewer, ac.currentCoords) : null;
 }
 
 export function safeViewerCleanup(viewer, cleanup) {

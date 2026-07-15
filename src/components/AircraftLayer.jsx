@@ -53,7 +53,7 @@ const CLUSTER_COLOR = Cesium.Color.fromCssColorString("#000000");
 // kaynak (aircraftDisplayHeight) — MapLasso.jsx'in hit-test'i de AYNI
 // fonksiyonu kullanır, böylece "billboard nerede görünüyor" ile "hit-test
 // neresini kontrol ediyor" birbirinden asla sapmaz.
-const displayHeight = aircraftDisplayHeight;
+const displayHeight = (aircraft, viewer) => aircraftDisplayHeight(aircraft, viewer) ?? 0;
 
 // swarmId → Cesium.Color nesnesi önbelleği — getSwarmColor zaten CSS string'i
 // önbelliğe alıyordu, ama billboard.color HER TICK'TE (33ms, throttle YOK) o
@@ -194,7 +194,7 @@ function createClusterSlot(clusterBillboards, clusterBadges) {
 // güncellemeyi sessizce atlama ihtimaline karşı ucuz ama güvenli bir önlem
 // (asıl maliyetli kısım olan Cartesian3 nesneleri yine de paylaşılıp yeniden
 // kullanılıyor — dizinin kendisi sadece birkaç referans, ucuz).
-function trailPositions(trail, height, scratchPool, aircraftId) {
+function trailPositions(trail, aircraft, viewer, scratchPool, aircraftId) {
   const points = trail || [];
   let pool = scratchPool.get(aircraftId);
   if (!pool) { pool = []; scratchPool.set(aircraftId, pool); }
@@ -202,7 +202,13 @@ function trailPositions(trail, height, scratchPool, aircraftId) {
 
   const result = Array.from({ length: points.length });
   for (let i = 0; i < points.length; i++) {
-    result[i] = Cesium.Cartesian3.fromDegrees(points[i][1], points[i][0], height, undefined, pool[i]);
+    const point = points[i];
+    const height = aircraftDisplayHeight({
+      currentCoords: point,
+      altitudeMslFt: point[2],
+      altitudeEllipsoidFt: point[3],
+    }, viewer) ?? displayHeight(aircraft, viewer);
+    result[i] = Cesium.Cartesian3.fromDegrees(point[1], point[0], height, undefined, pool[i]);
   }
   return result;
 }
@@ -216,7 +222,6 @@ export default function AircraftLayer({
   viewer,
   engine,
   selection,
-  aircraftCount,
   swapPreviewIds,
   showTrails = true,
   showRouteGuidance = true,
@@ -285,12 +290,11 @@ export default function AircraftLayer({
       // kurmaya çalışmak Cesium'u (ve dolayısıyla tüm haritayı) çökertir.
       if (!ac || !ac.currentCoords) return;
       const line = polylines.add({
-        positions: trailPositions(ac.trail, displayHeight(ac), trailScratchPoolRef.current, ac.id),
+        positions: trailPositions(ac.trail, ac, viewer, trailScratchPoolRef.current, ac.id),
         width: 1.2,
         show: showTrailsRef.current,
-        material: Cesium.Material.fromType(Cesium.Material.PolylineDashType, {
-          color: colorForState(ac).withAlpha(0.3),
-          dashLength: 8,
+        material: Cesium.Material.fromType(Cesium.Material.ColorType, {
+          color: colorForState(ac).withAlpha(0.42),
         }),
       });
       polylineByIdRef.current.set(ac.id, line);
@@ -309,7 +313,7 @@ export default function AircraftLayer({
       guidanceByIdRef.current.set(ac.id, guidance);
 
       const billboard = billboards.add({
-        position: Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac), undefined, scratchBillboardPos),
+        position: Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac, viewer), undefined, scratchBillboardPos),
         width: 34, height: 34,
         rotation: screenHeadingRotation(viewer, ac.heading),
         alignedAxis: Cesium.Cartesian3.ZERO, // ekran-uzayı rotasyon (kuzey/heading tabanlı, dünya ekseni değil)
@@ -337,7 +341,7 @@ export default function AircraftLayer({
     // acRef boş olabilir), aircraftCount tek başına yeterli değil — filo BÜYÜKLÜĞÜ
     // gerçekten değiştiğinde (0→N ilk frame dahil) de yeniden kurulum gerekir.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, engine, aircraftCount, engine.fleetVersion]);
+  }, [viewer, engine, engine.fleetVersion]);
 
   // ── Her tick'te imperatif güncelleme — motora doğrudan abone, throttle YOK ──
   useEffect(() => {
@@ -355,7 +359,7 @@ export default function AircraftLayer({
         const projected = [];
         for (const ac of engine.acRef.current) {
           if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
-          const p = worldToWindowPx(viewer, ac.currentCoords, displayHeight(ac));
+          const p = worldToWindowPx(viewer, ac.currentCoords, displayHeight(ac, viewer));
           if (p) projected.push({ id: ac.id, x: p.x, y: p.y, ac });
         }
         // marginPx: hücre sınırına yakın duran bir uçağın, kendisi hiç
@@ -395,7 +399,7 @@ export default function AircraftLayer({
 
           const avgLat = g.reduce((s, m) => s + m.ac.currentCoords[0], 0) / g.length;
           const avgLng = g.reduce((s, m) => s + m.ac.currentCoords[1], 0) / g.length;
-          const avgHeight = g.reduce((sum, member) => sum + displayHeight(member.ac), 0) / g.length;
+          const avgHeight = g.reduce((sum, member) => sum + displayHeight(member.ac, viewer), 0) / g.length;
           const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, avgHeight, undefined, scratchClusterPos);
 
           let slot = clusterSlotsRef.current[visibleClusterCount];
@@ -425,7 +429,7 @@ export default function AircraftLayer({
         if (!billboard) continue;
 
         billboard.show = !showClustersRef.current || !lastClustered.has(ac.id);
-        billboard.position = Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac), undefined, scratchBillboardPos);
+        billboard.position = Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], displayHeight(ac, viewer), undefined, scratchBillboardPos);
         billboard.rotation = screenHeadingRotation(viewer, ac.heading);
 
         const isSel = selected.has(ac.id);
@@ -449,8 +453,8 @@ export default function AircraftLayer({
           if (line) {
             line.show = showTrailsRef.current;
             if (showTrailsRef.current) {
-              line.positions = trailPositions(ac.trail, displayHeight(ac), trailScratchPoolRef.current, ac.id);
-              line.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.3);
+              line.positions = trailPositions(ac.trail, ac, viewer, trailScratchPoolRef.current, ac.id);
+              line.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.42);
             }
           }
         }
@@ -462,7 +466,7 @@ export default function AircraftLayer({
             guidance.show = shouldShow;
             if (shouldShow) {
               const scratch = guidanceScratchPoolRef.current.get(ac.id);
-              const height = displayHeight(ac);
+              const height = displayHeight(ac, viewer);
               Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], height, undefined, scratch[0]);
               const targetHeight = groundRenderHeightMeters(viewer, ac.targetCoords) ?? 0;
               Cesium.Cartesian3.fromDegrees(ac.targetCoords[1], ac.targetCoords[0], targetHeight, undefined, scratch[1]);

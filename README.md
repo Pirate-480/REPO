@@ -1,61 +1,64 @@
-# Taktik Sürü GCS (GCS v4.0)
+# Tactical Swarm GCS
 
-CesiumJS tabanlı, 2.5D (eğik kamera) bir İHA sürü simülasyonu / Yer Kontrol İstasyonu (GCS) arayüzü. React 19 + Vite üzerine kurulu, istemci taraflı bir uygulama.
+A React 19 and CesiumJS ground-control interface for live MAVLink aircraft telemetry, tactical map planning, drawing tools, multi-popup inspection, and mission history. The map uses WGS84 Earth-centered coordinates with a 2.5D terrain view.
 
-## Hızlı başlangıç
+## Start
 
 ```bash
 npm install
 npm run dev
 ```
 
-`.env.local` dosyasında şu değişkenler tanımlı olmalı:
+Optional runtime configuration:
 
-```
-VITE_CESIUM_ION_TOKEN=...          # Cesium Ion erişim token'ı
-VITE_TELEMETRY_WS_URL=ws://localhost:8765   # Canlı (WS) veri kaynağı adresi
-```
-
-## Veri kaynakları
-
-Uygulama iki veri kaynağı arasında geçiş yapabilir (SidePanel → Bilgiler → Veri Kaynağı):
-
-- **Simülasyon (SIM)** — yerel, `Math.random()` tabanlı sahte uçuş motoru (`hooks/useSimulationEngine.js`). Komut kanalı (RTB/rota/hedef gönderimi) tam çalışır.
-- **Canlı (WS)** — bir WebSocket sunucusundan gelen ikili (binary) telemetri akışı (`hooks/useTelemetrySocket.js`). Şu an SADECE telemetri yönü var (sunucu→istemci); komut kanalı henüz yok, WS modunda RTB/rota/sürü-dağıt eylemleri no-op'tur.
-
-Wire protokolü MAVLink v2 çerçeve yapısını taklit eden özel bir binary format — tam spesifikasyon: `src/services/binaryTelemetryProtocol.js`.
-
-Geliştirme için gerçek bir backend yerine basit bir mock sunucu kullanılabilir:
-
-```bash
-npm run mock-ws -- --count=25 --port=8765
+```dotenv
+VITE_TELEMETRY_WS_URL=ws://127.0.0.1:8765
+VITE_MAVLINK_COMMANDS_ENABLED=false
+VITE_TRAIL_POINT_LIMIT=600
 ```
 
-## Komutlar
+The telemetry endpoint must carry complete MAVLink byte frames. MAVLink 2 is preferred and MAVLink 1 is accepted as a fallback. The decoder validates frame CRCs and supports the minimal, common, and ArduPilotMega dialects included with `mavlink-mappings`.
 
-| Komut | Açıklama |
+Command controls remain visible when no acknowledged command transport is configured. In that state they are disabled with an explicit reason and never mutate aircraft locally. A real command implementation must use vehicle acknowledgements before the corresponding capability is enabled.
+
+## Geodesy
+
+- Horizontal and Cartesian reference: WGS84 / ECEF.
+- Internal Cesium height: WGS84 ellipsoid height.
+- Operator MSL height: EGM96 orthometric height.
+- Terrain source conversion: EGM2008 to WGS84 ellipsoid height.
+- Display modes: WGS84, EGM96, and Combined.
+- Geoid coverage: global 5-minute EGM96 and EGM2008 grids under `public/assets/geoid/`.
+
+Unavailable terrain or geoid data is reported as unavailable; the UI does not substitute a zero altitude.
+
+## Commands
+
+| Command | Purpose |
 |---|---|
-| `npm run dev` | Geliştirme sunucusu |
-| `npm run build` | Üretim derlemesi |
-| `npm test` | Vitest test paketi (tek çalıştırma) |
-| `npm run test:watch` | Vitest izleme modu |
-| `npm run lint` | Oxlint statik analiz |
-| `npm run mock-ws` | Mock WebSocket telemetri sunucusu |
+| `npm run dev` | Start the Vite development server |
+| `npm run build` | Create the production build |
+| `npm test` | Run the Vitest suite once |
+| `npm run test:watch` | Run Vitest in watch mode |
+| `npm run lint` | Run Oxlint |
 
-## Mimari — kısa özet
+## Architecture
 
-- **`engine/`** — React/Cesium'dan bağımsız saf mantık: simülasyon adımı, geometri (yasak bölge kaçınma, ölçüm), uzamsal grid (çarpışma tespiti), ikon/renk üretimi.
-- **`services/`** — telemetri verisi/sabitleri, rota optimizasyonu, WebSocket istemcisi + binary protokol, WS telemetrisini uygulama şemasına uzlaştıran katman.
-- **`store/`** — çizimlerin (bölge/rota/hedef/ölçüm/işaret) tek gerçek kaynağı; React'tan bağımsız, kaydet/yükle (JSON) destekli.
-- **`hooks/`** — motor(lar)ı, seçimi, çizim araçlarını (her araç kendi hook'unda: `useZoneTool`, `useRouteTool`, `useTargetTool`, `useMeasureTool`) ve Cesium viewer yaşam döngüsünü React'a bağlayan ince katman.
-- **`components/`** — `MapWindow.jsx` orkestratör; harita katmanları, detay panelleri, komut çubukları kendi bileşenlerinde.
+- `src/engine/`: geodesy, geometry, detection, clustering, Cesium helpers, and other framework-independent domain logic.
+- `src/services/`: MAVLink decoding, WebSocket transport, telemetry reconciliation, airport data, and persistence adapters.
+- `src/store/`: drawing and UI state stores.
+- `src/hooks/`: React integration for telemetry, selection, map tools, viewer lifecycle, and mission history.
+- `src/components/`: the complete operational UI, map layers, popups, sidebars, tools, and detail panels.
+- `src/test/`: shared real-protocol test fixtures.
 
-Her `engine/`/`services/`/`store/` modülünün ve Cesium'a dokunmayan hook'ların (`useSelection`, `useThrottledSnapshot`, `useSimulationEngine`, `useTelemetrySocket`) yanında aynı isimli bir `*.test.js` dosyası bulunur.
+The Training Engine, generated fleet, mock WebSocket server, pseudo-MAVLink wire format, and duplicate training frontend have been removed. The application does not create replacement aircraft when the live feed is unavailable.
 
-## Test
+## Verification
 
 ```bash
 npm test
+npm run lint
+npm run build
 ```
 
-Kapsam: saf mantık katmanı (geometri, rota optimizasyonu, simülasyon adımı, telemetri uzlaştırma, drawing store, binary protokol) + Cesium'a bağımlı olmayan React hook'ları. Cesium'a doğrudan dokunan hook'lar/bileşenler (viewer kurulumu, çizim katmanları) otomatik test kapsamı dışıdır — bunlar için `npm run dev` ile manuel/görsel doğrulama gerekir.
+Cesium rendering and pointer interactions also require in-browser verification against the development server.

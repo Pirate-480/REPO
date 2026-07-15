@@ -61,9 +61,10 @@ export function useMapInteractions({
 
   // ── Orta tık hedef gönderme ────────────────────────────────
   const onTargetRef = useRef(null);
-  onTargetRef.current = ([lat, lng]) => {
+  onTargetRef.current = async ([lat, lng]) => {
     if (selection.selectedRef.current.size === 0) return;
-    engine.sendToTarget([lat, lng], selection.selectedRef.current, formationRef.current);
+    const result = await engine.sendToTarget([lat, lng], selection.selectedRef.current, formationRef.current);
+    if (result?.ok === false) return;
     setTargetCoord([lat, lng]);
     selection.clearSelection();
   };

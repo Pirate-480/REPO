@@ -6,6 +6,10 @@
 import { FORMATION_MODES } from "../services/TelemetryData.js";
 import Icon from "./icons/Icon.jsx";
 
+function metric(value, suffix = "") {
+  return Number.isFinite(value) ? `${Math.round(value).toLocaleString()}${suffix}` : "N/A";
+}
+
 export default function FormationBar({
   selectedIds,      // Set<number>
   singleAc,         // aircraft | null
@@ -18,6 +22,7 @@ export default function FormationBar({
   diveEnabled,      // boolean
   onToggleDive,     // () => void
   showHint = true,  // HUD CFG — "Command Bar Hint" visibility toggle
+  commandCapabilities = {},
 }) {
   const count = selectedIds.size;
   if (count === 0) return null;
@@ -34,8 +39,8 @@ export default function FormationBar({
           </span>
           {singleAc && <span className="command-bar__tail">{singleAc.tailNumber}</span>}
         </span>
-        {singleAc && <span className={`command-bar__count ${singleAc.battery < 20 ? "warn" : ""}`}>
-          BAT {singleAc.battery.toFixed(0)}% · SPD {singleAc.speed} km/h · ALT {singleAc.altitude.toLocaleString()} FT · HDG {singleAc.heading}°
+        {singleAc && <span className={`command-bar__count ${Number.isFinite(singleAc.battery) && singleAc.battery < 20 ? "warn" : ""}`}>
+          BAT {metric(singleAc.battery, "%")} · SPD {metric(singleAc.speed, " km/h")} · ALT {metric(singleAc.altitudeMslFt, " FT")} · HDG {metric(singleAc.heading, "°")}
         </span>}
       </div>
 
@@ -50,6 +55,7 @@ export default function FormationBar({
               title={fm.label}
               aria-label={fm.label}
               aria-pressed={activeFormation === fm.id}
+              disabled={!commandCapabilities.route}
             >
               <span className="formation-btn__icon">{fm.icon}</span>
             </button>
@@ -57,20 +63,16 @@ export default function FormationBar({
         </div>
       )}
 
-      {/* dispatchRoute already auto-groups 2+ dispatched aircraft into a swarm
-          (see useSimulationEngine.js) — "Create Swarm" lets the user group
-          units explicitly BEFORE they move (still parked); dispatchRoute
-          later preserves that swarmId instead of overwriting it. */}
       <div className="command-bar__actions">
         <button
           className="cmd-btn ghost"
           onClick={onOpenSwarmCreate}
-          disabled={count < 2}
-          title={count < 2 ? "Select at least 2 units" : "Group the selected units into a swarm"}
+          disabled={count < 2 || !commandCapabilities.swarmManagement}
+          title={!commandCapabilities.swarmManagement ? commandCapabilities.reason : count < 2 ? "Select at least 2 units" : "Group the selected units into a swarm"}
         >
           <Icon name="plus" size={11}/><span className="cmd-btn__label">Create Swarm</span>
         </button>
-        <button className="cmd-btn ghost" onClick={onDisbandSwarm} title="Remove the selected aircraft from their swarms and neutralize">
+        <button className="cmd-btn ghost" onClick={onDisbandSwarm} disabled={!commandCapabilities.swarmManagement} title={commandCapabilities.swarmManagement ? "Remove the selected aircraft from their swarms and neutralize" : commandCapabilities.reason}>
           <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Disband Swarm</span>
         </button>
         <button
@@ -80,11 +82,11 @@ export default function FormationBar({
         >
           <Icon name="dive" size={11}/><span className="cmd-btn__label">Dive Prediction</span>
         </button>
-        <button className="cmd-btn warn" onClick={onRTB}><Icon name="rtb" size={11}/><span className="cmd-btn__label">RTB</span></button>
+        <button className="cmd-btn warn" onClick={onRTB} disabled={!commandCapabilities.rtb} title={commandCapabilities.rtb ? "Return selected aircraft to base" : commandCapabilities.reason}><Icon name="rtb" size={11}/><span className="cmd-btn__label">RTB</span></button>
         <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={11}/><span className="cmd-btn__label">Clear</span></button>
       </div>
 
-      {showHint && <div className="command-bar__hint">MIDDLE-CLICK → Send to Point</div>}
+      {showHint && <div className="command-bar__hint">{commandCapabilities.target ? "MIDDLE-CLICK → SEND TO POINT" : "COMMAND LINK READ-ONLY"}</div>}
     </div>
   );
 }

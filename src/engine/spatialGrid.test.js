@@ -1,8 +1,10 @@
 import { describe, it, expect } from "vitest";
 import { buildGrid, detectCollisionsGrid } from "./spatialGrid.js";
-// spatialGrid.js kendi geoDist'ini dışa açmıyor (döngüsel bağımlılığı önlemek
-// için özel tutuluyor) — RouteOptimizer.js'deki AYNI formülü test doğrulaması için kullanıyoruz.
-import { geoDist } from "../services/RouteOptimizer.js";
+
+function scaledDistance(a, b) {
+  const meanLatitude = (a[0] + b[0]) / 2 * Math.PI / 180;
+  return Math.hypot(a[0] - b[0], (a[1] - b[1]) * Math.cos(meanLatitude));
+}
 
 function ac(id, lat, lng) {
   return { id, currentCoords: [lat, lng] };
@@ -76,12 +78,12 @@ describe("detectCollisionsGrid — 37-41° enlem bandında anizotropi düzeltmes
   });
 
   it("aynı çiftin GERÇEKTEN eşik altında olduğunu (geoDist ile) doğrular — yukarıdaki testin ön koşulu", () => {
-    const dist = geoDist([lat, 0.00095], [lat, 0.00225]);
+    const dist = scaledDistance([lat, 0.00095], [lat, 0.00225]);
     expect(dist).toBeLessThan(threshold);
   });
 
   it("K-G yönünde AYNI gerçek mesafedeki bir çifti de (referans/simetri) yakalar", () => {
-    const realWorldEquivDelta = geoDist([lat, 0.00095], [lat, 0.00225]);
+    const realWorldEquivDelta = scaledDistance([lat, 0.00095], [lat, 0.00225]);
     const list = [ac(1, lat, 0), ac(2, lat + realWorldEquivDelta, 0)];
     const pairs = detectCollisionsGrid(list, threshold);
     expect(pairs).toEqual([[1, 2]]);

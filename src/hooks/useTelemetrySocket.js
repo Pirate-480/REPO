@@ -1,36 +1,87 @@
-// hooks/useTelemetrySocket.js
-// useSimulationEngine.js ile AYNI kamu yüzeyini sunan kardeş kanca — MapWindow,
-// AircraftLayer, SidePanel, useThrottledSnapshot, useSelection, MapLasso bu iki
-// motordan hangisi aktifse onu hiç değişmeden tüketir (bkz. useDrawingStore.js'in
-// store/drawingStore.js'i React'a bağlama deseni; burada aynısı TelemetrySocket.js
-// için yapılıyor).
-//
-// Wire protokolü sadece 7 alan taşıdığından (bkz. telemetryReconciler.js), komut
-// kanalı (sendToTarget/sendRoute/sendRTB) ve görev takibi (missionsRef) bu sürümde
-// desteklenmiyor — no-op/boş kalırlar. Gerçek backend'in komut kanalı netleştiğinde
-// bu kanca genişletilecek.
-
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createTelemetrySocket, WS_STATUS } from "../services/TelemetrySocket.js";
-import { mergeFrame, applyDetection } from "../services/telemetryReconciler.js";
+import { applyOperationalDetection, mergeMavlinkMessages } from "../services/telemetryReconciler.js";
+import { MAVLINK_DIALECT_SUPPORT } from "../services/mavlinkDecoder.js";
+import { createMavlinkCommandClient } from "../services/mavlinkCommandClient.js";
+import { degToCompass } from "../services/TelemetryData.js";
+import {
+  MavCmd,
+  MavDoRepositionFlags,
+  MavFrame,
+} from "mavlink-mappings/dist/lib/common.js";
 
 const ALERT_COOLDOWN_MS = 8000;
-const ALERT_LOG_MAX = 50;
-const BLACKBOX_RECORD_MAX = 5000;
+const ALERT_LOG_MAX = 100;
+const BLACKBOX_RECORD_MAX = 20_000;
+const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
+const DEFAULT_WS_URL = import.meta.env.VITE_TELEMETRY_WS_URL || "ws://127.0.0.1:8765";
+const COMMANDS_CONFIGURED = import.meta.env.VITE_MAVLINK_COMMANDS_ENABLED === "true";
+const GCS_SYSTEM_ID = Number(import.meta.env.VITE_GCS_SYSTEM_ID) || 254;
+const GCS_COMPONENT_ID = Number(import.meta.env.VITE_GCS_COMPONENT_ID) || 190;
+const FEET_PER_METER = 3.280839895;
 
-const DEFAULT_WS_URL = import.meta.env.VITE_TELEMETRY_WS_URL || "ws://localhost:8765";
+function commandUnavailableReason(wsStatus) {
+  if (!COMMANDS_CONFIGURED) {
+    return "Set VITE_MAVLINK_COMMANDS_ENABLED=true to authorize acknowledged flight commands.";
+  }
+  if (wsStatus !== WS_STATUS.OPEN) return "The MAVLink command transport is not connected.";
+  return null;
+}
 
 function makeBlackbox() {
   return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
 }
 
-function warnNoCommandChannel() {
-  console.warn("Canlı (WS) modda komut gönderilemez — wire protokolü sadece UAV→istemci telemetri taşıyor.");
+function updateWeatherFromFrames(weatherRef, frames) {
+  for (const frame of frames) {
+    const message = frame.message;
+    if (frame.messageName === "WIND_COV") {
+      const north = Number(message.windX);
+      const east = Number(message.windY);
+      if (!Number.isFinite(north) || !Number.isFinite(east)) continue;
+      const speedMps = Math.hypot(north, east);
+      const direction = (Math.atan2(east, north) * 180 / Math.PI + 360) % 360;
+      weatherRef.current = {
+        dir: degToCompass(direction),
+        degree: direction,
+        speed: speedMps * 3.6,
+        verticalSpeedMps: Number.isFinite(message.windZ) ? Number(message.windZ) : null,
+        source: "MAVLink WIND_COV",
+      };
+    } else if (frame.messageName === "WIND") {
+      const direction = Number(message.direction);
+      const speedMps = Number(message.speed);
+      if (!Number.isFinite(direction) || !Number.isFinite(speedMps)) continue;
+      weatherRef.current = {
+        dir: degToCompass(direction),
+        degree: direction,
+        speed: speedMps * 3.6,
+        verticalSpeedMps: Number.isFinite(message.speedZ) ? Number(message.speedZ) : null,
+        source: "MAVLink WIND",
+      };
+    }
+  }
 }
 
-// initialCount: WS modunda kullanılmaz (filo boyutunu sunucu belirler), sadece
-// useSimulationEngine ile çağrı imzası tutarlılığı için tutuluyor.
-export function useTelemetrySocket(initialCount, active = false) {
+function updateSequenceStats(sequenceByLinkRef, linkStatsRef, frames) {
+  for (const frame of frames) {
+    const key = `${frame.sysid}:${frame.compid}`;
+    const previous = sequenceByLinkRef.current.get(key);
+    if (previous != null) {
+      const expected = (previous + 1) & 0xff;
+      const lost = (frame.sequence - expected + 256) & 0xff;
+      if (lost > 0 && lost < 128) linkStatsRef.current.droppedPackets += lost;
+    }
+    sequenceByLinkRef.current.set(key, frame.sequence);
+    linkStatsRef.current.receivedPackets += 1;
+    linkStatsRef.current.protocolVersion = Math.max(
+      linkStatsRef.current.protocolVersion ?? 0,
+      frame.version,
+    );
+  }
+}
+
+export function useTelemetrySocket(active = true) {
   const acRef = useRef([]);
   const byIdRef = useRef(new Map());
   const lastSeenAtRef = useRef(new Map());
@@ -38,83 +89,112 @@ export function useTelemetrySocket(initialCount, active = false) {
   const blackboxRef = useRef(makeBlackbox());
   const alertLogRef = useRef([]);
   const cooldownsRef = useRef({});
-  const missionsRef = useRef([]); // WS modunda komut kanalı yok — hep boş
-  // WS wire protokolü rüzgar taşımıyor (bkz. binaryTelemetryProtocol.js'in 7
-  // alanlık payload'u) — dir:null iken UI "Rüzgar verisi yok" gösterir.
-  const weatherRef = useRef({ dir: null, speed: 0 });
+  const missionsRef = useRef([]);
+  const weatherRef = useRef({ dir: null, degree: null, speed: null, source: null });
+  const centerOfMassRef = useRef(null);
   const socketRef = useRef(null);
+  const lastBlackboxSampleAtRef = useRef(new Map());
+  const sequenceByLinkRef = useRef(new Map());
+  const linkStatsRef = useRef({ receivedPackets: 0, droppedPackets: 0, protocolVersion: null });
+  const commandClientRef = useRef(null);
   const [wsStatus, setWsStatus] = useState(WS_STATUS.IDLE);
-  // AircraftLayer'ın billboard koleksiyonunu yeniden kurması için filo BÜYÜKLÜĞÜ
-  // değiştiğinde artan sayaç — WS verisi asenkron geldiğinden (ilk mount'ta acRef
-  // boş), sadece aircraftCount prop'una bakmak yetmez: bağlantı açılıp ilk frame
-  // geldiğinde (0 → N) de bir yeniden kurulum tetiklenmeli.
   const [fleetVersion, setFleetVersion] = useState(0);
-  const fleetSizeRef = useRef(0);
+  const fleetIdsRef = useRef("");
+
+  if (!commandClientRef.current) {
+    commandClientRef.current = createMavlinkCommandClient({
+      send: bytes => socketRef.current?.send(bytes) ?? false,
+      systemId: GCS_SYSTEM_ID,
+      componentId: GCS_COMPONENT_ID,
+    });
+  }
 
   const notify = useCallback((event) => {
-    listenersRef.current.forEach(fn => fn(event));
+    listenersRef.current.forEach(listener => listener(event));
   }, []);
 
-  const subscribe = useCallback((fn) => {
-    listenersRef.current.add(fn);
-    return () => listenersRef.current.delete(fn);
+  const subscribe = useCallback((listener) => {
+    listenersRef.current.add(listener);
+    return () => listenersRef.current.delete(listener);
   }, []);
 
-  const safeAlert = useCallback((key, msg, type) => {
+  const safeAlert = useCallback((key, msg, type = "warning") => {
     const now = Date.now();
     if (cooldownsRef.current[key] && now - cooldownsRef.current[key] < ALERT_COOLDOWN_MS) return;
     cooldownsRef.current[key] = now;
-    const entry = { msg, type, time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
+    const entry = {
+      id: `${key}:${now}`,
+      key,
+      msg,
+      type,
+      timestamp: now,
+      time: new Date(now).toLocaleTimeString("en-GB", { hour12: false }),
+      source: "MAVLink",
+    };
     blackboxRef.current.alerts.push(entry);
     alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
+    notify({ type: "alert", alert: entry });
+  }, [notify]);
+
+  const captureBlackbox = useCallback((aircraft, now) => {
+    const records = blackboxRef.current.records;
+    for (const ac of aircraft) {
+      const lastSampleAt = lastBlackboxSampleAtRef.current.get(ac.id) ?? 0;
+      if (now - lastSampleAt < BLACKBOX_SAMPLE_INTERVAL_MS) continue;
+      lastBlackboxSampleAtRef.current.set(ac.id, now);
+      records.push({
+        t: now,
+        id: ac.id,
+        lat: ac.currentCoords?.[0] ?? null,
+        lng: ac.currentCoords?.[1] ?? null,
+        spd: ac.speed ?? null,
+        altMslFt: ac.altitudeMslFt ?? null,
+        altEllipsoidFt: ac.altitudeEllipsoidFt ?? null,
+        battery: ac.battery ?? null,
+        rssi: ac.signalRssiRaw ?? null,
+        heading: ac.heading ?? null,
+        protocolVersion: ac.mavlinkVersion ?? null,
+      });
+    }
+    if (records.length > BLACKBOX_RECORD_MAX) {
+      records.splice(0, records.length - BLACKBOX_RECORD_MAX);
+    }
   }, []);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) return undefined;
     const socket = createTelemetrySocket(DEFAULT_WS_URL, {
-      onFrame: (rows) => {
-        // Sunucudan gelen bir frame'in işlenmesi sırasında beklenmeyen bir hata
-        // (mergeFrame/applyDetection zaten satır bazlı doğrulama yapıyor, ama
-        // güvenlik ağı olarak) tüm soket bağlantısını/hook'u çökertmemeli —
-        // sadece bu frame atlanır, acRef bir önceki geçerli durumda kalır.
+      onMessages: (frames) => {
         try {
-          // mergeFrame artık byIdRef.current'ı YERİNDE günceller (bkz.
-          // telemetryReconciler.js dosya başı notu) — dönüş değeri AYNI Map
-          // referansıdır, ayrıca atamaya gerek yok. applyDetection de aynı
-          // şekilde `detected` içindeki nesneleri yerinde günceller.
-          mergeFrame(byIdRef.current, rows, lastSeenAtRef.current);
-          const detected = applyDetection(Array.from(byIdRef.current.values()), safeAlert);
+          const now = Date.now();
+          commandClientRef.current.handleFrames(frames);
+          updateSequenceStats(sequenceByLinkRef, linkStatsRef, frames);
+          updateWeatherFromFrames(weatherRef, frames);
+          mergeMavlinkMessages(byIdRef.current, frames, lastSeenAtRef.current, now);
+          const aircraft = applyOperationalDetection(
+            Array.from(byIdRef.current.values()),
+            safeAlert,
+          );
+          acRef.current = aircraft;
+          captureBlackbox(aircraft, now);
 
-          // Kara kutu örneklemesi — batarya/sinyal placeholder olduğu için sadece
-          // konum/hız/irtifa örneklemesi anlamlı; simülasyon motoruyla aynı örnekleme
-          // oranı (~%3.3/tick) kullanılmıyor, her frame'de hafif örnekleme yeterli.
-          const records = blackboxRef.current.records;
-          detected.forEach(ac => {
-            if (Math.random() < 0.01) {
-              records.push({
-                t: Date.now(), id: ac.id,
-                lat: ac.currentCoords[0], lng: ac.currentCoords[1],
-                spd: ac.speed, alt: ac.altitude,
-                bat: ac.battery, sig: ac.signalStrength,
-                rtbJustTriggered: false,
-              });
-              if (records.length > BLACKBOX_RECORD_MAX) records.splice(0, records.length - BLACKBOX_RECORD_MAX);
-            }
-          });
-
-          // byIdRef.current'ı burada YENİDEN KURMAYA gerek yok — mergeFrame
-          // zaten onu yerinde güncelledi (aynı anahtarlar, aynı nesne
-          // referansları); acRef.current'a atanan `detected` de o AYNI
-          // (şimdi geofence/collision alanları da güncellenmiş) nesneleri
-          // taşıyan taze bir dizi sarmalayıcısı.
-          acRef.current = detected;
-          if (detected.length !== fleetSizeRef.current) {
-            fleetSizeRef.current = detected.length;
-            setFleetVersion(v => v + 1);
+          if (frames.some(frame => frame.signed && !frame.signatureVerified)) {
+            safeAlert(
+              "MAVLINK_SIGNATURE_UNVERIFIED",
+              "Signed MAVLink telemetry received; packet signatures are not verified by the browser transport.",
+              "warning",
+            );
           }
-          notify();
-        } catch (err) {
-          console.error("Telemetri frame işleme hatası — bu frame atlandı:", err);
+
+          const fleetIds = aircraft.map(ac => ac.id).sort((a, b) => a - b).join(",");
+          if (fleetIds !== fleetIdsRef.current) {
+            fleetIdsRef.current = fleetIds;
+            setFleetVersion(version => version + 1);
+          }
+          notify({ type: "telemetry", timestamp: now });
+        } catch (error) {
+          console.error("MAVLink telemetry batch rejected:", error);
+          safeAlert("MAVLINK_BATCH_REJECTED", `MAVLink batch rejected: ${error.message}`, "danger");
         }
       },
       onStatusChange: setWsStatus,
@@ -122,40 +202,232 @@ export function useTelemetrySocket(initialCount, active = false) {
     socketRef.current = socket;
     socket.connect();
     return () => {
+      commandClientRef.current.cancelAll("MAVLink connection closed");
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [active, safeAlert, notify]);
+  }, [active, captureBlackbox, notify, safeAlert]);
 
-  const sendToTarget = useCallback(warnNoCommandChannel, []);
-  const sendRoute = useCallback(warnNoCommandChannel, []);
-  const sendRTB = useCallback(warnNoCommandChannel, []);
-  // swarmId wire protokolünden geliyor (Swarm_ID alanı) — istemci tarafında
-  // yeniden atanamaz, bu yüzden Sürüyü Dağıt/Sürü Oluştur WS modunda no-op.
-  const disbandSwarm = useCallback(warnNoCommandChannel, []);
-  const formSwarm = useCallback(warnNoCommandChannel, []);
-  const swapSwarmMembership = useCallback(warnNoCommandChannel, []);
+  const commandCapabilities = useMemo(() => {
+    const reason = commandUnavailableReason(wsStatus);
+    const available = reason == null;
+    return Object.freeze({
+      target: available,
+      route: available,
+      rtb: available,
+      loiter: available,
+      swarmManagement: false,
+      reason: reason ?? "MAVLink does not standardize swarm membership management.",
+    });
+  }, [wsStatus]);
 
-  // WS modunda "resetFleet" filo üretmez (filo sunucudan gelir) — sadece lokal
-  // uzlaştırma durumunu temizler ve bağlantıyı tazeler.
-  const resetFleet = useCallback(() => {
-    byIdRef.current = new Map();
-    lastSeenAtRef.current = new Map();
-    acRef.current = [];
-    blackboxRef.current = makeBlackbox();
-    alertLogRef.current = [];
-    cooldownsRef.current = {};
-    fleetSizeRef.current = 0;
-    setFleetVersion(v => v + 1);
-    notify();
-    if (socketRef.current) {
-      socketRef.current.disconnect();
-      socketRef.current.connect();
+  const unsupportedCommand = useCallback((action, reason = commandCapabilities.reason) => {
+    const message = `${action} unavailable: ${reason}`;
+    safeAlert(`COMMAND_UNAVAILABLE:${action}`, message, "warning");
+    return { ok: false, acknowledged: false, error: message };
+  }, [commandCapabilities.reason, safeAlert]);
+
+  const aircraftForSystem = useCallback((systemId) => byIdRef.current.get(Number(systemId)), []);
+  const componentForSystem = useCallback((systemId) => {
+    const componentIds = aircraftForSystem(systemId)?.componentIds ?? [];
+    return componentIds.includes(1) ? 1 : componentIds[0] ?? 1;
+  }, [aircraftForSystem]);
+  const relativeAltitudeMeters = useCallback((systemId) => {
+    const feet = Number(aircraftForSystem(systemId)?.relativeAltitudeFt);
+    return Number.isFinite(feet) ? feet / FEET_PER_METER : Number.NaN;
+  }, [aircraftForSystem]);
+
+  const executeForSelection = useCallback(async (action, selectedIds, operation) => {
+    const unavailable = commandUnavailableReason(wsStatus);
+    if (unavailable) return unsupportedCommand(action, unavailable);
+    const targetSystems = [...(selectedIds ?? [])]
+      .map(Number)
+      .filter(systemId => Number.isInteger(systemId) && systemId > 0 && systemId < 256);
+    if (targetSystems.length === 0) {
+      return { ok: false, acknowledged: false, error: `${action} requires at least one selected aircraft.` };
     }
+
+    const settled = await Promise.allSettled(targetSystems.map(operation));
+    const failures = settled.flatMap((result, index) => {
+      if (result.status === "rejected") return [`SYS-${targetSystems[index]}: ${result.reason?.message ?? result.reason}`];
+      if (result.value?.ok === false) return [`SYS-${targetSystems[index]}: ${result.value.resultName ?? "rejected"}`];
+      return [];
+    });
+    if (failures.length > 0) {
+      const error = `${action} was not accepted by every aircraft. ${failures.join("; ")}`;
+      safeAlert(`COMMAND_REJECTED:${action}`, error, "danger");
+      return { ok: false, acknowledged: true, error, results: settled };
+    }
+    return { ok: true, acknowledged: true, results: settled.map(result => result.value) };
+  }, [safeAlert, unsupportedCommand, wsStatus]);
+
+  const sendToTarget = useCallback((coordinate, selectedIds) => {
+    const latitude = Number(coordinate?.[0]);
+    const longitude = Number(coordinate?.[1]);
+    if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Go to target requires a valid coordinate." });
+    }
+    return executeForSelection("Go to target", selectedIds, systemId =>
+      commandClientRef.current.sendCommandInt({
+        targetSystem: systemId,
+        targetComponent: componentForSystem(systemId),
+        frame: MavFrame.GLOBAL_RELATIVE_ALT_INT,
+        command: MavCmd.DO_REPOSITION,
+        parameters: [
+          -1,
+          MavDoRepositionFlags.CHANGE_MODE,
+          0,
+          Number.NaN,
+          Math.round(latitude * 1e7),
+          Math.round(longitude * 1e7),
+          relativeAltitudeMeters(systemId),
+        ],
+      }));
+  }, [componentForSystem, executeForSelection, relativeAltitudeMeters]);
+
+  const uploadRoute = useCallback((waypoints, selectedIds, { closeLoop = false } = {}) => {
+    if (!Array.isArray(waypoints) || waypoints.length < 2) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Route assignment requires at least two waypoints." });
+    }
+    const routePoints = closeLoop ? [...waypoints, waypoints[0]] : waypoints;
+    return executeForSelection(closeLoop ? "Freeform loiter" : "Route assignment", selectedIds, async systemId => {
+      const altitudeMeters = relativeAltitudeMeters(systemId);
+      const items = routePoints.map(point => ({
+        latitude: Number(point[0]),
+        longitude: Number(point[1]),
+        altitudeMeters: Number.isFinite(Number(point[2])) ? Number(point[2]) : altitudeMeters,
+        frame: MavFrame.GLOBAL_RELATIVE_ALT_INT,
+        command: MavCmd.NAV_WAYPOINT,
+      }));
+      const upload = await commandClientRef.current.uploadMission({
+        targetSystem: systemId,
+        targetComponent: componentForSystem(systemId),
+        items,
+      });
+      if (!upload.ok) return upload;
+      return commandClientRef.current.sendCommandLong({
+        targetSystem: systemId,
+        targetComponent: componentForSystem(systemId),
+        command: MavCmd.MISSION_START,
+        parameters: [0, items.length - 1, 0, 0, 0, 0, 0],
+      });
+    });
+  }, [componentForSystem, executeForSelection, relativeAltitudeMeters]);
+
+  const sendRoute = useCallback((waypoints, selectedIds) =>
+    uploadRoute(waypoints, selectedIds), [uploadRoute]);
+
+  const sendRTB = useCallback((selectedIds) =>
+    executeForSelection("Return to base", selectedIds, systemId =>
+      commandClientRef.current.sendCommandLong({
+        targetSystem: systemId,
+        targetComponent: componentForSystem(systemId),
+        command: MavCmd.NAV_RETURN_TO_LAUNCH,
+      })), [componentForSystem, executeForSelection]);
+
+  const sendLoiter = useCallback((options, selectedIds) => {
+    if (options?.mode === "FREEFORM") return uploadRoute(options.waypoints, selectedIds, { closeLoop: true });
+    const radiusMeters = Number(options?.radiusMeters);
+    if (!Number.isFinite(radiusMeters) || radiusMeters <= 0) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Circular loiter requires a positive radius." });
+    }
+    return executeForSelection("Circular loiter", selectedIds, systemId => {
+      const aircraft = aircraftForSystem(systemId);
+      const [latitude, longitude] = aircraft?.currentCoords ?? [];
+      return commandClientRef.current.sendCommandInt({
+        targetSystem: systemId,
+        targetComponent: componentForSystem(systemId),
+        frame: MavFrame.GLOBAL_RELATIVE_ALT_INT,
+        command: MavCmd.DO_ORBIT,
+        parameters: [
+          radiusMeters,
+          Number.NaN,
+          0,
+          0,
+          Number.isFinite(latitude) ? Math.round(latitude * 1e7) : 0x7fffffff,
+          Number.isFinite(longitude) ? Math.round(longitude * 1e7) : 0x7fffffff,
+          relativeAltitudeMeters(systemId),
+        ],
+      });
+    });
+  }, [aircraftForSystem, componentForSystem, executeForSelection, relativeAltitudeMeters, uploadRoute]);
+
+  const stopLoiter = useCallback((selectedIds) =>
+    executeForSelection("Stop loiter", selectedIds, systemId => {
+      const aircraft = aircraftForSystem(systemId);
+      const [latitude, longitude] = aircraft?.currentCoords ?? [];
+      if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) {
+        return Promise.reject(new Error("Current aircraft position is unavailable"));
+      }
+      return commandClientRef.current.sendCommandInt({
+        targetSystem: systemId,
+        targetComponent: componentForSystem(systemId),
+        frame: MavFrame.GLOBAL_RELATIVE_ALT_INT,
+        command: MavCmd.DO_REPOSITION,
+        parameters: [
+          -1,
+          MavDoRepositionFlags.CHANGE_MODE,
+          0,
+          Number.NaN,
+          Math.round(latitude * 1e7),
+          Math.round(longitude * 1e7),
+          relativeAltitudeMeters(systemId),
+        ],
+      });
+    }), [aircraftForSystem, componentForSystem, executeForSelection, relativeAltitudeMeters]);
+
+  const swarmCommandUnavailableReason = "MAVLink does not standardize swarm membership management.";
+  const disbandSwarm = useCallback(() => unsupportedCommand("Disband swarm", swarmCommandUnavailableReason), [unsupportedCommand]);
+  const formSwarm = useCallback(() => unsupportedCommand("Create swarm", swarmCommandUnavailableReason), [unsupportedCommand]);
+  const swapSwarmMembership = useCallback(() => unsupportedCommand("Swap swarm membership", swarmCommandUnavailableReason), [unsupportedCommand]);
+
+  const clearTelemetryCache = useCallback(() => {
+    byIdRef.current.clear();
+    lastSeenAtRef.current.clear();
+    sequenceByLinkRef.current.clear();
+    lastBlackboxSampleAtRef.current.clear();
+    acRef.current = [];
+    fleetIdsRef.current = "";
+    setFleetVersion(version => version + 1);
+    notify({ type: "telemetry-cleared" });
   }, [notify]);
 
   return useMemo(() => ({
-    acRef, subscribe, blackboxRef, alertLogRef, missionsRef, weatherRef,
-    sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, wsStatus, fleetVersion,
-  }), [subscribe, sendToTarget, sendRoute, sendRTB, resetFleet, disbandSwarm, formSwarm, swapSwarmMembership, wsStatus, fleetVersion]);
+    acRef,
+    subscribe,
+    blackboxRef,
+    alertLogRef,
+    missionsRef,
+    weatherRef,
+    centerOfMassRef,
+    linkStatsRef,
+    sendToTarget,
+    sendRoute,
+    sendLoiter,
+    stopLoiter,
+    sendRTB,
+    disbandSwarm,
+    formSwarm,
+    swapSwarmMembership,
+    clearTelemetryCache,
+    fleetVersion,
+    wsStatus,
+    telemetryUrl: DEFAULT_WS_URL,
+    commandCapabilities,
+    mavlinkSupport: MAVLINK_DIALECT_SUPPORT,
+  }), [
+    subscribe,
+    sendToTarget,
+    sendRoute,
+    sendLoiter,
+    stopLoiter,
+    sendRTB,
+    disbandSwarm,
+    formSwarm,
+    swapSwarmMembership,
+    clearTelemetryCache,
+    fleetVersion,
+    wsStatus,
+    commandCapabilities,
+  ]);
 }

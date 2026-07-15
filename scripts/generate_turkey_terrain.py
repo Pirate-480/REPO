@@ -194,14 +194,13 @@ def main():
 
     available = []
     for z in range(MIN_Z, MAX_Z + 1):
-        if z == 0:
-            available.append([{"startX": 1, "startY": 0, "endX": 1, "endY": 0}])
-            continue
-        min_x = geographic_tile_index(z, dem_bounds[0], dem_bounds[3])[0]
-        max_x = geographic_tile_index(z, dem_bounds[2], dem_bounds[1])[0]
-        min_y = geographic_tile_index(z, dem_bounds[2], dem_bounds[1])[1]
-        max_y = geographic_tile_index(z, dem_bounds[0], dem_bounds[3])[1]
-        available.append([{"startX": min_x, "startY": min_y, "endX": max_x, "endY": max_y}])
+        tile_paths = list((OUT_DIR / str(z)).glob("*/*.terrain"))
+        tile_x = [int(path.parent.name) for path in tile_paths]
+        tile_y = [int(path.stem) for path in tile_paths]
+        available.append([{
+            "startX": min(tile_x), "startY": min(tile_y),
+            "endX": max(tile_x), "endY": max(tile_y),
+        }])
 
     layer_json = {
         "tilejson": "2.2.0",
@@ -209,7 +208,7 @@ def main():
         "version": "1.0.0",
         "scheme": "tms",
         "projection": "EPSG:4326",
-        "bounds": [-180.0, -90.0, 180.0, 90.0],
+        "bounds": [dem_bounds[0], dem_bounds[1], dem_bounds[2], dem_bounds[3]],
         "minzoom": MIN_Z,
         "maxzoom": MAX_Z,
         "tiles": ["{z}/{x}/{y}.terrain"],

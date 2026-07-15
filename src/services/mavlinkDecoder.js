@@ -1,54 +1,30 @@
-// services/mavlinkDecoder.js
-// Backend'in /ws/telemetry/{mission_id} uç noktası artık GERÇEK MAVLink v2
-// çerçeveleri gönderiyor (bkz. simülasyon-backend/main.py) — bu modül o ham
-// baytları çözer.
-//
-// NEDEN node-mavlink DEĞİL, sadece mavlink-mappings (ve ONUN DA barrel'ı
-// DEĞİL, alt yollardan): `node-mavlink` paketinin üst seviye sınıfları
-// (MavLinkPacketSplitter, MavEsp8266 vb.) modül YÜKLENİR YÜKLENMEZ
-// `stream.Transform`/`events.EventEmitter`'ı EXTENDS ediyor — Vite'ın dev-mode
-// bağımlılık ön-derleyicisi Node yerleşik modüllerini gerçek polyfill'lemez,
-// sadece boş bir stub'la "externalize" eder; bu yüzden `class X extends
-// undefined` tarayıcıda uygulamayı DAHA YÜKLENİRKEN çökertiyordu (canlı
-// testte doğrulandı: "events_1.EventEmitter is not a constructor"). Aynı
-// nedenle `mavlink-mappings`'in KENDİ barrel'ı (`import ... from
-// "mavlink-mappings"`) da kullanılmıyor — o da `mavlink-mappings-gen`'in
-// TAMAMINI (xml2js'e bağımlı, sadece BUILD-TIME kod üretici bir CLI aracı)
-// re-export ediyor. Bunun yerine `common`/`MSG_ID_MAGIC_NUMBER` DOĞRUDAN
-// mavlink-mappings'in kendi (Node yerleşik modülüne bağımlı OLMAYAN,
-// doğrulanmış) alt dosyalarından import ediliyor.
-//
-// x25crc İSE mavlink-mappings'te YOK — sadece onun (package.json'da
-// DEKLARE EDİLMEMİŞ, transitive) `mavlink-mappings-gen` bağımlılığında var;
-// oraya derinlemesine import etmek kırılgan olurdu. Bunun yerine, MAVLink
-// spesifikasyonunun standart CRC-16/MCRF4XX (X.25) algoritması BURADA
-// doğrudan uygulanıyor — bu projenin KENDİ binaryTelemetryProtocol.js'inde
-// ZATEN aynı algoritma hâlihazırda elle yazılı (crcAccumulate/computeCrc);
-// aşağıdaki digest() ile birebir aynı matematik. mavlink-mappings-gen'in
-// x25crc'siyle bit-bit aynı sonucu ürettiği canlı bir round-trip testiyle
-// doğrulandı.
-//
-// Çerçeveleme (STX/LEN/SEQ/SYSID/COMPID/MSGID/CRC alan düzeni) MAVLink v2
-// spesifikasyonunun kendisi — burada "çakma" bir şey İCAT EDİLMİYOR. Alan-tipi
-// deserializasyonu (uint32_t, int32_t, float, ... → DataView.getXxx eşlemesi)
-// node-mavlink'in KENDİ serialization.js'indeki AYNI eşlemenin tarayıcı-
-// güvenli DataView karşılığı — gerçek mesaj sözlüğü (mavlink-mappings) ve
-// gerçek CRC algoritması ÜZERİNE yazılıyor.
-//
-// Senkronizasyon/dayanıklılık deseni, eski (artık kullanılmayan)
-// binaryTelemetryProtocol.js'teki İLE AYNI felsefe: STX (0xFD) aranır, CRC
-// tutmazsa çerçevenin TAMAMI değil sadece 1 bayt atlanıp yeniden senkronize
-// olunur — tek bozuk bir çerçeve, akıştaki diğer geçerli çerçeveleri
-// kaybettirmez.
-
 import { MSG_ID_MAGIC_NUMBER } from "mavlink-mappings/dist/lib/magic-numbers.js";
+import * as minimal from "mavlink-mappings/dist/lib/minimal.js";
 import * as common from "mavlink-mappings/dist/lib/common.js";
+import * as ardupilotmega from "mavlink-mappings/dist/lib/ardupilotmega.js";
 
-const { GlobalPositionInt, Attitude } = common;
+const MAVLINK_V2_STX = 0xfd;
+const MAVLINK_V1_STX = 0xfe;
+const MAVLINK_V2_HEADER_SIZE = 10;
+const MAVLINK_V1_HEADER_SIZE = 6;
+const CRC_SIZE = 2;
+const SIGNATURE_SIZE = 13;
+const MAVLINK_IFLAG_SIGNED = 0x01;
+const SUPPORTED_INCOMPAT_FLAGS = MAVLINK_IFLAG_SIGNED;
 
-// MAVLink'in standart CRC-16/MCRF4XX (X.25) algoritması — mavlink-mappings-gen'in
-// x25crc'siyle (dolayısıyla node-mavlink/pymavlink'in ürettiği GERÇEK CRC'yle)
-// bit-bit aynı sonucu verdiği doğrulandı.
+function buildMessageRegistry() {
+  const registry = new Map();
+  for (const dialect of [minimal, common, ardupilotmega]) {
+    for (const value of Object.values(dialect)) {
+      if (typeof value !== "function" || !Object.hasOwn(value, "MSG_ID")) continue;
+      if (!registry.has(value.MSG_ID)) registry.set(value.MSG_ID, value);
+    }
+  }
+  return registry;
+}
+
+const MESSAGE_BY_ID = buildMessageRegistry();
+
 function x25crc(bytes, start, trim, magic) {
   let crc = 0xffff;
   const digest = (byte) => {
@@ -62,119 +38,155 @@ function x25crc(bytes, start, trim, magic) {
   return crc;
 }
 
-const V2_START_BYTE = 0xfd;
-// STX(1)+LEN(1)+INCOMPAT(1)+COMPAT(1)+SEQ(1)+SYSID(1)+COMPID(1)+MSGID(3) — MAVLink v2 spesifikasyonu.
-const HEADER_SIZE = 10;
-const CRC_SIZE = 2;
-const METERS_TO_FEET = 3.280839895;
-
-// Şu an tüketilen mesaj tipleri — HEARTBEAT gibi diğer tanınan (CRC'si geçerli)
-// mesajlar başarıyla ayrıştırılıp akıştan doğru şekilde atlanır ama listeye
-// eklenmez (kullanılmıyorlar).
-const DECODABLE = new Map([
-  [GlobalPositionInt.MSG_ID, GlobalPositionInt],
-  [Attitude.MSG_ID, Attitude],
-]);
-
-// node-mavlink'in serialization.js#DESERIALIZERS'ının DataView tabanlı,
-// tarayıcı-güvenli karşılığı — GLOBAL_POSITION_INT/ATTITUDE'ın kullandığı
-// skaler tiplerle sınırlı (bu iki mesajda hiç dizi alan yok, bkz. FIELDS).
-const DESERIALIZERS = {
-  int8_t: (v, o) => v.getInt8(o),
-  uint8_t: (v, o) => v.getUint8(o),
-  int16_t: (v, o) => v.getInt16(o, true),
-  uint16_t: (v, o) => v.getUint16(o, true),
-  int32_t: (v, o) => v.getInt32(o, true),
-  uint32_t: (v, o) => v.getUint32(o, true),
-  int64_t: (v, o) => v.getBigInt64(o, true),
-  uint64_t: (v, o) => v.getBigUint64(o, true),
-  float: (v, o) => v.getFloat32(o, true),
-  double: (v, o) => v.getFloat64(o, true),
+const READ_SCALAR = {
+  char: (view, offset) => view.getUint8(offset),
+  int8_t: (view, offset) => view.getInt8(offset),
+  uint8_t: (view, offset) => view.getUint8(offset),
+  int16_t: (view, offset) => view.getInt16(offset, true),
+  uint16_t: (view, offset) => view.getUint16(offset, true),
+  int32_t: (view, offset) => view.getInt32(offset, true),
+  uint32_t: (view, offset) => view.getUint32(offset, true),
+  int64_t: (view, offset) => view.getBigInt64(offset, true),
+  uint64_t: (view, offset) => view.getBigUint64(offset, true),
+  float: (view, offset) => view.getFloat32(offset, true),
+  double: (view, offset) => view.getFloat64(offset, true),
 };
 
-// MAVLink v2 gönderen taraf, payload'ın sonundaki sıfır baytları KIRPAR
-// (bkz. mavlink.io/en/guide/serialization.html) — bu yüzden çözerken payload,
-// mesajın tam PAYLOAD_LENGTH'ine sıfırla doldurulmalı (aksi halde son alanlar
-// kırpılmışsa okuma sınırın dışına taşar).
-function decodeMessage(Clazz, bytes, payloadStart, payloadLen) {
-  const paddedLen = Math.max(Clazz.PAYLOAD_LENGTH, payloadLen);
-  const payload = new Uint8Array(paddedLen);
-  payload.set(bytes.subarray(payloadStart, payloadStart + payloadLen));
-  const view = new DataView(payload.buffer);
+function decodeField(field, view) {
+  const scalarType = field.type.replace(/\[\]$/, "");
+  const read = READ_SCALAR[scalarType];
+  if (!read) return undefined;
+  if (!field.length) return read(view, field.offset);
 
-  const instance = new Clazz();
-  for (const field of Clazz.FIELDS) {
-    const deserialize = DESERIALIZERS[field.type];
-    if (!deserialize) continue; // dizi alanları (bu iki mesajda yok) kapsam dışı
-    instance[field.name] = deserialize(view, field.offset);
-  }
-  return instance;
+  const values = Array.from({ length: field.length }, (_, index) =>
+    read(view, field.offset + index * field.size));
+  if (scalarType !== "char") return values;
+
+  const end = values.indexOf(0);
+  return String.fromCharCode(...values.slice(0, end < 0 ? values.length : end));
 }
 
-// Ham bir WS mesajını (ArrayBuffer) `{ sysid, message }` dizisine çözer.
+function decodeMessage(MessageClass, bytes, payloadStart, payloadLength) {
+  const paddedLength = Math.max(MessageClass.PAYLOAD_LENGTH, payloadLength);
+  const payload = new Uint8Array(paddedLength);
+  payload.set(bytes.subarray(payloadStart, payloadStart + payloadLength));
+  const view = new DataView(payload.buffer);
+  const message = new MessageClass();
+
+  for (const field of MessageClass.FIELDS) {
+    const value = decodeField(field, view);
+    if (value !== undefined) message[field.name] = value;
+  }
+  return message;
+}
+
+function frameMetadata(bytes, offset, version) {
+  if (version === 2) {
+    const incompatFlags = bytes[offset + 2];
+    return {
+      headerSize: MAVLINK_V2_HEADER_SIZE,
+      payloadLength: bytes[offset + 1],
+      sequence: bytes[offset + 4],
+      sysid: bytes[offset + 5],
+      compid: bytes[offset + 6],
+      msgid: bytes[offset + 7] | (bytes[offset + 8] << 8) | (bytes[offset + 9] << 16),
+      incompatFlags,
+      compatFlags: bytes[offset + 3],
+      signed: Boolean(incompatFlags & MAVLINK_IFLAG_SIGNED),
+    };
+  }
+
+  return {
+    headerSize: MAVLINK_V1_HEADER_SIZE,
+    payloadLength: bytes[offset + 1],
+    sequence: bytes[offset + 2],
+    sysid: bytes[offset + 3],
+    compid: bytes[offset + 4],
+    msgid: bytes[offset + 5],
+    incompatFlags: 0,
+    compatFlags: 0,
+    signed: false,
+  };
+}
+
+/**
+ * Decode complete MAVLink frames contained in a WebSocket message.
+ *
+ * MAVLink 2 is preferred; MAVLink 1 is accepted as a compatibility fallback.
+ * Valid messages from the minimal, common, and ArduPilotMega dialects are
+ * decoded. Unknown or unsupported messages are skipped without losing frame
+ * synchronization. Signed frames are parsed and marked, but signature
+ * verification remains the responsibility of the authenticated transport.
+ */
 export function decodeMavlinkBatch(arrayBuffer) {
   const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
-  const messages = [];
-  let i = 0;
+  const frames = [];
+  let offset = 0;
 
-  while (i < bytes.length) {
-    if (bytes[i] !== V2_START_BYTE) { i++; continue; }
-    if (i + HEADER_SIZE + CRC_SIZE > bytes.length) break; // akış eksik, bir sonraki mesajda tamamlanır
-
-    const len = bytes[i + 1];
-    const frameSize = HEADER_SIZE + len + CRC_SIZE;
-    if (i + frameSize > bytes.length) break;
-
-    const sysid = bytes[i + 5];
-    const msgid = bytes[i + 7] | (bytes[i + 8] << 8) | (bytes[i + 9] << 16);
-    const magic = MSG_ID_MAGIC_NUMBER[msgid];
-
-    const frame = bytes.subarray(i, i + frameSize);
-    const frameView = new DataView(frame.buffer, frame.byteOffset, frame.byteLength);
-    const receivedCrc = frameView.getUint16(HEADER_SIZE + len, true);
-    const computedCrc = magic != null ? x25crc(frame, 1, CRC_SIZE, magic) : null;
-
-    if (magic == null || receivedCrc !== computedCrc) {
-      console.warn(`Bozuk/tanınmayan MAVLink çerçevesi atlandı (offset ${i}) — 1 bayt ilerleyip yeniden senkronize olunuyor.`);
-      i++;
+  while (offset < bytes.length) {
+    const startByte = bytes[offset];
+    const version = startByte === MAVLINK_V2_STX ? 2 : startByte === MAVLINK_V1_STX ? 1 : null;
+    if (!version) {
+      offset += 1;
       continue;
     }
 
-    const Clazz = DECODABLE.get(msgid);
-    if (Clazz) {
-      const message = decodeMessage(Clazz, bytes, i + HEADER_SIZE, len);
-      messages.push({ sysid, message });
+    const minimumHeader = version === 2 ? MAVLINK_V2_HEADER_SIZE : MAVLINK_V1_HEADER_SIZE;
+    if (offset + minimumHeader + CRC_SIZE > bytes.length) break;
+
+    const meta = frameMetadata(bytes, offset, version);
+    const signatureLength = meta.signed ? SIGNATURE_SIZE : 0;
+    const unsignedFrameSize = meta.headerSize + meta.payloadLength + CRC_SIZE;
+    const frameSize = unsignedFrameSize + signatureLength;
+    if (offset + frameSize > bytes.length) break;
+
+    if (version === 2 && (meta.incompatFlags & ~SUPPORTED_INCOMPAT_FLAGS) !== 0) {
+      offset += frameSize;
+      continue;
     }
 
-    i += frameSize;
+    const magic = MSG_ID_MAGIC_NUMBER[meta.msgid];
+    const checksumFrame = bytes.subarray(offset, offset + unsignedFrameSize);
+    const checksumView = new DataView(
+      checksumFrame.buffer,
+      checksumFrame.byteOffset,
+      checksumFrame.byteLength,
+    );
+    const receivedCrc = checksumView.getUint16(meta.headerSize + meta.payloadLength, true);
+    const computedCrc = magic == null ? null : x25crc(checksumFrame, 1, CRC_SIZE, magic);
+    if (computedCrc == null || receivedCrc !== computedCrc) {
+      offset += 1;
+      continue;
+    }
+
+    const MessageClass = MESSAGE_BY_ID.get(meta.msgid);
+    if (MessageClass) {
+      const message = decodeMessage(
+        MessageClass,
+        bytes,
+        offset + meta.headerSize,
+        meta.payloadLength,
+      );
+      frames.push({
+        ...meta,
+        version,
+        messageName: MessageClass.MSG_NAME,
+        message,
+        signature: meta.signed
+          ? bytes.slice(offset + unsignedFrameSize, offset + frameSize)
+          : null,
+        signatureVerified: false,
+      });
+    }
+
+    offset += frameSize;
   }
 
-  return messages;
+  return frames;
 }
 
-// `GlobalPositionInt` mesajlarını mevcut iç "wire row" şekline
-// ([aircraftId, swarmId, lat, lon, altFt, heading, speed] — bkz.
-// telemetryReconciler.js#mergeFrame) çevirir; UI/simülasyon tarafında uçak
-// irtifası feet olarak tutulur, MAVLink GLOBAL_POSITION_INT.alt ise mm MSL'dir.
-// Bu sayede mergeFrame HİÇ
-// DEĞİŞTİRİLMEDEN yeniden kullanılabiliyor. Attitude gibi diğer çözülmüş
-// mesajlar bu adaptörden geçmez (şu anki şema roll/pitch taşımıyor —
-// bkz. mergeFrame'deki placeholder alanlar).
-export function mavlinkMessagesToWireRows(messages, sysidToAircraftId, swarmId) {
-  const rows = [];
-  for (const { sysid, message } of messages) {
-    if (!(message instanceof GlobalPositionInt)) continue;
-    const aircraftId = sysidToAircraftId.get(sysid);
-    if (aircraftId == null) continue;
-    rows.push([
-      aircraftId,
-      swarmId,
-      message.lat / 1e7,
-      message.lon / 1e7,
-      (message.alt / 1000) * METERS_TO_FEET,
-      message.hdg / 100,
-      Math.hypot(message.vx, message.vy) / 100 * 3.6,
-    ]);
-  }
-  return rows;
-}
+export const MAVLINK_DIALECT_SUPPORT = Object.freeze({
+  protocolVersions: [2, 1],
+  dialects: ["minimal", "common", "ardupilotmega"],
+  decodedMessageCount: MESSAGE_BY_ID.size,
+});

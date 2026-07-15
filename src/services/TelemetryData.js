@@ -1,26 +1,11 @@
-// services/TelemetryData.js
-// Uçak verisi üretimi, sabitler, formasyon algoritmaları
-
-// NOT: bu iki üs, gerçek Python backend'inin (simülasyon-backend/) terrain.tif
-// kapsama alanına (lat 39.0-39.5, lon 32.5-33.0 — Ankara/Polatlı bandı) göre
-// konumlandırılmıştır — backend'e bir mission gönderildiğinde (WS/hibrit mod,
-// bkz. hooks/useHybridEngine.js) uçağın GERÇEK başlangıç konumu bu aralığın
-// dışındaysa backend "terrain sınırları dışında" hatasıyla planlamayı
-// reddediyor. Değerler backend'in kendi referans istemcisinde (simülasyon-
-// backend/index.html) kullanılan, sınırlar içinde olduğu doğrulanmış
-// koordinatlarla AYNIDIR. Adlar ("ATATÜRK"/"ADANA") tarihi/orijinal isimlerdir,
-// coğrafi olarak artık gerçek Atatürk/Adana havalimanlarını TEMSİL ETMEZLER.
-export const ATATURK_COORDS       = [39.42, 32.90];
-export const ADANA_COORDS         = [39.08, 32.58];
+// Shared operational labels, thresholds, and formation geometry.
 export const COLLISION_DIST_DEG   = 0.00045;   // ~50m
 export const RTB_BATTERY_THRESHOLD = 15;        // %
 export const LOW_SIGNAL_THRESHOLD  = 30;        // RSSI
 export const LOW_FUEL_THRESHOLD    = 20;        // %
 export const LOW_BATTERY_RISK_THRESHOLD = 20;   // % — risk skoru için (RTB_BATTERY_THRESHOLD'dan ayrı)
 
-// Risk eşiği alarm algoritması — backend'deki (kinematik/main.py#SwarmEngine.
-// _compute_risk) ile AYNI skala (0-100) ve eşikler. SIM motoru da aynı
-// eşiklere eşlenir ki UI hangi motorun aktif olduğundan bağımsız çalışsın.
+// Risk score thresholds shared by telemetry alerts and UI presentation.
 export const RISK_WARNING_SCORE = 50;
 export const RISK_ALARM_SCORE   = 80;
 export const RISK_LEVELS = {
@@ -42,29 +27,6 @@ export function degToCompass(deg) {
   const idx = Math.round(((deg % 360) + 360) % 360 / 22.5) % 16;
   return COMPASS_DIRS[idx];
 }
-
-// Her üs kendi çevresinde ayrı bir güvenlik sınırına sahip — tek bir kutu
-// kullanılırsa ADANA merkezli filo her zaman "sınır dışı" sayılırdı.
-const GEOFENCE_DELTA = { north: 0.0211, south: -0.0219, west: -0.0296, east: 0.0304 };
-
-export const GEOFENCE_BOUNDS = {
-  north: ATATURK_COORDS[0] + GEOFENCE_DELTA.north,
-  south: ATATURK_COORDS[0] + GEOFENCE_DELTA.south,
-  west:  ATATURK_COORDS[1] + GEOFENCE_DELTA.west,
-  east:  ATATURK_COORDS[1] + GEOFENCE_DELTA.east,
-};
-
-export const GEOFENCE_BOUNDS_ADANA = {
-  north: ADANA_COORDS[0] + GEOFENCE_DELTA.north,
-  south: ADANA_COORDS[0] + GEOFENCE_DELTA.south,
-  west:  ADANA_COORDS[1] + GEOFENCE_DELTA.west,
-  east:  ADANA_COORDS[1] + GEOFENCE_DELTA.east,
-};
-
-export const GEOFENCE_BOUNDS_BY_ORIGIN = {
-  "ATATÜRK": GEOFENCE_BOUNDS,
-  "ADANA":   GEOFENCE_BOUNDS_ADANA,
-};
 
 // 5'li sürülerin uçabileceği formasyonlar — her biri getFormationOffsets'te
 // kendi geometrisine sahip. Kasıtlı olarak "formasyonsuz" bir seçenek yok
@@ -92,10 +54,6 @@ export const TASK_TYPES = [
   { id:"HEDEFE_GIT",    label:"Going to Target" },
   { id:"HEMEN_DAL",     label:"Diving Now" },
   { id:"PISTE_DON",     label:"Returning to Base" },
-  // hooks/useHybridEngine.js — until a real backend mission POSTed to /plan
-  // becomes "READY" (roadmap/route planning takes time), the aircraft is
-  // still visible/parked but no longer "idle" either; this intermediate
-  // state gets its own label (otherwise it would fall back to "Idle").
   { id:"GOREV_PLANLANIYOR", label:"Planning Mission" },
 ];
 export const IDLE_TASK = "IDLE";
@@ -163,8 +121,6 @@ export function getFormationOffsets(count, mode, spacing = 0.0009) {
   });
 }
 
-const GRID_OFFSET = 0.0010;
-
 export function makeAircraftName(index) {
   const num = String(index + 1).padStart(3, '0');
   return `UNIT-${num}`;
@@ -174,66 +130,4 @@ export function makeAircraftName(index) {
 // gerçek bir İHA kuyruk numarası konvansiyonuna ("UAV-01") daha yakın kısa kimlik.
 export function makeTailNumber(index) {
   return `UAV-${String(index + 1).padStart(2, '0')}`;
-}
-
-function makeGridCoords(count) {
-  const cols = Math.ceil(Math.sqrt(count));
-  const rows = Math.ceil(count / cols);
-  const rowOffset = Math.floor((rows - 1) / 2);
-  const colOffset = Math.floor((cols - 1) / 2);
-  return Array.from({ length: count }, (_, i) => {
-    const row = Math.floor(i / cols) - rowOffset;
-    const col = (i % cols) - colOffset;
-    return [row, col];
-  });
-}
-
-// Not: swarmId başlangıçta HERKES için null (nötr) — sürüler önceden
-// belirlenmiş sabit gruplar değil, kullanıcının "Sürü Oluştur" eylemiyle
-// dinamik olarak oluşturduğu/dağıttığı gruplardır (bkz. useSimulationEngine.js
-// #formSwarm/#disbandSwarm). Renk ataması da buna bağlı: nötr uçaklar tek bir
-// sabit renkte, bir sürüye atanan uçaklar o sürünün kendine özgü renginde.
-export function generateInitialAircraftData(count = 16) {
-  const firstCount = Math.ceil(count / 2);
-  const secondCount = count - firstCount;
-  const firstGrid = makeGridCoords(firstCount);
-  const secondGrid = makeGridCoords(secondCount);
-  return Array.from({ length: count }, (_, i) => {
-    const name = makeAircraftName(i);
-    const isAdana = i >= firstCount;
-    const [row, col] = isAdana ? secondGrid[i - firstCount] : firstGrid[i];
-    const baseCoords = isAdana ? ADANA_COORDS : ATATURK_COORDS;
-    const lat = baseCoords[0] + row * GRID_OFFSET;
-    const lng = baseCoords[1] + col * GRID_OFFSET;
-    return {
-      origin:         isAdana ? "ADANA" : "ATATÜRK",
-      id:             i + 1,
-      swarmId:        null,
-      name,
-      tailNumber:     makeTailNumber(i),
-      currentCoords:  [lat, lng],
-      targetCoords:   [lat, lng],
-      waypoints:      [], // hedeften sonra sırayla gidilecek ek noktalar (rota/kaçınma)
-      loopWaypoints:  [],
-      speed:          Math.round(120 + Math.random() * 80),
-      altitude:       Math.round(1500 + Math.random() * 3500),
-      pitch:          Math.round((Math.random() - 0.5) * 6),
-      roll:           Math.round((Math.random() - 0.5) * 10),
-      battery:        Math.round(80 + Math.random() * 20),
-      // Batarya (sistem/elektronik gücü) ile TAMAMEN bağımsız izlenen ayrı bir
-      // kaynak — menzil hesabı (bkz. UnitDetailsPanel.jsx#estimateFuelRangeKm)
-      // buna dayanır, RTB tetiklemez (sadece batarya eşiği tetikler).
-      fuel:           Math.round(80 + Math.random() * 20),
-      riskScore:      0,
-      heading:        Math.round(Math.random() * 360),
-      signalStrength: Math.round(55 + Math.random() * 45),
-      selected:       false,
-      moving:         false,
-      rtb:            false,
-      geofenceAlert:  false,
-      collisionAlert: false,
-      trail:          [[lat, lng]],
-      currentTask:    IDLE_TASK,
-    };
-  });
 }

@@ -28,15 +28,15 @@ function recordLabel(record) {
 }
 
 function replayPosition(member) {
-  const heightM = operatorMslToEllipsoidMeters(
-    feetToMeters(member.altitudeMslFt),
-    member.coordinates[0],
-    member.coordinates[1],
-  );
+  const hasAltitude = member.altitudeMslFt != null && Number.isFinite(Number(member.altitudeMslFt));
+  const mslMeters = hasAltitude ? feetToMeters(Number(member.altitudeMslFt)) : null;
+  const heightM = hasAltitude
+    ? operatorMslToEllipsoidMeters(mslMeters, member.coordinates[0], member.coordinates[1])
+    : null;
   return Cesium.Cartesian3.fromDegrees(
     member.coordinates[1],
     member.coordinates[0],
-    heightM ?? feetToMeters(member.altitudeMslFt),
+    heightM ?? 0,
   );
 }
 
@@ -122,7 +122,7 @@ function MissionReplayMap({ record, sampleIndex, groupId, aircraftId }) {
           polyline: {
             positions,
             width: 2,
-            material: new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(0.75), dashLength: 12 }),
+            material: color.withAlpha(0.75),
             depthFailMaterial: color.withAlpha(0.3),
           },
         });
@@ -190,6 +190,9 @@ export default function MissionHistoryPanel({ timeline }) {
   const [speed, setSpeed] = useState(1);
   const [groupId, setGroupId] = useState("ALL");
   const [aircraftId, setAircraftId] = useState("ALL");
+  const [eventType, setEventType] = useState("ALL");
+  const [eventSeverity, setEventSeverity] = useState("ALL");
+  const [eventQuery, setEventQuery] = useState("");
 
   const record = records.find(item => item.key === recordKey) ?? records[0] ?? null;
   const snapshots = record?.snapshots ?? [];
@@ -204,6 +207,9 @@ export default function MissionHistoryPanel({ timeline }) {
     setPlaying(false);
     setGroupId("ALL");
     setAircraftId("ALL");
+    setEventType("ALL");
+    setEventSeverity("ALL");
+    setEventQuery("");
   }, [record?.key]);
 
   useEffect(() => {
@@ -241,9 +247,15 @@ export default function MissionHistoryPanel({ timeline }) {
     && (aircraftId === "ALL" || String(member.id) === aircraftId)) ?? [];
   const groupProgress = sample?.groups.find(group => String(group.id) === groupId)?.progress ?? null;
   const aircraftProgress = visibleMembers.length === 1 ? visibleMembers[0].progress : null;
-  const visibleEvents = record.events.filter(event => {
+  const recordEvents = record?.events ?? [];
+  const eventTypes = [...new Set(recordEvents.map(event => event.type).filter(Boolean))].sort();
+  const visibleEvents = recordEvents.filter(event => {
     if (aircraftId !== "ALL" && event.aircraftId != null && String(event.aircraftId) !== aircraftId) return false;
     if (groupId !== "ALL" && event.groupId != null && String(event.groupId ?? "UNASSIGNED") !== groupId) return false;
+    if (eventType !== "ALL" && event.type !== eventType) return false;
+    const severity = String(event.level ?? "info").toLowerCase();
+    if (eventSeverity !== "ALL" && severity !== eventSeverity) return false;
+    if (eventQuery && !String(event.message ?? "").toLowerCase().includes(eventQuery.toLowerCase())) return false;
     return true;
   });
 
@@ -312,6 +324,28 @@ export default function MissionHistoryPanel({ timeline }) {
 
       <div className="mission-history__events">
         <div className="mission-history__section-title">Mission Events</div>
+        <div className="mission-history__event-filters">
+          <label>
+            <span>Category</span>
+            <select value={eventType} onChange={event => setEventType(event.target.value)}>
+              <option value="ALL">All categories</option>
+              {eventTypes.map(type => <option key={type} value={type}>{type.replaceAll("_", " ")}</option>)}
+            </select>
+          </label>
+          <label>
+            <span>Severity</span>
+            <select value={eventSeverity} onChange={event => setEventSeverity(event.target.value)}>
+              <option value="ALL">All severities</option>
+              <option value="info">Info</option>
+              <option value="warning">Warning</option>
+              <option value="danger">Critical</option>
+            </select>
+          </label>
+          <label className="mission-history__event-search">
+            <span>Search</span>
+            <input value={eventQuery} onChange={event => setEventQuery(event.target.value)} placeholder="Filter event text"/>
+          </label>
+        </div>
         {[...visibleEvents].reverse().slice(0, 80).map((event, index) => (
           <div key={`${event.timestamp}-${index}`} className={`mission-history__event mission-history__event--${event.type.toLowerCase()}`}>
             <time>{formatClock(event.timestamp)}</time>

@@ -6,7 +6,7 @@ const DENSITIES = new Set(["compact", "comfortable"]);
 const ACCENTS = new Set(["cyan", "amber", "green"]);
 const DATUM_MODES = new Set(Object.values(DATUM_DISPLAY_MODE));
 const BAROMETER_MODES = new Set(Object.values(BAROMETER_MODE));
-const HUD_CONFIG_VERSION = 2;
+const HUD_CONFIG_VERSION = 3;
 
 export const DEFAULT_LAYER_VISIBILITY = {
   zones: true,
@@ -16,6 +16,8 @@ export const DEFAULT_LAYER_VISIBILITY = {
   markers: true,
   airports: true,
   airspaces: false,
+  coordinateGrid: false,
+  coordinateGridLabels: true,
   labels: true,
   trails: true,
   routeGuidance: true,

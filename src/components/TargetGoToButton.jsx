@@ -6,13 +6,22 @@
 // buradan). CesiumLabelOverlay.jsx'teki AYNI scene.postRender senkronizasyon
 // deseniyle ekran konumu her karede güncellenir.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
-export default function TargetGoToButton({ viewer, targets, hoveredTargetId, hasSelection, onGoTo }) {
+export default function TargetGoToButton({
+  viewer,
+  targets,
+  hoveredTargetId,
+  hasSelection,
+  commandEnabled = false,
+  unavailableReason = "MAVLink command link unavailable",
+  onGoTo,
+}) {
   const elRef = useRef(null);
+  const [sending, setSending] = useState(false);
   const target = hasSelection && hoveredTargetId != null
     ? targets.find(t => t.id === hoveredTargetId) ?? null
     : null;
@@ -40,10 +49,15 @@ export default function TargetGoToButton({ viewer, targets, hoveredTargetId, has
       ref={elRef}
       className="target-goto-btn"
       onMouseDown={e => e.stopPropagation()} // haritanın sol-tık pan/seçim mantığıyla çakışmasın
-      onClick={() => onGoTo(target.coordinates)}
-      title="Send selected swarm to this target"
+      onClick={async () => {
+        setSending(true);
+        try { await onGoTo(target.coordinates); }
+        finally { setSending(false); }
+      }}
+      disabled={!commandEnabled || sending}
+      title={commandEnabled ? "Send selected aircraft to this target" : unavailableReason}
     >
-      <Icon name="target" size={14}/> Go to Target
+      <Icon name="target" size={14}/> {sending ? "Awaiting ACK" : commandEnabled ? "Go to Target" : "Command Link Offline"}
     </button>
   );
 }

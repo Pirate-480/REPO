@@ -78,8 +78,9 @@ function calibrateQuantizedMesh(source, tilingScheme, x, y, level) {
 }
 
 export class DatumTerrainProvider {
-  constructor(source) {
+  constructor(source, options = {}) {
     this.source = source;
+    this.coverage = options.coverage ?? null;
   }
 
   get errorEvent() { return this.source.errorEvent; }
@@ -103,6 +104,14 @@ export class DatumTerrainProvider {
 
   loadTileDataAvailability(x, y, level) {
     return this.source.loadTileDataAvailability(x, y, level);
+  }
+
+  hasRealElevationAt(latitude, longitude) {
+    if (!this.coverage) return true;
+    return latitude >= this.coverage.south
+      && latitude <= this.coverage.north
+      && longitude >= this.coverage.west
+      && longitude <= this.coverage.east;
   }
 
   requestTileGeometry(x, y, level, request) {

@@ -6,8 +6,8 @@
 
 const GOLDEN_ANGLE = 137.508;
 const colorCache = new Map();
-// swarmId sayacı oturum boyunca hep artar (bkz. useSimulationEngine.js'in
-// swarmIdCounterRef'i) — cache'i sınırsız büyütmek yerine (uzun oturumlarda
+// Swarm identifiers may grow throughout an operational session. Rather than
+// allowing the cache to grow without a bound during long sessions,
 // kalıcı bellek sızıntısı), en eski girişi silen basit bir FIFO ile üst sınır
 // konur. Map'in ekleme sırasını koruması (JS spec garantisi) sayesinde
 // "en eski" == ilk anahtar.

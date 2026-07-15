@@ -53,7 +53,7 @@ export default function DivePredictionLayer({ viewer, engine, selection, enabled
         if (!dive) continue;
         stillActiveIds.add(ac.id);
 
-        const fromPos = latLngToCartesian(ac.currentCoords, aircraftDisplayHeight(ac));
+        const fromPos = latLngToCartesian(ac.currentCoords, aircraftDisplayHeight(ac, viewer) ?? 0);
         const toPos = latLngToCartesian(dive.point);
         const labelText = formatLabel(dive);
 

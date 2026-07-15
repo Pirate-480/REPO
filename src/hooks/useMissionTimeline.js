@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { loadMissionHistory, scheduleMissionHistorySave } from "../services/missionHistoryStorage.js";
 
 const SAMPLE_INTERVAL_MS = 1000;
 const MAX_SNAPSHOTS_PER_MISSION = 1800;
@@ -32,8 +33,19 @@ function distanceKm(a, b) {
   return 6371.0088 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
 }
 
-function missionKey(source, missionId) {
-  return `${source}:${missionId}`;
+function missionKey(source, missionId, sessionId) {
+  return `${source}:${missionId}:${sessionId}`;
+}
+
+function optionalNumber(value) {
+  if (value == null || value === "") return null;
+  const number = Number(value);
+  return Number.isFinite(number) ? number : null;
+}
+
+function createSessionId() {
+  return globalThis.crypto?.randomUUID?.()
+    ?? `${Date.now().toString(36)}-${Math.round(globalThis.performance?.timeOrigin ?? 0).toString(36)}`;
 }
 
 function aircraftStatus(ac) {
@@ -58,7 +70,7 @@ function groupSnapshots(aircraft) {
   }));
 }
 
-export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, source = "SIM" }) {
+export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, source = "MAVLINK" }) {
   const recordsRef = useRef(new Map());
   const runtimeRef = useRef(new Map());
   const eventsRef = useRef([]);
@@ -66,7 +78,35 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
   const previousAircraftStateRef = useRef(new Map());
   const tripByAircraftRef = useRef(new Map());
   const tripCounterRef = useRef(0);
+  const sessionIdRef = useRef(createSessionId());
   const [version, setVersion] = useState(0);
+
+  useEffect(() => {
+    let cancelled = false;
+    loadMissionHistory().then(records => {
+      if (cancelled) return;
+      const recoveredAt = Date.now();
+      for (const storedRecord of records) {
+        if (!storedRecord?.key || recordsRef.current.has(storedRecord.key)) continue;
+        const record = { ...storedRecord, snapshots: storedRecord.snapshots ?? [], events: storedRecord.events ?? [] };
+        if (record.status === "ACTIVE" || record.status === "PAUSED") {
+          record.status = "INTERRUPTED";
+          record.completedAt = recoveredAt;
+          record.events.push({
+            type: "SESSION_INTERRUPTED",
+            timestamp: recoveredAt,
+            message: `${record.recordType}-${record.missionId} was interrupted by a console restart`,
+          });
+        }
+        recordsRef.current.set(record.key, record);
+      }
+      if (records.length > 0) {
+        scheduleMissionHistorySave([...recordsRef.current.values()]);
+        setVersion(value => value + 1);
+      }
+    }).catch(error => console.warn("Mission history could not be restored:", error));
+    return () => { cancelled = true; };
+  }, []);
 
   useEffect(() => {
     const now = Date.now();
@@ -84,7 +124,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
     };
 
     for (const mission of missions) {
-      const key = missionKey(source, mission.id);
+      const key = missionKey(source, mission.id, sessionIdRef.current);
       seenMissionKeys.add(key);
       let record = recordsRef.current.get(key);
       let runtime = runtimeRef.current.get(key);
@@ -133,8 +173,8 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
             name: member.name,
             swarmId: member.swarmId ?? null,
             coordinates: [...member.currentCoords],
-            altitudeMslFt: Number(member.altitude) || 0,
-            headingDeg: Number(member.heading) || 0,
+            altitudeMslFt: optionalNumber(member.altitudeMslFt ?? member.altitude),
+            headingDeg: optionalNumber(member.heading),
             task: member.currentTask || "IDLE",
             status: aircraftStatus(member),
             progress,
@@ -206,7 +246,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
 
       if (shouldRecordTrip && !record) {
         const tripId = ++tripCounterRef.current;
-        key = `${source}:TRIP:${tripId}`;
+        key = `${source}:TRIP:${tripId}:${sessionIdRef.current}`;
         const target = member.waypoints?.at(-1) ?? member.targetCoords ?? member.currentCoords;
         record = {
           key,
@@ -254,8 +294,8 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
           name: member.name,
           swarmId: member.swarmId ?? null,
           coordinates: [...member.currentCoords],
-          altitudeMslFt: Number(member.altitude) || 0,
-          headingDeg: Number(member.heading) || 0,
+          altitudeMslFt: optionalNumber(member.altitudeMslFt ?? member.altitude),
+          headingDeg: optionalNumber(member.heading),
           task: member.currentTask || "IDLE",
           status: aircraftStatus(member),
           progress,
@@ -327,17 +367,20 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
     }
 
     for (const alert of alertLogRef?.current ?? []) {
-      const key = `${alert.time ?? alert.timestamp ?? ""}|${alert.message ?? alert.text ?? ""}|${alert.level ?? ""}`;
+      const key = `${alert.timestamp ?? alert.time ?? ""}|${alert.msg ?? alert.message ?? alert.text ?? ""}|${alert.type ?? alert.level ?? ""}`;
       if (seenAlertsRef.current.has(key)) continue;
       seenAlertsRef.current.add(key);
       pushEvent({
         type: "SYSTEM_ALERT",
-        level: alert.level || alert.severity || "info",
-        message: alert.message || alert.text || "System alert",
+        level: alert.type || alert.level || alert.severity || "info",
+        message: alert.msg || alert.message || alert.text || "System alert",
       });
     }
 
-    if (changed) setVersion(value => value + 1);
+    if (changed) {
+      setVersion(value => value + 1);
+      scheduleMissionHistorySave([...recordsRef.current.values()]);
+    }
   }, [aircraft, missions, alertLogRef, source]);
 
   return useMemo(() => ({

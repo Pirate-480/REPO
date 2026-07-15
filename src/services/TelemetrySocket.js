@@ -1,12 +1,6 @@
-// services/TelemetrySocket.js
-// React'tan bağımsız WebSocket istemcisi — store/drawingStore.js'deki closure-factory
-// deseniyle aynı ruhta: saf JS, hiçbir React import'u yok, sadece connect/disconnect/
-// durum callback'i sunan bir yüzey. Bağlantı kopunca üstel geri çekilmeyle (exponential
-// backoff) kendini yeniden dener; kasıtlı disconnect() sonrası yeniden bağlanmaz.
-//
-// Wire protokolü binary (bkz. binaryTelemetryProtocol.js) — sunucudan gelen
-// her mesaj, MAVLink v2 çerçeve yapısını taklit eden ard arda dizilmiş
-// çerçevelerden oluşur.
+// Framework-independent WebSocket transport for complete MAVLink byte frames.
+// It reconnects with exponential backoff after an unexpected disconnect and
+// never reconnects after an intentional disconnect.
 //
 // LATEST-WINS BACKPRESSURE: 250 uçak @ 30Hz'de sunucu ~33ms'de bir mesaj
 // yayınlar. Eskiden onmessage her mesajı ANINDA decode edip onFrame'e
@@ -19,7 +13,7 @@
 // gelmiş bayat mesajlar sessizce ATLANIR, her zaman sadece EN GÜNCEL durum
 // işlenir. Atlanan mesaj sayısı `getDroppedMessageCount()` ile izlenebilir.
 
-import { decodeTelemetryBatch } from "./binaryTelemetryProtocol.js";
+import { decodeMavlinkBatch } from "./mavlinkDecoder.js";
 
 const BACKOFF_INITIAL_MS = 500;
 const BACKOFF_MAX_MS = 10000;
@@ -31,14 +25,11 @@ export const WS_STATUS = {
   OPEN: "OPEN",
   RECONNECTING: "RECONNECTING",
   CLOSED: "CLOSED",
-  // FAILED bu dosyanın kendi soketi tarafından hiç üretilmez (mock akış sadece
-  // yukarıdaki 5 durumu kullanır) — hooks/useHybridEngine.js'in gerçek backend
-  // mission'ı başarısız olduğunda kullandığı ek bir durum, aynı enum ailesinde
-  // tek bir yerden yönetilsin diye burada tanımlı.
+  // Reserved for protocol or authenticated-transport failures surfaced by callers.
   FAILED: "FAILED",
 };
 
-export function createTelemetrySocket(url, { onFrame, onStatusChange } = {}) {
+export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) {
   let socket = null;
   let status = WS_STATUS.IDLE;
   let backoffMs = BACKOFF_INITIAL_MS;
@@ -59,13 +50,13 @@ export function createTelemetrySocket(url, { onFrame, onStatusChange } = {}) {
     // (asla fırlatmaz) — yine de tamamen beklenmedik bir istisnaya karşı
     // (örn. buffer hiç ArrayBuffer değilse) döngüyü kesmeden sadece bu
     // mesajı yoksay.
-    let rows;
+    let messages;
     try {
-      rows = decodeTelemetryBatch(buffer);
+      messages = decodeMavlinkBatch(buffer);
     } catch {
       return;
     }
-    onFrame?.(rows);
+    if (messages.length > 0) onMessages?.(messages);
   };
 
   const setStatus = (next) => {
@@ -147,5 +138,17 @@ export function createTelemetrySocket(url, { onFrame, onStatusChange } = {}) {
 
   // getDroppedMessageCount: ileride bir perf HUD'da gösterilebilecek, ana
   // thread'in mesaj yetiştiremediği (latest-wins tarafından atlanan) mesaj sayısı.
-  return { connect, disconnect, getDroppedMessageCount: () => droppedMessageCount };
+  const send = (bytes) => {
+    if (!socket || socket.readyState !== WebSocket.OPEN) return false;
+    socket.send(bytes);
+    return true;
+  };
+
+  return {
+    connect,
+    disconnect,
+    send,
+    getDroppedMessageCount: () => droppedMessageCount,
+    getStatus: () => status,
+  };
 }

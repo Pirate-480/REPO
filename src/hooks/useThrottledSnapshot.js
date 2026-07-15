@@ -7,7 +7,7 @@
 // gibi `ac.selected` okuyabilir. Görevler de aynı anda özetlenip döndürülür.
 
 import { useEffect, useReducer, useRef } from "react";
-import { summarizeMissions } from "../engine/simulationEngine.js";
+import { summarizeMissions } from "../engine/missionSummary.js";
 
 function mergeSelected(list, selectedSet) {
   return list.map(ac => ({ ...ac, selected: selectedSet.has(ac.id) }));

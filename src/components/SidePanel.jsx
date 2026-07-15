@@ -18,11 +18,6 @@ const MEASURE_MODES = [
   { id:"CIRCLE", label:"Circle", icon:"measure-circle" },
 ];
 
-const DATA_SOURCES = [
-  { id:"SIM", label:"Training Engine" },
-  { id:"WS",  label:"Operational Feed" },
-];
-
 // Semantic status colors — deliberately the fixed --c-muted/warning/success/
 // danger tokens, NOT --c-accent: a connection status should read the same
 // (gray=idle, amber=in-progress, green=good, red=bad) no matter which HUD CFG
@@ -116,12 +111,10 @@ export default function SidePanel({
   selCount, movingCount, alertCount,
   onOpenReport, alertLogRef,
   onSelectMany = () => {},
-  aircraftCount = 25,
-  aircraftCountOptions = [],
-  onAircraftCountChange = () => {},
-  dataSource = "SIM",
-  onDataSourceChange = () => {},
   wsStatus = "IDLE",
+  telemetryUrl = "",
+  mavlinkSupport = {},
+  commandCapabilities = {},
   collapsed = false,
   onToggleCollapse = () => {},
   onSaveDrawings = () => {},
@@ -181,7 +174,7 @@ export default function SidePanel({
 
   const activeMissions = missions.filter(m => m.status === "ACTIVE");
   const alarmedCount = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
-  const lowBatCount = acs.filter(a => a.battery < 20).length;
+  const lowBatCount = acs.filter(a => Number.isFinite(a.battery) && a.battery < 20).length;
 
   // Inline sub-mode row for the Ruler/Draw tools: null | "RULER" | "DRAW".
   const [openFlyout, setOpenFlyout] = useState(null);
@@ -231,7 +224,9 @@ export default function SidePanel({
 
   const handleSelectAll    = () => onSelectMany(acs.map(a => a.id));
   const handleSelectAlarm  = () => onSelectMany(acs.filter(a => a.geofenceAlert || a.collisionAlert).map(a => a.id));
-  const handleSelectLowBat = () => onSelectMany(acs.filter(a => a.battery < 20).map(a => a.id));
+  const handleSelectLowBat = () => onSelectMany(
+    acs.filter(a => Number.isFinite(a.battery) && a.battery < 20).map(a => a.id),
+  );
 
   const closeTransientOverlays = () => {
     setOpenPopups(prev => prev.filter(p => p.pinned));
@@ -469,6 +464,8 @@ export default function SidePanel({
           <LoiterControl
             selectedCount={selCount}
             routes={routes}
+            commandEnabled={Boolean(commandCapabilities.loiter)}
+            commandUnavailableReason={commandCapabilities.reason}
             onStartCircular={onStartCircularLoiter}
             onStartFreeform={onStartFreeformLoiter}
             onStop={onStopLoiter}
@@ -552,40 +549,19 @@ export default function SidePanel({
       case "FLEET":
         return { title: "Fleet", body: (
           <div className="flyout-list">
-            <div className="count-selector" style={dataSource === "WS" ? { opacity: 0.45, pointerEvents: "none" } : undefined}>
-              <div className="count-selector__label">
-                Aircraft Count {dataSource === "WS" && "(server-controlled)"}
-              </div>
-              <div className="count-selector__buttons">
-                {aircraftCountOptions.map(count => (
-                  <button key={count}
-                    className={`count-selector-btn ${aircraftCount === count ? "active" : ""}`}
-                    onClick={() => onAircraftCountChange(count)}
-                    disabled={dataSource === "WS"}>
-                    {count}
-                  </button>
-                ))}
-              </div>
-            </div>
-
             <div className="count-selector">
               <div className="count-selector__label">
-                Data Source
-                {dataSource === "WS" && (
-                  <span className="source-status">
-                    <span className="source-status__dot" style={{ background: (WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).color }}/>
-                    {(WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).label}
-                  </span>
-                )}
+                Operational MAVLink Feed
+                <span className="source-status">
+                  <span className="source-status__dot" style={{ background: (WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).color }}/>
+                  {(WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).label}
+                </span>
               </div>
-              <div className="count-selector__buttons">
-                {DATA_SOURCES.map(src => (
-                  <button key={src.id}
-                    className={`count-selector-btn ${dataSource === src.id ? "active" : ""}`}
-                    onClick={() => onDataSourceChange(src.id)}>
-                    {src.label}
-                  </button>
-                ))}
+              <div className="operational-feed-meta">
+                <div><span>Endpoint</span><strong title={telemetryUrl}>{telemetryUrl || "Not configured"}</strong></div>
+                <div><span>Protocol</span><strong>{(mavlinkSupport.protocolVersions ?? []).map(v => `v${v}`).join(" / ") || "MAVLink"}</strong></div>
+                <div><span>Dialects</span><strong>{(mavlinkSupport.dialects ?? []).join(", ") || "Unavailable"}</strong></div>
+                <div><span>Commands</span><strong className={commandCapabilities.target ? "success" : "warning"}>{commandCapabilities.target ? "ACK transport ready" : "Read-only"}</strong></div>
               </div>
             </div>
 
@@ -913,11 +889,19 @@ function HudConfigSection({ title, children }) {
   );
 }
 
-function LoiterControl({ selectedCount, routes, onStartCircular, onStartFreeform, onStop }) {
+function LoiterControl({
+  selectedCount,
+  routes,
+  commandEnabled,
+  commandUnavailableReason,
+  onStartCircular,
+  onStartFreeform,
+  onStop,
+}) {
   const [radiusMeters, setRadiusMeters] = useState(1000);
   const [routeId, setRouteId] = useState("");
   const selectedRoute = routes.find(route => route.id === routeId) ?? routes[0] ?? null;
-  const canCommand = selectedCount > 0;
+  const canCommand = selectedCount > 0 && commandEnabled;
 
   const updateRadius = (value) => {
     const number = Number(value);
@@ -928,7 +912,11 @@ function LoiterControl({ selectedCount, routes, onStartCircular, onStartFreeform
     <div className="loiter-control">
       <div className={`loiter-control__selection ${canCommand ? "ready" : ""}`}>
         <Icon name="plane-send" size={13}/>
-        {canCommand ? `${selectedCount} aircraft selected` : "Select aircraft to command a loiter"}
+        {canCommand
+          ? `${selectedCount} aircraft selected`
+          : !commandEnabled
+            ? commandUnavailableReason || "MAVLink command link unavailable"
+            : "Select aircraft to command a loiter"}
       </div>
 
       <section className="loiter-control__section">
@@ -1022,6 +1010,8 @@ function LayerManager({
     ["markers", "Markers", "Operator map notes"],
     ["airports", "Airports", "Airport and heliport reference markers"],
     ["airspaces", "Real Airspace", "Published CTR, TMA, restricted, and controlled polygons from configured GeoJSON"],
+    ["coordinateGrid", "Latitude / Longitude Grid", "Adaptive WGS84 graticule for 2D and 2.5D map views"],
+    ["coordinateGridLabels", "Coordinate Grid Labels", "Adaptive latitude and longitude labels"],
     ["labels", "Labels", "Route, zone, target, marker, measurement, and airport text"],
     ["trails", "Aircraft Trails", "Recent aircraft path traces"],
     ["routeGuidance", "Route Guidance", "Dashed active leg from each moving aircraft to its next waypoint"],
@@ -1104,10 +1094,8 @@ function AssetRow({ swatch, title, meta, onClick, onDelete, actions = [] }) {
   );
 }
 
-// Live Center-of-Mass — in WS mode, shows the backend's own computed swarm
-// centroid (main.py#environment_payload); in SIM mode (or before the mission
-// starts streaming live telemetry), a simple client-side average keeps the
-// readout populated in both modes.
+// Prefer a source-reported center of mass. When the MAVLink gateway does not
+// publish one, compute the aggregate from the current live aircraft positions.
 function CenterOfMassStat({ acs, centerOfMassRef }) {
   const live = centerOfMassRef?.current;
   let lat, lon, source;

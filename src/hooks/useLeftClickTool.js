@@ -132,7 +132,7 @@ export function useLeftClickTool({
       const aircraftIds = [];
       acRef.current.forEach(ac => {
         if (!ac?.currentCoords) return;
-        const p = worldToWindowPx(viewer, ac.currentCoords, aircraftDisplayHeight(ac));
+        const p = worldToWindowPx(viewer, ac.currentCoords, aircraftDisplayHeight(ac, viewer) ?? 0);
         if (inBox(p, minX, maxX, minY, maxY, AIRCRAFT_HIT_MARGIN_PX)) aircraftIds.push(ac.id);
       });
 
