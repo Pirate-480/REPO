@@ -1,0 +1,109 @@
+// store/drawingStore.js
+// Haritaya çizilen HER ŞEYİN (yasak bölge, rota, hedef, cetvel ölçümü) tutulduğu
+// tek merkezi kaynak. Bilerek React'tan ve Leaflet'ten bağımsız saf JS —
+// harita motoruna "rastgele" bırakılmak yerine tüm çizimler burada, tek bir
+// şemayla yaşar: { id, type, coordinates, properties, createdAt }.
+//   type:        "zone" | "route" | "target" | "measurement" | "marker" (genişletilebilir)
+//   coordinates: [[lat,lng], ...] (çokgen/çizgi) veya [lat,lng] (tekil nokta)
+//   properties:  türe özgü serbest alanlar (ad, renk, önem seviyesi, vb.)
+// toJSON/loadJSON sayesinde aynı obje hem panelden düzenlenebilir hem de
+// dışa/içe aktarılabilir (Kaydet/Yükle isterleri).
+
+const VALID_TYPES = new Set(["zone", "route", "target", "measurement", "marker"]);
+
+function isFiniteLatLng(v) {
+  return Array.isArray(v) && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1]);
+}
+
+// coordinates ya tekil bir nokta ([lat,lng]) ya da bir dizi noktadır
+// ([[lat,lng], ...]) — her iki şekilde de HER koordinat çiftinin sonlu sayı
+// olması gerekir. Bu kontrol olmadan örn. ["a","b"] gibi "şekli geçerli"
+// ama içeriği bozuk bir koordinat, isValidDrawing'i geçip render katmanında
+// (Cesium entity oluşturma) yakalanmamış bir istisnaya yol açabilirdi.
+function isValidCoordinates(coordinates) {
+  if (!Array.isArray(coordinates) || coordinates.length === 0) return false;
+  if (isFiniteLatLng(coordinates)) return true;
+  return coordinates.every(isFiniteLatLng);
+}
+
+// Yüklenen bir kaydın { id, type, coordinates } şemasına uyup uymadığını kontrol
+// eder — bozuk/elle düzenlenmiş bir dosyanın diğer kodun her yerinde varsaydığı
+// alanları (bkz. dosya başındaki şema yorumu) sessizce eksik bırakmasını önler.
+function isValidDrawing(d) {
+  if (!d || typeof d !== "object") return false;
+  if (typeof d.id !== "string" && typeof d.id !== "number") return false;
+  if (!VALID_TYPES.has(d.type)) return false;
+  if (!isValidCoordinates(d.coordinates)) return false;
+  return true;
+}
+
+function computeStartCounter(drawings) {
+  return drawings.reduce((max, d) => {
+    const n = parseInt(String(d.id).split("-").pop(), 10);
+    return Number.isFinite(n) ? Math.max(max, n) : max;
+  }, 0);
+}
+
+export function createDrawingStore(initial = []) {
+  let drawings = [...initial];
+  let counter = computeStartCounter(drawings);
+  const listeners = new Set();
+
+  const notify = () => listeners.forEach(fn => fn(drawings));
+  const nextId = (type) => { counter += 1; return `${type}-${counter}`; };
+
+  const add = (type, coordinates, properties = {}) => {
+    const drawing = { id: nextId(type), type, coordinates, properties, createdAt: Date.now() };
+    drawings = [...drawings, drawing];
+    notify();
+    return drawing.id;
+  };
+
+  const update = (id, patch) => {
+    drawings = drawings.map(d => d.id === id
+      ? { ...d, ...patch, properties: { ...d.properties, ...patch.properties } }
+      : d);
+    notify();
+  };
+
+  const remove = (id) => {
+    drawings = drawings.filter(d => d.id !== id);
+    notify();
+  };
+
+  // type verilmezse tüm çizimleri temizler (örn. Yükle öncesi sıfırlama)
+  const clear = (type) => {
+    drawings = type ? drawings.filter(d => d.type !== type) : [];
+    notify();
+  };
+
+  const getAll = () => drawings;
+  const getByType = (type) => drawings.filter(d => d.type === type);
+  const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
+
+  const toJSON = () => JSON.stringify(drawings, null, 2);
+
+  // Bozuk JSON veya beklenmeyen şema durumunda anlaşılır bir Error fırlatır —
+  // JSON.parse'ın kendi hatası (senkron SyntaxError) ve şema uyuşmazlığı burada
+  // tek bir yerde yakalanıp kullanıcıya gösterilebilir bir Türkçe mesaja çevrilir
+  // (bkz. çağıran taraf: MapWindow.jsx'in handleLoadDrawingsFile'ı).
+  const loadJSON = (json) => {
+    let parsed;
+    try {
+      parsed = typeof json === "string" ? JSON.parse(json) : json;
+    } catch {
+      throw new Error("File is not valid JSON — it may be corrupted or incomplete.");
+    }
+    if (!Array.isArray(parsed)) {
+      throw new Error("Invalid drawing file: expected an array at the top level.");
+    }
+    if (!parsed.every(isValidDrawing)) {
+      throw new Error("Invalid drawing file: one or more records have missing/invalid id/type/coordinates fields.");
+    }
+    drawings = parsed;
+    counter = computeStartCounter(drawings);
+    notify();
+  };
+
+  return { add, update, remove, clear, getAll, getByType, subscribe, toJSON, loadJSON };
+}

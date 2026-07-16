@@ -1,0 +1,138 @@
+{
+  "tilejson": "2.2.0",
+  "format": "quantized-mesh-1.0",
+  "version": "1.0.0",
+  "scheme": "tms",
+  "projection": "EPSG:4326",
+  "bounds": [
+    -180.0,
+    -90.0,
+    180.0,
+    90.0
+  ],
+  "minzoom": 0,
+  "maxzoom": 10,
+  "tiles": [
+    "{z}/{x}/{y}.terrain"
+  ],
+  "available": [
+    [
+      {
+        "startX": 0,
+        "startY": 0,
+        "endX": 0,
+        "endY": 0
+      },
+      {
+        "startX": 1,
+        "startY": 0,
+        "endX": 1,
+        "endY": 0
+      }
+    ],
+    [
+      {
+        "startX": 0,
+        "startY": 0,
+        "endX": 1,
+        "endY": 1
+      },
+      {
+        "startX": 2,
+        "startY": 0,
+        "endX": 2,
+        "endY": 0
+      }
+    ],
+    [
+      {
+        "startX": 0,
+        "startY": 0,
+        "endX": 3,
+        "endY": 3
+      },
+      {
+        "startX": 4,
+        "startY": 1,
+        "endX": 5,
+        "endY": 1
+      }
+    ],
+    [
+      {
+        "startX": 0,
+        "startY": 0,
+        "endX": 7,
+        "endY": 7
+      },
+      {
+        "startX": 9,
+        "startY": 2,
+        "endX": 10,
+        "endY": 2
+      }
+    ],
+    [
+      {
+        "startX": 0,
+        "startY": 0,
+        "endX": 15,
+        "endY": 15
+      },
+      {
+        "startX": 18,
+        "startY": 4,
+        "endX": 20,
+        "endY": 4
+      }
+    ],
+    [
+      {
+        "startX": 36,
+        "startY": 9,
+        "endX": 40,
+        "endY": 8
+      }
+    ],
+    [
+      {
+        "startX": 72,
+        "startY": 19,
+        "endX": 80,
+        "endY": 16
+      }
+    ],
+    [
+      {
+        "startX": 145,
+        "startY": 39,
+        "endX": 160,
+        "endY": 33
+      }
+    ],
+    [
+      {
+        "startX": 291,
+        "startY": 78,
+        "endX": 320,
+        "endY": 66
+      }
+    ],
+    [
+      {
+        "startX": 583,
+        "startY": 156,
+        "endX": 640,
+        "endY": 133
+      }
+    ],
+    [
+      {
+        "startX": 1166,
+        "startY": 312,
+        "endX": 1280,
+        "endY": 267
+      }
+    ]
+  ]
+}

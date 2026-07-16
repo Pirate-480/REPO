@@ -1,0 +1,152 @@
+// backendAdapter/backendMissionClient.js
+// Gerçek Python backend'iyle (kinematik/main.py) konuşan saf istemci —
+// React'tan bağımsız, sadece fetch/WebSocket kullanan küçük bir yüzey.
+// Backend GÖREV BAZLI çalışıyor (sürekli tek bir
+// telemetri akışı değil): önce POST /plan ile bir mission_id alınır, GET
+// /plan/status/{id} ile "READY" olana kadar (roadmap/yol planlama zaman alır)
+// beklenir, ancak SONRA o mission'a özel ws://.../ws/telemetry/{id} soketine
+// bağlanılabilir — gerçek MAVLink v2 baytları taşır (bkz. mavlinkDecoder.js,
+// main.py#encode_swarm_mavlink_batch).
+
+import { decodeMavlinkBatch } from "./mavlinkDecoder.js";
+
+export const DEFAULT_API_BASE_URL = import.meta.env.VITE_BACKEND_API_URL || "http://127.0.0.1:8000";
+export const DEFAULT_WS_BASE_URL = import.meta.env.VITE_BACKEND_WS_URL || "ws://127.0.0.1:8000";
+
+function sleep(ms) {
+  return new Promise(resolve => setTimeout(resolve, ms));
+}
+
+// payload: { start:{lat,lon,alt}, goal:{lat,lon,alt}, formation, N, restricted_areas, waypoints }
+// waypoints: [{lat,lon,alt}, ...] | null — start/goal ARASINDA sırayla
+// ziyaret edilecek ara noktalar (main.py#_plan_chained_path bunları ayrı
+// bacaklar hâlinde planlayıp tek rotada birleştirir).
+// Dönüş: { missionId, status } | 400/diğer hatada backend'in `detail` mesajını taşıyan bir Error fırlatır.
+export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `Mission planning request rejected (HTTP ${res.status}).`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = body.detail;
+    } catch {
+      // Gövde JSON değilse (örn. sunucu tamamen kapalıysa boş yanıt) yukarıdaki varsayılan mesaj kullanılır.
+    }
+    throw new Error(detail);
+  }
+  const data = await res.json();
+  return { missionId: data.mission_id, status: data.status };
+}
+
+export async function pollMissionStatus(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/status/${missionId}`);
+  if (!res.ok) throw new Error(`Could not query mission status (HTTP ${res.status}).`);
+  const data = await res.json();
+  return { missionId: data.mission_id, status: data.status };
+}
+
+// "READY" olana kadar sabit aralıklarla (referans backend istemcisiyle aynı,
+// 1200ms) durum sorgular. "FAILED: ..." ile başlayan bir durum bir Error'a
+// çevrilir (backend'in kendi hata mesajı korunarak). signal.aborted true
+// olursa (örn. kullanıcı resetFleet çağırdıysa) bekleme sessizce durur.
+export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { intervalMs = 1200, onStatusChange, signal } = {}) {
+  for (;;) {
+    if (signal?.aborted) throw new Error("Mission wait was canceled.");
+    const { status } = await pollMissionStatus(missionId, apiBaseUrl);
+    onStatusChange?.(status);
+    if (status === "READY") return;
+    if (typeof status === "string" && status.startsWith("FAILED")) {
+      throw new Error(status.slice("FAILED:".length).trim() || status);
+    }
+    await sleep(intervalMs);
+  }
+}
+
+// Mission'a özel MAVLink telemetri soketi. Otomatik yeniden bağlanma YOK —
+// bir mission soketinin kopması "görev bitti/koptu" anlamına gelir (sürekli-
+// akış bir WS soketinin modelleyeceği geçici bir ağ sorunu değil).
+// onMessages(messages): messages = [{ sysid, message }, ...] (bkz. mavlinkDecoder.js#decodeMavlinkBatch)
+export function createMissionSocket(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, { onMessages, onError, onClose } = {}) {
+  const socket = new WebSocket(`${wsBaseUrl}/ws/telemetry/${missionId}`);
+  socket.binaryType = "arraybuffer";
+
+  socket.onmessage = (event) => {
+    let messages;
+    try {
+      messages = decodeMavlinkBatch(event.data);
+    } catch (err) {
+      onError?.(err);
+      return;
+    }
+    onMessages?.(messages);
+  };
+  socket.onerror = () => onError?.(new Error("Mission telemetri soketi hata verdi."));
+  socket.onclose = () => onClose?.();
+
+  return { close: () => socket.close() };
+}
+
+// "GPLN" v1 kompakt rota paketi (bkz. main.py#encode_route_packet) — mission
+// planlanırken (start→goal) backend'in hesapladığı TAM, smoothed rota; canlı
+// telemetriden (o anki uçuş izinden) FARKLI, bir kez alınıp haritada sabit
+// çizilecek bir hat. Bayt düzeni: "GPLN"(4) + version:uint8(1) + count:uint16(2)
+// header, ardından her waypoint için lat_e7:int32(4) + lon_e7:int32(4) +
+// alt_msl:float32(4) — hepsi little-endian.
+export function decodeRoutePacket(arrayBuffer) {
+  const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
+  if (magic !== "GPLN") throw new Error(`Beklenmeyen rota paketi imzası: ${magic}`);
+  const count = view.getUint16(5, true);
+  const waypoints = [];
+  let offset = 7;
+  for (let i = 0; i < count; i++) {
+    const latE7 = view.getInt32(offset, true);
+    const lonE7 = view.getInt32(offset + 4, true);
+    const alt = view.getFloat32(offset + 8, true);
+    waypoints.push([latE7 / 1e7, lonE7 / 1e7, alt]);
+    offset += 12;
+  }
+  return waypoints;
+}
+
+// Dönüş: [[lat, lon, altMsl], ...] | mission henüz READY değilse/rota paketi
+// yoksa (HTTP 404) bir Error fırlatır — çağıran taraf bunu "rota çizilemedi,
+// olmasa da mission çalışmaya devam eder" şeklinde sessizce yutabilir.
+export async function fetchMissionRoute(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/path-bytes/${missionId}`);
+  if (!res.ok) throw new Error(`Could not fetch mission route (HTTP ${res.status}).`);
+  return decodeRoutePacket(await res.arrayBuffer());
+}
+
+// Alarm üretimi TAMAMEN backend'de yapılır (bkz. kinematik/alarms/ paketi) —
+// bu fonksiyon SADECE o anki aktif alarm listesini çeker, hiçbir eşik/kural
+// hesabı istemci tarafında YAPILMAZ. Dönüş: [{ id, code, message, severity,
+// timestamp, active, aircraftId }, ...] — aircraftId backend'in bu mission
+// içindeki 1-tabanlı sırası (bkz. main.py#SwarmEngine.telemetry_rows), gerçek
+// frontend uçak id'sine çevirmek çağıranın sorumluluğu (bkz.
+// useHybridEngine.js#pollMissionAlarms, meta.originalAircraft üzerinden).
+export async function fetchMissionAlarms(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/alarms/${missionId}`);
+  if (!res.ok) throw new Error(`Could not fetch mission alarms (HTTP ${res.status}).`);
+  const data = await res.json();
+  return data.alarms ?? [];
+}
+
+// Risk skoru, battery/fuel ETA'sı (dakika/km) ve mission ilerleme yüzdesi/ETA'sı
+// TAMAMEN backend'de hesaplanır (bkz. kinematik/main.py#SwarmEngine.
+// get_derived_metrics) — frontend bu değerleri OLDUĞU GİBİ gösterir, kendi
+// tarafında hiçbir oran/eşik/hız VARSAYIMI yapmaz. Dönüş:
+// { aircraft: [{ aircraftId, riskScore, batteryMinutesRemaining, fuelRangeKm }, ...],
+//   mission: { progress, etaSeconds, status } }
+// aircraftId, fetchMissionAlarms'daki İLE AYNI kuralla (mission-içi 1-tabanlı
+// sıra) gerçek frontend uçak id'sine çevrilir (bkz. useHybridEngine.js).
+export async function fetchMissionTelemetryExtra(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/telemetry-extra/${missionId}`);
+  if (!res.ok) throw new Error(`Could not fetch mission telemetry-extra (HTTP ${res.status}).`);
+  return res.json();
+}

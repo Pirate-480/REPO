@@ -1,3 +1,10 @@
-# Ignore ... !
-node_modules
-cesium
+# Generated planner data and local caches
+*.db
+COP90_hh_subset_34N_43N_24E_45E/
+__pycache__/
+.pytest_tmp/
+
+# JavaScript dependencies and local route exports
+node_modules/
+path_*.csv
+*.7z

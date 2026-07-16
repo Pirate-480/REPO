@@ -1,0 +1,312 @@
+{
+  "schema_version": 1,
+  "benchmark": "adversarial",
+  "seed": 20260716,
+  "db": "demo_erciyes_v2_delta.db",
+  "elapsed_s": 13.86,
+  "planner_config": {
+    "grid_spacing_m": 500.0,
+    "alt_layers_m": [
+      1500.0,
+      2000.0,
+      2500.0,
+      3000.0,
+      3500.0,
+      4000.0,
+      4500.0
+    ],
+    "max_gamma_deg": 20.0,
+    "max_bank_deg": 30.0,
+    "ceiling_m": 2500.0
+  },
+  "store_meta": {
+    "grid_spacing_m": 500.0,
+    "alt_layers_m": [
+      1500.0,
+      2000.0,
+      2500.0,
+      3000.0,
+      3500.0,
+      4000.0,
+      4500.0
+    ],
+    "tile_size_m": 50000.0,
+    "metric_crs": "+proj=lcc +lat_1=36.5 +lat_2=40.5 +lat_0=38.5 +lon_0=35 +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs",
+    "origin_x": -10785.503184838824,
+    "origin_y": -46575.94900440157,
+    "validated_static": true,
+    "csr_static_validated": true,
+    "format_version": 2,
+    "compression": "zstd",
+    "zstd_level": 3,
+    "target_local_encoding": "source_delta_i32"
+  },
+  "grid_transition_validation": {
+    "valid": true,
+    "layer_step_m": 500.0,
+    "required_horizontal_m": 1373.739,
+    "shortest_configured_offset_columns": 3.162,
+    "shortest_configured_horizontal_m": 1581.139,
+    "generated_transition_edge_count": 10235522,
+    "generated_min_horizontal_m": 1581.139,
+    "generated_max_gamma_deg": 17.548
+  },
+  "cases": [
+    {
+      "name": "low_altitude_rugged_terrain",
+      "start": [
+        9214.496815161176,
+        -16575.949004401573,
+        1241.155057930652
+      ],
+      "goal": [
+        69214.49681516117,
+        3424.050995598428,
+        1595.4651963975693
+      ],
+      "zones": [],
+      "plan": {
+        "state": "READY",
+        "total_length_m": 63397.3,
+        "total_energy": 1505413.4,
+        "route_direct_ratio": 1.0024
+      },
+      "result": {
+        "state": "READY",
+        "min_turn_radius_m": null,
+        "sharp_turn_count": 1,
+        "max_turn_angle_deg": 9.219,
+        "endpoint_first_leg_angle_deg": 2.013,
+        "endpoint_last_leg_angle_deg": 7.206,
+        "vertical_profile": {
+          "layer_transition_count": 2,
+          "ramp_segment_count": 2,
+          "max_gamma_deg": 1.671
+        },
+        "corridor_widening_count": 0,
+        "n_route_points": 3
+      },
+      "timings": {
+        "cold_load_s": 1.2386,
+        "attach_s": 0.0026,
+        "astar_s": 0.1341,
+        "gate_s": 0.0038,
+        "shortcut_s": 0.0036,
+        "fillet_s": 0.0001,
+        "final_validation_s": 0.0001
+      }
+    },
+    {
+      "name": "nfz_narrow_corridor",
+      "start": [
+        9214.496815161176,
+        -26575.949004401573,
+        1321.923047477817
+      ],
+      "goal": [
+        69214.49681516117,
+        -26575.949004401573,
+        1900.4286024305547
+      ],
+      "zones": [
+        "corridor-north",
+        "corridor-south"
+      ],
+      "plan": {
+        "state": "READY",
+        "total_length_m": 61790.7,
+        "total_energy": 1450716.5,
+        "route_direct_ratio": 1.0298
+      },
+      "result": {
+        "state": "READY",
+        "min_turn_radius_m": null,
+        "sharp_turn_count": 2,
+        "max_turn_angle_deg": 23.402,
+        "endpoint_first_leg_angle_deg": 14.349,
+        "endpoint_last_leg_angle_deg": 24.444,
+        "vertical_profile": {
+          "layer_transition_count": 2,
+          "ramp_segment_count": 2,
+          "max_gamma_deg": 1.75
+        },
+        "corridor_widening_count": 0,
+        "n_route_points": 4
+      },
+      "timings": {
+        "cold_load_s": 2.4329,
+        "attach_s": 0.0018,
+        "astar_s": 0.1125,
+        "gate_s": 0.0069,
+        "shortcut_s": 0.0036,
+        "fillet_s": 0.0001,
+        "final_validation_s": 0.0001
+      }
+    },
+    {
+      "name": "forced_climb_layers",
+      "start": [
+        9214.496815161176,
+        -16575.949004401573,
+        1241.155057930652
+      ],
+      "goal": [
+        69214.49681516117,
+        3424.050995598428,
+        1595.4651963975693
+      ],
+      "zones": [
+        "low-altitude-climb-wall"
+      ],
+      "plan": {
+        "state": "READY",
+        "total_length_m": 64179.7,
+        "total_energy": 1576992.1,
+        "route_direct_ratio": 1.0148
+      },
+      "result": {
+        "state": "READY",
+        "min_turn_radius_m": null,
+        "sharp_turn_count": 2,
+        "max_turn_angle_deg": 18.75,
+        "endpoint_first_leg_angle_deg": 10.62,
+        "endpoint_last_leg_angle_deg": 2.49,
+        "vertical_profile": {
+          "layer_transition_count": 2,
+          "ramp_segment_count": 2,
+          "max_gamma_deg": 13.955
+        },
+        "corridor_widening_count": 0,
+        "n_route_points": 4
+      },
+      "timings": {
+        "cold_load_s": 2.3681,
+        "attach_s": 0.0033,
+        "astar_s": 0.1755,
+        "gate_s": 0.0038,
+        "shortcut_s": 0.003,
+        "fillet_s": 0.0001,
+        "final_validation_s": 0.0001
+      }
+    },
+    {
+      "name": "multi_waypoint_junctions",
+      "waypoints": [
+        [
+          9214.496815161176,
+          -26575.949004401573,
+          1321.923047477817
+        ],
+        [
+          19214.496815161176,
+          23424.050995598427,
+          1305.8157913773155
+        ],
+        [
+          69214.49681516117,
+          23424.050995598427,
+          1869.9625831886576
+        ]
+      ],
+      "legs": [
+        {
+          "state": "READY",
+          "min_turn_radius_m": null,
+          "sharp_turn_count": 0,
+          "max_turn_angle_deg": 0.0,
+          "endpoint_first_leg_angle_deg": 0.0,
+          "endpoint_last_leg_angle_deg": 0.0,
+          "vertical_profile": {
+            "layer_transition_count": 1,
+            "ramp_segment_count": 1,
+            "max_gamma_deg": 0.018
+          },
+          "corridor_widening_count": 0,
+          "n_route_points": 2
+        },
+        {
+          "state": "READY",
+          "min_turn_radius_m": null,
+          "sharp_turn_count": 1,
+          "max_turn_angle_deg": 3.253,
+          "endpoint_first_leg_angle_deg": 2.49,
+          "endpoint_last_leg_angle_deg": 0.0,
+          "vertical_profile": {
+            "layer_transition_count": 2,
+            "ramp_segment_count": 2,
+            "max_gamma_deg": 7.409
+          },
+          "corridor_widening_count": 0,
+          "n_route_points": 4
+        }
+      ],
+      "leg_plans": [
+        {
+          "state": "READY",
+          "total_length_m": 50990.2,
+          "total_energy": 1099022.3,
+          "route_direct_ratio": 1.0
+        },
+        {
+          "state": "READY",
+          "total_length_m": 50043.5,
+          "total_energy": 1204974.9,
+          "route_direct_ratio": 1.0008
+        }
+      ],
+      "waypoint_junction_angles_deg": [
+        81.18
+      ],
+      "corridor_widening_count": 0
+    },
+    {
+      "name": "reverse_attachment_geometry",
+      "start": [
+        69214.49681516117,
+        23424.050995598427,
+        1869.9625831886576
+      ],
+      "goal": [
+        9214.496815161176,
+        -26575.949004401573,
+        1321.923047477817
+      ],
+      "zones": [],
+      "plan": {
+        "state": "READY",
+        "total_length_m": 80755.2,
+        "total_energy": 1689851.5,
+        "route_direct_ratio": 1.0339
+      },
+      "result": {
+        "state": "READY",
+        "min_turn_radius_m": 158.958,
+        "sharp_turn_count": 6,
+        "max_turn_angle_deg": 19.971,
+        "endpoint_first_leg_angle_deg": 10.389,
+        "endpoint_last_leg_angle_deg": 12.656,
+        "vertical_profile": {
+          "layer_transition_count": 2,
+          "ramp_segment_count": 2,
+          "max_gamma_deg": 0.886
+        },
+        "corridor_widening_count": 0,
+        "n_route_points": 8
+      },
+      "timings": {
+        "cold_load_s": 1.2942,
+        "attach_s": 0.0017,
+        "astar_s": 0.2657,
+        "gate_s": 0.0041,
+        "shortcut_s": 0.0029,
+        "fillet_s": 0.0005,
+        "final_validation_s": 0.0013
+      }
+    }
+  ],
+  "summary": {
+    "single_leg_ready": 4,
+    "single_leg_total": 4,
+    "note": "multi_waypoint_junctions bacak bazinda raporlanir."
+  }
+}

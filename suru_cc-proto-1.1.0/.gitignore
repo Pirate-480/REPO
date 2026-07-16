@@ -1,0 +1,52 @@
+# Logs
+logs
+*.log
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+pnpm-debug.log*
+lerna-debug.log*
+
+node_modules
+dist
+dist-ssr
+*.local
+
+# Editor directories and files
+.vscode/*
+!.vscode/extensions.json
+.idea
+.DS_Store
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+
+node_modules
+
+cesium
+
+# Ham DEM kaynak karoları (Copernicus GLO-30) — büyük (GB), sadece işlem
+# girdisi; üretilen çıktı public/assets/terrain altında (o commit edilir).
+simülasyon-backend/dem_turkey_raw/
+
+# Python sanal ortamı — yerel kuruluma özgü, binlerce paket dosyası.
+simülasyon-backend/venv/
+venv/
+kinematik/venv/
+
+# Python bytecode cache — çalıştırılan yorumlayıcıya göre değişir, kaynak değil.
+__pycache__/
+*.pyc
+
+# kinematik backend'in her /plan isteğinde ürettiği geçici görev çıktıları
+# (rota CSV'si + PRM roadmap'i, mission_id'ye göre adlanır) — kaynak değil,
+# her görevde yeniden üretilir.
+kinematik/path_*.csv
+kinematik/roadmap_*.pkl
+kinematik/restricted_*.geojson
+kinematik/missions/
+
+.claude
+.agents

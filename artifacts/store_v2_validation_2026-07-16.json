@@ -1,0 +1,30 @@
+{
+  "schema_version": 1,
+  "source_store": "demo_erciyes.db",
+  "v1_bytes": 238587904,
+  "v2_bytes": 4255744,
+  "size_reduction_percent": 98.216,
+  "v2_format": {
+    "format_version": 2,
+    "compression": "zstd",
+    "zstd_level": 3,
+    "target_encoding": "source_delta_i32",
+    "weights": "float32"
+  },
+  "load_bbox": [-20000, -50000, 100000, 60000],
+  "cold_store_load_seconds": {
+    "v1_min": 1.2149,
+    "v1_median": 1.2733,
+    "v2_min": 0.7479,
+    "v2_median": 0.7645
+  },
+  "loaded_graph": {
+    "nodes": 258267,
+    "edges": 14291467
+  },
+  "adversarial_comparison": {
+    "single_leg_ready": "4/4 in both formats",
+    "waypoint_leg_ready": "2/2 in both formats",
+    "route_costs_and_metrics": "identical"
+  }
+}
