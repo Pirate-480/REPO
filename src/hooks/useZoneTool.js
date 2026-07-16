@@ -5,12 +5,18 @@
 
 import { useState } from "react";
 import { isFillableBoundary } from "../engine/geometry.js";
+import { ZONE_KIND, ZONE_KIND_DEFAULTS } from "../config/zoneKinds.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
 
 const isZone = (d) => d.type === "zone";
 
-export function useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode, notify = () => {} }) {
+export function useZoneTool({ drawingStore, interactionMode, setInteractionMode, notify = () => {} }) {
   const [editingId, setEditingId] = useState(null);
+  // Which kind the NEXT drawn zone will be tagged as — set by toggleDraw's
+  // kind argument (see SidePanel.jsx's Draw flyout: "No-Fly Zone" vs
+  // "Ground Start Zone" sub-buttons both enter the same DRAW_ZONE
+  // interaction mode, distinguished only by this).
+  const [pendingKind, setPendingKind] = useState(ZONE_KIND.RESTRICTED);
 
   // Stable across unrelated store mutations (a different zone/route/target/
   // measurement being added, edited or dragged) — only produces a new array
@@ -22,17 +28,33 @@ export function useZoneTool({ drawingStore, interactionMode, toggle, setInteract
 
   const onFinish = (points) => {
     if (isFillableBoundary(points)) {
-      drawingStore.add("zone", points, { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
+      const defaults = ZONE_KIND_DEFAULTS[pendingKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED];
+      drawingStore.add("zone", points, { ...defaults, name: "", zoneKind: pendingKind });
     } else {
       notify("Zone not saved: the boundary does not enclose an area yet.");
     }
     setInteractionMode("NORMAL");
   };
 
+  // Explicit set/toggle rather than the generic toggle(mode) helper: two
+  // different kinds share ONE interaction mode (DRAW_ZONE), so naively
+  // calling toggle("DRAW_ZONE") while already drawing a different kind would
+  // turn drawing OFF instead of switching kind (toggle() flips to NORMAL
+  // whenever the mode is already active).
+  const toggleDraw = (kind = ZONE_KIND.RESTRICTED) => {
+    if (interactionMode === "DRAW_ZONE" && pendingKind === kind) {
+      setInteractionMode("NORMAL");
+    } else {
+      setPendingKind(kind);
+      setInteractionMode("DRAW_ZONE");
+    }
+  };
+
   return {
     items,
     active: interactionMode === "DRAW_ZONE",
-    toggleDraw: () => toggle("DRAW_ZONE"),
+    pendingKind,
+    toggleDraw,
     onFinish,
     onCancel: () => setInteractionMode("NORMAL"),
     editing: editingId ? items.find(d => d.id === editingId) ?? null : null,

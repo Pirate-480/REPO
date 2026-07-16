@@ -12,54 +12,32 @@ import {
 } from "../engine/cesiumProviders.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 
-export function useCesiumViewer(mapDivRef) {
+export function useCesiumViewer(mapDivRef, mapMode = "auto") {
   const [viewer, setViewer] = useState(null);
-  // "local" | "online" | "bundled-offline" — which imagery tier actually
-  // loaded (see engine/cesiumProviders.js's 3-tier fallback chain), and
-  // whether real local terrain loaded vs the flat-ellipsoid fallback — surfaced
-  // in the bottom bar (MapWindow.jsx) so the operator always knows whether
-  // they're looking at real satellite imagery or a degraded offline fallback,
-  // instead of that only being visible in the browser console.
+  // "local" | "online" | "online-unavailable" | "bundled-offline" — which
+  // imagery tier actually loaded (see engine/cesiumProviders.js's probe
+  // chain), and whether real local terrain loaded vs the flat-ellipsoid
+  // fallback — surfaced in the bottom bar (MapWindow.jsx) so the operator
+  // always knows whether they're looking at real satellite imagery or a
+  // degraded offline fallback, instead of that only being visible in the
+  // browser console.
   const [mapSource, setMapSource] = useState({ imagery: null, terrain: null });
 
   useEffect(() => {
     // Hava-boşluklu (offline) dağıtım: Cesium Ion'a hiçbir erişim
     // token'ı/isteği yok — tüm harita/arazi verisi projenin kendi yerel
     // sunucusundan (bkz. engine/cesiumProviders.js) geliyor.
-    let cancelled = false;
-
     const v = new Cesium.Viewer(mapDivRef.current, {
       baseLayer: false,
       // Viewer senkron kurulur ama gerçek arazi (quantized-mesh) yüklemesi
       // asenkron (CesiumTerrainProvider.fromUrl) — bu yüzden burada geçici
-      // olarak düz zemin kullanılır, aşağıda hazır olunca hot-swap edilir.
+      // olarak düz zemin kullanılır, imagery/terrain effect'i hazır olunca
+      // hot-swap eder.
       terrainProvider: new Cesium.EllipsoidTerrainProvider(),
       requestRenderMode: false, // uçaklar sürekli hareket ediyor, sahne asla idle değil
       animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
       homeButton: false, sceneModePicker: false, navigationHelpButton: false,
       fullscreenButton: false, infoBox: false, selectionIndicator: false,
-    });
-
-    // Yerel karo seti henüz yoksa harita tamamen boş kalmasın diye (bkz.
-    // engine/cesiumProviders.js) imagery provider seçimi de asenkron/probe'lu.
-    createImageryProvider().then(({ provider, tier }) => {
-      if (cancelled) return;
-      v.imageryLayers.addImageryProvider(provider);
-      setMapSource(s => ({ ...s, imagery: tier }));
-    });
-
-    // Gerçek arazi verisi hazır olunca (yerel quantized-mesh sunucusundan)
-    // viewer'a takılır — hazır değilse/erişilemezse createLocalTerrainProvider
-    // zaten düz zemine düşüyor, burada sadece unmount sonrası atama yapılmasın
-    // diye `cancelled` kontrol ediliyor.
-    createTerrainProvider().then(({ provider: terrainProvider, source }) => {
-      if (cancelled) return;
-      v.terrainProvider = terrainProvider;
-      setMapSource(s => ({
-        ...s,
-        terrain: source,
-      }));
-      v.scene.requestRender();
     });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
@@ -76,7 +54,12 @@ export function useCesiumViewer(mapDivRef) {
     // is disabled so half the globe never becomes operationally unreadable.
     v.scene.globe.enableLighting = false;
     v.scene.highDynamicRange = false;
-    v.cesiumWidget.creditContainer.style.display = "block";
+    // Starts hidden; the credit-visibility effect below shows it again as
+    // soon as the resolved imagery/terrain tier actually requires licensed
+    // attribution (Google satellite and/or the online global terrain source),
+    // so it never displays for tiles this deployment isn't using and never
+    // silently omits attribution for ones it is.
+    v.cesiumWidget.creditContainer.style.display = "none";
 
     // Kamera her zaman NORMAL/DRAW modundan bağımsız aynı davranmalı — bu
     // yüzden sol/sağ/orta tık bağlamaları burada, bir kere ve kalıcı olarak
@@ -140,11 +123,52 @@ export function useCesiumViewer(mapDivRef) {
     setViewer(v);
 
     return () => {
-      cancelled = true;
       v.destroy();
       setViewer(null);
     };
   }, []);
+
+  // Loads imagery + terrain once the viewer exists, and reloads both whenever
+  // the operator changes the HUD online/offline map-mode control — swapping
+  // the imagery layer / terrain provider on the existing viewer instead of
+  // recreating it, so camera position and entities are undisturbed. Mirrors
+  // the original mount-time load; `cancelled` guards against a stale
+  // in-flight probe (e.g. rapid mode toggling, or unmount) overwriting a
+  // newer one's result.
+  useEffect(() => {
+    if (!viewer) return;
+    let cancelled = false;
+
+    createImageryProvider(mapMode).then(({ provider, tier }) => {
+      if (cancelled) return;
+      viewer.imageryLayers.removeAll();
+      viewer.imageryLayers.addImageryProvider(provider);
+      setMapSource(s => ({ ...s, imagery: tier }));
+      viewer.scene.requestRender();
+    });
+
+    createTerrainProvider(mapMode).then(({ provider: terrainProvider, source }) => {
+      if (cancelled) return;
+      viewer.terrainProvider = terrainProvider;
+      setMapSource(s => ({ ...s, terrain: source }));
+      viewer.scene.requestRender();
+    });
+
+    return () => { cancelled = true; };
+  }, [viewer, mapMode]);
+
+  // Attribution must stay visible whenever a licensed online source is
+  // actually being displayed (Google satellite imagery and/or the
+  // Mapterhorn/EGM2008/OSM-attributed online global terrain) and can only be
+  // hidden once neither is in use (fully offline/bundled tiles + terrain) —
+  // see engine/cesiumProviders.js TERRAIN_SOURCES and the map-mode control.
+  useEffect(() => {
+    if (!viewer) return;
+    const usesOnlineImagery = mapSource.imagery === "online";
+    const usesOnlineTerrain = mapSource.terrain?.global?.delivery === "ONLINE"
+      || mapSource.terrain?.global?.delivery === "HYBRID";
+    viewer.cesiumWidget.creditContainer.style.display = (usesOnlineImagery || usesOnlineTerrain) ? "block" : "none";
+  }, [viewer, mapSource.imagery, mapSource.terrain]);
 
   // ── Kapsayıcı boyutu CSS ile değişince (mini-PIP, komut çubuğu açılışı)
   // Cesium bunu kendiliğinden fark etmez — Leaflet'teki invalidateSize()'ın

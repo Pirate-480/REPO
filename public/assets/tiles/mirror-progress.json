@@ -1,0 +1,11 @@
+{
+  "source": "https://s2maps-tiles.eu/wmts/1.0.0",
+  "layer": "s2cloudless-2023_3857",
+  "startedAt": "2026-07-16T06:41:01.011Z",
+  "maxZoom": 5,
+  "tileCount": 1365,
+  "completedAt": "2026-07-16T06:41:26.621Z",
+  "downloadedTiles": 1365,
+  "skippedTiles": 0,
+  "downloadedBytes": 7127137
+}

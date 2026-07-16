@@ -14,6 +14,7 @@ import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSam
 export function useMapInteractions({
   viewer, engine, selection, formationRef,
   setInteractionMode, setEditingTargetId, setEditingZoneId, setEditingRouteId, setEditingMeasurementId = () => {},
+  setEditingGcsId = () => {},
   setSelectedAirportId = () => {},
   onInspectAircraft = () => {},
   setTargetCoord, setExpanderOpen = () => {},
@@ -137,6 +138,9 @@ export function useMapInteractions({
   const onSelectMeasurementRef = useRef(null);
   onSelectMeasurementRef.current = (id) => setEditingMeasurementId(id);
 
+  const onSelectGcsRef = useRef(null);
+  onSelectGcsRef.current = (id) => setEditingGcsId(id);
+
   const onMeasurementContextRef = useRef(null);
   onMeasurementContextRef.current = (id, screenPos) =>
     setMeasureContextMenu({ id, x: screenPos.x, y: screenPos.y });
@@ -182,7 +186,7 @@ export function useMapInteractions({
   return {
     mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
-    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef,
+    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,

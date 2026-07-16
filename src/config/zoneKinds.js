@@ -1,0 +1,28 @@
+// config/zoneKinds.js
+// Zone "kind" is a new field on drawingStore "zone" records
+// (properties.zoneKind) — before this, every zone was structurally
+// identical (only properties.color/icon/hatch differed by convention, no
+// enforced type). This is the single source of truth for kind-specific
+// defaults/labels so useZoneTool.js (creation), ZoneDrawLayer.jsx
+// (rendering), ZoneDetailsPanel.jsx (editing), and SidePanel.jsx (the Draw
+// flyout's sub-buttons) all agree — reusing the existing zone geometry/
+// editing/drawing engine as-is (it operates purely on `coordinates`, never
+// on `properties`, so it needs no changes for a new kind).
+export const ZONE_KIND = Object.freeze({
+  RESTRICTED: "RESTRICTED",
+  GROUND_START: "GROUND_START",
+});
+
+export const ZONE_KIND_DEFAULTS = Object.freeze({
+  [ZONE_KIND.RESTRICTED]: Object.freeze({ color: "#ff3b55", icon: "🚫", hatch: false }),
+  [ZONE_KIND.GROUND_START]: Object.freeze({ color: "#3b9eff", icon: "🛫", hatch: true }),
+});
+
+export const ZONE_KIND_LABELS = Object.freeze({
+  [ZONE_KIND.RESTRICTED]: "No-Fly Zone",
+  [ZONE_KIND.GROUND_START]: "Ground Start Zone",
+});
+
+export function zoneKindOf(zone) {
+  return zone?.properties?.zoneKind === ZONE_KIND.GROUND_START ? ZONE_KIND.GROUND_START : ZONE_KIND.RESTRICTED;
+}

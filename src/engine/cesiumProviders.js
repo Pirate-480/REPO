@@ -19,9 +19,12 @@ import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
 // `/` OLMADAN göreli bırakılıyor: tarayıcı bunu sayfanın kendi origin'ine
 // göre çözer (hem `npm run dev` hem alt-dizine deploy edilmiş bir build'de
 // doğru çalışır). Gerçek karo/arazi verisi bu yollara yerleştirilmelidir:
-//   public/assets/tiles/{z}/{x}/{y}.png   — XYZ/slippy-map raster karoları
+//   public/assets/tiles/{z}/{x}/{y}.jpg   — XYZ/slippy-map raster karoları
+//     (.jpg, not .png: real satellite photo tiles — see
+//     scripts/mirror_global_imagery.mjs — are natively JPEG; that script
+//     writes to this exact path)
 //   public/assets/terrain/                — quantized-mesh (layer.json + karolar)
-export const LOCAL_TILES_URL_TEMPLATE = "assets/tiles/{z}/{x}/{y}.png";
+export const LOCAL_TILES_URL_TEMPLATE = "assets/tiles/{z}/{x}/{y}.jpg";
 export const LOCAL_TERRAIN_URL = "assets/terrain";
 export const OFFLINE_GLOBAL_TERRAIN_URL = "assets/terrain-global";
 export const DEFAULT_GLOBAL_TERRAIN_URL = "https://terrain.reearth.land/cesium-mesh/ellipsoid";
@@ -167,13 +170,7 @@ async function createOnlineGlobalTerrainProvider() {
   };
 }
 
-async function createGlobalTerrainProvider() {
-  const [offlineManifest, online] = await Promise.all([
-    loadOfflineGlobalManifest(),
-    createOnlineGlobalTerrainProvider(),
-  ]);
-  if (!offlineManifest) return online;
-
+async function buildOfflineGlobalTerrain(offlineManifest) {
   if (GLOBAL_TERRAIN_DATUM !== HEIGHT_DATUM.WGS84_ELLIPSOID) await loadVerticalDatumModels();
   const source = await Cesium.CesiumTerrainProvider.fromUrl(OFFLINE_GLOBAL_TERRAIN_URL, {
     requestVertexNormals: false,
@@ -192,6 +189,40 @@ async function createGlobalTerrainProvider() {
     terrainSource: offlineSource,
   });
   offlineProvider.sampleFallbackLevels = [Number(offlineManifest.maxzoom)];
+  return { provider: offlineProvider, source: offlineSource };
+}
+
+// `mode` lets the operator override the automatic probe chain from the HUD
+// map-mode control (see hudConfig.js MAP_MODE / MapWindow.jsx bottom bar):
+// "offline" never calls the external terrain endpoint or Cesium Ion (only the
+// bundled offline mirror or the honest "unavailable" ellipsoid state);
+// "online" skips preferring the offline mirror and requires the external
+// endpoint, falling back to the honest unavailable state (never silently
+// substituting local data the operator didn't ask for) if unreachable;
+// "auto" (default) keeps the original best-available hybrid behavior.
+async function createGlobalTerrainProvider(mode = "auto") {
+  if (mode === "offline") {
+    const offlineManifest = await loadOfflineGlobalManifest();
+    if (!offlineManifest) {
+      return {
+        provider: annotateTerrainProvider(new Cesium.EllipsoidTerrainProvider(), TERRAIN_SOURCES.unavailable),
+        source: TERRAIN_SOURCES.unavailable,
+      };
+    }
+    return buildOfflineGlobalTerrain(offlineManifest);
+  }
+
+  if (mode === "online") {
+    return createOnlineGlobalTerrainProvider();
+  }
+
+  const [offlineManifest, online] = await Promise.all([
+    loadOfflineGlobalManifest(),
+    createOnlineGlobalTerrainProvider(),
+  ]);
+  if (!offlineManifest) return online;
+
+  const { provider: offlineProvider, source: offlineSource } = await buildOfflineGlobalTerrain(offlineManifest);
 
   if (!online.source.realElevation) {
     return { provider: offlineProvider, source: offlineSource };
@@ -303,19 +334,37 @@ async function createBundledOfflineImageryProvider() {
 // MapWindow.jsx'in MAP SRC rozeti) beslenir; operatör hava-boşluklu bir
 // ortamda GERÇEK uydu görüntüsüne mi yoksa düşük çözünürlüklü paket-içi
 // yedeğe mi baktığını her zaman bilebilsin diye (bkz. docs/offline-map.md).
-export async function createImageryProvider() {
-  if (await localTilesAvailable()) {
+// `mode` mirrors createGlobalTerrainProvider's operator override: "offline"
+// never probes the network (skips straight from local tiles to the bundled
+// NaturalEarthII fallback, so forcing this mode guarantees zero calls to
+// Google and is the only mode where hiding map attribution is legitimate —
+// see the credit-visibility effect in hooks/useCesiumViewer.js); "online"
+// skips the local-tile-first preference and requires the network satellite
+// source, reporting a distinct "online-unavailable" tier (rather than
+// silently reusing local tiles) if it can't be reached; "auto" (default)
+// keeps the original local -> online -> bundled probe chain.
+export async function createImageryProvider(mode = "auto") {
+  if (mode !== "online" && await localTilesAvailable()) {
     return { provider: createLocalImageryProvider(), tier: "local" };
   }
-  if (await networkImageryAvailable()) {
-    console.warn(
-      `Local map tiles were not found ("${LOCAL_TILES_URL_TEMPLATE}"); using online satellite imagery. ` +
-      "For offline or air-gapped deployments, place a real tile set under public/assets/tiles."
-    );
-    return {
-      provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 }),
-      tier: "online",
-    };
+  if (mode !== "offline") {
+    if (await networkImageryAvailable()) {
+      console.warn(
+        `Local map tiles were not found ("${LOCAL_TILES_URL_TEMPLATE}"); using online satellite imagery. ` +
+        "For offline or air-gapped deployments, place a real tile set under public/assets/tiles."
+      );
+      return {
+        provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 }),
+        tier: "online",
+      };
+    }
+    if (mode === "online") {
+      console.warn(
+        "Online map imagery was requested (HUD map-mode control) but no network-reachable satellite " +
+        "source was found; using the bundled offline basemap instead."
+      );
+      return { provider: await createBundledOfflineImageryProvider(), tier: "online-unavailable" };
+    }
   }
   console.warn(
     "Neither local map tiles nor network imagery are available; using Cesium's low-resolution " +
@@ -364,10 +413,10 @@ async function createRegionalTerrainProvider(globalTerrain) {
   }
 }
 
-export async function createTerrainProvider() {
+export async function createTerrainProvider(mode = "auto") {
   let globalTerrain;
   try {
-    globalTerrain = await createGlobalTerrainProvider();
+    globalTerrain = await createGlobalTerrainProvider(mode);
   } catch (error) {
     console.error("Configured global terrain could not be loaded; global elevation is unavailable.", error);
     globalTerrain = {

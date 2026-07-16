@@ -13,6 +13,7 @@
     "test:watch": "vitest",
     "terrain:mirror-global": "node scripts/mirror_global_terrain.mjs",
     "terrain:download-global-base": "node scripts/mirror_global_terrain.mjs --max-zoom=5 --max-bytes=2000000000 --accept-license",
+    "imagery:mirror-global": "node scripts/mirror_global_imagery.mjs",
     "airports:tile": "node scripts/tile_airports.mjs"
   },
   "dependencies": {

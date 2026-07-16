@@ -13,16 +13,17 @@ import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntitie
 import { filledPolygonCentroid, filledPolygonFaces, isFillableBoundary } from "../engine/geometry.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
+import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const CLOSE_HIT_PX = 16; // imleç ilk noktaya bu kadar piksel yaklaşınca "kapatmaya hazır" sayılır
-const ZONE_COLOR = Cesium.Color.fromCssColorString("#ff3b55");
 const ZONE_CLOSE_COLOR = Cesium.Color.fromCssColorString("#4ade80");
 
 export default function ZoneDrawLayer({
   viewer,
   zones,
   active,
+  activeKind = ZONE_KIND.RESTRICTED,
   onFinish,
   onCancel,
   visible = true,
@@ -31,6 +32,9 @@ export default function ZoneDrawLayer({
   snapCandidates = [],
   onInvalid = () => {},
 }) {
+  const previewColor = Cesium.Color.fromCssColorString(
+    (ZONE_KIND_DEFAULTS[activeKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED]).color,
+  );
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
   const [hoverPoint, setHoverPoint] = useState(null); // fare imlecinin anlık, henüz tıklanmamış konumu
@@ -158,6 +162,11 @@ export default function ZoneDrawLayer({
           outline: false,
         },
       }));
+      // Ground Start Zones get a dashed border on top of their distinct
+      // default color — a shape/pattern difference, not color alone, so the
+      // kind still reads correctly for an operator who can't distinguish
+      // the two colors (see iconCache.js's GCS icon for the same principle).
+      const isStartZone = zoneKindOf(z) === ZONE_KIND.GROUND_START;
       const ring = [...z.coordinates, z.coordinates[0]].map(p => latLngToCartesian(p));
       const border = viewer.entities.add({
         id: `zone-${z.id}#border`,
@@ -165,7 +174,9 @@ export default function ZoneDrawLayer({
           positions: ring,
           width: 2.2,
           clampToGround: true,
-          material: color.withAlpha(0.92),
+          material: isStartZone
+            ? new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(0.92), dashLength: 12 })
+            : color.withAlpha(0.92),
         },
       });
       return [...fills, border];
@@ -187,7 +198,7 @@ export default function ZoneDrawLayer({
           hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
           classificationType: Cesium.ClassificationType.BOTH,
           arcType: Cesium.ArcType.GEODESIC,
-          material: ZONE_COLOR.withAlpha(0.2),
+          material: previewColor.withAlpha(0.2),
           outline: false,
         },
       }));
@@ -198,7 +209,7 @@ export default function ZoneDrawLayer({
           positions: linePoints.map(p => latLngToCartesian(p)),
           width: 2.2,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: ZONE_COLOR.withAlpha(0.95), dashLength: 8 }),
+          material: new Cesium.PolylineDashMaterialProperty({ color: previewColor.withAlpha(0.95), dashLength: 8 }),
         },
       }));
     }
@@ -216,7 +227,7 @@ export default function ZoneDrawLayer({
       position: latLngToCartesian(p),
       point: {
         pixelSize: i === 0 ? (nearClose ? 16 : 12) : 10,
-        color: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : ZONE_COLOR,
+        color: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor,
         outlineColor: i === 0 && nearClose ? ZONE_CLOSE_COLOR : Cesium.Color.WHITE.withAlpha(0.9),
         outlineWidth: i === 0 && nearClose ? 3 : 1,
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
@@ -229,7 +240,7 @@ export default function ZoneDrawLayer({
         point: {
           pixelSize: 11,
           color: Cesium.Color.WHITE.withAlpha(0.9),
-          outlineColor: ZONE_COLOR,
+          outlineColor: previewColor,
           outlineWidth: 3,
           heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
           disableDepthTestDistance: Number.POSITIVE_INFINITY,
@@ -259,7 +270,8 @@ export default function ZoneDrawLayer({
   const labelItems = visible && showLabels ? zones.filter(z => isFillableBoundary(z.coordinates)).map(z => ({
     id: z.id,
     anchor: filledPolygonCentroid(z.coordinates),
-    label: z.properties.name || z.id.replace("zone-", "ZONE-"),
+    label: (z.properties.name || z.id.replace("zone-", "ZONE-"))
+      + (zoneKindOf(z) === ZONE_KIND.GROUND_START ? " (START ZONE)" : ""),
     className: "cesium-zone-label",
   })) : [];
 
@@ -271,7 +283,7 @@ export default function ZoneDrawLayer({
       {active && (
         <div className="zone-draw-controls" onPointerDown={event => event.stopPropagation()}>
           <div className="zone-draw-controls__status">
-            <span>NO-FLY ZONE</span>
+            <span>{ZONE_KIND_LABELS[activeKind]?.toUpperCase() ?? "ZONE"}</span>
             <strong>{nearClose ? "MERGE READY" : `${points.length} ${points.length === 1 ? "POINT" : "POINTS"}`}</strong>
           </div>
           <button type="button" onClick={undoLastPoint} disabled={points.length === 0} title="Undo last point (Backspace)">

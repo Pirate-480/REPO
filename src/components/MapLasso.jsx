@@ -20,7 +20,7 @@ import { useLeftClickTool } from "../hooks/useLeftClickTool.js";
 
 export default function MapLasso({
   viewer, onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
-  onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onMeasurementContextRef,
+  onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef, onMeasurementContextRef,
   onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
   acRef, targets = [], zones = [], routes = [],
   setGcsClass, mode = "NORMAL", editHandleActivityRef = null, pinpointActiveRef = null,
@@ -33,7 +33,7 @@ export default function MapLasso({
 
   useLeftClickTool({
     viewer, mode, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
-    onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, acRef, targets, zones, routes,
+    onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef, acRef, targets, zones, routes,
     setGcsClass, pinpointActiveRef,
   });
 

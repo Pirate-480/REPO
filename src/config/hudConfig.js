@@ -6,7 +6,20 @@ const DENSITIES = new Set(["compact", "comfortable"]);
 const ACCENTS = new Set(["cyan", "amber", "green"]);
 const DATUM_MODES = new Set(Object.values(DATUM_DISPLAY_MODE));
 const BAROMETER_MODES = new Set(Object.values(BAROMETER_MODE));
-const HUD_CONFIG_VERSION = 3;
+const HUD_CONFIG_VERSION = 4;
+
+// "auto" keeps the existing probe-based selection (local tiles -> online
+// satellite -> bundled offline; same for terrain). "online"/"offline" let the
+// operator force a source: offline never touches the network (no Google
+// fetch, no external terrain endpoint) which is also the only mode where
+// hiding map attribution is legitimate, since nothing externally licensed is
+// being displayed. See engine/cesiumProviders.js.
+export const MAP_MODE = Object.freeze({
+  AUTO: "auto",
+  ONLINE: "online",
+  OFFLINE: "offline",
+});
+const MAP_MODES = new Set(Object.values(MAP_MODE));
 
 export const DEFAULT_LAYER_VISIBILITY = {
   zones: true,
@@ -14,6 +27,8 @@ export const DEFAULT_LAYER_VISIBILITY = {
   targets: true,
   measurements: true,
   markers: true,
+  gcs: true,
+  gcsCoverage: true,
   airports: true,
   airspaces: false,
   coordinateGrid: false,
@@ -36,6 +51,7 @@ export const DEFAULT_HUD_CONFIG = {
   layerVisibility: DEFAULT_LAYER_VISIBILITY,
   snapToGeometry: false,
   datumMode: DATUM_DISPLAY_MODE.COMBINED,
+  mapMode: MAP_MODE.AUTO,
   barometer: {
     mode: BAROMETER_MODE.AUTO_QNH,
     qnhHpa: 1013.25,
@@ -62,6 +78,7 @@ function normalizedHudConfig(source = {}) {
     editReviewMode: storedBoolean(source, "editReviewMode", defaults.editReviewMode),
     snapToGeometry: storedBoolean(source, "snapToGeometry", defaults.snapToGeometry),
     datumMode: DATUM_MODES.has(source.datumMode) ? source.datumMode : defaults.datumMode,
+    mapMode: MAP_MODES.has(source.mapMode) ? source.mapMode : defaults.mapMode,
     alertFilter: {
       info: storedBoolean(source.alertFilter, "info", true),
       warning: storedBoolean(source.alertFilter, "warning", true),

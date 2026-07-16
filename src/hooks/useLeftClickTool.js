@@ -37,7 +37,8 @@ const AIRPORT_ID_PREFIX = "airport-marker-";
 
 export function useLeftClickTool({
   viewer, mode, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
-  onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, acRef, targets = [], zones = [], routes = [],
+  onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
+  acRef, targets = [], zones = [], routes = [],
   setGcsClass, pinpointActiveRef = null,
 }) {
   const selectActive = mode === "SELECT";
@@ -167,6 +168,7 @@ export function useLeftClickTool({
       else if (hit.kind === "zone")  onSelectZoneRef.current(hit.rawId);
       else if (hit.kind === "route") onSelectRouteRef.current(hit.rawId);
       else if (hit.kind === "measurement") onSelectMeasurementRef.current?.(hit.rawId);
+      else if (hit.kind === "gcs") onSelectGcsRef?.current?.(hit.rawId);
     };
 
     handler.setInputAction((e) => {

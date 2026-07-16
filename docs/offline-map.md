@@ -11,11 +11,12 @@ _Written as part of the eksikler.md #7 review ("Harita offline çalışabilir mi
 ## What already worked before this pass
 
 `src/engine/cesiumProviders.js` was already architected offline-first:
-- `createImageryProvider()` probes for a local XYZ tile set at `public/assets/tiles/{z}/{x}/{y}.png` and uses it if present.
+- `createImageryProvider()` probes for a local XYZ tile set at `public/assets/tiles/{z}/{x}/{y}.jpg` and uses it if present.
 - `createLocalTerrainProvider()` probes for a local quantized-mesh terrain set at `public/assets/terrain/` and uses it if present.
 - Neither path uses Cesium Ion or requires an access token.
+- The operator can force the choice via the HUD **MAP MODE** control (bottom bar; persisted in `hudConfig.mapMode`) instead of relying purely on automatic probing — `offline` never touches the network at all, `online` requires it, `auto` keeps the probe chain below.
 
-The gap: if neither local data set exists (true of this repo today — nothing under `public/assets/`), imagery fell back straight to an **online** Google satellite tile URL. With no internet access *and* no local tiles, the map would render blank.
+The original gap this doc was written about: neither local data set existed in this repo at the time, so imagery fell back straight to an **online** Google satellite tile URL, and with no internet access *and* no local tiles the map would render blank. That gap is now closed for terrain (real Turkey regional quantized-mesh under `public/assets/terrain`, real EGM96/EGM2008 geoid grids under `public/assets/geoid`) and partially closed for imagery (a real Sentinel-2 cloudless sample now exists under `public/assets/tiles`, zoom 0-5 — see "What full offline fidelity would still require" below for extending it).
 
 ## What this pass added
 
@@ -29,9 +30,9 @@ Terrain still has two tiers (local quantized-mesh → flat `EllipsoidTerrainProv
 
 ## What full offline fidelity would still require
 
-Nothing in the code needs to change — both provider factories already probe these exact paths:
+The code and acquisition tooling both already exist — extending coverage is a data-acquisition/storage question, not a code change:
 
-- `public/assets/tiles/{z}/{x}/{y}.png` — a real XYZ/slippy-map raster tile set for the operational area(s), at the zoom levels needed.
-- `public/assets/terrain/` — a real quantized-mesh terrain data set (with a `layer.json`) for real elevation/DTED data.
+- `public/assets/tiles/{z}/{x}/{y}.jpg` — extend via `npm run imagery:mirror-global` (`scripts/mirror_global_imagery.mjs`, real Sentinel-2 cloudless from EOX). Currently mirrored through zoom 5 only (~1,365 tiles, a proof-of-concept scale); see `docs/terrain-data.md`'s "Global Imagery Mirror" section for the license caveats (commercial/defense use is not clearly covered by EOX's published terms — confirm with them before a production-scale pull) and realistic zoom-target/storage guidance before requesting deeper coverage.
+- `public/assets/terrain/` — Turkey regional coverage is already real and complete (zoom 0-10, Copernicus GLO-30). `public/assets/terrain-global` extends this worldwide via `npm run terrain:mirror-global`; currently mirrored through zoom 6-7, well short of the source's real zoom-14 ceiling.
 
-Either can be added later by simply placing the files at those paths — `localTilesAvailable()`/`createLocalTerrainProvider()` will pick them up automatically on next load, no further code changes required.
+Either can be extended further by re-running the respective mirror script with a higher `--max-zoom` — both are resumable and skip tiles already on disk, so no work is repeated.

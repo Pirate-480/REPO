@@ -13,9 +13,11 @@ import { latLngToCartesian, groundRenderHeightMeters } from "../engine/cesiumInt
 import Icon from "./icons/Icon.jsx";
 
 import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
+import { useFleetAwareEngine, parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
+import { useFleetStore } from "../hooks/useFleetStore.js";
 import { useMapInteractions } from "../hooks/useMapInteractions.js";
 import { useCesiumViewer } from "../hooks/useCesiumViewer.js";
 import { useInteractionMode } from "../hooks/useInteractionMode.js";
@@ -23,6 +25,7 @@ import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
 import { useRouteTool } from "../hooks/useRouteTool.js";
 import { useTargetTool } from "../hooks/useTargetTool.js";
+import { useGcsTool } from "../hooks/useGcsTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
 import { useBlackboxReport } from "../hooks/useBlackboxReport.js";
 import { useDrawingFileIO } from "../hooks/useDrawingFileIO.js";
@@ -53,6 +56,9 @@ import MapLasso       from "./MapLasso.jsx";
 import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
+import GcsLayer        from "./GcsLayer.jsx";
+import GcsDetailsPanel from "./GcsDetailsPanel.jsx";
+import AircraftConfigPanel from "./AircraftConfigPanel.jsx";
 import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
 import RouteDetailsPanel from "./RouteDetailsPanel.jsx";
 import ZoneDetailsPanel from "./ZoneDetailsPanel.jsx";
@@ -114,7 +120,14 @@ function toggleInspectionPin(popups, subjectId) {
 
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
-  const engine = useTelemetrySocket(true);
+  const fleetStore = useFleetStore();
+  const rawEngine = useTelemetrySocket(true);
+  // Wraps the raw telemetry engine with the Fleet-configured-aircraft merge
+  // (see hooks/useFleetAwareEngine.js) and real local swarm operations —
+  // every existing consumer below keeps reading `engine.acRef`/`engine.subscribe`
+  // exactly as before; only the aircraft array's CONTENTS change (configured
+  // aircraft appear alongside live telemetry, reconciled by system id).
+  const engine = useFleetAwareEngine(rawEngine, fleetStore);
   const selection = useSelection(engine.acRef);
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
   const timeline = useMissionTimeline({
@@ -146,13 +159,20 @@ export default function MapWindow() {
   const [swapPreviewIds, setSwapPreviewIds] = useState(new Set());
   // "Sürü Oluştur" onay modalı (bkz. SwarmCreateModal.jsx / eksikler.md #8) —
   // seçim zaten FormationBar'da tutuluyor, burada sadece modalın açık/kapalı
-  // durumu tutulur. swarmNames: swarmId → kullanıcının verdiği (opsiyonel)
-  // isim — engine.formSwarm rengi/kimliği hâlâ tamamen otomatik atar, bu
-  // sadece ekranda "SÜRÜ-N" yerine gösterilecek bir etiket katmanıdır; nadir/
-  // kullanıcı-tetiklemeli bir olay olduğundan (30Hz telemetri değil) düz
-  // React state yeterli, ref-throttling gerekmez.
+  // durumu tutulur.
   const [swarmCreateOpen, setSwarmCreateOpen] = useState(false);
-  const [swarmNames, setSwarmNames] = useState({});
+  // swarmId -> operator-given name, derived from the real persisted swarm
+  // entity (store/fleetStore.js "swarm" records, see hooks/useFleetAwareEngine.js)
+  // rather than the ephemeral local-state map this used to be — the name now
+  // survives reloads and is the same value shown everywhere, not a
+  // display-only side-channel. buildSwarmGroups/SwarmRosterPanel/SwarmSummary
+  // keep the exact same {swarmId: name} shape, only the source changed.
+  const swarmNames = useMemo(() => Object.fromEntries(
+    fleetStore.entities
+      .filter(e => e.type === "swarm")
+      .map(e => [parseFleetNumericId(e.id), e.properties?.name])
+      .filter(([, name]) => name),
+  ), [fleetStore.entities]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
   // HUD CFG (SidePanel footer) — display density/accent theme + optional-
@@ -199,11 +219,56 @@ export default function MapWindow() {
 
   const zoneTool    = useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode, notify: mapNotice.show });
   const targetTool  = useTargetTool({ drawingStore, interactionMode, toggle, setInteractionMode });
+  const gcsTool     = useGcsTool({ fleetStore, interactionMode, toggle, setInteractionMode });
   const measureTool = useMeasureTool({ drawingStore, interactionMode, measureMode, setMeasureMode, setInteractionMode });
   const routeTool   = useRouteTool({
     drawingStore, interactionMode, toggle, setInteractionMode,
     engine, selection, formationRef, notify: mapNotice.show,
   });
+
+  // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
+  // parallel to zoneTool/targetTool/gcsTool's editingId pattern, but not a
+  // map-draw tool (aircraft are created via a form, not a map click — see
+  // AircraftConfigPanel.jsx's header comment).
+  //
+  // A brand-new aircraft is NOT written to fleetStore until Save — matching
+  // the same "do not persist incomplete geometry before Save" rule as zone/
+  // route drawing. A half-filled record (no position yet) briefly existing
+  // in the live fleet isn't just premature; every consumer downstream
+  // (AircraftLayer, CenterOfMassStat, the conflict engine once built) assumes
+  // a fleet aircraft always has a real position, so this is a correctness
+  // requirement, not a style preference — confirmed the hard way, see git
+  // history for the CenterOfMassStat null-currentCoords crash this replaced.
+  const NEW_AIRCRAFT_DRAFT_ID = "__new_aircraft_draft__";
+  const [editingAircraftConfigId, setEditingAircraftConfigId] = useState(null);
+  const draftAircraftConfig = useMemo(() => ({
+    id: NEW_AIRCRAFT_DRAFT_ID, type: "aircraft", position: null,
+    properties: { enabled: true, autoCreated: false }, createdAt: 0, updatedAt: 0,
+  }), []);
+  const editingAircraftConfig = editingAircraftConfigId === NEW_AIRCRAFT_DRAFT_ID
+    ? draftAircraftConfig
+    : editingAircraftConfigId
+      ? fleetStore.entities.find(e => e.id === editingAircraftConfigId && e.type === "aircraft") ?? null
+      : null;
+  const openNewAircraftConfig = () => setEditingAircraftConfigId(NEW_AIRCRAFT_DRAFT_ID);
+  const saveAircraftConfig = (id, patch) => {
+    if (id === NEW_AIRCRAFT_DRAFT_ID) fleetStore.add("aircraft", patch.properties, patch.position);
+    else fleetStore.update(id, patch);
+  };
+  const deleteAircraftConfig = (id) => {
+    if (id !== NEW_AIRCRAFT_DRAFT_ID) fleetStore.remove(id);
+  };
+  const openEditAircraftConfig = (aircraftId) => {
+    // aircraftId here is the merged aircraft's own id, which for a Fleet-
+    // configured record is either the fleetStore string id (configured-only,
+    // no systemId yet) or the numeric MAVLink systemId (see
+    // engine/fleetReconciliation.js header comment on id stability) — resolve
+    // back to the fleetStore record either way.
+    const entity = typeof aircraftId === "string" && aircraftId.startsWith("aircraft-")
+      ? fleetStore.getById(aircraftId)
+      : fleetStore.entities.find(e => e.type === "aircraft" && e.properties?.systemId === Number(aircraftId));
+    if (entity) setEditingAircraftConfigId(entity.id);
+  };
 
   // Edit Review Mode (HUD CFG → Editing) — see useDraftEditSession.js. When
   // off (default) each `.applyPatch` is a transparent passthrough to
@@ -281,7 +346,7 @@ export default function MapWindow() {
   const blackbox = useBlackboxReport({ engine });
   const fileIO   = useDrawingFileIO({ drawingStore });
   const mapDivRef = useRef(null);
-  const { viewer, mapSource } = useCesiumViewer(mapDivRef);
+  const { viewer, mapSource } = useCesiumViewer(mapDivRef, hudConfig.mapMode);
   const verticalDatum = useVerticalDatum();
   const [routePreflightById, setRoutePreflightById] = useState({});
   useEffect(() => {
@@ -306,7 +371,7 @@ export default function MapWindow() {
   const {
     mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
-    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef,
+    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
@@ -318,6 +383,7 @@ export default function MapWindow() {
     setEditingZoneId: zoneTool.edit,
     setEditingRouteId: routeTool.edit,
     setEditingMeasurementId: measureTool.edit,
+    setEditingGcsId: gcsTool.edit,
     setSelectedAirportId,
     onInspectAircraft: inspectAircraft,
     setTargetCoord,
@@ -379,14 +445,10 @@ export default function MapWindow() {
 
   const handleConfirmSwarmCreate = (name) => {
     if (selection.selectedRef.current.size < 2) return;
-    const result = engine.formSwarm(selection.selectedRef.current);
+    const result = engine.formSwarm(selection.selectedRef.current, name);
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return;
-    }
-    const newSwarmId = result?.swarmId ?? result;
-    if (newSwarmId != null && name) {
-      setSwarmNames(prev => ({ ...prev, [newSwarmId]: name }));
     }
     setSwarmCreateOpen(false);
   };
@@ -618,8 +680,16 @@ export default function MapWindow() {
         zoneTool={zoneTool}
         routeTool={routeTool}
         targetTool={targetTool}
+        gcsTool={gcsTool}
         measureTool={measureTool}
         markerTool={{ items: markers, remove: drawingStore.remove }}
+        fleetStore={fleetStore}
+        onCreateAircraft={openNewAircraftConfig}
+        onEditAircraft={openEditAircraftConfig}
+        onEditGcs={gcsTool.edit}
+        onOpenSwarmCreate={() => setSwarmCreateOpen(true)}
+        onInspectSwarm={inspectSwarm}
+        onSelectAircraft={selection.selectAircraft}
         expanderOpen={expanderOpen}
         onToggleExpander={() => setExpanderOpen(o => !o)}
         centerOfMassRef={engine.centerOfMassRef}
@@ -726,6 +796,23 @@ export default function MapWindow() {
               inspectedAircraftId={inspectedAircraftId}
               onInspectAircraft={inspectAircraft}
               onToggleSelection={() => selection.toggleMany(group.members.map(unit => unit.id))}
+              swarmEntity={fleetStore.entities.find(
+                e => e.type === "swarm" && parseFleetNumericId(e.id) === group.swarmId,
+              ) ?? null}
+              onRename={(name) => {
+                const entity = fleetStore.entities.find(
+                  e => e.type === "swarm" && parseFleetNumericId(e.id) === group.swarmId,
+                );
+                if (entity) fleetStore.update(entity.id, { properties: { name } });
+              }}
+              onSetLeader={(aircraftId, backup) => {
+                const entity = fleetStore.entities.find(
+                  e => e.type === "swarm" && parseFleetNumericId(e.id) === group.swarmId,
+                );
+                if (entity) engine.setSwarmLeader(entity.id, aircraftId, backup);
+              }}
+              onRemoveMember={(aircraftId) => engine.disbandSwarm([aircraftId])}
+              onDisbandAll={(aircraftIds) => engine.disbandSwarm(aircraftIds)}
             />
           </SidebarPopup>
         );
@@ -783,6 +870,7 @@ export default function MapWindow() {
               onSelectZoneRef={onSelectZoneRef}
               onSelectRouteRef={onSelectRouteRef}
               onSelectMeasurementRef={onSelectMeasurementRef}
+              onSelectGcsRef={onSelectGcsRef}
               onMeasurementContextRef={onMeasurementContextRef}
               onCancelToolRef={onCancelToolRef}
               onOpenContextMenuRef={onOpenContextMenuRef}
@@ -810,6 +898,7 @@ export default function MapWindow() {
               viewer={viewer}
               zones={renderedZones}
               active={zoneTool.active}
+              activeKind={zoneTool.pendingKind}
               onFinish={zoneTool.onFinish}
               onCancel={zoneTool.onCancel}
               visible={layerVisibility.zones}
@@ -837,6 +926,18 @@ export default function MapWindow() {
               onCancel={targetTool.onCancel}
               visible={layerVisibility.targets}
               showLabels={layerVisibility.labels}
+            />
+            <GcsLayer
+              viewer={viewer}
+              stations={gcsTool.items}
+              active={gcsTool.active}
+              onMapClick={gcsTool.onMapClick}
+              onCancel={gcsTool.onCancel}
+              visible={layerVisibility.gcs}
+              showLabels={layerVisibility.labels}
+              showCoverage={layerVisibility.gcsCoverage}
+              wsStatus={engine.wsStatus}
+              selectedGcsId={gcsTool.editing?.id ?? null}
             />
             <MeasureLayer
               viewer={viewer}
@@ -971,17 +1072,27 @@ export default function MapWindow() {
             SNAP: <span>ON</span>
           </div>
         )}
+        {/* The MAP MODE control itself lives in the HUD CFG sidebar (SidePanel.jsx
+            HudConfigOverlay "Map Source" section) alongside the other display-mode
+            pills (Altitude Datum, Barometer) — this bar keeps only the read-only
+            status readouts below. */}
         {/* Only surfaced when NOT the best-fidelity local tile set (see
-            engine/cesiumProviders.js's 3-tier offline fallback chain) — the
-            operator should know when they're looking at degraded imagery
-            instead of that only ever going to the browser console. */}
+            engine/cesiumProviders.js's probe chain) — the operator should
+            know when they're looking at degraded imagery instead of that
+            only ever going to the browser console. */}
         {mapSource.imagery && mapSource.imagery !== "local" && (
           <div className="bottom-bar__item bottom-bar__item--warning" title={
             mapSource.imagery === "online"
               ? "No local map tiles found — showing live online satellite imagery instead."
-              : "No local map tiles and no network reachable — showing the low-resolution bundled offline basemap."
+              : mapSource.imagery === "online-unavailable"
+                ? "Online map mode was requested but no network-reachable satellite source was found — showing the bundled offline basemap instead."
+                : "No local map tiles and no network reachable — showing the low-resolution bundled offline basemap."
           }>
-            MAP SRC: <span>{mapSource.imagery === "online" ? "ONLINE (no local tiles)" : "OFFLINE (bundled, low-res)"}</span>
+            MAP SRC: <span>{
+              mapSource.imagery === "online" ? "ONLINE (no local tiles)"
+                : mapSource.imagery === "online-unavailable" ? "ONLINE REQUESTED — UNREACHABLE"
+                : "OFFLINE (bundled, low-res)"
+            }</span>
           </div>
         )}
         {mapSource.terrain && (
@@ -1000,7 +1111,7 @@ export default function MapWindow() {
           // Active-drawing hints stay visible regardless of the HUD CFG toggle
           // (they're functional guidance, not decorative chrome) — only the
           // idle SELECT/pan hint respects "Bottom Bar Hint" visibility.
-          const isDrawHint = ["DRAW_ZONE", "DRAW_ROUTE", "DRAW_TARGET", "DRAW_MEASURE"].includes(interactionMode);
+          const isDrawHint = ["DRAW_ZONE", "DRAW_ROUTE", "DRAW_TARGET", "DRAW_GCS", "DRAW_MEASURE"].includes(interactionMode);
           if (!isDrawHint && !hudConfig.showBottomHint) return null;
           const hint = interactionMode === "DRAW_ZONE"
             ? "ZONE DRAWING: Click to add corners | First point or CLOSE ZONE: Finish | BACKSPACE: Undo | ESC: Cancel"
@@ -1008,6 +1119,8 @@ export default function MapWindow() {
             ? "ROUTE DRAWING: Click to add a waypoint · Double-click to finish · ESC: Cancel"
             : interactionMode === "DRAW_TARGET"
             ? "ADD TARGET: Click a point on the map · ESC: Cancel"
+            : interactionMode === "DRAW_GCS"
+            ? "ADD GCS: Click a point on the map · ESC: Cancel"
             : interactionMode === "DRAW_MEASURE"
             ? measureMode === "CIRCLE"
               ? "RULER (CIRCLE): Click the center, then the edge · ESC: Cancel"
@@ -1039,6 +1152,36 @@ export default function MapWindow() {
           onSendSelected={handleSendSelectedToTarget}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
+        />
+      )}
+
+      {gcsTool.editing && (
+        <GcsDetailsPanel
+          gcs={gcsTool.editing}
+          acs={acs}
+          onSave={gcsTool.save}
+          onDelete={gcsTool.remove}
+          onClose={gcsTool.closeEditing}
+          onGoTo={() => focusCameraOnPoint(gcsTool.editing.position)}
+          onRequestReposition={(gcsId) => pinpoint.request(
+            (latlng) => gcsTool.save(gcsId, { position: latlng }),
+            "GCS position",
+          )}
+          onAssignAircraft={(aircraftId, gcsId) => engine.assignAircraftToGcs(aircraftId, gcsId)}
+          sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
+        />
+      )}
+
+      {editingAircraftConfig && (
+        <AircraftConfigPanel
+          entity={editingAircraftConfig}
+          gcsStations={gcsTool.items}
+          swarms={fleetStore.entities.filter(e => e.type === "swarm").map(e => ({ ...e, numericId: parseFleetNumericId(e.id) }))}
+          onSave={saveAircraftConfig}
+          onDelete={deleteAircraftConfig}
+          onClose={() => setEditingAircraftConfigId(null)}
+          onGoTo={() => editingAircraftConfig.position && focusCameraOnPoint(editingAircraftConfig.position)}
+          sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
         />
       )}
 

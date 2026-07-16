@@ -1,0 +1,86 @@
+// components/GcsLayer.jsx
+// Ground Control Station map layer — mirrors TargetLayer.jsx's shape exactly
+// (declarative viewer.entities.add per record, id-prefixed for MapLasso's
+// shared click routing, permanent CesiumLabelOverlay labels) since a GCS is,
+// like a target, a static point placed by a click and rarely updated — the
+// imperative 30Hz BillboardCollection pattern AircraftLayer.jsx uses would be
+// the wrong tool here (see engine/iconCache.js's header comment on the two
+// established marker patterns in this codebase).
+import { useEffect } from "react";
+import * as Cesium from "cesium";
+import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
+import { getGcsIconCanvas } from "../engine/iconCache.js";
+import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
+
+// Maps a GCS record's configured operational state + live wsStatus into one
+// of the five icon states — WARNING/CRITICAL are reserved for validation
+// findings (over-capacity assignment, coverage conflicts, etc.), driven by
+// the conflict engine rather than this layer, via `conflictBySubjectId`.
+function resolveIconState(gcs, wsStatus, hasCriticalConflict, hasWarningConflict) {
+  const opState = gcs.properties.operationalState || "ACTIVE";
+  if (opState === "INACTIVE") return "INACTIVE";
+  if (hasCriticalConflict) return "CRITICAL";
+  if (wsStatus !== "OPEN") return "DISCONNECTED";
+  if (hasWarningConflict) return "WARNING";
+  return "ACTIVE";
+}
+
+export default function GcsLayer({
+  viewer, stations, active, onMapClick, onCancel, visible = true, showLabels = true,
+  showCoverage = true, wsStatus = "IDLE", selectedGcsId = null,
+  conflictSeverityById = {},
+}) {
+  useScreenSpaceClickHandler(viewer, active, {
+    onClick: (e) => {
+      const ll = pickGroundLatLng(viewer, e.position);
+      if (ll) onMapClick(ll);
+    },
+    onCancel,
+  });
+
+  useEffect(() => {
+    if (!viewer || !visible) return;
+    const entities = stations.map(gcs => {
+      const severity = conflictSeverityById[gcs.id];
+      const state = resolveIconState(gcs, wsStatus, severity === "critical", severity === "warning");
+      const backup = gcs.properties.designation === "BACKUP";
+      const selected = gcs.id === selectedGcsId;
+      const position = latLngToCartesian(gcs.position);
+      const entity = {
+        id: `gcs-${gcs.id}`,
+        position,
+        billboard: {
+          image: getGcsIconCanvas(state, { selected, backup }),
+          width: 30,
+          height: 30,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        },
+      };
+      const coverageRadius = Number(gcs.properties.coverageRadiusMeters);
+      if (showCoverage && Number.isFinite(coverageRadius) && coverageRadius > 0) {
+        entity.ellipse = {
+          semiMajorAxis: coverageRadius,
+          semiMinorAxis: coverageRadius,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          material: Cesium.Color.fromCssColorString("#4ADE80").withAlpha(0.06),
+          outline: true,
+          outlineColor: Cesium.Color.fromCssColorString("#4ADE80").withAlpha(0.4),
+          outlineWidth: 1,
+        };
+      }
+      return viewer.entities.add(entity);
+    });
+    return () => removeCesiumEntities(viewer, entities);
+  }, [viewer, stations, visible, showCoverage, wsStatus, selectedGcsId, conflictSeverityById]);
+
+  const labelItems = visible && showLabels ? stations.map(gcs => ({
+    id: gcs.id,
+    anchor: gcs.position,
+    label: `GCS: ${gcs.properties.callsign || gcs.properties.name || gcs.id.toUpperCase()}`,
+    className: "cesium-target-label",
+  })) : [];
+
+  return <CesiumLabelOverlay viewer={viewer} items={labelItems}/>;
+}

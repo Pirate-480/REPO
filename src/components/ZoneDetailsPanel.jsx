@@ -13,6 +13,7 @@ import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { filledPolygonAreaM2, isFillableBoundary } from "../engine/geometry.js";
 import { formatAreaM2 } from "../engine/formatters.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
+import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import SidebarPopup from "./SidebarPopup.jsx";
 import PointCoordinateList from "./PointCoordinateList.jsx";
 import EditReviewControls from "./EditReviewControls.jsx";
@@ -37,11 +38,27 @@ export default function ZoneDetailsPanel({
   const [hatch, setHatch] = useState(!!zone.properties.hatch);
   const [pinned, setPinned] = useState(true);
 
+  const isStartZone = zoneKindOf(zone) === ZONE_KIND.GROUND_START;
+  const [maxAircraft, setMaxAircraft] = useState(zone.properties.maxAircraftCapacity ?? "");
+  const [maxSwarms, setMaxSwarms] = useState(zone.properties.maxSwarmCapacity ?? "");
+  const [minSeparationM, setMinSeparationM] = useState(zone.properties.minAircraftSeparationMeters ?? 15);
+  const [boundaryMarginM, setBoundaryMarginM] = useState(zone.properties.boundarySafetyMarginMeters ?? 10);
+  const [launchHeading, setLaunchHeading] = useState(zone.properties.launchHeadingDeg ?? "");
+  const [priority, setPriority] = useState(zone.properties.priority ?? "NORMAL");
+  const [zoneNotes, setZoneNotes] = useState(zone.properties.notes || "");
+
   useEffect(() => {
     setName(zone.properties.name || "");
     setColor(zone.properties.color || "#ff3b55");
     setIcon(zone.properties.icon || ZONE_ICONS[0]);
     setHatch(!!zone.properties.hatch);
+    setMaxAircraft(zone.properties.maxAircraftCapacity ?? "");
+    setMaxSwarms(zone.properties.maxSwarmCapacity ?? "");
+    setMinSeparationM(zone.properties.minAircraftSeparationMeters ?? 15);
+    setBoundaryMarginM(zone.properties.boundarySafetyMarginMeters ?? 10);
+    setLaunchHeading(zone.properties.launchHeadingDeg ?? "");
+    setPriority(zone.properties.priority ?? "NORMAL");
+    setZoneNotes(zone.properties.notes || "");
   }, [zone.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Vertex coordinates are NEVER mirrored into local state — same reasoning
@@ -77,7 +94,20 @@ export default function ZoneDetailsPanel({
   };
 
   const handleSave = () => {
-    onSave(zone.id, { properties: { name, color, icon, hatch } });
+    const patch = { properties: { name, color, icon, hatch } };
+    if (isStartZone) {
+      patch.properties = {
+        ...patch.properties,
+        maxAircraftCapacity: maxAircraft === "" ? null : Number(maxAircraft) || null,
+        maxSwarmCapacity: maxSwarms === "" ? null : Number(maxSwarms) || null,
+        minAircraftSeparationMeters: Number(minSeparationM) || 0,
+        boundarySafetyMarginMeters: Number(boundaryMarginM) || 0,
+        launchHeadingDeg: launchHeading === "" ? null : Number(launchHeading) || null,
+        priority,
+        notes: zoneNotes,
+      };
+    }
+    onSave(zone.id, patch);
     onClose();
   };
 
@@ -94,7 +124,7 @@ export default function ZoneDetailsPanel({
 
   return (
     <SidebarPopup
-      title={<span><Icon name="poly-shape" size={11}/> Zone Details</span>}
+      title={<span><Icon name="poly-shape" size={11}/> {isStartZone ? "Ground Start Zone" : "Zone"} Details</span>}
       onClose={onClose}
       pinned={pinned}
       onTogglePin={() => setPinned(p => !p)}
@@ -154,6 +184,40 @@ export default function ZoneDetailsPanel({
             {formatAreaM2(areaM2)}
           </div>
         </FormRow>
+
+        {isStartZone && (
+          <>
+            <div style={{ display: "flex", gap: 8 }}>
+              <FormRow label="Max Aircraft">
+                <input type="number" min="0" value={maxAircraft} onChange={e => setMaxAircraft(e.target.value)} style={inputStyle} placeholder="Unlimited"/>
+              </FormRow>
+              <FormRow label="Max Swarms">
+                <input type="number" min="0" value={maxSwarms} onChange={e => setMaxSwarms(e.target.value)} style={inputStyle} placeholder="Unlimited"/>
+              </FormRow>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <FormRow label="Min Aircraft Separation (m)">
+                <input type="number" min="0" value={minSeparationM} onChange={e => setMinSeparationM(e.target.value)} style={inputStyle}/>
+              </FormRow>
+              <FormRow label="Boundary Safety Margin (m)">
+                <input type="number" min="0" value={boundaryMarginM} onChange={e => setBoundaryMarginM(e.target.value)} style={inputStyle}/>
+              </FormRow>
+            </div>
+            <div style={{ display: "flex", gap: 8 }}>
+              <FormRow label="Launch Heading (deg, optional)">
+                <input type="number" min="0" max="359" value={launchHeading} onChange={e => setLaunchHeading(e.target.value)} style={inputStyle} placeholder="Any"/>
+              </FormRow>
+              <FormRow label="Priority">
+                <select value={priority} onChange={e => setPriority(e.target.value)} style={inputStyle}>
+                  {["LOW", "NORMAL", "HIGH"].map(p => <option key={p} value={p} style={{ background: "var(--c-bg)" }}>{p}</option>)}
+                </select>
+              </FormRow>
+            </div>
+            <FormRow label="Notes">
+              <textarea value={zoneNotes} onChange={e => setZoneNotes(e.target.value)} style={{ ...inputStyle, minHeight: 44, resize: "vertical" }}/>
+            </FormRow>
+          </>
+        )}
 
         <FormRow label={`Edges (${points.length})`}>
           <PointCoordinateList

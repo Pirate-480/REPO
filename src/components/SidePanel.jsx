@@ -8,7 +8,9 @@ import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
-import { DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY } from "../config/hudConfig.js";
+import { DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY, MAP_MODE } from "../config/hudConfig.js";
+import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
+import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import DisclosureSection from "./DisclosureSection.jsx";
 import Icon from "./icons/Icon.jsx";
 
@@ -123,6 +125,7 @@ export default function SidePanel({
   zoneTool = {},
   routeTool = {},
   targetTool = {},
+  gcsTool = {},
   measureTool = {},
   markerTool = {},
   expanderOpen = false,
@@ -141,6 +144,13 @@ export default function SidePanel({
   onStartCircularLoiter = () => {},
   onStartFreeformLoiter = () => {},
   onStopLoiter = () => {},
+  fleetStore = null,
+  onCreateAircraft = () => {},
+  onEditAircraft = () => {},
+  onEditGcs = () => {},
+  onOpenSwarmCreate = () => {},
+  onInspectSwarm = () => {},
+  onSelectAircraft = () => {},
 }) {
   // Each tool hook (useZoneTool, useRouteTool, ...) returns a cohesive object;
   // unpacked here to the old flat names so the JSX below stays readable.
@@ -148,6 +158,7 @@ export default function SidePanel({
   const {
     items: zones = [], remove: onRemoveZone = () => {}, edit: onEditZone = () => {},
     active: zoneDrawActive = false, toggleDraw: onToggleZoneDraw = () => {},
+    pendingKind: zonePendingKind = ZONE_KIND.RESTRICTED,
   } = zoneTool;
   const {
     items: routes = [], remove: onRemoveRoute = () => {}, edit: onEditRoute = () => {},
@@ -157,6 +168,10 @@ export default function SidePanel({
     items: targets = [], remove: onRemoveTarget = () => {},
     active: targetDrawActive = false, toggleDraw: onToggleTargetDraw = () => {},
   } = targetTool;
+  const {
+    items: stations = [], remove: onRemoveGcs = () => {},
+    active: gcsDrawActive = false, toggleDraw: onToggleGcsDraw = () => {},
+  } = gcsTool;
   const {
     items: measurements = [], remove: onRemoveMeasurement = () => {}, mode: measureMode = "LINEAR",
     active: measureActive = false, toggleDraw: onToggleMeasure = () => {},
@@ -249,9 +264,11 @@ export default function SidePanel({
   const handleRulerMainClick  = () => toggleSubtoolFlyout("RULER", rulerButtonRef);
   const handleDrawMainClick   = () => toggleSubtoolFlyout("DRAW", drawButtonRef);
   const handleTargetClick     = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleTargetDraw(); };
+  const handleGcsClick        = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleGcsDraw(); };
   const handleExpanderClick   = () => { closeTransientOverlays(); setOpenFlyout(null); onToggleExpander(); };
   const handleMeasureSubClick = (id) => { setOpenFlyout(null); onToggleMeasure(id); };
-  const handleZoneSubClick    = () => { setOpenFlyout(null); onToggleZoneDraw(); };
+  const handleZoneSubClick    = () => { setOpenFlyout(null); onToggleZoneDraw(ZONE_KIND.RESTRICTED); };
+  const handleStartZoneSubClick = () => { setOpenFlyout(null); onToggleZoneDraw(ZONE_KIND.GROUND_START); };
   const handleRouteSubClick   = () => { setOpenFlyout(null); onToggleRouteDraw(); };
 
   // Opening a popup keeps any PINNED popups around and drops the rest — pin
@@ -305,7 +322,7 @@ export default function SidePanel({
     MISSIONS: activeMissions.length, LAYERS: enabledLayerCount, LOITER: selCount, ALERTS: alertCount, FLEET: acs.length,
   }[id] ?? null);
 
-  const collapsedSubtoolCount = openFlyout === "RULER" ? MEASURE_MODES.length : 2;
+  const collapsedSubtoolCount = openFlyout === "RULER" ? MEASURE_MODES.length : 3;
   const collapsedSubtoolHeight =
     COLLAPSED_SUBTOOL_PADDING_Y +
     collapsedSubtoolCount * COLLAPSED_SUBTOOL_BUTTON_SIZE +
@@ -370,6 +387,9 @@ export default function SidePanel({
         <button className={btnCls(targetDrawActive ? "active" : "")} data-tool="target" onClick={handleTargetClick} title="Target">
           <Icon name="target" size={13}/><Label>Target</Label>
         </button>
+        <button className={btnCls(gcsDrawActive ? "active" : "")} data-tool="gcs" onClick={handleGcsClick} title="Add Ground Control Station">
+          <Icon name="hash" size={13}/><Label>GCS</Label>
+        </button>
         <button
           ref={drawButtonRef}
           className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")}
@@ -383,8 +403,11 @@ export default function SidePanel({
         </button>
         {openFlyout === "DRAW" && !collapsed && (
           <div id="draw-subtools" className="subtool-group" data-tool={routeDrawActive ? "route" : "zone"}>
-            <button className={subBtnCls(zoneDrawActive)} data-tool="zone" onClick={handleZoneSubClick} title="Draw No-Fly Zone">
+            <button className={subBtnCls(zoneDrawActive && zonePendingKind === ZONE_KIND.RESTRICTED)} data-tool="zone" onClick={handleZoneSubClick} title="Draw No-Fly Zone">
               <Icon name="poly-shape" size={12}/><SubLabel>No-Fly Zone</SubLabel>
+            </button>
+            <button className={subBtnCls(zoneDrawActive && zonePendingKind === ZONE_KIND.GROUND_START)} data-tool="zone" onClick={handleStartZoneSubClick} title="Draw Ground Start Zone">
+              <Icon name="poly-shape" size={12}/><SubLabel>Ground Start Zone</SubLabel>
             </button>
             <button
               className={subBtnCls(routeDrawActive)}
@@ -418,7 +441,7 @@ export default function SidePanel({
           <AssetRow key={z.id}
             swatch={z.properties.color}
             title={z.properties.name || z.id.replace("zone-", "ZONE-")}
-            meta={`${z.coordinates.length} pts`}
+            meta={`${z.coordinates.length} pts${zoneKindOf(z) === ZONE_KIND.GROUND_START ? " · Ground Start Zone" : ""}`}
             onClick={() => onEditZone(z.id)}
             onDelete={() => onRemoveZone(z.id)}
             actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(z.coordinates) }]}
@@ -585,6 +608,25 @@ export default function SidePanel({
             </div>
 
             <CenterOfMassStat acs={acs} centerOfMassRef={centerOfMassRef}/>
+
+            <FleetHubSection
+              acs={acs}
+              stations={stations}
+              zones={zones}
+              fleetStore={fleetStore}
+              onCreateAircraft={onCreateAircraft}
+              onEditAircraft={onEditAircraft}
+              onRemoveGcs={onRemoveGcs}
+              onEditGcs={onEditGcs}
+              onToggleGcsDraw={onToggleGcsDraw}
+              onOpenSwarmCreate={onOpenSwarmCreate}
+              onInspectSwarm={onInspectSwarm}
+              onSelectAircraft={onSelectAircraft}
+              onGoToLocation={onGoToLocation}
+              selCount={selCount}
+              onToggleStartZoneDraw={handleStartZoneSubClick}
+              onEditZone={onEditZone}
+            />
           </div>
         ) };
       default:
@@ -618,11 +660,20 @@ export default function SidePanel({
         {openFlyout === "DRAW" && (
           <>
             <button
-              className={`collapsed-subtool-btn ${zoneDrawActive ? "active" : ""}`.trim()}
+              className={`collapsed-subtool-btn ${zoneDrawActive && zonePendingKind === ZONE_KIND.RESTRICTED ? "active" : ""}`.trim()}
               data-tool="zone"
               onClick={handleZoneSubClick}
               title="Draw No-Fly Zone"
               aria-label="Draw No-Fly Zone"
+            >
+              <Icon name="poly-shape" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${zoneDrawActive && zonePendingKind === ZONE_KIND.GROUND_START ? "active" : ""}`.trim()}
+              data-tool="zone"
+              onClick={handleStartZoneSubClick}
+              title="Draw Ground Start Zone"
+              aria-label="Draw Ground Start Zone"
             >
               <Icon name="poly-shape" size={13}/>
             </button>
@@ -808,6 +859,28 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
           </div>
           <div className="hud-cfg-inline-note">
             The map renders WGS84 ellipsoid height internally. EGM96 changes operator readouts; Combined shows both references.
+          </div>
+        </HudConfigSection>
+
+        <HudConfigSection title="Map Source">
+          <div className="hud-barometer-modes" role="group" aria-label="Map source mode">
+            {[
+              { id: MAP_MODE.AUTO, label: "Auto" },
+              { id: MAP_MODE.ONLINE, label: "Online" },
+              { id: MAP_MODE.OFFLINE, label: "Offline" },
+            ].map(option => (
+              <button
+                key={option.id}
+                type="button"
+                className={`hud-barometer-mode ${hudConfig.mapMode === option.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ mapMode: option.id })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="hud-cfg-inline-note">
+            Auto uses local tiles/terrain when present and the network otherwise. Online forces live satellite imagery and online global terrain. Offline never contacts the network — local tiles/terrain or the bundled low-resolution basemap only. Attribution is shown only while an online source is actually in use.
           </div>
         </HudConfigSection>
 
@@ -1094,16 +1167,169 @@ function AssetRow({ swatch, title, meta, onClick, onDelete, actions = [] }) {
   );
 }
 
+const FLEET_STATUS_META = {
+  CONNECTED:           { label: "Connected",           cls: "success" },
+  AWAITING_TELEMETRY:  { label: "Awaiting Telemetry",   cls: "warning" },
+  CONFIGURED:          { label: "Configured",           cls: "" },
+  UNCONFIGURED:        { label: "Unconfigured",         cls: "" },
+  DISABLED:            { label: "Disabled",             cls: "warning" },
+};
+
+// The primary Fleet Management hub: browse/search/create/edit aircraft,
+// swarms, and GCS locations. Lives inside SidePanel's "FLEET" category
+// flyout (see getPopupContent's "FLEET" case) alongside the existing
+// connection-status/stat-grid content — this section is additive, not a
+// second competing panel. Detailed create/edit for each entity type opens
+// through the existing popup system (AircraftConfigPanel/GcsDetailsPanel/
+// SwarmDetailsPanel), never inline here — this stays a browse/navigate/
+// bulk-select surface per the "sidebar for hierarchy, popups for editing"
+// split the brief calls for.
+function FleetHubSection({
+  acs, stations, zones = [], fleetStore, onCreateAircraft, onEditAircraft, onRemoveGcs, onEditGcs,
+  onToggleGcsDraw, onOpenSwarmCreate, onInspectSwarm, onSelectAircraft, onGoToLocation, selCount,
+  onToggleStartZoneDraw = () => {}, onEditZone = () => {},
+}) {
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const matches = (text) => !q || String(text || "").toLowerCase().includes(q);
+
+  const swarmEntities = fleetStore ? fleetStore.getByType("swarm") : [];
+  const startZones = zones.filter(z => zoneKindOf(z) === ZONE_KIND.GROUND_START);
+  const filteredAircraft = acs.filter(ac => matches(ac.name) || matches(ac.tailNumber));
+  const filteredGcs = stations.filter(g => matches(g.properties.name) || matches(g.properties.callsign));
+  const filteredSwarms = swarmEntities.filter(s => matches(s.properties.name) || matches(`SWARM-${parseFleetNumericId(s.id)}`));
+  const filteredStartZones = startZones.filter(z => matches(z.properties.name));
+  const disabledCount = acs.filter(ac => ac.fleetStatus === "DISABLED").length;
+  const conflictCount = 0; // wired once the conflict engine (Task 7) publishes per-entity results.
+
+  return (
+    <div className="fleet-hub">
+      <input
+        className="context-menu__input"
+        style={{ width: "100%", margin: "10px 0 8px" }}
+        placeholder="Search aircraft, swarms, GCS…"
+        value={query}
+        onChange={e => setQuery(e.target.value)}
+      />
+
+      <FleetHubSubsection
+        title={`Aircraft (${filteredAircraft.length}${disabledCount ? ` · ${disabledCount} disabled` : ""})`}
+        onCreate={onCreateAircraft}
+        createTitle="Configure a new aircraft"
+      >
+        {filteredAircraft.length === 0 && <div className="flyout-empty">No aircraft configured or connected.</div>}
+        {filteredAircraft.map(ac => {
+          const meta = FLEET_STATUS_META[ac.fleetStatus] || FLEET_STATUS_META.UNCONFIGURED;
+          return (
+            <AssetRow key={ac.id}
+              title={ac.name}
+              meta={`${meta.label}${ac.swarmId != null ? ` · SWARM-${ac.swarmId}` : ""}${ac.assignedGcsId ? " · GCS-assigned" : ""}`}
+              onClick={() => {
+                onSelectAircraft(ac.id);
+                if (ac.currentCoords) onGoToLocation(ac.currentCoords);
+                onEditAircraft(ac.id);
+              }}
+              actions={ac.currentCoords ? [{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(ac.currentCoords) }] : []}
+            />
+          );
+        })}
+      </FleetHubSubsection>
+
+      <FleetHubSubsection
+        title={`Swarms (${filteredSwarms.length})`}
+        onCreate={selCount >= 2 ? onOpenSwarmCreate : null}
+        createTitle={selCount >= 2 ? "Create swarm from selection" : "Select 2+ aircraft on the map first"}
+      >
+        {filteredSwarms.length === 0 && <div className="flyout-empty">No swarms. Select 2+ aircraft on the map, then Create Swarm.</div>}
+        {filteredSwarms.map(s => {
+          const numericId = parseFleetNumericId(s.id);
+          const memberCount = acs.filter(ac => ac.swarmId === numericId).length;
+          return (
+            <AssetRow key={s.id}
+              title={s.properties.name || `SWARM-${numericId}`}
+              meta={`${memberCount} aircraft${s.properties.leaderId != null ? " · has leader" : " · no leader"}`}
+              onClick={() => onInspectSwarm(numericId)}
+            />
+          );
+        })}
+      </FleetHubSubsection>
+
+      <FleetHubSubsection
+        title={`GCS (${filteredGcs.length})`}
+        onCreate={onToggleGcsDraw}
+        createTitle="Click a point on the map to place a GCS"
+      >
+        {filteredGcs.length === 0 && <div className="flyout-empty">No GCS locations placed yet.</div>}
+        {filteredGcs.map(g => (
+          <AssetRow key={g.id}
+            title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
+            meta={`${g.properties.operationalState || "ACTIVE"} · ${g.properties.designation || "PRIMARY"}`}
+            onClick={() => { onGoToLocation(g.position); onEditGcs(g.id); }}
+            onDelete={() => onRemoveGcs(g.id)}
+          />
+        ))}
+      </FleetHubSubsection>
+
+      <FleetHubSubsection
+        title={`Start Zones (${filteredStartZones.length})`}
+        onCreate={onToggleStartZoneDraw}
+        createTitle="Draw a Ground Start Zone on the map"
+      >
+        {filteredStartZones.length === 0 && <div className="flyout-empty">No Ground Start Zones drawn yet.</div>}
+        {filteredStartZones.map(z => {
+          const assignedCount = acs.filter(ac => ac.assignedStartZoneId === z.id).length;
+          const capacity = z.properties.maxAircraftCapacity;
+          return (
+            <AssetRow key={z.id}
+              swatch={z.properties.color}
+              title={z.properties.name || z.id.replace("zone-", "ZONE-")}
+              meta={`${assignedCount}${capacity ? `/${capacity}` : ""} aircraft assigned`}
+              onClick={() => { onGoToLocation(z.coordinates); onEditZone(z.id); }}
+            />
+          );
+        })}
+      </FleetHubSubsection>
+
+      {conflictCount > 0 && (
+        <div className="flyout-section-header"><span>Conflicts ({conflictCount})</span></div>
+      )}
+    </div>
+  );
+}
+
+function FleetHubSubsection({ title, onCreate, createTitle, children }) {
+  return (
+    <>
+      <div className="sidebar-popup__divider"/>
+      <div className="flyout-section-header">
+        <span>{title}</span>
+        {onCreate && (
+          <button type="button" className="cmd-btn ghost" style={{ padding: "2px 6px" }} onClick={onCreate} title={createTitle}>
+            <Icon name="plus" size={11}/> New
+          </button>
+        )}
+      </div>
+      {children}
+    </>
+  );
+}
+
 // Prefer a source-reported center of mass. When the MAVLink gateway does not
 // publish one, compute the aggregate from the current live aircraft positions.
 function CenterOfMassStat({ acs, centerOfMassRef }) {
   const live = centerOfMassRef?.current;
   let lat, lon, source;
+  // Fleet-configured aircraft awaiting an initial position (fleetStore.js)
+  // can legitimately have no currentCoords yet — unlike telemetry-only
+  // aircraft, which always have one from creation (see
+  // telemetryReconciler.js's makeAircraft gate) — so this average must skip
+  // them rather than assume every entry has a position.
+  const positioned = acs.filter(a => Array.isArray(a.currentCoords));
   if (live) {
     lat = live.lat; lon = live.lon; source = "backend";
-  } else if (acs.length > 0) {
-    lat = acs.reduce((s, a) => s + a.currentCoords[0], 0) / acs.length;
-    lon = acs.reduce((s, a) => s + a.currentCoords[1], 0) / acs.length;
+  } else if (positioned.length > 0) {
+    lat = positioned.reduce((s, a) => s + a.currentCoords[0], 0) / positioned.length;
+    lon = positioned.reduce((s, a) => s + a.currentCoords[1], 0) / positioned.length;
     source = "local";
   }
 

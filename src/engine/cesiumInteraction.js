@@ -210,5 +210,9 @@ export function classifyEntityId(id) {
   if (base.startsWith("zone-"))        return { kind: "zone",        rawId: base.slice("zone-".length) };
   if (base.startsWith("route-"))       return { kind: "route",       rawId: base.slice("route-".length) };
   if (base.startsWith("measurement-")) return { kind: "measurement", rawId: base.slice("measurement-".length) };
+  // GCS entity ids are `gcs-${gcsRecordId}`, and fleetStore's own record id
+  // already carries a "gcs-" prefix (e.g. "gcs-5") — stripping exactly one
+  // "gcs-" occurrence here correctly yields that same fleetStore id back.
+  if (base.startsWith("gcs-"))         return { kind: "gcs",          rawId: base.slice("gcs-".length) };
   return null;
 }

@@ -1,4 +1,4 @@
-# Terrain Data Operations
+# Terrain and Imagery Data Operations
 
 ## Runtime Priority
 
@@ -31,7 +31,19 @@ The application can use a mounted dataset outside Git by serving it at `assets/t
 ## Source Records
 
 - Regional input: Copernicus GLO-30 files processed by `scripts/generate_turkey_terrain.py`.
-- Online global option: a configured Cesium quantized-mesh service or Cesium World Terrain.
+- Online global option: a configured Cesium quantized-mesh service or Cesium World Terrain. The bundled default (`https://terrain.reearth.land/cesium-mesh/ellipsoid`) is a real worldwide Mapterhorn DEM blended with EGM2008 (verified against known control points, including Mount Everest); its own documentation states "best-effort uptime, no SLA... not a guaranteed dataset for safety-critical work" and it may rate-limit a client without notice — do not treat it as a sole production source without a written arrangement with the operator.
 - Offline global option: a licensed quantized-mesh mirror with its original source URL, version, bounds, zoom range, and attribution retained in `layer.json`.
 
-Attribution remains enabled in every Cesium viewer. Deployment owners must retain the licensing and attribution required by the selected imagery and terrain providers.
+Attribution remains enabled in every Cesium viewer whenever an online or otherwise externally-licensed source is actually in use (see `hooks/useCesiumViewer.js`'s credit-visibility effect and the HUD `MAP MODE` control) and is hidden only when nothing external is being displayed.
+
+## Global Imagery Mirror
+
+`public/assets/tiles/{z}/{x}/{y}.jpg` is the local raster imagery pyramid `engine/cesiumProviders.js`'s `createImageryProvider()` probes for (standard WebMercator/XYZ, matching Cesium's default `UrlTemplateImageryProvider`). `scripts/mirror_global_imagery.mjs` mirrors real Sentinel-2 cloudless satellite imagery from EOX (https://s2maps.eu) into this layout:
+
+```powershell
+$env:IMAGERY_MAX_ZOOM = "6"
+$env:IMAGERY_ACCEPT_LICENSE = "true"
+npm.cmd run imagery:mirror-global
+```
+
+Same resumable/`.part`-atomic-write/byte-limit shape as the terrain mirror. **The license gate is intentionally not pre-accepted in `package.json`** (unlike `terrain:download-global-base`): EOX's published terms require attribution, gate commercial use behind a separate Attribution-RestrictedUse agreement, and do not address defense/restricted-network deployment — confirm directly with EOX (https://cloudless.eox.at/documentation/license) before a production rollout, especially for a non-civilian deployment. Native source resolution is 10m; EOX's own product ceiling is zoom 13-14, so requesting beyond that returns nothing new. A full `{z}/{x}/{y}` WebMercator pyramid through zoom 14 is on the order of 3.6×10^8 tiles — see the chat report for realistic storage/zoom-target guidance.

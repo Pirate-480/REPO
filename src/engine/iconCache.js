@@ -243,6 +243,117 @@ export function getTargetIconCanvas(color = "#f5a623") {
   return canvas;
 }
 
+// ── GCS (Ground Control Station) markers (GcsLayer.jsx) ─────────────────
+// A distinct silhouette (station pad + antenna mast + signal arcs) so a GCS
+// never reads as a target/airport/marker at a glance, independent of color.
+// State is communicated by BOTH color and a shape/badge overlay (never color
+// alone, per the "do not rely only on color" requirement): DISCONNECTED gets
+// a diagonal no-link slash, WARNING/CRITICAL get a small "!" badge, and
+// backup (vs. primary) GCS uses a hollow/outline body instead of filled.
+const GCS_STATE_COLORS = {
+  ACTIVE: "#4ADE80",
+  INACTIVE: "#8B98A3",
+  DISCONNECTED: "#FF3B30",
+  WARNING: "#E8A830",
+  CRITICAL: "#FF3B30",
+};
+const GCS_SELECTED_RING = "#ffd166";
+const gcsIconCanvasCache = new Map();
+
+function buildGcsCanvas(state, { selected = false, backup = false } = {}) {
+  const size = 30;
+  const c = size / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = size * SUPERSAMPLE;
+  canvas.height = size * SUPERSAMPLE;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(SUPERSAMPLE, SUPERSAMPLE);
+  ctx.lineCap = "round";
+  ctx.lineJoin = "round";
+  const color = GCS_STATE_COLORS[state] || GCS_STATE_COLORS.INACTIVE;
+  const baseHalf = 6;
+  const baseY = c + 8;
+
+  if (backup) {
+    ctx.globalAlpha = 0.95;
+    ctx.lineWidth = 1.6;
+    ctx.strokeStyle = color;
+    ctx.beginPath();
+    ctx.rect(c - baseHalf, baseY - baseHalf, baseHalf * 2, baseHalf * 2);
+    ctx.stroke();
+  } else {
+    ctx.globalAlpha = 0.9;
+    ctx.fillStyle = color;
+    ctx.beginPath();
+    ctx.rect(c - baseHalf, baseY - baseHalf, baseHalf * 2, baseHalf * 2);
+    ctx.fill();
+    ctx.globalAlpha = 0.95;
+    ctx.lineWidth = 1.3;
+    ctx.strokeStyle = "rgba(2,7,11,0.85)";
+    ctx.stroke();
+  }
+
+  ctx.globalAlpha = 0.95;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = 1.6;
+  ctx.beginPath();
+  ctx.moveTo(c, baseY - baseHalf);
+  ctx.lineTo(c, 4);
+  ctx.stroke();
+
+  ctx.beginPath(); ctx.arc(c, 4, 4, Math.PI * 1.15, Math.PI * 1.85); ctx.stroke();
+  ctx.beginPath(); ctx.arc(c, 4, 7, Math.PI * 1.2, Math.PI * 1.8); ctx.stroke();
+
+  if (state === "DISCONNECTED") {
+    ctx.globalAlpha = 0.95;
+    ctx.strokeStyle = "#FF3B30";
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.moveTo(c - 10, baseY + 8);
+    ctx.lineTo(c + 10, 2);
+    ctx.stroke();
+  } else if (state === "WARNING" || state === "CRITICAL") {
+    const bx = c + 8, by = 6;
+    ctx.globalAlpha = 1;
+    ctx.fillStyle = state === "CRITICAL" ? "#FF3B30" : "#E8A830";
+    ctx.beginPath();
+    ctx.moveTo(bx, by - 4);
+    ctx.lineTo(bx + 4, by + 3);
+    ctx.lineTo(bx - 4, by + 3);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = "#0b0f14";
+    ctx.font = "700 6px sans-serif";
+    ctx.textAlign = "center";
+    ctx.textBaseline = "middle";
+    ctx.fillText("!", bx, by + 1);
+  }
+
+  if (selected) {
+    ctx.globalAlpha = 0.9;
+    ctx.strokeStyle = GCS_SELECTED_RING;
+    ctx.lineWidth = 1.6;
+    ctx.setLineDash([2.4, 2]);
+    ctx.beginPath();
+    ctx.arc(c, c + 2, 13, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.setLineDash([]);
+  }
+  ctx.globalAlpha = 1;
+  return canvas;
+}
+
+// state: "ACTIVE" | "INACTIVE" | "DISCONNECTED" | "WARNING" | "CRITICAL"
+export function getGcsIconCanvas(state = "ACTIVE", options = {}) {
+  const key = `${state}:${options.selected ? "sel" : "idle"}:${options.backup ? "bak" : "pri"}`;
+  let canvas = gcsIconCanvasCache.get(key);
+  if (!canvas) {
+    canvas = buildGcsCanvas(state, options);
+    gcsIconCanvasCache.set(key, canvas);
+  }
+  return canvas;
+}
+
 let markerIconCanvas = null;
 export function getMarkerIconCanvas() {
   if (markerIconCanvas) return markerIconCanvas;
