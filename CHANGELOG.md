@@ -16,6 +16,64 @@ anlayabilecek şekilde) kaydeder. En yeni giriş en üstte.
 
 ---
 
+## 2026-07-16 — Merge sonrası harita sayfası hiç yüklenmiyordu: `MapWindow.jsx`'te iki ayrı eksik referans
+
+### Bulgu
+
+`cdd9a11` ("Merge origin/proto-1.0.0 (ALTITUDE WORKS + UI/UX line) into
+proto-1.1.0") merge'ünden sonra uygulama `<MapWindow>` içinde art arda iki
+farklı `ReferenceError` ile çöküyordu — konflikt işaretçisi (`<<<<<<<`)
+YOKTU, yani git otomatik (temiz) birleştirmişti ama iki taraf semantik
+olarak birbiriyle uyumsuzdu:
+
+1. `ReferenceError: AIRCRAFT_COUNT_OPTIONS is not defined`
+   (`MapWindow.jsx:628`). "ALTITUDE WORKS" tarafı (`5ec5c08`) uçak-sayısı
+   seçiciyi tamamen kaldırıp `useTelemetrySocket`'e geçmiş ve bu arada
+   `AIRCRAFT_COUNT_OPTIONS` sabitini silmişti; ama merge, DİĞER tarafın
+   (`useHybridEngine` + `aircraftCount` state'i tutan proto-1.0.0 hattı)
+   `SidePanel`'e hâlâ `aircraftCountOptions={AIRCRAFT_COUNT_OPTIONS}` geçen
+   kodunu korudu — sabit tanımsız kaldı.
+2. `ReferenceError: onTargetGoToClickRef is not defined`
+   (`MapWindow.jsx:812`, ilk düzeltmeden sonra ortaya çıktı). `<MapLasso>`
+   çağrısında eski bir prop (`onTargetGoToClickRef`) hâlâ geçiliyordu —
+   ama `MapLasso.jsx`/`useLeftClickTool.js` bu deseni çoktan hedef-hover
+   tabanlı bir modele (`onTargetHoverRef`) refactor etmişti ve o prop'u hiç
+   kabul etmiyordu. Aynı `<MapLasso>` çağrısında bu sefer TERSİ eksikti:
+   gerçekte kullanılan `onTargetHoverRef` hiç geçilmiyordu — bu da
+   `usePointerActions.js:172`'de `onTargetHoverRef.current(...)` çağrısında
+   ikinci bir `TypeError: Cannot read properties of undefined (reading
+   'current')` üretiyordu (React'in unmount/cleanup zincirlemesi yüzünden
+   konsolda "scene"/"current" hataları art arda görünüyordu — kök neden bu
+   ikisiydi, `UnitDetailsPanel`/`aircraftIds` vakasındaki gibi zincirleme
+   bir sonuçtu).
+
+### Ne değişti?
+
+- `src/components/MapWindow.jsx`: `const AIRCRAFT_COUNT_OPTIONS = [25, 50,
+  100, 150, 200, 250, 300, 500];` dosya başına (`isMarker`'ın hemen
+  altına) geri eklendi.
+- `<MapLasso>` çağrısındaki geçersiz `onTargetGoToClickRef={onTargetGoToClickRef}`
+  satırı kaldırıldı, yerine gerçekten kullanılan `onTargetHoverRef={onTargetHoverRef}`
+  eklendi.
+- Ayrıca aynı merge'den kalma iki küçük ek düzeltme: `useOrbitTool`'a artık
+  var olmayan `routeNotice.show` yerine `mapNotice.show` geçiliyordu (satır
+  ~219); `useMapInteractions`'ın döndürdüğü `mouseCoord`/`mouseElevation`
+  MapWindow'da hiç destructure edilmiyordu — HUD'daki CURSOR/GROUND
+  okumaları ve `OrbitDrawLayer`'ın önizleme noktası bu ikisi olmadan
+  çalışmıyordu, MapWindow'un `useMapInteractions()` çağrısına eklendi.
+
+### Nasıl doğrulandı?
+
+Playwright ile (`_verify_merge.mjs`, tek seferlik doğrulama scripti —
+repoya commit edilmedi) `http://localhost:5173` açılıp konsol/page error'ları
+toplandı: düzeltmeden önce yukarıdaki iki `ReferenceError` + zincirleme
+`TypeError`'lar görülüyordu, düzeltmeden sonra **0 konsol hatası, 0 page
+error** — harita/filo (Fleet: 25) normal render oluyor, "Select" aracı
+tıklanabiliyor. `npx vitest run` — 160/160 yeşil (mevcut suite bu dosyaları
+zaten kapsıyordu, regresyon yok). `npx vite build` temiz.
+
+---
+
 ## [Reference note, added 2026-07-14] How the globe's western hemisphere was fixed (torn/warped mesh when zoomed out)
 
 _Added as a lookup note per user request ("haritanın batısını nasıl geri getirmiştik onu da yazar mısın") — this describes a fix from earlier project history, not new work from this conversation._

@@ -83,6 +83,8 @@ import EditComparisonModal from "./EditComparisonModal.jsx";
 
 const isMarker = (d) => d.type === "marker";
 
+const AIRCRAFT_COUNT_OPTIONS = [25, 50, 100, 150, 200, 250, 300, 500];
+
 function nextPopupSlot(popups) {
   const usedSlots = new Set(popups.map(popup => popup.slot));
   let slot = 0;
@@ -220,7 +222,7 @@ export default function MapWindow() {
   });
   const orbitTool   = useOrbitTool({
     interactionMode, setInteractionMode,
-    engine, selection, formationRef, notify: routeNotice.show,
+    engine, selection, formationRef, notify: mapNotice.show,
   });
 
   // Edit Review Mode (HUD CFG → Editing) — see useDraftEditSession.js. When
@@ -318,6 +320,7 @@ export default function MapWindow() {
   // ── Harita etkileşim ref'leri (MapLasso) + orta çift-tık/ölçüm menüsü state'i —
   // bkz. hooks/useMapInteractions.js
   const {
+    mouseCoord, mouseElevation,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
@@ -806,7 +809,7 @@ export default function MapWindow() {
               onMeasurementContextRef={onMeasurementContextRef}
               onCancelToolRef={onCancelToolRef}
               onOpenContextMenuRef={onOpenContextMenuRef}
-              onTargetGoToClickRef={onTargetGoToClickRef}
+              onTargetHoverRef={onTargetHoverRef}
               onMarkerGoToClickRef={onMarkerGoToClickRef}
               onRouteGoToClickRef={onRouteGoToClickRef}
               onClearGoToRef={onClearGoToRef}
