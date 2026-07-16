@@ -9,6 +9,9 @@
 // "closure/factory" deseni gibi.
 
 import * as Cesium from "cesium";
+import { DatumTerrainProvider } from "./datumTerrainProvider.js";
+import { FallbackTerrainProvider } from "./fallbackTerrainProvider.js";
+import { loadVerticalDatumModels } from "./verticalDatum.js";
 import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 
 // Vite `public/` dizinini site köküne aynen kopyalar — bu yüzden yol BAŞTA
@@ -19,6 +22,14 @@ import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 //   public/assets/terrain/                — quantized-mesh (layer.json + karolar)
 export const LOCAL_TILES_URL_TEMPLATE = "assets/tiles/{z}/{x}/{y}.png";
 export const LOCAL_TERRAIN_URL = "assets/terrain";
+export const LOCAL_TERRAIN_COVERAGE = Object.freeze({
+  west: 25,
+  south: 35,
+  east: 45,
+  north: 43,
+});
+
+const MINIMUM_REGIONAL_TERRAIN_LEVEL = 4;
 
 // Yerel karo sunucusundan okuyan senkron bir ImageryProvider — Cesium Ion'a
 // veya Google'a hiçbir istek atmaz. UrlTemplateImageryProvider'ın kendisi
@@ -99,23 +110,31 @@ async function createBundledOfflineImageryProvider() {
 // karo NE ağ erişimi varsa (hava-boşluklu + veri seti kurulmamış) Cesium'un
 // paket-içi NaturalEarthII görüntüsüne düşülür — harita hiçbir koşulda
 // tamamen kaybolmaz, sadece hangi kaynağın aktif olduğu konsola yazılır.
+// Dönüş değeri artık {provider, tier} — tier, useCesiumViewer.js aracılığıyla
+// alt bilgi çubuğunda "hangi görüntü kaynağı aktif" göstergesine (bkz.
+// MapWindow.jsx'in MAP SRC rozeti) beslenir; operatör hava-boşluklu bir
+// ortamda GERÇEK uydu görüntüsüne mi yoksa düşük çözünürlüklü paket-içi
+// yedeğe mi baktığını her zaman bilebilsin diye (bkz. docs/offline-map.md).
 export async function createImageryProvider() {
   if (await localTilesAvailable()) {
-    return createLocalImageryProvider();
+    return { provider: createLocalImageryProvider(), tier: "local" };
   }
   if (await networkImageryAvailable()) {
     console.warn(
-      `Yerel harita karoları bulunamadı ("${LOCAL_TILES_URL_TEMPLATE}") — geçici olarak çevrimiçi uydu görüntüsüne düşülüyor. ` +
-      "Offline/hava-boşluklu dağıtım için gerçek karo setini public/assets/tiles altına yerleştirin."
+      `Local map tiles were not found ("${LOCAL_TILES_URL_TEMPLATE}"); using online satellite imagery. ` +
+      "For offline or air-gapped deployments, place a real tile set under public/assets/tiles."
     );
-    return new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 });
+    return {
+      provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 }),
+      tier: "online",
+    };
   }
   console.warn(
-    "Ne yerel harita karoları ne de ağ erişimi mevcut — Cesium paketiyle gelen düşük " +
-    "çözünürlüklü NaturalEarthII görüntüsüne (tamamen offline) düşülüyor. Tam sadakat için " +
-    "public/assets/tiles altına gerçek bir karo seti yerleştirin (bkz. docs/offline-map.md)."
+    "Neither local map tiles nor network imagery are available; using Cesium's low-resolution " +
+    "NaturalEarthII imagery offline. For full fidelity, place a real tile set under " +
+    "public/assets/tiles (see docs/offline-map.md)."
   );
-  return createBundledOfflineImageryProvider();
+  return { provider: await createBundledOfflineImageryProvider(), tier: "bundled-offline" };
 }
 
 // Quantized-mesh formatındaki yerel arazi sunucusuna bağlanır. `fromUrl`,
@@ -129,8 +148,15 @@ export async function createImageryProvider() {
 // davranışına geri döner, sadece bir konsol uyarısı bırakır.
 export async function createLocalTerrainProvider() {
   try {
-    return await Cesium.CesiumTerrainProvider.fromUrl(LOCAL_TERRAIN_URL, {
-      requestVertexNormals: true,
+    const source = await Cesium.CesiumTerrainProvider.fromUrl(LOCAL_TERRAIN_URL, {
+      requestVertexNormals: false,
+    });
+    await loadVerticalDatumModels();
+    const regional = new DatumTerrainProvider(source, { coverage: LOCAL_TERRAIN_COVERAGE });
+    const globalFallback = new Cesium.EllipsoidTerrainProvider({ tilingScheme: source.tilingScheme });
+    return new FallbackTerrainProvider(regional, globalFallback, {
+      coverage: LOCAL_TERRAIN_COVERAGE,
+      minimumPrimaryLevel: MINIMUM_REGIONAL_TERRAIN_LEVEL,
     });
   } catch (err) {
     console.warn(

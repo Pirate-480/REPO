@@ -40,6 +40,321 @@ export function polygonAreaM2(points) {
   return Math.abs(sum) / 2;
 }
 
+const BOUNDARY_EPSILON = 1e-10;
+const boundaryFacesCache = new WeakMap();
+
+function finiteBoundaryPoint(point) {
+  return Array.isArray(point) && point.length >= 2 &&
+    Number.isFinite(point[0]) && Number.isFinite(point[1]);
+}
+
+function normalizeBoundary(points) {
+  if (!Array.isArray(points)) return [];
+  const normalized = [];
+  for (const point of points) {
+    if (!finiteBoundaryPoint(point)) return [];
+    const next = [point[0], point[1]];
+    const previous = normalized[normalized.length - 1];
+    if (!previous || !pointsMatch(previous, next, BOUNDARY_EPSILON)) normalized.push(next);
+  }
+  if (normalized.length > 1 && pointsMatch(normalized[0], normalized[normalized.length - 1], BOUNDARY_EPSILON)) {
+    normalized.pop();
+  }
+  return normalized;
+}
+
+function cross2d(ax, ay, bx, by) {
+  return ax * by - ay * bx;
+}
+
+function segmentIntersection(startA, endA, startB, endB) {
+  const ax = startA[1], ay = startA[0];
+  const bx = endA[1], by = endA[0];
+  const cx = startB[1], cy = startB[0];
+  const dx = endB[1], dy = endB[0];
+  const rx = bx - ax, ry = by - ay;
+  const sx = dx - cx, sy = dy - cy;
+  const denominator = cross2d(rx, ry, sx, sy);
+  if (Math.abs(denominator) <= BOUNDARY_EPSILON) return null;
+
+  const qpx = cx - ax, qpy = cy - ay;
+  const t = cross2d(qpx, qpy, sx, sy) / denominator;
+  const u = cross2d(qpx, qpy, rx, ry) / denominator;
+  if (t < -BOUNDARY_EPSILON || t > 1 + BOUNDARY_EPSILON ||
+      u < -BOUNDARY_EPSILON || u > 1 + BOUNDARY_EPSILON) return null;
+
+  const clampedT = Math.max(0, Math.min(1, t));
+  const clampedU = Math.max(0, Math.min(1, u));
+  return {
+    t: clampedT,
+    u: clampedU,
+    point: [ay + ry * clampedT, ax + rx * clampedT],
+  };
+}
+
+function signedPlanarArea(points) {
+  let twiceArea = 0;
+  for (let index = 0; index < points.length; index++) {
+    const current = points[index];
+    const next = points[(index + 1) % points.length];
+    twiceArea += current[1] * next[0] - next[1] * current[0];
+  }
+  return twiceArea / 2;
+}
+
+function pointKey([lat, lng]) {
+  return `${Math.round(lat / BOUNDARY_EPSILON)}:${Math.round(lng / BOUNDARY_EPSILON)}`;
+}
+
+function normalizeFace(points) {
+  let face = normalizeBoundary(points);
+  if (face.length < 3) return [];
+
+  // Intersections split a source edge into several graph edges. Remove the
+  // resulting duplicate and collinear vertices before Cesium triangulates the
+  // face; leaving them in can make an otherwise valid lobe disappear.
+  let changed = true;
+  while (changed && face.length >= 3) {
+    changed = false;
+    const nextFace = [];
+    for (let index = 0; index < face.length; index++) {
+      const previous = face[(index - 1 + face.length) % face.length];
+      const current = face[index];
+      const next = face[(index + 1) % face.length];
+      const cross = (current[1] - previous[1]) * (next[0] - current[0]) -
+        (current[0] - previous[0]) * (next[1] - current[1]);
+      if (Math.abs(cross) <= BOUNDARY_EPSILON) {
+        changed = true;
+        continue;
+      }
+      nextFace.push(current);
+    }
+    face = nextFace;
+  }
+  return face;
+}
+
+function canonicalFaceKey(face) {
+  const keys = face.map(pointKey);
+  let smallest = 0;
+  for (let index = 1; index < keys.length; index++) {
+    if (keys[index] < keys[smallest]) smallest = index;
+  }
+  return [...keys.slice(smallest), ...keys.slice(0, smallest)].join("|");
+}
+
+// Converts a possibly self-crossing closed boundary into its bounded planar
+// faces. Every bounded face is returned, so a figure-eight becomes two filled
+// lobes instead of an invalid Cesium polygon or an alternating parity hole.
+// The original coordinate sequence remains the editable source of truth.
+export function filledPolygonFaces(points) {
+  if (Array.isArray(points) && boundaryFacesCache.has(points)) return boundaryFacesCache.get(points);
+
+  const boundary = normalizeBoundary(points);
+  if (boundary.length < 3) return [];
+  const edgeCount = boundary.length;
+  const splits = Array.from({ length: edgeCount }, (_, index) => [
+    { t: 0, point: boundary[index] },
+    { t: 1, point: boundary[(index + 1) % edgeCount] },
+  ]);
+
+  for (let first = 0; first < edgeCount; first++) {
+    for (let second = first + 1; second < edgeCount; second++) {
+      const adjacent = second === first + 1 || (first === 0 && second === edgeCount - 1);
+      if (adjacent) continue;
+      const hit = segmentIntersection(
+        boundary[first], boundary[(first + 1) % edgeCount],
+        boundary[second], boundary[(second + 1) % edgeCount]
+      );
+      if (!hit) continue;
+      splits[first].push({ t: hit.t, point: hit.point });
+      splits[second].push({ t: hit.u, point: hit.point });
+    }
+  }
+
+  const vertices = [];
+  const vertexIds = new Map();
+  const adjacency = new Map();
+  const undirectedEdges = new Set();
+  const getVertexId = (point) => {
+    const key = pointKey(point);
+    let id = vertexIds.get(key);
+    if (id == null) {
+      id = vertices.length;
+      vertexIds.set(key, id);
+      vertices.push([point[0], point[1]]);
+      adjacency.set(id, new Set());
+    }
+    return id;
+  };
+
+  for (const edgeSplits of splits) {
+    edgeSplits.sort((a, b) => a.t - b.t);
+    const unique = edgeSplits.filter((entry, index, list) =>
+      index === 0 || Math.abs(entry.t - list[index - 1].t) > BOUNDARY_EPSILON
+    );
+    for (let index = 1; index < unique.length; index++) {
+      const from = getVertexId(unique[index - 1].point);
+      const to = getVertexId(unique[index].point);
+      if (from === to) continue;
+      const edgeKey = from < to ? `${from}:${to}` : `${to}:${from}`;
+      if (undirectedEdges.has(edgeKey)) continue;
+      undirectedEdges.add(edgeKey);
+      adjacency.get(from).add(to);
+      adjacency.get(to).add(from);
+    }
+  }
+
+  const orderedNeighbors = new Map();
+  for (const [vertexId, neighbors] of adjacency) {
+    const origin = vertices[vertexId];
+    orderedNeighbors.set(vertexId, [...neighbors].sort((left, right) => {
+      const leftPoint = vertices[left];
+      const rightPoint = vertices[right];
+      return Math.atan2(leftPoint[0] - origin[0], leftPoint[1] - origin[1]) -
+        Math.atan2(rightPoint[0] - origin[0], rightPoint[1] - origin[1]);
+    }));
+  }
+
+  const visitedHalfEdges = new Set();
+  const faces = [];
+  const faceKeys = new Set();
+  const maxSteps = Math.max(8, undirectedEdges.size * 2 + 2);
+  const halfEdgeKey = (from, to) => `${from}>${to}`;
+
+  for (const edgeKey of undirectedEdges) {
+    const [edgeStart, edgeEnd] = edgeKey.split(":").map(Number);
+    for (const [start, end] of [[edgeStart, edgeEnd], [edgeEnd, edgeStart]]) {
+      if (visitedHalfEdges.has(halfEdgeKey(start, end))) continue;
+      let from = start;
+      let to = end;
+      const faceIds = [start];
+      let closed = false;
+
+      for (let step = 0; step < maxSteps; step++) {
+        visitedHalfEdges.add(halfEdgeKey(from, to));
+        faceIds.push(to);
+        const neighbors = orderedNeighbors.get(to) || [];
+        const reverseIndex = neighbors.indexOf(from);
+        if (reverseIndex < 0 || neighbors.length < 2) break;
+        const next = neighbors[(reverseIndex - 1 + neighbors.length) % neighbors.length];
+        from = to;
+        to = next;
+        if (from === start && to === end) {
+          closed = true;
+          break;
+        }
+      }
+
+      if (!closed) continue;
+      if (faceIds[faceIds.length - 1] === faceIds[0]) faceIds.pop();
+      const face = normalizeFace(faceIds.map(id => vertices[id]));
+      const faceKey = canonicalFaceKey(face);
+      if (face.length >= 3 && signedPlanarArea(face) > BOUNDARY_EPSILON && !faceKeys.has(faceKey)) {
+        faceKeys.add(faceKey);
+        faces.push(face);
+      }
+    }
+  }
+
+  if (Array.isArray(points)) boundaryFacesCache.set(points, faces);
+  return faces;
+}
+
+export function isFillableBoundary(points) {
+  return filledPolygonFaces(points).length > 0;
+}
+
+export function filledPolygonAreaM2(points) {
+  return filledPolygonFaces(points).reduce((total, face) => total + polygonAreaM2(face), 0);
+}
+
+export function filledPolygonCentroid(points) {
+  const faces = filledPolygonFaces(points);
+  if (!faces.length) return centroid(normalizeBoundary(points));
+  let totalArea = 0;
+  let weightedLat = 0;
+  let weightedLng = 0;
+  for (const face of faces) {
+    const area = polygonAreaM2(face);
+    const center = centroid(face);
+    totalArea += area;
+    weightedLat += center[0] * area;
+    weightedLng += center[1] * area;
+  }
+  return totalArea > 0 ? [weightedLat / totalArea, weightedLng / totalArea] : centroid(faces[0]);
+}
+
+function pointsMatch(a, b, epsilon = 1e-9) {
+  return Math.abs(a[0] - b[0]) <= epsilon && Math.abs(a[1] - b[1]) <= epsilon;
+}
+
+function orientation(a, b, c) {
+  const cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  if (Math.abs(cross) <= 1e-12) return 0;
+  return cross > 0 ? 1 : -1;
+}
+
+function pointOnSegment(point, start, end) {
+  return orientation(start, end, point) === 0 &&
+    point[0] >= Math.min(start[0], end[0]) - 1e-12 &&
+    point[0] <= Math.max(start[0], end[0]) + 1e-12 &&
+    point[1] >= Math.min(start[1], end[1]) - 1e-12 &&
+    point[1] <= Math.max(start[1], end[1]) + 1e-12;
+}
+
+function segmentsTouchOrCross(a, b, c, d) {
+  const abC = orientation(a, b, c);
+  const abD = orientation(a, b, d);
+  const cdA = orientation(c, d, a);
+  const cdB = orientation(c, d, b);
+  if (abC * abD < 0 && cdA * cdB < 0) return true;
+  return (abC === 0 && pointOnSegment(c, a, b)) ||
+    (abD === 0 && pointOnSegment(d, a, b)) ||
+    (cdA === 0 && pointOnSegment(a, c, d)) ||
+    (cdB === 0 && pointOnSegment(b, c, d));
+}
+
+export function canAppendPolygonVertex(points, candidate) {
+  if (!Array.isArray(points) || !Array.isArray(candidate) || candidate.length < 2 ||
+    !Number.isFinite(candidate[0]) || !Number.isFinite(candidate[1])) return false;
+  if (points.some(point => !Array.isArray(point) || point.length < 2 ||
+    !Number.isFinite(point[0]) || !Number.isFinite(point[1]))) return false;
+  if (points.length === 0) return true;
+  if (points.some(point => pointsMatch(point, candidate))) return false;
+
+  const segmentStart = points[points.length - 1];
+  for (let edgeIndex = 0; edgeIndex < points.length - 2; edgeIndex++) {
+    if (segmentsTouchOrCross(segmentStart, candidate, points[edgeIndex], points[edgeIndex + 1])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function isSimplePolygon(points) {
+  if (!Array.isArray(points) || points.length < 3) return false;
+  if (points.some(point => !Array.isArray(point) || point.length < 2 ||
+    !Number.isFinite(point[0]) || !Number.isFinite(point[1]))) return false;
+
+  const edgeCount = points.length;
+  for (let edgeIndex = 0; edgeIndex < edgeCount; edgeIndex++) {
+    const start = points[edgeIndex];
+    const end = points[(edgeIndex + 1) % edgeCount];
+    if (pointsMatch(start, end)) return false;
+
+    for (let otherIndex = edgeIndex + 1; otherIndex < edgeCount; otherIndex++) {
+      const adjacent = otherIndex === edgeIndex + 1 || (edgeIndex === 0 && otherIndex === edgeCount - 1);
+      if (adjacent) continue;
+      const otherStart = points[otherIndex];
+      const otherEnd = points[(otherIndex + 1) % edgeCount];
+      if (segmentsTouchOrCross(start, end, otherStart, otherEnd)) return false;
+    }
+  }
+
+  return polygonAreaM2(points) > 0.01;
+}
+
 // Dairesel ölçüm alanı (m²) — merkez [lat,lng] ve yarıçap (metre).
 export function circleAreaM2(radiusMeters) {
   return Math.PI * radiusMeters * radiusMeters;
@@ -95,4 +410,159 @@ export function rectanglePolygon(center, halfWidthM, halfHeightM) {
     destinationPoint(center, 180 + cornerBearing, diag),  // GB (SW)
     destinationPoint(center, 360 - cornerBearing, diag),  // KB (NW)
   ];
+}
+
+// Ray-casting: nokta çokgenin içinde mi? Degenerate (<3 nokta) bir "çokgen"
+// hiçbir alanı kapatmaz — polygonAreaM2'deki aynı erken-çıkışla tutarlı olarak
+// burada da açıkça `false` döner (asla yanlışlıkla "içeride" saymaz).
+function pointInSimplePolygon(point, polygon) {
+  if (!polygon || polygon.length < 3) return false;
+  const [px, py] = point;
+  let inside = false;
+  for (let i = 0, j = polygon.length - 1; i < polygon.length; j = i++) {
+    const [xi, yi] = polygon[i];
+    const [xj, yj] = polygon[j];
+    const intersects = (yi > py) !== (yj > py) &&
+      px < ((xj - xi) * (py - yi)) / (yj - yi) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+export function pointInPolygon(point, polygon) {
+  return filledPolygonFaces(polygon).some(face => pointInSimplePolygon(point, face));
+}
+
+function segmentsIntersect(p1, p2, p3, p4) {
+  const d = (a, b, c) => (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0]);
+  const d1 = d(p3, p4, p1);
+  const d2 = d(p3, p4, p2);
+  const d3 = d(p1, p2, p3);
+  const d4 = d(p1, p2, p4);
+  return ((d1 > 0 && d2 < 0) || (d1 < 0 && d2 > 0)) &&
+         ((d3 > 0 && d4 < 0) || (d3 < 0 && d4 > 0));
+}
+
+// Bir doğru parçası çokgenin herhangi bir kenarını kesiyor mu (ya da uçlarından biri içeride mi)?
+// Degenerate (<3 nokta) bir çokgen hiçbir kenar/alan tanımlamaz — pointInPolygon
+// ile aynı guard, tutarlılık için burada da erken `false` döner.
+export function segmentIntersectsPolygon(p1, p2, polygon) {
+  const faces = filledPolygonFaces(polygon);
+  for (const face of faces) {
+    if (pointInSimplePolygon(p1, face) || pointInSimplePolygon(p2, face)) return true;
+    for (let i = 0; i < face.length; i++) {
+      const a = face[i];
+      const b = face[(i + 1) % face.length];
+      if (segmentsIntersect(p1, p2, a, b)) return true;
+    }
+  }
+  return false;
+}
+
+function dist(a, b) {
+  const dl = a[0] - b[0], dn = a[1] - b[1];
+  return Math.sqrt(dl * dl + dn * dn);
+}
+
+function isSamePoint(a, b, eps = 1e-9) {
+  return Math.abs(a[0] - b[0]) < eps && Math.abs(a[1] - b[1]) < eps;
+}
+
+// Çokgenin (marjinla dışa ofsetlenmiş) bounding box köşeleri — rankedDetourCandidates'ın
+// aday listesi için tek yerden üretilir.
+function boundingBoxCorners(polygon) {
+  const lats = polygon.map(p => p[0]), lngs = polygon.map(p => p[1]);
+  const minLat = Math.min(...lats), maxLat = Math.max(...lats);
+  const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
+  // Küçük bölgelerde yüzde payı görünmez kalacak kadar küçülebilir — mutlak
+  // bir alt sınır (derece) zorlanır, böylece güvenlik payı her zaman anlamlı kalır.
+  const MIN_MARGIN = 0.0006;
+  const marginLat = Math.max((maxLat - minLat) * 0.15, MIN_MARGIN);
+  const marginLng = Math.max((maxLng - minLng) * 0.15, MIN_MARGIN);
+
+  return [
+    [minLat - marginLat, minLng - marginLng],
+    [minLat - marginLat, maxLng + marginLng],
+    [maxLat + marginLat, minLng - marginLng],
+    [maxLat + marginLat, maxLng + marginLng],
+  ];
+}
+
+// Çokgenin bounding box köşelerini, start/end açısından TERCİH SIRASINA göre
+// (en iyiden en kötüye) sıralı bir liste olarak döner — routeAroundZones bu
+// listeyi baştan sona DENER (geriye izleme/backtracking), tek bir "en iyi"
+// köşeyi seçip o çözüme götürmezse pes eden bir tasarımın aksine.
+//
+// ÖNEMLİ (bkz. bu modülün eski hâlinin bug'ı): routeAroundZones recursion'un
+// ikinci seviyesinde bu fonksiyonu start VEYA end olarak ÖNCEKİ seviyede
+// seçilmiş köşenin KENDİSİYLE çağırabilir — "en yakın köşe" saf mesafeyle
+// seçilirse köşe kendine mesafe 0 olduğundan yine KENDİSİNİ seçer, hiç
+// ilerleme kaydedilmez ve bütçe tükenene kadar bu tekrarlanır. Düzeltme:
+// (1) start/end'e eşit köşeler aday dışı bırakılır — kendine referans
+// yapısal olarak imkânsız hâle gelir; (2) adaylar üç kademede sıralanır:
+// önce HER İKİ bacağı da (start→köşe VE köşe→end) zone'u kesmeyenler, sonra
+// sadece start→köşe bacağı temiz olanlar (dıştaki recursion bu bacağı hemen
+// kapatır), sonra kalanlar — her kademe kendi içinde toplam mesafeye göre.
+// Tek bir simetrik köşe çifti arasında salınıp asla ilerlemeyen bir durumda
+// bile (iki aday sürekli birbirini "en iyi" seçip dursa da) routeAroundZones
+// bu SIRALI listedeki bir sonraki adaya geçtiğinden nihayetinde ya bir çözüm
+// bulunur ya da gerçekten tüm adaylar tükenir.
+function rankedDetourCandidates(start, end, polygon) {
+  const allCorners = boundingBoxCorners(polygon);
+  const corners = allCorners.filter(c => !isSamePoint(c, start) && !isSamePoint(c, end));
+  const candidates = corners.length ? corners : allCorners; // uç durum: hepsi start/end'e eşitse (pratikte olmaz) eski adaylara düş
+
+  const byTotalDist = (list) => [...list].sort((a, b) =>
+    (dist(start, a) + dist(a, end)) - (dist(start, b) + dist(b, end))
+  );
+
+  const fullyClear   = candidates.filter(c => !segmentIntersectsPolygon(start, c, polygon) && !segmentIntersectsPolygon(c, end, polygon));
+  const startLegOnly = candidates.filter(c => !fullyClear.includes(c) && !segmentIntersectsPolygon(start, c, polygon));
+  const rest         = candidates.filter(c => !fullyClear.includes(c) && !startLegOnly.includes(c));
+
+  return [...byTotalDist(fullyClear), ...byTotalDist(startLegOnly), ...byTotalDist(rest)];
+}
+
+// start→end bacağını tüm bölgelere karşı kontrol eder, kesişme varsa etrafından
+// dolanacak ara nokta(lar) ekler. Dönüş: [ ...detourWaypoints, end ] BAŞARILI ise,
+// maxDetours sınırına rağmen hiçbir aday köşeyle geçerli bir rota kurulamazsa
+// `null` (çağıran taraf bunu "rota planlanamadı" olarak ele almalı — sessizce
+// bölgeyi kesen bir rota asla döndürülmez).
+// ÖNEMLİ: hem start→detour hem detour→end bacaklarını AYRI AYRI tekrar kontrol
+// eder — sadece ikincisini kontrol etmek, uçağın kaçınma noktasına GİDERKEN
+// bölgenin kenarından geçebilmesine yol açan bir açık kapı bırakıyordu.
+export function routeAroundZones(start, end, zones, maxDetours = 2) {
+  if (!zones || zones.length === 0) return [end];
+
+  const blocking = zones.find(z => segmentIntersectsPolygon(start, end, z.coordinates));
+  if (!blocking) return [end];
+  if (maxDetours <= 0) return null; // kaçınma bütçesi tükendi — geçerli bir rota kurulamadı
+
+  // Adayları sırayla dene (geriye izleme) — biri çözüme götürmezse bir sonrakine geç.
+  for (const detour of rankedDetourCandidates(start, end, blocking.coordinates)) {
+    const toDetour = routeAroundZones(start, detour, zones, maxDetours - 1); // her zaman `detour` ile biter
+    if (!toDetour) continue;
+    const fromDetour = routeAroundZones(detour, end, zones, maxDetours - 1); // her zaman `end` ile biter
+    if (!fromDetour) continue;
+    return [...toDetour.slice(0, -1), detour, ...fromDetour];
+  }
+  return null; // hiçbir aday köşe bu bütçeyle bir çözüme götürmedi
+}
+
+// Tek hedefli ([end]) veya çok noktalı ([wp1,wp2,...]) bir rotanın HER bacağını
+// yasak bölgelere karşı kontrol edip gerekli kaçınma noktalarıyla genişletir.
+// Dönüş: başarılıysa düz bir waypoint listesi (varsa detour noktaları dahil,
+// orijinal noktaların hepsi sırayla içinde); herhangi bir bacak için geçerli bir
+// kaçınma rotası bulunamazsa `null` (çağıran taraf bunu "rota planlanamadı"
+// olarak ele almalı — sessizce bölgeyi kesen bir rota asla döndürülmez).
+export function buildAvoidingRoute(start, points, zones) {
+  const result = [];
+  let from = start;
+  for (const to of points) {
+    const leg = routeAroundZones(from, to, zones);
+    if (!leg) return null;
+    result.push(...leg);
+    from = to;
+  }
+  return result;
 }

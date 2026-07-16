@@ -10,48 +10,43 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLngWithElevation, classifyEntityId } from "../engine/cesiumInteraction.js";
 
-// Hover temizleme gecikmesi — bkz. hoveredTargetId/hoveredMarkerId'nin dosya
-// içi yorumu: pick'in ~200ms'lik throttle penceresinde bir kare "es geçmesi"
+// Yer İşareti hover temizleme gecikmesi — bkz. hoveredMarkerId'nin dosya içi
+// yorumu: pick'in ~200ms'lik throttle penceresinde bir kare "es geçmesi"
 // (komşu piksel/entity sınırı) butonun anında kaybolup geri gelmesine
 // (titreme) yol açmasın diye, hover kaybı hemen değil bu gecikmeyle uygulanır.
-// Yeni bir hover VARSA (aynı ya da başka bir hedef/işaret) bu gecikme iptal
-// edilir — sadece haritanın GERÇEKTEN boş bir noktasında kalındığında devreye girer.
+// (Hedef hover'ı artık BURADA değil — bkz. onTargetHoverRef — usePointerActions.js'in
+// kendi piksel-mesafe tabanlı, daha az titrek hover mekanizmasını kullanıyor.)
 const HOVER_CLEAR_DELAY_MS = 150;
 
 export function useMapInteractions({
   viewer, engine, selection, formationRef,
-  setInteractionMode, setEditingTargetId, setEditingZoneId, setEditingRouteId,
+  setInteractionMode, setEditingTargetId, setEditingZoneId, setEditingRouteId, setEditingMeasurementId = () => {},
+  setSelectedAirportId = () => {},
+  onInspectAircraft = () => {},
   setTargetCoord, setExpanderOpen = () => {},
 }) {
   const [mouseCoord, setMouseCoord] = useState(null);
   const [mouseElevation, setMouseElevation] = useState(null); // metre | null ("mevcut değil" — bkz. UI-004)
   const [contextMenu, setContextMenu] = useState(null); // orta çift-tık menüsü — {x,y,latlng} | null
   const [measureContextMenu, setMeasureContextMenu] = useState(null); // ölçüm sağ-tık silme menüsü — {id,x,y} | null
-  // TIKLANAN hedef/yer işareti — dokunmatik/klavye-benzeri kesin bir "sabitle"
-  // yolu olarak KORUNUYOR (hover olmayan senaryoda da çalışsın diye), ama
-  // artık TargetGoToButton/MarkerGoToButton'ı asıl BESLEYEN aşağıdaki HOVER
-  // state'i (bkz. hoveredTargetId'nin yorumu) — ikisi birlikte
-  // `hoveredX ?? clickedX` ile birleştirilir (hover varsa o öncelikli).
-  const [clickedTargetId, setClickedTargetId] = useState(null);
+  // TIKLANAN yer işareti/rota — Marker/Route Go-To butonlarını besleyen,
+  // tıklama tabanlı sabit bir "sabitle" yolu (bkz. onMarkerGoToClickRef/
+  // onRouteGoToClickRef). Hedef (target) artık BUNUN dışında — o artık SAF
+  // HOVER tabanlı (bkz. onTargetHoverRef), tıklama fallback'i gerekmiyor.
   const [clickedMarkerId, setClickedMarkerId] = useState(null);
-  // Kaydedilmiş bir ROTAYA tıklanınca beliren "Rotayı Git" butonu — hedef/yer
-  // işareti ile AYNI tıklama-tabanlı desen (bkz. onTargetGoToClickRef). Bunun
+  // Kaydedilmiş bir ROTAYA tıklanınca beliren "Rotayı Git" butonu — Yer
+  // İşareti ile AYNI tıklama-tabanlı desen (bkz. onRouteGoToClickRef). Bunun
   // ÖNCEKİ "Rotayı Gönder" butonundan (RouteSendButton.jsx) FARKI: o SADECE
   // yeni çizilmiş, henüz hiçbir İHA'ya gönderilmemiş TEK bir rotanın ucunda
   // beliriyordu — burada ise KAYDEDİLMİŞ HERHANGİ bir rotaya (yeni ya da eski)
   // tıklanınca, seçili bir sürü varken beliren genel bir gönderim yolu.
   const [clickedRouteId, setClickedRouteId] = useState(null);
 
-  // FARE ÜZERİNE GELİNCE hedef/yer işaretinin "Git" butonunu besler. Eskiden
-  // bu hover denemesi sürekli/anlık pick + ham eşik karşılaştırmasıyla
-  // yapılıyordu ve tam eşik sınırında (pick'in kare kare "içeri/dışarı"
-  // savrulduğu an) buton yanıp sönüyordu ("titriyor" şikayeti). Bu sefer İKİ
-  // ayrı önlem var: (1) pick zaten CURSOR_READOUT_THROTTLE_MS (~200ms) ile
-  // sınırlı aşağıdaki AYNI handler'da yapılıyor — saniyede en fazla 5 kez
-  // örnekleniyor, ham mousemove hızında DEĞİL; (2) hover KAYBI (hedeften
-  // ayrılma) HOVER_CLEAR_DELAY_MS gecikmeyle uygulanıyor, hover KAZANIMI ise
-  // ANINDA — yani "içeri girmek" hızlı, "dışarı çıkmak" gecikmeli/histerezisli,
-  // klasik Schmitt-trigger yaklaşımı sınırdaki tek karelik salınımı yutar.
+  // Hedef hover — usePointerActions.js'in kendi piksel-mesafe tabanlı hover
+  // mekanizması burayı besler (bkz. onTargetHoverRef), TargetGoToButton.jsx'i
+  // sürer. Yer İşareti hover'ı ise HÂLÂ aşağıdaki scene.pick tabanlı, kendi
+  // debounce'lu mekanizmasıyla tespit edilir (usePointerActions.js SADECE
+  // `targets` listesini biliyor, marker'ları değil).
   const [hoveredTargetId, setHoveredTargetId] = useState(null);
   const [hoveredMarkerId, setHoveredMarkerId] = useState(null);
   const hoverClearTimerRef = useRef(null);
@@ -89,25 +84,20 @@ export function useMapInteractions({
         setMouseElevation(hit.elevation);
       }
 
-      // Hedef/Yer İşareti hover tespiti — bkz. hoveredTargetId'nin dosya içi
-      // yorumu (aynı throttle penceresini kullanır, ek bir yüksek-frekanslı
-      // dinleyici EKLEMEZ). scene.pick entity-tabanlı olduğundan (lat/lng
-      // mesafe eşiği DEĞİL) zaten Cesium'un kendi piksel isabet toleransını
-      // kullanır — eski denemenin mesafe-eşiği belirsizliği burada yok.
+      // Yer İşareti hover tespiti — bkz. hoveredMarkerId'nin dosya içi yorumu
+      // (aynı throttle penceresini kullanır, ek bir yüksek-frekanslı dinleyici
+      // EKLEMEZ). scene.pick entity-tabanlı olduğundan (lat/lng mesafe eşiği
+      // DEĞİL) zaten Cesium'un kendi piksel isabet toleransını kullanır.
+      // (Hedef hover'ı artık usePointerActions.js'in kendi mekanizmasında —
+      // bkz. onTargetHoverRef — burada tekrar edilmiyor.)
       const picked = viewer.scene.pick(e.endPosition);
       const entityHit = classifyEntityId(picked?.id?.id);
-      if (entityHit?.kind === "target") {
-        clearTimeout(hoverClearTimerRef.current);
-        setHoveredTargetId(entityHit.rawId);
-        setHoveredMarkerId(null);
-      } else if (entityHit?.kind === "marker") {
+      if (entityHit?.kind === "marker") {
         clearTimeout(hoverClearTimerRef.current);
         setHoveredMarkerId(entityHit.rawId);
-        setHoveredTargetId(null);
       } else {
         clearTimeout(hoverClearTimerRef.current);
         hoverClearTimerRef.current = setTimeout(() => {
-          setHoveredTargetId(null);
           setHoveredMarkerId(null);
         }, HOVER_CLEAR_DELAY_MS);
       }
@@ -117,15 +107,15 @@ export function useMapInteractions({
 
   // ── Orta tık hedef gönderme ────────────────────────────────
   const onTargetRef = useRef(null);
-  onTargetRef.current = ([lat, lng]) => {
+  onTargetRef.current = async ([lat, lng]) => {
     if (selection.selectedRef.current.size === 0) return;
-    engine.sendToTarget([lat, lng], selection.selectedRef.current, formationRef.current);
+    const result = await engine.sendToTarget([lat, lng], selection.selectedRef.current, formationRef.current);
+    if (result?.ok === false) return;
     setTargetCoord([lat, lng]);
     selection.clearSelection();
-    // Gönderim tamamlandı — açık kalmış bir Go-to butonu varsa (bu yoldan
-    // tetiklenmiş olsun olmasın, örn. context menu'nün "Noktaya Git"i de
-    // buradan geçer) artık anlamsız, kapat.
-    setClickedTargetId(null);
+    // Gönderim tamamlandı — açık kalmış bir Marker Go-to butonu varsa (bu
+    // yoldan tetiklenmiş olsun olmasın, örn. context menu'nün "Noktaya Git"i
+    // de buradan geçer) artık anlamsız, kapat.
     setClickedMarkerId(null);
   };
 
@@ -146,8 +136,30 @@ export function useMapInteractions({
     else if (routeId != null) setEditingRouteId(routeId);
   };
 
-  const onAircraftClickRef = useRef(selection.toggleAircraft);
-  onAircraftClickRef.current = (id) => selection.toggleAircraft(id);
+  // Plain click replaces the selection with just this one aircraft (standard
+  // "click an item = select only it" convention — matches SEL-001/US-OPR
+  // expectations, and is what "left-click selects one plane" actually needs).
+  // Ctrl/Cmd (or Shift) held during the click instead toggles this aircraft
+  // into/out of whatever's already selected — the deliberate multi-select
+  // gesture, box-drag being the other one. See useLeftClickTool.js's modifier
+  // tracking for how `additive` gets determined.
+  const onAircraftClickRef = useRef(null);
+  onAircraftClickRef.current = (id, additive = false) => {
+    if (additive) selection.toggleAircraft(id);
+    else {
+      selection.selectAircraft(id);
+      onInspectAircraft(id);
+    }
+  };
+
+  // Clicking an airport selects it (persistent tooltip — see
+  // AirportLayer.jsx) — a second click on the SAME airport toggles it back
+  // off, so clicking it again is how you dismiss the tooltip without having
+  // to click empty space or hit Escape.
+  const onAirportClickRef = useRef(null);
+  onAirportClickRef.current = (id) => {
+    setSelectedAirportId(current => current === id ? null : id);
+  };
 
   const onSelectTargetRef = useRef(null);
   onSelectTargetRef.current = (id) => setEditingTargetId(id);
@@ -157,6 +169,9 @@ export function useMapInteractions({
 
   const onSelectRouteRef = useRef(null);
   onSelectRouteRef.current = (id) => setEditingRouteId(id);
+
+  const onSelectMeasurementRef = useRef(null);
+  onSelectMeasurementRef.current = (id) => setEditingMeasurementId(id);
 
   const onMeasurementContextRef = useRef(null);
   onMeasurementContextRef.current = (id, screenPos) =>
@@ -175,7 +190,6 @@ export function useMapInteractions({
     setInteractionMode("SELECT");
     selection.clearSelection();
     setExpanderOpen(false);
-    setClickedTargetId(null);
     setClickedMarkerId(null);
     setClickedRouteId(null);
   };
@@ -186,36 +200,34 @@ export function useMapInteractions({
     setContextMenu({ x: screenPos.x, y: screenPos.y, latlng });
   };
 
-  // ── Hedef/Yer İşareti tıklaması — Go-to butonlarını besler, karşılıklı
-  // dışlayıcı (bkz. clickedTargetId'nin dosya başı yorumu). ──
-  // Aynı hedefe/işarete TEKRAR tıklamak butonu kapatır (toggle) — bilerek
-  // dışarı tıklamaya gerek kalmadan hızlı bir "vazgeç" yolu.
-  const onTargetGoToClickRef = useRef(null);
-  onTargetGoToClickRef.current = (id) => {
-    setClickedTargetId(prev => (prev === id ? null : id));
-    setClickedMarkerId(null);
-  };
+  // ── Hedef hover — TargetGoToButton.jsx'in ne zaman görüneceğini besler ──
+  const onTargetHoverRef = useRef(null);
+  onTargetHoverRef.current = (id) => setHoveredTargetId(id);
 
+  // ── Yer İşareti/Rota tıklaması — Go-to butonlarını besler, karşılıklı
+  // dışlayıcı (bkz. clickedMarkerId'nin dosya başı yorumu). ──
+  // Aynı işarete/rotaya TEKRAR tıklamak butonu kapatır (toggle) — bilerek
+  // dışarı tıklamaya gerek kalmadan hızlı bir "vazgeç" yolu.
   const onMarkerGoToClickRef = useRef(null);
   onMarkerGoToClickRef.current = (id) => {
     setClickedMarkerId(prev => (prev === id ? null : id));
-    setClickedTargetId(null);
+    setClickedRouteId(null);
   };
 
   const onRouteGoToClickRef = useRef(null);
   onRouteGoToClickRef.current = (id) => {
     setClickedRouteId(prev => (prev === id ? null : id));
-    setClickedTargetId(null);
     setClickedMarkerId(null);
   };
 
-  // Boş bir yere/uçağa tıklanınca (ya da uçak seçimi değişince) her iki
-  // go-to butonunu da kapatır.
+  // Boş bir yere/uçağa tıklanınca (ya da uçak seçimi değişince) marker/route
+  // go-to butonlarını kapatır. Hedef hover'ı kendi kendini yönetir (bkz.
+  // usePointerActions.js'in cleanup'ı — mouse mapten ayrılınca null'a döner).
   const onClearGoToRef = useRef(null);
   onClearGoToRef.current = () => {
     clearTimeout(hoverClearTimerRef.current);
-    setClickedTargetId(null); setClickedMarkerId(null); setClickedRouteId(null);
-    setHoveredTargetId(null); setHoveredMarkerId(null);
+    setClickedMarkerId(null); setClickedRouteId(null);
+    setHoveredMarkerId(null);
   };
 
   // ── Hedefe varan uçakların seçimini otomatik temizle ─────
@@ -233,13 +245,13 @@ export function useMapInteractions({
 
   return {
     mouseCoord, mouseElevation,
-    onTargetRef, onBoxSelectRef, onAircraftClickRef,
-    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef,
-    onTargetGoToClickRef, onMarkerGoToClickRef, onRouteGoToClickRef, onClearGoToRef,
+    onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
+    onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
+    onMarkerGoToClickRef, onRouteGoToClickRef, onClearGoToRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
-    clickedTargetId, clickedMarkerId, clickedRouteId,
+    clickedMarkerId, clickedRouteId,
     hoveredTargetId, hoveredMarkerId,
   };
 }

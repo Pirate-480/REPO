@@ -7,15 +7,24 @@
 // birbirini engellemez. CesiumLabelOverlay.jsx'teki AYNI scene.postRender
 // senkronizasyon deseniyle ekran konumu her karede güncellenir.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { latLngToCartesian, groundElevationMeters } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, groundElevationMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
-export default function TargetGoToButton({ viewer, targets, activeTargetId, hasSelection, onGoTo }) {
+export default function TargetGoToButton({
+  viewer,
+  targets,
+  hoveredTargetId,
+  hasSelection,
+  commandEnabled = true,
+  unavailableReason = "Backend connection unavailable",
+  onGoTo,
+}) {
   const elRef = useRef(null);
-  const target = hasSelection && activeTargetId != null
-    ? targets.find(t => t.id === activeTargetId) ?? null
+  const [sending, setSending] = useState(false);
+  const target = hasSelection && hoveredTargetId != null
+    ? targets.find(t => t.id === hoveredTargetId) ?? null
     : null;
 
   useEffect(() => {
@@ -38,7 +47,7 @@ export default function TargetGoToButton({ viewer, targets, activeTargetId, hasS
     };
     viewer.scene.postRender.addEventListener(update);
     update();
-    return () => viewer.scene.postRender.removeEventListener(update);
+    return () => safeViewerCleanup(viewer, () => viewer.scene.postRender.removeEventListener(update));
   }, [viewer, target]);
 
   if (!target) return null;
@@ -48,10 +57,15 @@ export default function TargetGoToButton({ viewer, targets, activeTargetId, hasS
       ref={elRef}
       className="target-goto-btn"
       onMouseDown={e => e.stopPropagation()} // haritanın sol-tık pan/seçim mantığıyla çakışmasın
-      onClick={() => onGoTo(target.coordinates)}
-      title="Send selected swarm to this target"
+      onClick={async () => {
+        setSending(true);
+        try { await onGoTo(target.coordinates); }
+        finally { setSending(false); }
+      }}
+      disabled={!commandEnabled || sending}
+      title={commandEnabled ? "Send selected aircraft to this target" : unavailableReason}
     >
-      <Icon name="target" size={14}/> Go to Target
+      <Icon name="target" size={14}/> {sending ? "Awaiting ACK" : commandEnabled ? "Go to Target" : "Command Link Offline"}
     </button>
   );
 }

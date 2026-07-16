@@ -1,67 +1,32 @@
 // hooks/useCesiumViewer.js
-// Cesium.Viewer'ın tüm yaşam döngüsünü (kurulum, kamera, geofence entity'leri,
+// Cesium.Viewer'ın tüm yaşam döngüsünü (kurulum, kamera,
 // konteyner boyutu değişince resize, unmount'ta destroy) MapWindow'dan izole
 // eder — MapWindow sadece bir mount noktası (mapDivRef) verir, hazır bir
 // viewer instance'ı alır.
 
 import { useEffect, useState } from "react";
 import * as Cesium from "cesium";
-import { ATATURK_COORDS, GEOFENCE_BOUNDS, GEOFENCE_BOUNDS_ADANA } from "../services/TelemetryData.js";
-import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { GEODESY_CONFIG } from "../config/geodesy.js";
 import {
   createImageryProvider, createLocalTerrainProvider, applyTerrainAwareCameraSettings,
 } from "../engine/cesiumProviders.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 
-function isFiniteBounds(b) {
-  return b &&
-    Number.isFinite(b.west) && Number.isFinite(b.south) &&
-    Number.isFinite(b.east) && Number.isFinite(b.north) &&
-    b.west < b.east && b.south < b.north;
-}
-
-function isFiniteCartesian(c) {
-  return c && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z);
-}
-
-function addGeofenceEntities(viewer, b) {
-  if (!isFiniteBounds(b)) return [];
-  const color = Cesium.Color.fromCssColorString("#ff3b55");
-  const rectangle = Cesium.Rectangle.fromDegrees(b.west, b.south, b.east, b.north);
-  const positions = [
-    latLngToCartesian([b.south, b.west]), latLngToCartesian([b.south, b.east]),
-    latLngToCartesian([b.north, b.east]), latLngToCartesian([b.north, b.west]),
-    latLngToCartesian([b.south, b.west]),
-  ];
-  if (!positions.every(isFiniteCartesian)) return [];
-
-  const fill = viewer.entities.add({
-    rectangle: {
-      coordinates: rectangle,
-      height: 0,
-      material: color.withAlpha(0.03),
-    },
-  });
-  const outline = viewer.entities.add({
-    polyline: {
-      positions,
-      width: 1.5,
-      material: new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(0.5), dashLength: 12 }),
-    },
-  });
-  return [fill, outline];
-}
-
 export function useCesiumViewer(mapDivRef) {
   const [viewer, setViewer] = useState(null);
+  // "local" | "online" | "bundled-offline" — which imagery tier actually
+  // loaded (see engine/cesiumProviders.js's 3-tier fallback chain), and
+  // whether real local terrain loaded vs the flat-ellipsoid fallback — surfaced
+  // in the bottom bar (MapWindow.jsx) so the operator always knows whether
+  // they're looking at real satellite imagery or a degraded offline fallback,
+  // instead of that only being visible in the browser console.
+  const [mapSource, setMapSource] = useState({ imagery: null, terrain: null });
 
   useEffect(() => {
     // Hava-boşluklu (offline) dağıtım: Cesium Ion'a hiçbir erişim
     // token'ı/isteği yok — tüm harita/arazi verisi projenin kendi yerel
     // sunucusundan (bkz. engine/cesiumProviders.js) geliyor.
     let cancelled = false;
-    let geofenceRaf = null;
-    let geofenceEntities = [];
 
     const v = new Cesium.Viewer(mapDivRef.current, {
       baseLayer: false,
@@ -77,9 +42,10 @@ export function useCesiumViewer(mapDivRef) {
 
     // Yerel karo seti henüz yoksa harita tamamen boş kalmasın diye (bkz.
     // engine/cesiumProviders.js) imagery provider seçimi de asenkron/probe'lu.
-    createImageryProvider().then((imageryProvider) => {
+    createImageryProvider().then(({ provider, tier }) => {
       if (cancelled) return;
-      v.imageryLayers.addImageryProvider(imageryProvider);
+      v.imageryLayers.addImageryProvider(provider);
+      setMapSource(s => ({ ...s, imagery: tier }));
     });
 
     // Gerçek arazi verisi hazır olunca (yerel quantized-mesh sunucusundan)
@@ -89,14 +55,13 @@ export function useCesiumViewer(mapDivRef) {
     createLocalTerrainProvider().then((terrainProvider) => {
       if (cancelled) return;
       v.terrainProvider = terrainProvider;
-      geofenceRaf = requestAnimationFrame(() => {
-        if (cancelled || v.isDestroyed()) return;
-        geofenceEntities = [
-          ...addGeofenceEntities(v, GEOFENCE_BOUNDS),
-          ...addGeofenceEntities(v, GEOFENCE_BOUNDS_ADANA),
-        ];
-        v.scene.requestRender();
-      });
+      setMapSource(s => ({
+        ...s,
+        terrain: terrainProvider instanceof Cesium.EllipsoidTerrainProvider
+          ? "flat"
+          : terrainProvider.terrainTier ?? "local",
+      }));
+      v.scene.requestRender();
     });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
@@ -124,6 +89,7 @@ export function useCesiumViewer(mapDivRef) {
     v.scene.light = new Cesium.DirectionalLight({
       direction: Cesium.Cartesian3.normalize(new Cesium.Cartesian3(1, -0.4, -0.6), new Cesium.Cartesian3()),
     });
+    v.scene.highDynamicRange = false;
     v.cesiumWidget.creditContainer.style.display = "none"; // orijinal Leaflet sürümünde de attributionControl={false} idi
 
     // Kamera her zaman NORMAL/DRAW modundan bağımsız aynı davranmalı — bu
@@ -166,9 +132,10 @@ export function useCesiumViewer(mapDivRef) {
     // lookAt is the correct primitive for "keep this point centered while
     // orbiting at a given heading/pitch/range" — it derives the eye position
     // FROM the target instead, so ATATURK_COORDS stays framed in view.
+    const initialView = GEODESY_CONFIG.initialView;
     v.camera.lookAt(
-      Cesium.Cartesian3.fromDegrees(ATATURK_COORDS[1], ATATURK_COORDS[0], 0),
-      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), 6000)
+      Cesium.Cartesian3.fromDegrees(initialView.longitude, initialView.latitude, 0),
+      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), initialView.rangeMeters)
     );
     // KRİTİK: camera.lookAt() sadece BİR KERELİK bir çerçeveleme değil — kamerayı
     // KALICI olarak bu hedefe göreli özel bir `camera.transform` moduna sokar.
@@ -188,8 +155,6 @@ export function useCesiumViewer(mapDivRef) {
 
     return () => {
       cancelled = true;
-      if (geofenceRaf != null) cancelAnimationFrame(geofenceRaf);
-      geofenceEntities.forEach(e => v.entities.remove(e));
       v.destroy();
       setViewer(null);
     };
@@ -207,5 +172,5 @@ export function useCesiumViewer(mapDivRef) {
 
   useCameraTiltControl(viewer);
 
-  return viewer;
+  return { viewer, mapSource };
 }

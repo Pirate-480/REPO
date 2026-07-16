@@ -18,7 +18,7 @@ export default function BlackboxReport({ log, onClose, onDownload }) {
       <div className="modal-box" onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Black box flight summary">
         <div className="modal-header">
           <span className="modal-title"><Icon name="blackbox"/> BLACK BOX — FLIGHT SUMMARY</span>
-          <button className="modal-close" onClick={onClose}>CLOSE</button>
+          <button className="modal-close" onClick={onClose} title="Close (Esc)" aria-label="Close black box report"><Icon name="close" size={12}/></button>
         </div>
         <div className="modal-body">
           <div className="report-section">

@@ -1,0 +1,469 @@
+import { useEffect, useMemo, useRef } from "react";
+import * as Cesium from "cesium";
+import { latLngToCartesian, pickGroundLatLng } from "../engine/cesiumInteraction.js";
+import { isFillableBoundary } from "../engine/geometry.js";
+import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
+
+const ROUTE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
+const ZONE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#ff8a00");
+const MEASUREMENT_HANDLE_COLOR = Cesium.Color.fromCssColorString("#ff9d00");
+// Distinct from every handle/status color already in use (route cyan, zone/
+// measurement orange-amber, drag-white, RTB amber, selection cyan) so a
+// pin-on-map target is unmistakable at a glance regardless of which drawing
+// type it belongs to — see PointCoordinateList.jsx's "Pin on Map" action.
+const PINPOINT_TARGET_COLOR = Cesium.Color.fromCssColorString("#ff2ee9");
+const HANDLE_TYPES = ["route", "zone", "measurement"];
+const MOVE_COMMIT_THROTTLE_MS = 32;
+
+// "dragging" (actively grabbed) always wins over "pinpoint" (armed, waiting
+// for a map click) — the two states can't overlap in practice since starting
+// a drag isn't possible while a pinpoint capture owns the next click (see
+// useLeftClickTool.js's pinpointActiveRef guard), but if they ever did, a
+// hand actually on the point should read louder than an armed-but-idle target.
+function styleForVariant(variant, color) {
+  if (variant === "dragging") {
+    return { pixelSize: 17, color: Cesium.Color.WHITE.withAlpha(0.92), outlineColor: color, outlineWidth: 4 };
+  }
+  if (variant === "pinpoint") {
+    return { pixelSize: 19, color: PINPOINT_TARGET_COLOR.withAlpha(0.85), outlineColor: PINPOINT_TARGET_COLOR, outlineWidth: 3 };
+  }
+  return { pixelSize: 13, color: color.withAlpha(0.72), outlineColor: color, outlineWidth: 2 };
+}
+
+function handleEntity(viewer, { id, coordinate, color, variant = "idle" }) {
+  const style = styleForVariant(variant, color);
+  return viewer.entities.add({
+    id,
+    position: latLngToCartesian(coordinate),
+    point: {
+      ...style,
+      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+      disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    },
+  });
+}
+
+// Restyles an already-existing handle entity in place — called directly from
+// drag start/end and from the pinpoint-armed effect instead of relying on a
+// full entity rebuild to "notice" a new visual state.
+function applyHandleStyle(entry, variant) {
+  if (!entry) return;
+  const style = styleForVariant(variant, entry.color);
+  entry.entity.point.pixelSize = style.pixelSize;
+  entry.entity.point.color = style.color;
+  entry.entity.point.outlineColor = style.outlineColor;
+  entry.entity.point.outlineWidth = style.outlineWidth;
+}
+
+function parseHandleId(id) {
+  if (typeof id !== "string" || !id.startsWith("edit-")) return null;
+  const parts = id.split("-");
+  if (parts.length < 4) return null;
+  const type = parts[1];
+  const index = Number(parts[parts.length - 1]);
+  const drawingId = parts.slice(2, -1).join("-");
+  if (!HANDLE_TYPES.includes(type) || !drawingId || !Number.isInteger(index)) return null;
+  return { type, drawingId, index };
+}
+
+function replacePoint(drawing, index, point) {
+  if (!drawing?.coordinates?.[index]) return drawing?.coordinates ?? [];
+  return drawing.coordinates.map((coord, coordIndex) => coordIndex === index ? point : coord);
+}
+
+// components/DrawingEditHandlesLayer.jsx
+// Draggable vertex handles for zones/routes/measurements, opened for editing
+// via their details popup (ZoneDetailsPanel/RouteDetailsPanel/
+// MeasurementDetailsPanel — all non-blocking, so the map stays interactive
+// underneath). A CIRCLE measurement's single coordinate is its center, so
+// dragging it just moves the whole circle — its radius (set at draw time)
+// doesn't have its own handle yet (see the panel's own note on this).
+//
+// Two things this layer is careful about, both fixed after being identified
+// as real sources of "editing feels unstable":
+//   1. Entity churn — handles used to be destroyed and rebuilt from scratch
+//      on every accepted drag frame (all of them, not just the one being
+//      dragged), which is what caused visible flicker/jank while dragging a
+//      shape with several vertices. Handles are now synced by diff: only
+//      added/removed entities change; an existing handle's position is
+//      updated in place, and the dragged handle's on-screen position is
+//      moved every raw mouse-move (not throttled) while the heavier "commit
+//      to the store" step (which re-triggers length/area recalculation and
+//      the parent panel's live text) stays throttled — same rendering/data
+//      split used for telemetry elsewhere in this app.
+//   2. Gesture collisions — this is one of several independent
+//      ScreenSpaceEventHandlers mounted on the same canvas (see
+//      useLeftClickTool.js, usePointerActions.js). Without coordination, a
+//      LEFT_DOWN on a vertex handle also armed useLeftClickTool's box-select
+//      gesture underneath it, and canceling a drag with a right-click could
+//      also trigger usePointerActions' own right-click handling (closing the
+//      panel's selection or opening a measurement delete menu) a moment
+//      later. useLeftClickTool now recognizes and defers to "edit-" handle
+//      entities itself; `activityRef` is a small backstop specifically for
+//      the right-click-cancel case, since by the time the map's RIGHT_CLICK
+//      fires (on mouse-up) this layer's RIGHT_DOWN (on mouse-down) has
+//      already consumed the gesture and the pick position may no longer
+//      land on the handle.
+// A handle id encodes {type, drawingId, index} — matches parseHandleId's own
+// format exactly, so a pinpointTarget descriptor from usePinpointCapture.js
+// can be compared against a handleDef's id without re-deriving it.
+function handleIdFor(target) {
+  if (!target) return null;
+  return `edit-${target.type}-${target.drawingId}-${target.index}`;
+}
+
+export default function DrawingEditHandlesLayer({
+  viewer,
+  route = null,
+  zone = null,
+  measurement = null,
+  onUpdateRoute = () => {},
+  onUpdateZone = () => {},
+  onUpdateMeasurement = () => {},
+  snapEnabled = false,
+  snapCandidates = [],
+  activityRef = null,
+  pinpointTarget = null,
+  pinpointActiveRef = null,
+  onResolvePinpoint = null,
+  onInvalidZone = () => {},
+}) {
+  const dragRef = useRef(null);
+  const selectedHandleRef = useRef(null);
+  const entitiesByIdRef = useRef(new Map()); // handle id -> { entity, color }
+  const pinpointHandleIdRef = useRef(null);
+  const pinpointTargetRef = useRef(pinpointTarget); pinpointTargetRef.current = pinpointTarget;
+  const onResolvePinpointRef = useRef(onResolvePinpoint); onResolvePinpointRef.current = onResolvePinpoint;
+  const drawingRefs = {
+    route: useRef(route),
+    zone: useRef(zone),
+    measurement: useRef(measurement),
+  };
+  const onUpdateRefs = {
+    route: useRef(onUpdateRoute),
+    zone: useRef(onUpdateZone),
+    measurement: useRef(onUpdateMeasurement),
+  };
+  const snapEnabledRef = useRef(snapEnabled);
+  const snapCandidatesRef = useRef(snapCandidates);
+  const onInvalidZoneRef = useRef(onInvalidZone);
+
+  drawingRefs.route.current = route;
+  drawingRefs.zone.current = zone;
+  drawingRefs.measurement.current = measurement;
+  onUpdateRefs.route.current = onUpdateRoute;
+  onUpdateRefs.zone.current = onUpdateZone;
+  onUpdateRefs.measurement.current = onUpdateMeasurement;
+  snapEnabledRef.current = snapEnabled;
+  snapCandidatesRef.current = snapCandidates;
+  onInvalidZoneRef.current = onInvalidZone;
+
+  const handleDefs = useMemo(() => {
+    const defs = [];
+    route?.coordinates?.forEach((coordinate, index) => {
+      defs.push({ id: `edit-route-${route.id}-${index}`, coordinate, color: ROUTE_HANDLE_COLOR });
+    });
+    zone?.coordinates?.forEach((coordinate, index) => {
+      defs.push({ id: `edit-zone-${zone.id}-${index}`, coordinate, color: ZONE_HANDLE_COLOR });
+    });
+    measurement?.coordinates?.forEach((coordinate, index) => {
+      defs.push({ id: `edit-measurement-${measurement.id}-${index}`, coordinate, color: MEASUREMENT_HANDLE_COLOR });
+    });
+    return defs;
+  }, [route, zone, measurement]);
+
+  // Sync Cesium point entities to match handleDefs by diff — add/remove only
+  // what changed, update existing handles' positions in place. This is the
+  // fix for the flicker described above: dragging one vertex no longer
+  // touches the other N-1 handles' entities at all.
+  useEffect(() => {
+    if (!viewer || viewer.isDestroyed?.()) return;
+    const nextIds = new Set(handleDefs.map(d => d.id));
+    const map = entitiesByIdRef.current;
+
+    for (const [id, entry] of map) {
+      if (!nextIds.has(id)) {
+        viewer.entities.remove(entry.entity);
+        map.delete(id);
+      }
+    }
+
+    handleDefs.forEach(def => {
+      const existing = map.get(def.id);
+      if (existing) {
+        existing.entity.position = latLngToCartesian(def.coordinate);
+      } else {
+        const variant = selectedHandleRef.current === def.id ? "dragging"
+          : pinpointHandleIdRef.current === def.id ? "pinpoint"
+          : "idle";
+        map.set(def.id, {
+          entity: handleEntity(viewer, { ...def, variant }),
+          color: def.color,
+        });
+      }
+    });
+  }, [viewer, handleDefs]);
+
+  // Pin-on-map arms a specific vertex ahead of the actual map click (see
+  // PointCoordinateList.jsx's "Pin on Map" + usePinpointCapture.js) — restyle
+  // that one handle to make it unambiguous which point is about to move, and
+  // revert the previous target (if any) the same way a drag's start/end does.
+  useEffect(() => {
+    const map = entitiesByIdRef.current;
+    const previousId = pinpointHandleIdRef.current;
+    if (previousId && previousId !== selectedHandleRef.current) {
+      applyHandleStyle(map.get(previousId), "idle");
+    }
+    const nextId = handleIdFor(pinpointTarget);
+    pinpointHandleIdRef.current = nextId;
+    if (nextId && nextId !== selectedHandleRef.current) {
+      applyHandleStyle(map.get(nextId), "pinpoint");
+    }
+  }, [pinpointTarget]);
+
+  // True-unmount cleanup only — the effect above already removes handles
+  // whenever handleDefs shrinks (editing closed for one drawing, or a vertex
+  // is deleted), so this is just a backstop for when the whole layer goes away.
+  useEffect(() => () => {
+    const map = entitiesByIdRef.current;
+    if (viewer && !viewer.isDestroyed?.()) {
+      for (const { entity } of map.values()) viewer.entities.remove(entity);
+    }
+    map.clear();
+  }, [viewer]);
+
+  // If the editing target changes (a different drawing opened, or the panel
+  // closed) while a drag is still technically in progress, the gesture
+  // belongs to a drawing that's no longer being edited — drop it instead of
+  // letting a stray MOUSE_MOVE keep writing to it or leaving camera inputs
+  // disabled indefinitely.
+  useEffect(() => {
+    const drag = dragRef.current;
+    if (!drag) return;
+    const current = drawingRefs[drag.type].current;
+    if (current?.id === drag.drawingId) return;
+    dragRef.current = null;
+    selectedHandleRef.current = null;
+    if (viewer && !viewer.isDestroyed?.()) {
+      viewer.scene.screenSpaceCameraController.enableInputs = true;
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [route?.id, zone?.id, measurement?.id]);
+
+  useEffect(() => {
+    if (!viewer) return;
+    const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+    let lastMoveAt = 0;
+    let lastPoint = null;
+    let rejectedZonePoint = false;
+    let previousInputsEnabled = true;
+
+    const restoreInputs = () => {
+      const controller = viewer.scene.screenSpaceCameraController;
+      controller.enableInputs = previousInputsEnabled;
+    };
+
+    const commit = (info, point) => {
+      const current = drawingRefs[info.type].current;
+      // The drawing may have been deleted, or editing switched to a
+      // different one of the same type, between this event being queued and
+      // handled — never write a stale gesture's point onto whatever
+      // drawing happens to occupy that ref slot now.
+      if (!current || current.id !== info.drawingId) return;
+      const coordinates = replacePoint(current, info.index, point);
+      if (info.type === "zone" && !isFillableBoundary(coordinates)) return false;
+      const historyMode = info.hasCommitted ? "replace" : "append";
+      onUpdateRefs[info.type].current(info.drawingId, coordinates, { historyMode });
+      info.hasCommitted = true;
+      return true;
+    };
+
+    const moveHandleVisual = (point) => {
+      const entry = entitiesByIdRef.current.get(selectedHandleRef.current);
+      if (entry) entry.entity.position = latLngToCartesian(point);
+    };
+
+    // Shared by right-click-cancel and the window-blur safety net below —
+    // reverts the dragged point to where it started and fully releases the
+    // drag. A pinpoint-drag (see LEFT_DOWN below) never wrote to the store
+    // mid-drag, so there's nothing to revert there — just drop the gesture
+    // and restyle back to "pinpoint" (still armed, ready to try again)
+    // instead of "idle" (which would wrongly suggest the pinpoint capture
+    // itself got cancelled — it didn't, only this one drag attempt did).
+    const cancelDrag = () => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (drag.isPinpointDrag) {
+        moveHandleVisual(drag.originalPoint);
+        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "pinpoint");
+      } else {
+        if (drag.hasCommitted) {
+          onUpdateRefs[drag.type].current(
+            drag.drawingId,
+            replacePoint(drawingRefs[drag.type].current, drag.index, drag.originalPoint),
+            { historyMode: "rollback" },
+          );
+        }
+        moveHandleVisual(drag.originalPoint);
+        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle");
+      }
+      dragRef.current = null;
+      selectedHandleRef.current = null;
+      lastPoint = null;
+      rejectedZonePoint = false;
+      restoreInputs();
+    };
+
+    handler.setInputAction((event) => {
+      // A vertex handle sits exactly on top of its drawing's own invisible,
+      // much-wider "#hit" companion line (see RouteDrawLayer/ZoneDrawLayer/
+      // MeasureLayer — added specifically to make the thin line itself easier
+      // to click) — a single scene.pick() at that pixel can resolve to
+      // whichever of the two Cesium happens to consider "on top", which in
+      // practice was very often the line, not the point. That silently
+      // dropped the drag before it started: LEFT_DOWN would find an entity,
+      // fail to recognize it as a handle, and do nothing — the exact "grabbing
+      // a waypoint doesn't reliably work" symptom. drillPick looks past the
+      // top hit for an actual "edit-" handle at this pixel instead of trusting
+      // pick order.
+      const picks = viewer.scene.drillPick(event.position, 6);
+      let info = null;
+      for (const p of picks) {
+        info = parseHandleId(p?.id?.id ?? p?.id);
+        if (info) break;
+      }
+      if (!info) return;
+
+      // A pinpoint capture (see usePinpointCapture.js) owns the very next
+      // click entirely — grabbing a DIFFERENT handle underneath it would
+      // start an ordinary drag at the same time PinpointCaptureLayer resolves
+      // the click as the picked location, two conflicting edits from one
+      // gesture. The one exception: the handle the pinpoint is ARMED for is
+      // unambiguous to drag directly instead of clicking elsewhere — same
+      // point, so there's nothing to conflict with. activityRef is set
+      // immediately (not just on release) so PinpointCaptureLayer's own
+      // LEFT_CLICK — which Cesium fires on the same mouse-up regardless of
+      // how much the mouse moved in between — never double-resolves this
+      // gesture (mousedown always precedes mouseup, so the flag is
+      // guaranteed to be set before that click fires).
+      const isPinpointTarget = pinpointActiveRef?.current &&
+        `edit-${info.type}-${info.drawingId}-${info.index}` === handleIdFor(pinpointTargetRef.current);
+      if (pinpointActiveRef?.current && !isPinpointTarget) return;
+      if (isPinpointTarget && activityRef) activityRef.current = true;
+
+      const drawing = drawingRefs[info.type].current;
+      if (!drawing || drawing.id !== info.drawingId || !drawing.coordinates?.[info.index]) return;
+
+      // originalPoint is captured so a right-click mid-drag (see RIGHT_DOWN
+      // below) can revert the point instead of committing wherever the mouse
+      // happened to be when the user changed their mind.
+      dragRef.current = {
+        ...info,
+        originalPoint: drawing.coordinates[info.index],
+        isPinpointDrag: isPinpointTarget,
+        hasCommitted: false,
+      };
+      lastPoint = null;
+      rejectedZonePoint = false;
+      selectedHandleRef.current = `edit-${info.type}-${info.drawingId}-${info.index}`;
+      applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "dragging");
+      const controller = viewer.scene.screenSpaceCameraController;
+      previousInputsEnabled = controller.enableInputs;
+      controller.enableInputs = false;
+    }, Cesium.ScreenSpaceEventType.LEFT_DOWN);
+
+    // Right-click cancels an in-progress drag by restoring the point it
+    // started from — the same "right-click backs out of what you're doing"
+    // convention as the rest of the map (RIGHT_CLICK cancels the active
+    // draw tool; this is the drag-specific equivalent). activityRef tells
+    // usePointerActions' own RIGHT_CLICK handler (which fires a moment later,
+    // on mouse-up) that this gesture has already been fully handled.
+    handler.setInputAction(() => {
+      if (!dragRef.current) return;
+      cancelDrag();
+      if (activityRef) activityRef.current = true;
+    }, Cesium.ScreenSpaceEventType.RIGHT_DOWN);
+
+    handler.setInputAction((event) => {
+      const drag = dragRef.current;
+      if (!drag) return;
+
+      const picked = pickGroundLatLng(viewer, event.endPosition);
+      if (!picked) return;
+      // Exclude the dragged drawing's OWN other vertices from snap
+      // candidates — snapping a vertex onto a sibling vertex of the same
+      // shape would silently collapse a segment (zero-length edge), which
+      // is never what "snap to nearby geometry" is meant to do here.
+      const candidates = snapCandidatesRef.current.filter(
+        c => !(c.type === drag.type && c.sourceId === drag.drawingId)
+      );
+      const point = resolveSnapPointFromScreen(
+        viewer, picked, event.endPosition, candidates, snapEnabledRef.current,
+      );
+
+      const current = drawingRefs[drag.type].current;
+      const nextCoordinates = replacePoint(current, drag.index, point);
+      if (drag.type === "zone" && !isFillableBoundary(nextCoordinates)) {
+        rejectedZonePoint = true;
+        return;
+      }
+      rejectedZonePoint = false;
+
+      lastPoint = point;
+      // The dragged point's own on-screen position updates on every raw
+      // mouse-move — this is what the eye tracks, so it must never wait on
+      // the throttle below.
+      moveHandleVisual(point);
+
+      // A pinpoint-drag never writes to the store mid-drag — see LEFT_UP
+      // below, which resolves the whole pinpoint capture in one shot instead
+      // (the same "one commit, on release" contract a plain click-to-pinpoint
+      // already has). Visual feedback above is enough during the drag itself.
+      if (drag.isPinpointDrag) return;
+
+      const now = performance.now();
+      if (now - lastMoveAt < MOVE_COMMIT_THROTTLE_MS) return;
+      lastMoveAt = now;
+      commit(drag, point);
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+    handler.setInputAction(() => {
+      const drag = dragRef.current;
+      if (!drag) return;
+      if (drag.isPinpointDrag) {
+        // Resolves through the SAME callback a plain pinpoint click would —
+        // applies the point via the panel's own commitPoint and cleanly
+        // exits pinpoint mode (clears the armed target/highlight).
+        if (lastPoint) onResolvePinpointRef.current?.(lastPoint);
+        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle");
+      } else {
+        // Guarantee the committed position is exactly where the mouse was
+        // released, not up-to-32ms stale from the last throttled tick.
+        if (lastPoint) commit(drag, lastPoint);
+        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle");
+      }
+      if (rejectedZonePoint) {
+        onInvalidZoneRef.current("Zone vertex stopped before the boundary lost its last enclosed area.");
+      }
+      dragRef.current = null;
+      selectedHandleRef.current = null;
+      lastPoint = null;
+      rejectedZonePoint = false;
+      restoreInputs();
+    }, Cesium.ScreenSpaceEventType.LEFT_UP);
+
+    // Mouse released outside the browser window (alt-tab, OS-level focus
+    // change) never delivers a LEFT_UP/RIGHT_DOWN to the canvas — without
+    // this, camera inputs would stay disabled and the drag would be stuck
+    // "active" until the next unrelated LEFT_DOWN happened to overwrite it.
+    window.addEventListener("blur", cancelDrag);
+
+    return () => {
+      if (dragRef.current) restoreInputs();
+      window.removeEventListener("blur", cancelDrag);
+      handler.destroy();
+    };
+  }, [viewer, activityRef]);
+
+  return null;
+}

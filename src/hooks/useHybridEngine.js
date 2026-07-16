@@ -61,6 +61,10 @@ import {
 } from "../services/TelemetryData.js";
 
 const ALERT_LOG_MAX = 50;
+// SidePanel.jsx'in "Bağlantı" tanılama bölümü için sabit görüntü bilgisi —
+// mavlinkDecoder.js#DECODABLE'ın kapsadığı GERÇEK mesaj sözlüğü/protokol
+// sürümüyle uyumlu (bkz. o dosyanın dosya başı yorumu).
+const MAVLINK_SUPPORT = { protocolVersions: [2], dialects: ["common"] };
 // Rosterin KENDİ "Sürü Oluştur" swarmId sayacıyla (1,2,3...) ÇAKIŞMAMASI için
 // mission swarmId'leri ayrı, yüksek bir aralıktan basılır — aksi halde
 // getSwarmColor aynı sayısal id'yi aynı renkle boyar, iki farklı grup
@@ -825,11 +829,22 @@ export function useHybridEngine(initialCount, drawingsRef) {
     adjustFleetSizeRoster(count);
   }, [adjustFleetSizeRoster]);
 
+  // Backend'e komut gönderimi (hedefe git/rota/çember/RTB/sürü yönetimi)
+  // ayrı bir "komut kanalı" gerektirmiyor — POST /plan ve mission WS'i her
+  // zaman doğrudan erişilebilir, bu yüzden hiçbir zaman devre dışı bırakılmaz.
+  // Bu obje SADECE FormationBar.jsx/TargetGoToButton.jsx gibi bileşenlerin
+  // beklediği ortak arayüzü karşılamak için var.
+  const commandCapabilities = useMemo(() => ({
+    route: true, swarmManagement: true, rtb: true, target: true, reason: "",
+  }), []);
+
   return useMemo(() => ({
     acRef: combinedAcRef, subscribe,
     blackboxRef, alertLogRef, missionsRef: derivedMissionsRef,
     weatherRef, centerOfMassRef, missionRoutesRef, alarmsRef,
     sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership,
-    fleetVersion, wsStatus, downloadMissionDebugLog,
-  }), [subscribe, sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion, wsStatus, downloadMissionDebugLog]);
+    fleetVersion, wsStatus, downloadMissionDebugLog, commandCapabilities,
+    telemetryUrl: DEFAULT_WS_BASE_URL,
+    mavlinkSupport: MAVLINK_SUPPORT,
+  }), [subscribe, sendToTarget, sendRoute, sendOrbit, sendRTB, resetFleet, adjustFleetSize, disbandSwarm, formSwarm, swapSwarmMembership, fleetVersion, wsStatus, downloadMissionDebugLog, commandCapabilities]);
 }

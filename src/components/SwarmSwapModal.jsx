@@ -99,7 +99,7 @@ export default function SwarmSwapModal({ aircraft, initialSourceId, onPreviewCha
       >
         <div className="modal-header" onMouseDown={handleHeaderMouseDown} style={{ cursor: "move" }}>
           <span className="modal-title"><Icon name="swap"/> SWAP BETWEEN SWARMS</span>
-          <button className="modal-close" onClick={handleClose}>CLOSE</button>
+          <button className="modal-close" onClick={handleClose} title="Close (Esc)" aria-label="Close swarm swap"><Icon name="close" size={12}/></button>
         </div>
         <div className="modal-body">
           <div>
@@ -125,7 +125,7 @@ export default function SwarmSwapModal({ aircraft, initialSourceId, onPreviewCha
                 <select value={candidateId} onChange={handleCandidateSelect} style={selectStyle}>
                   <option value="" style={{ background: "#080b10" }}>— Select —</option>
                   {candidates.map(ac => (
-                    <option key={ac.id} value={ac.id} style={{ background: "#080b10" }}>
+                    <option key={ac.id} value={ac.id} style={{ background: "var(--c-bg)" }}>
                       {ac.tailNumber} (SWARM-{ac.swarmId})
                     </option>
                   ))}
@@ -153,7 +153,7 @@ export default function SwarmSwapModal({ aircraft, initialSourceId, onPreviewCha
 }
 
 const selectStyle = {
-  width: "100%", background: "rgba(0,15,40,0.8)", border: "1px solid var(--c-border)", borderRadius: 4,
-  color: "var(--c-accent)", fontSize: 12, fontFamily: "var(--font-mono)", fontWeight: 700,
-  padding: "6px 8px", letterSpacing: "0.04em", cursor: "pointer", appearance: "none", marginTop: 6,
+  width: "100%", background: "#080d11", border: "1px solid var(--c-border-strong)",
+  color: "var(--c-text)", fontSize: 11, fontFamily: "var(--font-mono)", fontWeight: 700,
+  padding: "7px 8px", letterSpacing: "0.04em", cursor: "pointer", appearance: "none", marginTop: 6,
 };

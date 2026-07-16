@@ -4,15 +4,18 @@
 // farklı olarak toggle iki boyutlu (mod + alt-mod), bu yüzden generic `toggle`
 // yerine kendi mantığını taşır.
 
-import { useMemo } from "react";
+import { useState } from "react";
+import { useStableFilteredList } from "./useStableFilteredList.js";
+
+const isMeasurement = (d) => d.type === "measurement";
 
 export function useMeasureTool({ drawingStore, interactionMode, measureMode, setMeasureMode, setInteractionMode }) {
-  // bkz. useZoneTool.js#items — memoize edilmezse MeasureLayer'ın entity'leri
-  // her throttled re-render'da (~5Hz) yeniden kurulur, görsel flicker olur.
-  const items = useMemo(
-    () => drawingStore.drawings.filter(d => d.type === "measurement"),
-    [drawingStore.drawings]
-  );
+  const [editingId, setEditingId] = useState(null);
+
+  // See useStableFilteredList.js — stable across unrelated (different-type
+  // or different-record) store mutations, including every ~30Hz commit from
+  // a route/zone/target being drag-edited elsewhere.
+  const items = useStableFilteredList(drawingStore.drawings, isMeasurement);
 
   const toggleDraw = (mode) => {
     if (interactionMode === "DRAW_MEASURE" && measureMode === mode) {
@@ -36,5 +39,13 @@ export function useMeasureTool({ drawingStore, interactionMode, measureMode, set
     onFinish,
     onCancel: () => setInteractionMode("NORMAL"),
     remove: drawingStore.remove,
+    // Same editing-session shape as useZoneTool/useRouteTool — lets a
+    // measurement's points be drag-edited via DrawingEditHandlesLayer. A
+    // CIRCLE's single coordinate is its center, so dragging it moves the
+    // whole circle (its radius, set at draw time, doesn't change).
+    editing: editingId ? items.find(d => d.id === editingId) ?? null : null,
+    edit: setEditingId,
+    save: (id, patch) => drawingStore.update(id, patch),
+    closeEditing: () => setEditingId(null),
   };
 }

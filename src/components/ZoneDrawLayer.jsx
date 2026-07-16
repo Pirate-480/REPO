@@ -1,49 +1,45 @@
 // components/ZoneDrawLayer.jsx
 // Yasak bölge (çokgen) çizimi ve render'ı. "DRAW_ZONE" modundayken haritaya
-// sırayla tıklanan noktaları biriktirir, ilk noktaya yakın tıklanınca veya
-// çift tıklanınca çokgeni kapatıp onFinish'i (MapWindow → drawingStore.add)
-// çağırır. Mevcut bölgeler her zaman (mod ne olursa olsun) kendi renk/tarama
-// ayarlarıyla çokgen olarak render edilir — Cesium entity'leri imperatif
-// olarak kurulur. id'ler "zone-" önekiyle etiketlenir, MapLasso bu öneki
-// tıklama yönlendirmesinde tanır (ZoneDetailsPanel'i açmak için).
+// sırayla tıklanan noktaları biriktirir; kapanış üç yoldan biriyle olur:
+// ilk noktaya yakın tıklama, çift tık, veya Close Zone butonu/Enter. Mevcut
+// bölgeler mod ne olursa olsun her zaman kendi renk/tarama ayarlarıyla
+// çokgen olarak render edilir. id'ler "zone-" önekiyle etiketlenir,
+// useLeftClickTool bu öneki tıklama yönlendirmesinde tanır (ZoneDetailsPanel'i
+// açmak için).
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, pixelDistance, latLngToCartesian } from "../engine/cesiumInteraction.js";
-import { centroid } from "../engine/geometry.js";
+import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import { filledPolygonCentroid, filledPolygonFaces, isFillableBoundary } from "../engine/geometry.js";
+import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
-const CLOSE_HIT_PX = 16;
-const ZONE_COLOR = Cesium.Color.fromCssColorString("#ff3b55"); // çizim önizlemesi için sabit renk
+const CLOSE_HIT_PX = 16; // imleç ilk noktaya bu kadar piksel yaklaşınca "kapatmaya hazır" sayılır
+const ZONE_COLOR = Cesium.Color.fromCssColorString("#ff3b55");
+const ZONE_CLOSE_COLOR = Cesium.Color.fromCssColorString("#4ade80");
 
-// At least 3 geometrically distinct points (a real triangle-or-bigger ring) —
-// see the CLAMP_TO_GROUND comment where this is used.
-function hasValidRing(coords) {
-  if (!coords || coords.length < 3) return false;
-  let distinct = 0, prev = null;
-  for (const p of coords) {
-    if (!prev || Math.abs(p[0] - prev[0]) > 1e-9 || Math.abs(p[1] - prev[1]) > 1e-9) distinct++;
-    prev = p;
-  }
-  return distinct >= 3;
-}
-
-export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCancel }) {
+export default function ZoneDrawLayer({
+  viewer,
+  zones,
+  active,
+  onFinish,
+  onCancel,
+  visible = true,
+  showLabels = true,
+  snapEnabled = false,
+  snapCandidates = [],
+  onInvalid = () => {},
+}) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
-  // Fare imlecinin ANLIK konumu — MeasureLayer.jsx'in hoverPoint'iyle AYNI amaç
-  // (rubber-band önizleme + "buraya tıklarsan kapanır" ipucu, aşağıya bkz.) ve
-  // AYNI throttle deseni (~20Hz, ham mousemove'da pick+setState çalıştırmamak
-  // için — bkz. useMapInteractions.js'teki jitter düzeltmesiyle aynı gerekçe).
-  const [hoverPoint, setHoverPoint] = useState(null);
-  // İmleç ilk köşeye (kapatma mesafesi içine) yeterince yakın mı — evetse
-  // o köşe büyütülüp vurgulanır, kullanıcı "buraya tıklarsan çokgeni kapatır"
-  // bilgisini TIKLAMADAN önce görsel olarak alır.
-  const [nearClose, setNearClose] = useState(false);
+  const [hoverPoint, setHoverPoint] = useState(null); // fare imlecinin anlık, henüz tıklanmamış konumu
+  const [nearClose, setNearClose] = useState(false); // imleç kapatma mesafesinde mi
 
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
+  const onInvalidRef = useRef(onInvalid);
+  onInvalidRef.current = onInvalid;
 
   // Mod her açıldığında temiz başla
   useEffect(() => {
@@ -52,6 +48,8 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
     setNearClose(false);
   }, [active]);
 
+  // Fare takibi — throttle'lı (~20Hz), her ham mousemove'da pick+setState
+  // çalıştırmamak için.
   useEffect(() => {
     if (!viewer || !active) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
@@ -60,25 +58,36 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
       const now = performance.now();
       if (now - lastHoverAt < 50) return;
       lastHoverAt = now;
-      setHoverPoint(pickGroundLatLng(viewer, e.endPosition));
+      const picked = pickGroundLatLng(viewer, e.endPosition);
+      setHoverPoint(resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled));
       setNearClose(
         pointsRef.current.length >= 3 &&
         pixelDistance(viewer, pointsRef.current[0], e.endPosition) < CLOSE_HIT_PX
       );
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
-  }, [viewer, active]);
+  }, [viewer, active, snapEnabled, snapCandidates]);
 
-  const finish = () => {
-    const finished = pointsRef.current;
+  // Kapanış tek giriş noktası — ilk noktaya tıklama, çift tık, Enter ve Close
+  // Zone butonunun hepsi buraya gelir. Self-crossing boundaries are accepted
+  // whenever they enclose at least one bounded face.
+  const finish = (candidatePoints = pointsRef.current) => {
+    if (!isFillableBoundary(candidatePoints)) {
+      onInvalidRef.current("The boundary cannot close yet. Add points until it encloses an area.");
+      return;
+    }
+    const finished = candidatePoints;
     pointsRef.current = [];
     setPoints([]);
+    setHoverPoint(null);
+    setNearClose(false);
     onFinishRef.current(finished);
   };
 
   useScreenSpaceClickHandler(viewer, active, {
     onClick: (e) => {
-      const ll = pickGroundLatLng(viewer, e.position);
+      const picked = pickGroundLatLng(viewer, e.position);
+      const ll = resolveSnapPointFromScreen(viewer, picked, e.position, snapCandidates, snapEnabled);
       if (!ll) return;
       if (pointsRef.current.length >= 3 && pixelDistance(viewer, pointsRef.current[0], e.position) < CLOSE_HIT_PX) {
         finish();
@@ -88,125 +97,194 @@ export default function ZoneDrawLayer({ viewer, zones, active, onFinish, onCance
       pointsRef.current = next;
       setPoints(next);
     },
-    onDoubleClick: () => { if (pointsRef.current.length >= 3) finish(); },
+    onDoubleClick: (e) => {
+      const picked = pickGroundLatLng(viewer, e.position);
+      const finalPoint = resolveSnapPointFromScreen(viewer, picked, e.position, snapCandidates, snapEnabled);
+      const finalPoints = [...pointsRef.current];
+      while (finalPoints.length && pixelDistance(viewer, finalPoints[finalPoints.length - 1], e.position) < 8) {
+        finalPoints.pop();
+      }
+      if (finalPoint) finalPoints.push(finalPoint);
+      finish(finalPoints);
+    },
     onCancel,
   });
 
-  // Kalıcı bölgeler — mod ne olursa olsun her zaman render edilir
+  const undoLastPoint = () => {
+    const next = pointsRef.current.slice(0, -1);
+    pointsRef.current = next;
+    setPoints(next);
+    setNearClose(false);
+  };
+
   useEffect(() => {
-    if (!viewer) return;
-    // CLAMP_TO_GROUND polygons crash Cesium's TerrainOffsetProperty with a
-    // "cartesian has a NaN component" error when the ring has fewer than 3
-    // geometrically distinct points (zero-area/degenerate) — guard against
-    // it here rather than trusting every caller of drawingStore.add to only
-    // ever produce valid rings.
-    const entities = zones.filter(z => hasValidRing(z.coordinates)).flatMap(z => {
+    if (!active) return;
+    const onKeyDown = (event) => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (event.key === "Backspace" || event.key === "Delete") {
+        event.preventDefault();
+        undoLastPoint();
+      } else if (event.key === "Enter" && isFillableBoundary(pointsRef.current)) {
+        event.preventDefault();
+        finish();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active]);
+
+  // Kalıcı bölgeler — mod ne olursa olsun her zaman render edilir. Dejenere
+  // (< 3 geometrik olarak ayrı nokta) bir halka CLAMP_TO_GROUND polygon'da
+  // Cesium'u "cartesian has a NaN component" ile çökertir; the fillable-boundary
+  // guard prevents invalid geometry from reaching Cesium.
+  useEffect(() => {
+    if (!viewer || !visible) return;
+    const validZones = zones.filter(z => isFillableBoundary(z.coordinates));
+    const entities = validZones.flatMap(z => {
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");
-      const fill = viewer.entities.add({
-        id: `zone-${z.id}`,
+      const fills = filledPolygonFaces(z.coordinates).map((face, faceIndex) => viewer.entities.add({
+        id: `zone-${z.id}#face${faceIndex}`,
         polygon: {
-          hierarchy: z.coordinates.map(p => latLngToCartesian(p)),
-          // height:0 (deniz seviyesi) sabitti — Türkiye geneli gerçek arazi
-          // verisi + depthTestAgainstTerrain (bkz. cesiumProviders.js) eklenene
-          // kadar bu zaten "yer seviyesi" demekti. Artık dağlık/tepelik her
-          // yerde gerçek arazi height:0'ın ÜSTÜNDE olduğundan bölge, arazinin
-          // ALTINDA kalıp derinlik testiyle tamamen gizleniyordu — haritada
-          // sadece etiket/ikon (CesiumLabelOverlay, bir Cesium entity'si
-          // DEĞİL, ekran-uzayı HTML overlay'i olduğundan derinlik testinden
-          // etkilenmiyor) görünüyor, dairenin/çokgenin kendisi hiç görünmüyordu
-          // ("alan böyle tanımlanmaz" şikâyeti). CLAMP_TO_GROUND, çokgeni
-          // (temsili yüksekliğinden bağımsız) doğrudan GERÇEK arazi yüzeyine
-          // "yapıştırır" — height artık anlamsız, kaldırıldı.
-          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-          // Taktiksel yarı-saydam dolgu — TAM EKRAN kaplayan koyu/siyah bir
-          // overlay değil, bölgenin kendi rengiyle düşük alfalı bir dolgu
-          // (0.2 sabit alfa, taralı modda da ortalama benzer yoğunluk).
+          hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+          classificationType: Cesium.ClassificationType.BOTH,
+          arcType: Cesium.ArcType.GEODESIC,
           material: z.properties.hatch
-            ? Cesium.Material.fromType("Stripe", {
-                evenColor: color.withAlpha(0.3), oddColor: color.withAlpha(0.1), repeat: 12,
+            ? new Cesium.StripeMaterialProperty({
+                evenColor: color.withAlpha(0.32), oddColor: color.withAlpha(0.12), repeat: 12,
               })
-            : color.withAlpha(0.2),
-          // NOT: Cesium'da yer-yüzeyine yapıştırılmış (CLAMP_TO_GROUND) çokgenlerde
-          // outline desteklenmiyor (sessizce yok sayılır) — `polygon.outline`
-          // is a silent no-op here, so the crisp dashed border is drawn as a
-          // SEPARATE polyline entity below (same pattern as the geofence
-          // boundary in useCesiumViewer.js).
-          outline: true,
-          outlineColor: color,
+            : color.withAlpha(0.24),
+          // CLAMP_TO_GROUND polygon'larda outline sessizce yok sayılır — kesin
+          // kenar çizgisi ayrı bir polyline entity'si olarak eklenir (aşağıda).
+          outline: false,
         },
-      });
+      }));
       const ring = [...z.coordinates, z.coordinates[0]].map(p => latLngToCartesian(p));
       const border = viewer.entities.add({
+        id: `zone-${z.id}#border`,
         polyline: {
           positions: ring,
-          width: 2,
+          width: 2.2,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color, dashLength: 12 }),
+          material: color.withAlpha(0.92),
         },
       });
-      return [fill, border];
+      return [...fills, border];
     });
-    return () => entities.forEach(e => viewer.entities.remove(e));
-  }, [viewer, zones]);
+    return () => removeCesiumEntities(viewer, entities);
+  }, [viewer, zones, visible]);
 
-  // Devam eden çizim önizlemesi — çizgi son yerleştirilen noktadan İMLECE
-  // kadar uzatılır (rubber-band, MeasureLayer.jsx'teki AYNI teknik) — önceden
-  // sadece YERLEŞTİRİLMİŞ noktalar arasında çizgi vardı, kullanıcı bir
-  // sonraki tıkın nereye denk geleceğini önceden GÖREMİYORDU.
+  // Devam eden çizim önizlemesi — dolgu + rubber-band çizgi + köşe noktaları.
+  // Kapatma mesafesindeyken çizgi hoverPoint'e değil doğrudan ilk noktaya
+  // kapanır, kullanıcı TAM OLARAK nasıl kapanacağını tıklamadan önce görür.
   useEffect(() => {
-    if (!viewer || !active || (points.length === 0 && !hoverPoint)) return;
+    if (!viewer || !active || points.length === 0) return;
     const entities = [];
-    // Çizim önizlemesi (hem çizgi hem noktalar) de aynı height:0/derinlik-testi
-    // sorunundan etkileniyordu — kullanıcı gerçek arazi üzerinde çokgen
-    // köşelerine tıkladıkça HİÇBİRİNİ göremiyordu (bkz. yukarıdaki kalıcı
-    // bölge yorumunun aynısı). clampToGround/CLAMP_TO_GROUND ile düzeltilir.
     const linePoints = hoverPoint && !nearClose ? [...points, hoverPoint] : points;
+
+    for (const face of filledPolygonFaces(linePoints)) {
+      entities.push(viewer.entities.add({
+        polygon: {
+          hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+          classificationType: Cesium.ClassificationType.BOTH,
+          arcType: Cesium.ArcType.GEODESIC,
+          material: ZONE_COLOR.withAlpha(0.2),
+          outline: false,
+        },
+      }));
+    }
     if (linePoints.length > 1) {
       entities.push(viewer.entities.add({
         polyline: {
           positions: linePoints.map(p => latLngToCartesian(p)),
-          width: 2,
+          width: 2.2,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: ZONE_COLOR, dashLength: 8 }),
+          material: new Cesium.PolylineDashMaterialProperty({ color: ZONE_COLOR.withAlpha(0.95), dashLength: 8 }),
         },
       }));
     }
-    // İmleç kapatma mesafesindeyken çizgiyi son noktadan doğrudan İLK noktaya
-    // kapat (hoverPoint'e değil) — kullanıcı çokgenin TAM OLARAK nasıl
-    // kapanacağını, tıklamadan önce görür.
     if (nearClose && points.length >= 3) {
       entities.push(viewer.entities.add({
         polyline: {
           positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
-          width: 2,
+          width: 2.4,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: Cesium.Color.fromCssColorString("#4ade80"), dashLength: 8 }),
+          material: ZONE_CLOSE_COLOR,
         },
       }));
     }
     points.forEach((p, i) => entities.push(viewer.entities.add({
       position: latLngToCartesian(p),
       point: {
-        // İlk köşe HER ZAMAN biraz büyük (kapanış noktası olduğu belli olsun);
-        // imleç kapatma mesafesindeyken YEŞİLE dönüp daha da büyür — "buraya
-        // tıklarsan biter" sinyalini tıklamadan ÖNCE, açıkça verir.
-        pixelSize: i === 0 ? (nearClose ? 15 : 10) : 7,
-        color: i === 0 && nearClose ? Cesium.Color.fromCssColorString("#4ade80") : ZONE_COLOR,
-        outlineColor: Cesium.Color.WHITE,
-        outlineWidth: i === 0 && nearClose ? 2 : 0,
+        pixelSize: i === 0 ? (nearClose ? 16 : 12) : 10,
+        color: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : ZONE_COLOR,
+        outlineColor: i === 0 && nearClose ? ZONE_CLOSE_COLOR : Cesium.Color.WHITE.withAlpha(0.9),
+        outlineWidth: i === 0 && nearClose ? 3 : 1,
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     })));
-    return () => entities.forEach(e => viewer.entities.remove(e));
+    if (hoverPoint && points.length > 0 && !nearClose) {
+      entities.push(viewer.entities.add({
+        position: latLngToCartesian(hoverPoint),
+        point: {
+          pixelSize: 11,
+          color: Cesium.Color.WHITE.withAlpha(0.9),
+          outlineColor: ZONE_COLOR,
+          outlineWidth: 3,
+          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+      }));
+    }
+    return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points, hoverPoint, nearClose]);
 
-  const labelItems = zones.map(z => ({
-    id: z.id,
-    anchor: centroid(z.coordinates),
-    label: `${z.properties.icon || "🚫"} ${z.properties.name || ""}`.trim(),
-    className: "cesium-target-label",
-  }));
+  useEffect(() => {
+    if (!viewer || !active || !nearClose || !points[0]) return undefined;
+    const startedAt = performance.now();
+    const indicator = viewer.entities.add({
+      position: latLngToCartesian(points[0]),
+      point: {
+        pixelSize: new Cesium.CallbackProperty(() => 20 + Math.sin((performance.now() - startedAt) / 150) * 3, false),
+        color: ZONE_CLOSE_COLOR.withAlpha(0.12),
+        outlineColor: ZONE_CLOSE_COLOR,
+        outlineWidth: 2,
+        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+      },
+    });
+    return () => removeCesiumEntities(viewer, [indicator]);
+  }, [viewer, active, nearClose, points]);
 
-  return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
+  const labelItems = visible && showLabels ? zones.filter(z => isFillableBoundary(z.coordinates)).map(z => ({
+    id: z.id,
+    anchor: filledPolygonCentroid(z.coordinates),
+    label: z.properties.name || z.id.replace("zone-", "ZONE-"),
+    className: "cesium-zone-label",
+  })) : [];
+
+  const canClose = isFillableBoundary(points);
+
+  return (
+    <>
+      <CesiumLabelOverlay viewer={viewer} items={labelItems} />
+      {active && (
+        <div className="zone-draw-controls" onPointerDown={event => event.stopPropagation()}>
+          <div className="zone-draw-controls__status">
+            <span>NO-FLY ZONE</span>
+            <strong>{nearClose ? "MERGE READY" : `${points.length} ${points.length === 1 ? "POINT" : "POINTS"}`}</strong>
+          </div>
+          <button type="button" onClick={undoLastPoint} disabled={points.length === 0} title="Undo last point (Backspace)">
+            Undo
+          </button>
+          <button type="button" className="zone-draw-controls__close" onClick={() => finish()} disabled={!canClose} title="Close zone (Enter)">
+            Close Zone
+          </button>
+          <button type="button" className="zone-draw-controls__cancel" onClick={onCancel} title="Cancel drawing (Esc)">
+            Cancel
+          </button>
+        </div>
+      )}
+    </>
+  );
 }

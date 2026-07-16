@@ -4,7 +4,7 @@
 
 import { useEffect, useRef } from "react";
 import { getTargetIconCanvas } from "../engine/iconCache.js";
-import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 
 export default function TargetPingLayer({ viewer, coord, show }) {
   const entityRef = useRef(null);
@@ -12,7 +12,7 @@ export default function TargetPingLayer({ viewer, coord, show }) {
   useEffect(() => {
     if (!viewer) return;
     if (entityRef.current) {
-      viewer.entities.remove(entityRef.current);
+      removeCesiumEntities(viewer, [entityRef.current]);
       entityRef.current = null;
     }
     if (coord && show) {
@@ -25,6 +25,11 @@ export default function TargetPingLayer({ viewer, coord, show }) {
         },
       });
     }
+    return () => {
+      if (!entityRef.current) return;
+      removeCesiumEntities(viewer, [entityRef.current]);
+      entityRef.current = null;
+    };
   }, [viewer, coord, show]);
 
   return null;

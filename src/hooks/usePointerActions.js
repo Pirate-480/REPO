@@ -1,17 +1,15 @@
 // hooks/usePointerActions.js
 // Always-on map actions: right-click cancel/details, middle-click commands,
-// middle-drag panning. (Hedef/Yer İşareti Go-to butonları eskiden burada
-// hover ile tetikleniyordu — sürekli fare-konumu izleme + eşik civarında
-// titreme sorunluydu, TIKLAMA tabanlı bir modele taşındı; bkz.
-// useLeftClickTool.js#handleEntityClick ve useMapInteractions.js#clickedTargetId.)
+// middle-drag panning, and target hover detection (feeds TargetGoToButton.jsx).
 
-import { useEffect } from "react";
+import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, classifyEntityId } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, classifyEntityId, pixelDistance } from "../engine/cesiumInteraction.js";
 
 const DOUBLE_CLICK_MS = 350;
 const DOUBLE_CLICK_PX = 12;
 const DRAG_THRESHOLD_PX = 4;
+const TARGET_HOVER_MARGIN_PX = 12;
 
 function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
   const currentGroundPoint = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
@@ -32,8 +30,12 @@ function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
 
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
-  onCancelToolRef, onOpenContextMenuRef, setGcsClass,
+  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, targets = [], setGcsClass,
+  editHandleActivityRef = null, pinpointActiveRef = null,
 }) {
+  const targetsRef = useRef(targets);
+  targetsRef.current = targets;
+
   useEffect(() => {
     if (!viewer) return;
 
@@ -46,6 +48,8 @@ export function usePointerActions({
     const pan = { down: null, anchor: null, dragging: false };
     let singleClickTimer = null;
     let lastClick = null;
+    let lastHoverPickAt = 0;
+    let lastHoveredTargetId = null;
 
     const clearPendingSingleClick = () => {
       if (!singleClickTimer) return;
@@ -83,7 +87,29 @@ export function usePointerActions({
     };
 
     screenSpaceHandler.setInputAction((event) => {
-      const picked = viewer.scene.pick(event.position);
+      // A DrawingEditHandlesLayer drag that was just cancelled via
+      // right-click already fully handled this gesture (reverted the point) —
+      // without this, the RIGHT_CLICK synthesized a moment later on mouse-up
+      // could still land on the drawing's own geometry underneath the handle
+      // and additionally cancel the active tool/selection, or — for a
+      // measurement — pop open its delete-confirmation menu right after the
+      // user only meant to cancel one point's drag.
+      if (editHandleActivityRef?.current) {
+        editHandleActivityRef.current = false;
+        return;
+      }
+      // A pinpoint capture request's own RIGHT_DOWN (PinpointCaptureLayer)
+      // already cancelled it a moment ago — don't also run this handler's
+      // pick/cancel-tool logic for the same right-click.
+      if (pinpointActiveRef?.current) return;
+      // drillPick — see DrawingEditHandlesLayer.jsx's LEFT_DOWN comment: a
+      // handle can be shadowed by its drawing's own wide invisible hit-line
+      // at the same pixel, so a single pick() can miss the handle entirely.
+      const picks = viewer.scene.drillPick(event.position, 6);
+      if (picks.some(p => p?.id instanceof Cesium.Entity && typeof p.id.id === "string" && p.id.id.startsWith("edit-"))) {
+        return;
+      }
+      const picked = picks[0] ?? null;
       const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
 
       if (hit?.kind === "target") {
@@ -106,18 +132,45 @@ export function usePointerActions({
     }, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
 
     screenSpaceHandler.setInputAction((event) => {
-      if (!pan.down) return;
-      const distanceFromDown = Math.hypot(event.endPosition.x - pan.down.x, event.endPosition.y - pan.down.y);
-      if (!pan.dragging && distanceFromDown < DRAG_THRESHOLD_PX) return;
+      if (pan.down) {
+        const distanceFromDown = Math.hypot(event.endPosition.x - pan.down.x, event.endPosition.y - pan.down.y);
+        if (!pan.dragging && distanceFromDown < DRAG_THRESHOLD_PX) return;
 
-      if (!pan.dragging) {
-        clearPendingSingleClick();
-        lastClick = null;
-        pan.dragging = true;
-        setGcsClass("pan-active");
+        if (!pan.dragging) {
+          clearPendingSingleClick();
+          lastClick = null;
+          pan.dragging = true;
+          setGcsClass("pan-active");
+        }
+
+        if (pan.anchor) rotateCameraToKeepGroundAnchor(viewer, pan.anchor, event.endPosition);
+        return;
       }
 
-      if (pan.anchor) rotateCameraToKeepGroundAnchor(viewer, pan.anchor, event.endPosition);
+      // Hedef hover — TargetGoToButton.jsx'in ne zaman görüneceğini besler.
+      // Eskiden bu buton TIKLAMA tabanlıydı (bkz. useLeftClickTool.js'in
+      // handleEntityClick'i) — artık fare bir Hedef'in üzerine gelince (piksel
+      // mesafesi ~200ms'de bir örneklenir, ham mousemove hızında DEĞİL)
+      // buton anında belirir/kaybolur, ekstra bir tıklama gerekmez.
+      const now = performance.now();
+      if (now - lastHoverPickAt <= 50) return;
+      lastHoverPickAt = now;
+
+      let hoveredId = null;
+      let nearestDistance = TARGET_HOVER_MARGIN_PX;
+
+      targetsRef.current.forEach((target) => {
+        const distance = pixelDistance(viewer, target.coordinates, event.endPosition);
+        if (distance <= nearestDistance) {
+          nearestDistance = distance;
+          hoveredId = target.id;
+        }
+      });
+
+      if (hoveredId !== lastHoveredTargetId) {
+        lastHoveredTargetId = hoveredId;
+        onTargetHoverRef.current(hoveredId);
+      }
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
     screenSpaceHandler.setInputAction((event) => {
@@ -132,6 +185,7 @@ export function usePointerActions({
       canvas.removeEventListener("contextmenu", suppressContextMenu);
       clearPendingSingleClick();
       resetPan();
+      onTargetHoverRef.current(null);
     };
   }, [viewer, setGcsClass]);
 }

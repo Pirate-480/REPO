@@ -1,17 +1,34 @@
 // components/RouteDetailsPanel.jsx
-// "Rota Detayları" ekranı — TargetDetailsPanel.jsx deseninde: rota adı, her
-// nokta için düzenlenebilir WGS84 (+ yaklaşık EGM96) konum, tersine çevirme,
-// toplam uzunluk, kaydetme/silme. Kaydetme SADECE kalıcılığı sağlar, o an
-// rotayı uçan uçaklara komut GÖNDERMEZ — seçili İHA'lara (varsa ters çevrilmiş/
-// elle düzenlenmiş) bu anki waypoint sırasıyla komut göndermek için ayrı
-// "Seçili İHA'ları Bu Rotaya Gönder" eylemi kullanılır (bkz. handleSendToSelection).
+// Route details — name, per-point editable WGS84 (+ approximate EGM96)
+// position, reverse, total length, preflight warnings, save/delete/dispatch.
+// Renders as a non-blocking SidebarPopup (not a centered modal): a route is
+// opened for editing by clicking it ON THE MAP, where DrawingEditHandlesLayer
+// shows its draggable waypoint handles at the same time — a full-screen modal
+// backdrop would sit on top of those handles and make them unclickable.
+// Defaults to pinned so dragging a handle (a mousedown on the map, outside
+// this popup) doesn't count as an "outside click" and close the panel
+// mid-drag.
+//
+// Point coordinates are NEVER mirrored into local state — PointCoordinateList
+// always renders straight from `route.coordinates`/`altitudesM`, so a drag on
+// the map (or an edit from this very panel) shows up on the other side
+// immediately, with no stale copy that a later "Save" could silently revert
+// (that used to be a real bug: dragging a waypoint while this panel was open
+// left the panel's fields stale, and Save re-committed the stale values,
+// undoing the drag). Only `name` is free text with no map-visible effect, so
+// it alone stays as a locally-buffered field committed by the Save button —
+// every point-level edit (typed+confirmed, pinned-on-map, or Reverse) commits
+// straight to the store the moment it happens.
 
 import { useState, useEffect } from "react";
+import { HEIGHT_DATUM } from "../config/geodesy.js";
+import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { polylineLengthMeters } from "../engine/geometry.js";
 import { formatDistanceMeters } from "../engine/formatters.js";
-import { orthometricAltitudeM } from "../engine/egm96Placeholder.js";
-import { useEscapeToClose } from "../hooks/useEscapeToClose.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
+import SidebarPopup from "./SidebarPopup.jsx";
+import PointCoordinateList from "./PointCoordinateList.jsx";
+import EditReviewControls from "./EditReviewControls.jsx";
 import Icon from "./icons/Icon.jsx";
 
 function toPoints(route) {
@@ -19,63 +36,82 @@ function toPoints(route) {
   return route.coordinates.map((c, i) => ({ lat: c[0], lng: c[1], altitude: alts[i] ?? 0 }));
 }
 
-export default function RouteDetailsPanel({ route, onSave, onDelete, onClose, selCount = 0, onSendToSelection = () => {} }) {
+export default function RouteDetailsPanel({
+  route, onSave, onDelete, onClose, selCount = 0, onSendToSelection = () => {}, onRequestPinpoint = () => {}, onCenterPoint = () => {},
+  preflight = null, sidebarWidth = 208,
+  datumMode = DATUM_DISPLAY_MODE.COMBINED,
+  reviewMode = false, canUndo = false, canRedo = false, onUndo = () => {}, onRedo = () => {},
+}) {
   const [name, setName] = useState(route.properties.name || "");
-  const [points, setPoints] = useState(() => toPoints(route));
+  const [pinned, setPinned] = useState(true);
 
   useEffect(() => {
     setName(route.properties.name || "");
-    setPoints(toPoints(route));
   }, [route.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Keeps whatever the user typed (including a transient "", "-", "3." while
-  // still typing) instead of snapping to 0 on every keystroke — coercion to
-  // a real number only happens at the boundaries that need one (save/send/
-  // length calc below), so an in-progress edit is never silently clobbered.
-  const updatePoint = (i, field, value) => {
-    setPoints(ps => ps.map((p, idx) => idx === i ? { ...p, [field]: value } : p));
-  };
-  const toNumericPoints = (ps) => ps.map(p => [Number(p.lat) || 0, Number(p.lng) || 0]);
+  const points = toPoints(route);
 
-  const handleReverse = () => setPoints(ps => [...ps].reverse());
+  const commitPoint = (index, next) => {
+    onSave(route.id, {
+      coordinates: route.coordinates.map((c, i) => i === index ? [next.lat, next.lng] : c),
+      properties: {
+        altitudesM: points.map((p, i) => i === index ? next.altitude : (p.altitude ?? 0)),
+        altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
+      },
+    });
+  };
+
+  const requestPinpoint = (index) => {
+    onCenterPoint(route.coordinates[index]);
+    onRequestPinpoint(
+      (latlng) => commitPoint(index, { ...points[index], lat: latlng[0], lng: latlng[1] }),
+      `waypoint ${index + 1}`,
+      { type: "route", drawingId: route.id, index },
+    );
+  };
+
+  const handleReverse = () => {
+    onSave(route.id, {
+      coordinates: [...route.coordinates].reverse(),
+      properties: { altitudesM: [...(route.properties.altitudesM || [])].reverse() },
+    });
+  };
 
   const handleSave = () => {
-    onSave(route.id, {
-      coordinates: toNumericPoints(points),
-      properties: { name, altitudesM: points.map(p => Number(p.altitude) || 0) },
-    });
+    onSave(route.id, { properties: { name } });
     onClose();
   };
 
-  // Seçili İHA'ları BU ANKİ (varsa ters çevrilmiş/elle düzenlenmiş) waypoint
-  // sırasıyla rotaya gönderir — Kaydet sadece kalıcılığı sağlıyordu, uçan
-  // filoya hiçbir komut basmıyordu (bkz. dosya başı yorumu). Kaydetmeyi de
-  // otomatik yapar ki gönderilen rota ile listede görünen rota tutarlı kalsın.
+  // Seçili İHA'ları BU ANKİ rotayla (waypoint'leri her zaman canlı/kaydedilmiş
+  // hâliyle — artık paneldeki bekleyen/kaydedilmemiş bir kopya yok) gönderir.
   const handleSendToSelection = () => {
     if (selCount === 0) return;
-    handleSave();
-    onSendToSelection(toNumericPoints(points));
+    onSendToSelection(route.coordinates);
   };
 
+  // onDelete (see MapWindow.jsx's deleteReviewed) already closes the editor
+  // itself, unconditionally — it must NOT also call onClose() here, which
+  // would route through the review-comparison gate and pop the "Review
+  // Changes" modal for a drawing that was just deleted.
   const handleDelete = () => {
     onDelete(route.id);
-    onClose();
   };
   const [confirmingDelete, triggerDelete] = useConfirmAction(handleDelete);
 
-  useEscapeToClose(onClose);
-
-  const totalLength = polylineLengthMeters(toNumericPoints(points));
+  const totalLength = polylineLengthMeters(route.coordinates);
 
   return (
-    <div className="modal-overlay" onClick={onClose}>
-      <div className="modal-box" style={{ maxWidth: 460 }} onClick={e => e.stopPropagation()} role="dialog" aria-modal="true" aria-label="Route details">
-        <div className="modal-header">
-          <span className="modal-title"><Icon name="route"/> ROUTE DETAILS</span>
-          <button className="modal-close" onClick={onClose}>CLOSE</button>
-        </div>
-
-        <div className="modal-body">
+    <SidebarPopup
+      title={<span><Icon name="route" size={11}/> Route Details</span>}
+      onClose={onClose}
+      pinned={pinned}
+      onTogglePin={() => setPinned(p => !p)}
+      sidebarWidth={sidebarWidth}
+      topOffset={130}
+      width={360}
+    >
+        <div style={{ padding: 12 }}>
+          {reviewMode && <EditReviewControls canUndo={canUndo} canRedo={canRedo} onUndo={onUndo} onRedo={onRedo}/>}
           <FormRow label="Name">
             <input
               value={name} onChange={e => setName(e.target.value)}
@@ -89,28 +125,44 @@ export default function RouteDetailsPanel({ route, onSave, onDelete, onClose, se
             </div>
           </FormRow>
 
-          <FormRow label={`Points (${points.length})`}>
-            <div style={{ display:"flex", flexDirection:"column", gap:8, maxHeight:260, overflowY:"auto" }}>
-              {points.map((p, i) => (
-                <div key={i} style={{ border:"1px solid var(--c-border)", borderRadius:6, padding:8, background:"rgba(0,15,40,.4)" }}>
-                  <div style={{ fontSize:9.5, fontWeight:700, color:"var(--c-muted)", marginBottom:5 }}>POINT {i + 1}</div>
-                  <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:6, marginBottom:5 }}>
-                    <input type="number" step="0.000001" value={p.lat}
-                      onChange={e => updatePoint(i, "lat", e.target.value)} style={smallInputStyle} title="Latitude"/>
-                    <input type="number" step="0.000001" value={p.lng}
-                      onChange={e => updatePoint(i, "lng", e.target.value)} style={smallInputStyle} title="Longitude"/>
-                  </div>
-                  <div style={{ display:"flex", alignItems:"center", gap:6 }}>
-                    <input type="number" value={p.altitude}
-                      onChange={e => updatePoint(i, "altitude", e.target.value)} style={smallInputStyle} title="Altitude (WGS84, m)"/>
-                    <span style={{ fontSize:9, color:"var(--c-muted)", whiteSpace:"nowrap" }}>
-                      m WGS84 · EGM96≈{orthometricAltitudeM(Number(p.altitude) || 0, Number(p.lat) || 0).toFixed(0)}m
-                    </span>
-                  </div>
-                </div>
-              ))}
-            </div>
+          <FormRow label={`Waypoints (${points.length})`}>
+            <PointCoordinateList
+              points={points}
+              pointLabel="Waypoint"
+              onCommitPoint={commitPoint}
+              onRequestPinpoint={requestPinpoint}
+              datumMode={datumMode}
+            />
           </FormRow>
+
+          {preflight && (
+            <FormRow label="Preflight">
+              {preflight.warnings.length === 0 ? (
+                <div style={{ display:"flex", alignItems:"center", gap:6, fontSize:11, color:"var(--c-success)" }}>
+                  <Icon name="check" size={12}/> No issues detected
+                </div>
+              ) : (
+                <div style={{ display:"flex", flexDirection:"column", gap:6 }}>
+                  {preflight.warnings.map((w, i) => (
+                    <div key={i} style={{
+                      display:"flex", alignItems:"flex-start", gap:6, padding:"6px 8px", borderRadius:4,
+                      border:`1px solid ${w.severity === "danger" ? "var(--c-danger)" : "var(--c-warning)"}`,
+                      background: w.severity === "danger" ? "rgba(255,59,48,.08)" : "rgba(232,168,48,.08)",
+                    }}>
+                      <Icon name="warning" size={12}
+                        style={{ color: w.severity === "danger" ? "var(--c-danger)" : "var(--c-warning)", flexShrink:0, marginTop:1 }}/>
+                      <div>
+                        <div style={{ fontSize:11, fontWeight:700, color: w.severity === "danger" ? "var(--c-danger)" : "var(--c-warning)" }}>
+                          {w.label}
+                        </div>
+                        <div style={{ fontSize:10, color:"var(--c-muted)" }}>{w.detail}</div>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </FormRow>
+          )}
 
           <button className="btn" style={{ width:"100%" }} onClick={handleReverse}>
             <Icon name="reverse" size={14}/> Reverse (1-2-3 → 3-2-1)
@@ -118,21 +170,26 @@ export default function RouteDetailsPanel({ route, onSave, onDelete, onClose, se
 
           <button
             className="btn"
-            style={{ width:"100%", marginTop:8, background:"rgba(0,230,118,.12)", borderColor:"rgba(0,230,118,.4)", color:"var(--c-success)" }}
+            style={preflight && !preflight.ok
+              ? { width:"100%", marginTop:8, background:"rgba(255,59,48,.12)", borderColor:"var(--c-danger)", color:"var(--c-danger)" }
+              : { width:"100%", marginTop:8, background:"rgba(0,230,118,.12)", borderColor:"rgba(0,230,118,.4)", color:"var(--c-success)" }}
             onClick={handleSendToSelection}
             disabled={selCount === 0}
-            title={selCount === 0 ? "Select a unit/swarm on the map first" : `Send the selected ${selCount} UAV(s) to this route`}
+            title={
+              selCount === 0 ? "Select a unit/swarm on the map first"
+              : preflight && !preflight.ok ? `Send anyway — this route has ${preflight.warnings.filter(w => w.severity === "danger").length} unresolved warning(s)`
+              : `Send the selected ${selCount} UAV(s) to this route`
+            }
           >
-            <Icon name="plane-send" size={14}/> Send Selected UAVs to This Route{selCount > 0 ? ` (${selCount})` : ""}
+            <Icon name={preflight && !preflight.ok ? "warning" : "plane-send"} size={14}/> Send Selected UAVs to This Route{selCount > 0 ? ` (${selCount})` : ""}
           </button>
-        </div>
 
-        <div className="modal-footer">
-          <button className="btn" onClick={handleSave}>Save</button>
-          <button className="btn danger" onClick={triggerDelete}>{confirmingDelete ? "Confirm Delete?" : "Delete"}</button>
+          <div style={{ display:"flex", gap:8, marginTop:8 }}>
+            <button className="btn" style={{ flex:1 }} onClick={handleSave}>Save</button>
+            <button className="btn danger" style={{ flex:1 }} onClick={triggerDelete}>{confirmingDelete ? "Confirm Delete?" : "Delete"}</button>
+          </div>
         </div>
-      </div>
-    </div>
+    </SidebarPopup>
   );
 }
 
@@ -152,8 +209,4 @@ const inputStyle = {
   width: "100%", background: "rgba(0,15,40,0.8)", border: "1px solid var(--c-border)",
   borderRadius: 4, color: "var(--c-text)", fontSize: 12, fontFamily: "var(--font-ui)",
   padding: "6px 8px",
-};
-
-const smallInputStyle = {
-  ...inputStyle, fontSize: 10.5, fontFamily: "var(--font-mono)", padding: "4px 6px",
 };

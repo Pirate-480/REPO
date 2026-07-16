@@ -23,19 +23,19 @@ export default class ErrorBoundary extends Component {
       <div style={{
         position: "fixed", inset: 0, display: "flex", flexDirection: "column",
         alignItems: "center", justifyContent: "center", gap: 12,
-        background: "#080b10", color: "#ff3b55", fontFamily: "monospace",
+        background: "var(--c-bg)", color: "var(--c-danger)", fontFamily: "var(--font-mono)",
         textAlign: "center", padding: 24,
       }}>
         <div style={{ fontSize: 18, fontWeight: "bold", display:"flex", alignItems:"center", gap:8, justifyContent:"center" }}>
           <Icon name="warning" size={20}/> GCS encountered an unexpected error
         </div>
-        <div style={{ color: "#8a94a6", maxWidth: 560, fontSize: 12 }}>{this.state.error.message}</div>
+        <div style={{ color: "var(--c-muted)", maxWidth: 560, fontSize: 12 }}>{this.state.error.message}</div>
         <button
           onClick={() => window.location.reload()}
           style={{
-            marginTop: 8, padding: "8px 16px", background: "#161b24",
-            border: "1px solid #ff3b55", color: "#ff3b55", borderRadius: 4,
-            cursor: "pointer", fontFamily: "monospace",
+            marginTop: 8, padding: "8px 16px", background: "var(--c-panel-2)",
+            border: "1px solid var(--c-danger)", color: "var(--c-danger)", borderRadius: 4,
+            cursor: "pointer", fontFamily: "var(--font-mono)",
           }}
         >
           RELOAD

@@ -4,7 +4,11 @@
 // çizilen bir rota da kaydedilir (sonra atanmak üzere), sadece hiçbir İHA'ya
 // gönderilmez ve bu durum `notify` ile kullanıcıya bildirilir.
 
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
+import { HEIGHT_DATUM } from "../config/geodesy.js";
+import { useStableFilteredList } from "./useStableFilteredList.js";
+
+const isRoute = (d) => d.type === "route";
 
 export function useRouteTool({ drawingStore, interactionMode, toggle, setInteractionMode, engine, selection, formationRef, notify }) {
   const [editingId, setEditingId] = useState(null);
@@ -15,16 +19,10 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
   // tek tıkla gönderebilir.
   const [pendingSendRouteId, setPendingSendRouteId] = useState(null);
 
-  // useMemo ŞART: filter() her çağrıda yeni bir dizi referansı üretir —
-  // memoize edilmezse RouteDrawLayer'ın entity-rebuild efekti (routes
-  // referansına bağlı) MapWindow'un her throttled re-render'ında (bkz.
-  // useThrottledSnapshot, ~5Hz) yeniden tetiklenir ve TÜM waypoint noktaları
-  // silinip yeniden kurulur — "yanıp sönme/büyüyüp küçülme" şikayetinin kök
-  // nedeni buydu.
-  const items = useMemo(
-    () => drawingStore.drawings.filter(d => d.type === "route"),
-    [drawingStore.drawings]
-  );
+  // See useStableFilteredList.js — stable across unrelated (different-type
+  // or different-record) store mutations, including every ~30Hz commit from
+  // a zone/measurement/target being drag-edited elsewhere.
+  const items = useStableFilteredList(drawingStore.drawings, isRoute);
 
   // Yeni bir çizim başladığında (DRAW_ROUTE tekrar aktif olduğunda) önceki
   // rotanın "Gönder" düğmesi anlamsız kalır — temizlenir.
@@ -32,14 +30,20 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
     if (interactionMode === "DRAW_ROUTE") setPendingSendRouteId(null);
   }, [interactionMode]);
 
-  const onFinish = (waypoints) => {
+  const onFinish = async (waypoints) => {
     let newId = null;
     if (waypoints && waypoints.length >= 2) {
-      newId = drawingStore.add("route", waypoints, { name: "", altitudesM: waypoints.map(() => 0) });
+      newId = drawingStore.add("route", waypoints, {
+        name: "",
+        altitudesM: waypoints.map(() => 0),
+        altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
+      });
     }
+    setInteractionMode("NORMAL");
     if (selection.selectedRef.current.size > 0) {
-      engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
-      selection.clearSelection();
+      const result = await engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
+      if (result?.ok === false) notify(result.error);
+      else selection.clearSelection();
     } else {
       // Sessizce hiçbir şey olmaması ("uçaklar rotayı takip etmiyor" şikayeti)
       // kafa karıştırıcıydı — seçim yokken çizilen rotanın SADECE kaydedildiğini,
@@ -47,7 +51,6 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
       notify("Route saved but not sent — select aircraft, then press \"Send Route\" at the route's endpoint.");
       setPendingSendRouteId(newId);
     }
-    setInteractionMode("NORMAL");
   };
 
   // RouteDrawLayer'daki uçtaki "Rotayı Gönder" düğmesine basınca çalışır —
@@ -70,10 +73,11 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
   // waypoint'leri elle değiştirilmiş hâliyle) seçili İHA'lara GÖNDERİR.
   // Kaydetme (drawingStore.update) sadece kalıcılığı sağlar, uçan filoya
   // hiçbir komut basmaz.
-  const sendToSelection = (waypoints) => {
+  const sendToSelection = async (waypoints) => {
     if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 2) return;
-    engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
-    selection.clearSelection();
+    const result = await engine.sendRoute(waypoints, selection.selectedRef.current, formationRef.current);
+    if (result?.ok === false) notify(result.error);
+    else selection.clearSelection();
   };
 
   return {

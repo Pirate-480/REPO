@@ -1,0 +1,21 @@
+{
+  "model": "EGM2008",
+  "description": "WGS84 EGM2008 geoid separation, 5-minute grid",
+  "source": "GeographicLib/NGA",
+  "binary": "egm2008-global-5min.bin",
+  "encoding": "uint16-little-endian",
+  "rows": 2161,
+  "columns": 4320,
+  "originLatitude": 90.0,
+  "originLongitude": 0.0,
+  "latitudeStep": -0.08333333333333333,
+  "longitudeStep": 0.08333333333333333,
+  "offsetMeters": -108.0,
+  "scaleMeters": 0.003,
+  "bounds": {
+    "south": -90.0,
+    "west": 0.0,
+    "north": 90.0,
+    "east": 359.91666666666663
+  }
+}

@@ -3,6 +3,7 @@
 
 export const ATATURK_COORDS       = [40.9769, 28.8146]; // İstanbul Atatürk Havalimanı
 export const ADANA_COORDS         = [37.0035, 35.3289];  // Adana Havalimanı
+export const COLLISION_DIST_DEG   = 0.00045;   // ~50m
 export const RTB_BATTERY_THRESHOLD = 15;        // %
 export const LOW_SIGNAL_THRESHOLD  = 30;        // RSSI
 
@@ -42,6 +43,12 @@ export const GEOFENCE_BOUNDS_ADANA = {
   east:  ADANA_COORDS[1] + GEOFENCE_DELTA.east,
 };
 
+const COMPASS_DIRS = ["N","NNE","NE","ENE","E","ESE","SE","SSE","S","SSW","SW","WSW","W","WNW","NW","NNW"];
+export function degToCompass(deg) {
+  const idx = Math.round(((deg % 360) + 360) % 360 / 22.5) % 16;
+  return COMPASS_DIRS[idx];
+}
+
 // 5'li sürülerin uçabileceği formasyonlar — her biri getFormationOffsets'te
 // kendi geometrisine sahip. Kasıtlı olarak "formasyonsuz" bir seçenek yok
 // (bkz. MapWindow.jsx'in "NONE" varsayılan durumu — hiçbir buton seçili
@@ -61,16 +68,13 @@ export const TASK_TYPES = [
   { id:"KALKIS",        label:"Takeoff" },
   { id:"TIRMAN",        label:"Climb" },
   { id:"ROTA_TAKIP",    label:"Route Following" },
+  { id:"LOITER",         label:"Loiter Pattern" },
   { id:"SURUYE_KATIL",  label:"Joining Swarm" },
   { id:"SURUDEN_AYRIL", label:"Leaving Swarm" },
   { id:"NOKTAYA_GIT",   label:"Going to Point" },
   { id:"HEDEFE_GIT",    label:"Going to Target" },
   { id:"HEMEN_DAL",     label:"Diving Now" },
   { id:"PISTE_DON",     label:"Returning to Base" },
-  // hooks/useHybridEngine.js — until a real backend mission POSTed to /plan
-  // becomes "READY" (roadmap/route planning takes time), the aircraft is
-  // still visible/parked but no longer "idle" either; this intermediate
-  // state gets its own label (otherwise it would fall back to "Idle").
   { id:"GOREV_PLANLANIYOR", label:"Planning Mission" },
   // "Çember At" komutu — seçili grup önce çemberin kenar noktasına gider,
   // oraya varınca YENİ bir komut (Hedefe Git/Rota/Üsse Dönüş) verilene kadar
@@ -143,8 +147,6 @@ export function getFormationOffsets(count, mode, spacing = 0.0009) {
   });
 }
 
-const GRID_OFFSET = 0.0010;
-
 export function makeAircraftName(index) {
   const num = String(index + 1).padStart(3, '0');
   return `UNIT-${num}`;
@@ -155,6 +157,10 @@ export function makeAircraftName(index) {
 export function makeTailNumber(index) {
   return `UAV-${String(index + 1).padStart(2, '0')}`;
 }
+
+// Park hâlindeki filo, üssün merkezinde bir ızgara (grid) düzeninde durur —
+// bu, ızgara hücreleri arasındaki derece cinsinden aralık.
+const GRID_OFFSET = 0.0010;
 
 function makeGridCoords(count) {
   const cols = Math.ceil(Math.sqrt(count));

@@ -7,14 +7,40 @@
 // SADECE bu dosyadaki fonksiyonlarda yapılır.
 
 import * as Cesium from "cesium";
+import { feetToMeters } from "./units.js";
+import { HEIGHT_DATUM } from "../config/geodesy.js";
+import {
+  convertHeightMeters,
+  ellipsoidToOperatorMslMeters,
+  operatorMslToEllipsoidMeters,
+} from "./verticalDatum.js";
 
-export function latLngToCartesian([lat, lng], height = 0) {
-  return Cesium.Cartesian3.fromDegrees(lng, lat, height);
+export function latLngToCartesian([lat, lng], height = 0, heightDatum = HEIGHT_DATUM.WGS84_ELLIPSOID) {
+  const ellipsoidHeight = heightDatum === HEIGHT_DATUM.WGS84_ELLIPSOID
+    ? height
+    : convertHeightMeters(height, heightDatum, HEIGHT_DATUM.WGS84_ELLIPSOID, lat, lng);
+  return Cesium.Cartesian3.fromDegrees(lng, lat, ellipsoidHeight ?? height);
 }
 
 export function cartesianToLatLng(cartesian) {
   const carto = Cesium.Cartographic.fromCartesian(cartesian);
   return [Cesium.Math.toDegrees(carto.latitude), Cesium.Math.toDegrees(carto.longitude)];
+}
+
+export function cartesianToGeodetic(cartesian, heightDatum = HEIGHT_DATUM.WGS84_ELLIPSOID) {
+  const cartographic = Cesium.Cartographic.fromCartesian(cartesian);
+  const latitude = Cesium.Math.toDegrees(cartographic.latitude);
+  const longitude = Cesium.Math.toDegrees(cartographic.longitude);
+  const height = heightDatum === HEIGHT_DATUM.WGS84_ELLIPSOID
+    ? cartographic.height
+    : convertHeightMeters(
+        cartographic.height,
+        HEIGHT_DATUM.WGS84_ELLIPSOID,
+        heightDatum,
+        latitude,
+        longitude,
+      );
+  return { latitude, longitude, height, heightDatum };
 }
 
 // Ekran noktasının altındaki zemin ([lat,lng]) — ufuk/gökyüzüne bakarken
@@ -58,9 +84,19 @@ export function pickGroundLatLngWithElevation(viewer, screenPosition) {
   const terrainHit = ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined;
   if (terrainHit) {
     const carto = Cesium.Cartographic.fromCartesian(terrainHit);
+    const latitude = Cesium.Math.toDegrees(carto.latitude);
+    const longitude = Cesium.Math.toDegrees(carto.longitude);
+    const hasRealElevation = typeof viewer.terrainProvider?.hasRealElevationAt === "function"
+      ? viewer.terrainProvider.hasRealElevationAt(latitude, longitude)
+      : !(viewer.terrainProvider instanceof Cesium.EllipsoidTerrainProvider);
     return {
-      latlng: [Cesium.Math.toDegrees(carto.latitude), Cesium.Math.toDegrees(carto.longitude)],
-      elevation: carto.height,
+      latlng: [latitude, longitude],
+      elevation: hasRealElevation
+        ? ellipsoidToOperatorMslMeters(carto.height, latitude, longitude)
+        : null,
+      elevationDatum: HEIGHT_DATUM.EGM96_MSL,
+      renderHeight: carto.height,
+      ellipsoidHeight: carto.height,
     };
   }
   const cartesian = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
@@ -75,9 +111,18 @@ export function pickGroundLatLngWithElevation(viewer, screenPosition) {
 // mevcutsa" — bkz. PRD sözlüğü) ki çağıran taraf yanıltıcı bir "0m" yerine
 // "—" gösterebilsin (bkz. UI-004 / eksikler.md #1).
 export function groundElevationMeters(viewer, [lat, lng]) {
+  if (viewer.terrainProvider instanceof Cesium.EllipsoidTerrainProvider) return null;
+  if (typeof viewer.terrainProvider?.hasRealElevationAt === "function"
+      && !viewer.terrainProvider.hasRealElevationAt(lat, lng)) return null;
   const carto = Cesium.Cartographic.fromDegrees(lng, lat);
   const h = viewer.scene.globe.getHeight(carto);
-  return Number.isFinite(h) ? h : null;
+  return Number.isFinite(h) ? ellipsoidToOperatorMslMeters(h, lat, lng) : null;
+}
+
+export function groundRenderHeightMeters(viewer, [lat, lng]) {
+  const carto = Cesium.Cartographic.fromDegrees(lng, lat);
+  const height = viewer.scene.globe.getHeight(carto);
+  return Number.isFinite(height) ? height : null;
 }
 
 // [lat,lng] noktasının ekran pikseli — kamera arkasında/görünmezse undefined.
@@ -93,39 +138,83 @@ export function worldToWindowPx(viewer, latlng, height = 0) {
 // worldToWindowPx başarısız olursa Infinity döner — "yakınlık" testleri bu
 // durumda güvenle "eşleşme yok" sayabilsin diye (çift tık her zaman yedek kapatma yolu).
 export function pixelDistance(viewer, latlng, screenPosition) {
-  const p = worldToWindowPx(viewer, latlng);
+  const p = worldToWindowPx(viewer, latlng, groundRenderHeightMeters(viewer, latlng) ?? 0);
   if (!p) return Infinity;
   return Math.hypot(p.x - screenPosition.x, p.y - screenPosition.y);
 }
 
-// ac.altitude gerçek metre değeridir (300-15000) — 6km menzilden izlenen bu
-// eğik kamerada ham değer uçakları çerçevenin çok üstüne fırlatır (irtifa,
-// filonun birkaç yüz metrelik yatay yayılımına kıyasla orantısız büyük).
-// Göreli irtifa farkını yine de görünür kılmak için ölçeklenerek kullanılır —
-// simülasyon verisini değil sadece görüntülemeyi etkiler.
+// Cesium renders WGS84 ellipsoid meters. Prefer a vehicle-reported ellipsoid
+// height; otherwise convert the reported EGM96 MSL height at the aircraft's
+// current coordinate. Missing telemetry or an unloaded geoid model is not a
+// valid zero altitude, so the map uses loaded terrain only as a visual fallback.
 //
 // TEK KAYNAK: AircraftLayer.jsx billboard'ları TAM OLARAK bu yükseklikte
 // render eder; MapLasso.jsx'in bounding-box/tıklama hit-test'i de AYNI
 // fonksiyonu kullanmalı — aksi halde hit-test görünmez bir "zemin" (height=0)
 // noktasını, ekranda GERÇEKTEN görünen (yükseltilmiş) billboard'dan farklı bir
 // piksel konumunda değerlendirir; bu sapma özellikle eğik kamerada belirgindir
-// ve bounding-box seçiminin kutunun içindeki uçakları kaçırmasına/kutunun
+// ve bounding-box seçiminin kutunun içindeki uçağı kaçırmasına/kutunun
 // dışındaki bir uçağı yanlışlıkla eşleştirmesine yol açar.
+// MissionRouteLayer.jsx'in kaydedilmiş rota waypoint'lerini (henüz canlı bir
+// uçağa bağlı olmayan, ham irtifa metre değeri) kabaca görsel yükseklikte
+// çizmek için kullandığı basit ölçek — aircraftDisplayHeight'ın GERÇEK
+// MSL/ellipsoid dönüşümünden farklı, sadece yaklaşık bir görsel abartma.
 export const AIRCRAFT_ALTITUDE_DISPLAY_SCALE = 0.05;
-export function aircraftDisplayHeight(ac) {
-  return (ac?.altitude || 0) * AIRCRAFT_ALTITUDE_DISPLAY_SCALE;
+export function aircraftDisplayHeight(ac, viewer = null) {
+  const latitude = ac?.currentCoords?.[0];
+  const longitude = ac?.currentCoords?.[1];
+  if (!Number.isFinite(latitude) || !Number.isFinite(longitude)) return null;
+
+  const ellipsoidFeetRaw = ac?.altitudeEllipsoidFt;
+  if (ellipsoidFeetRaw != null && Number.isFinite(Number(ellipsoidFeetRaw))) {
+    return feetToMeters(Number(ellipsoidFeetRaw));
+  }
+
+  const mslFeetRaw = ac?.altitudeMslFt ?? ac?.altitude;
+  if (mslFeetRaw != null && Number.isFinite(Number(mslFeetRaw))) {
+    const mslFeet = Number(mslFeetRaw);
+    const ellipsoidMeters = operatorMslToEllipsoidMeters(
+      feetToMeters(mslFeet),
+      latitude,
+      longitude,
+    );
+    if (Number.isFinite(ellipsoidMeters)) return ellipsoidMeters;
+  }
+
+  return viewer ? groundRenderHeightMeters(viewer, ac.currentCoords) : null;
+}
+
+export function safeViewerCleanup(viewer, cleanup) {
+  if (!viewer) return;
+  if (typeof viewer.isDestroyed === "function" && viewer.isDestroyed()) return;
+  cleanup();
+}
+
+export function removeCesiumEntities(viewer, entities) {
+  safeViewerCleanup(viewer, () => {
+    entities.forEach(entity => { if (entity) viewer.entities.remove(entity); });
+  });
 }
 
 // Cesium entity id'lerindeki "tür-" önekini ayrıştırır — zone/route/measurement/
 // target katmanlarının hepsi kendi entity'lerini bu kurala göre isimlendirir
 // (bkz. ZoneDrawLayer/RouteDrawLayer/TargetLayer), pointer etkileşim hook'ları
 // (usePointerActions/useLeftClickTool) tek bir yerden aynı sınıflandırmayı kullanır.
+//
+// A route/measurement's clickable footprint is actually 3+ Cesium entities
+// (the visible line, an invisible wide companion line purely for a bigger hit
+// target, and per-vertex point markers) — Cesium's EntityCollection requires
+// every entity's `id` to be UNIQUE, so they can't all literally share
+// `route-<id>`. They instead carry `route-<id>#hit` / `route-<id>#v<index>`;
+// stripping anything from the first `#` onward before matching means every
+// one of them still classifies back to the same drawing.
 export function classifyEntityId(id) {
   if (typeof id !== "string") return null;
-  if (id.startsWith("target-"))      return { kind: "target",      rawId: id.slice("target-".length) };
-  if (id.startsWith("marker-"))      return { kind: "marker",      rawId: id.slice("marker-".length) };
-  if (id.startsWith("zone-"))        return { kind: "zone",        rawId: id.slice("zone-".length) };
-  if (id.startsWith("route-"))       return { kind: "route",       rawId: id.slice("route-".length) };
-  if (id.startsWith("measurement-")) return { kind: "measurement", rawId: id.slice("measurement-".length) };
+  const base = id.split("#")[0];
+  if (base.startsWith("target-"))      return { kind: "target",      rawId: base.slice("target-".length) };
+  if (base.startsWith("marker-"))      return { kind: "marker",      rawId: base.slice("marker-".length) };
+  if (base.startsWith("zone-"))        return { kind: "zone",        rawId: base.slice("zone-".length) };
+  if (base.startsWith("route-"))       return { kind: "route",       rawId: base.slice("route-".length) };
+  if (base.startsWith("measurement-")) return { kind: "measurement", rawId: base.slice("measurement-".length) };
   return null;
 }

@@ -14,11 +14,12 @@
 
 import { useEffect } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, latLngToCartesian } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
+import { getTargetIconCanvas } from "../engine/iconCache.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
-export default function TargetLayer({ viewer, targets, active, onMapClick, onCancel }) {
+export default function TargetLayer({ viewer, targets, active, onMapClick, onCancel, visible = true, showLabels = true }) {
   useScreenSpaceClickHandler(viewer, active, {
     onClick: (e) => {
       const ll = pickGroundLatLng(viewer, e.position);
@@ -30,15 +31,14 @@ export default function TargetLayer({ viewer, targets, active, onMapClick, onCan
   // Kalıcı hedef noktaları — id'ler "target-" önekiyle etiketlenir, MapLasso
   // bu öneki tıklama yönlendirmesinde tanır.
   useEffect(() => {
-    if (!viewer) return;
+    if (!viewer || !visible) return;
     const entities = targets.map(t => viewer.entities.add({
       id: `target-${t.id}`,
       position: latLngToCartesian(t.coordinates),
-      point: {
-        pixelSize: 14,
-        color: Cesium.Color.fromCssColorString(t.properties.color).withAlpha(0.55),
-        outlineColor: Cesium.Color.fromCssColorString(t.properties.color),
-        outlineWidth: 2,
+      billboard: {
+        image: getTargetIconCanvas(t.properties.color),
+        width: 32,
+        height: 32,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
         // height:0 sabitti — derinlik testi kapalı olduğundan (yukarıdaki
         // satır) nokta hiçbir zaman "gizlenmiyordu" ama gerçek arazi
@@ -49,15 +49,15 @@ export default function TargetLayer({ viewer, targets, active, onMapClick, onCan
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
       },
     }));
-    return () => entities.forEach(e => viewer.entities.remove(e));
-  }, [viewer, targets]);
+    return () => removeCesiumEntities(viewer, entities);
+  }, [viewer, targets, visible]);
 
-  const labelItems = targets.map(t => ({
+  const labelItems = visible && showLabels ? targets.map(t => ({
     id: t.id,
     anchor: t.coordinates,
-    label: t.properties.name || "Target",
+    label: t.properties.name ? `TARGET: ${t.properties.name}` : "TARGET",
     className: "cesium-target-label",
-  }));
+  })) : [];
 
   return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }

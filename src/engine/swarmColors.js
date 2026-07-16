@@ -20,7 +20,7 @@ const MAX_CACHE_SIZE = 500;
 // tercih edildi: mevcut semantik renklerin (seçili=cyan, RTB=turuncu,
 // tehlike=kırmızı, başarı=yeşil) hiçbirine yakın değil, bu yüzden nötr
 // durumla aktif bir sürü/uyarı karıştırılmaz, ama artık kolayca göze çarpar.
-const NEUTRAL_COLOR = "#b46bff";
+const NEUTRAL_COLOR = "#64b5ff";
 
 export function getSwarmColor(swarmId) {
   if (swarmId == null) return NEUTRAL_COLOR;
