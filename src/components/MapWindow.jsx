@@ -32,7 +32,7 @@ import { useStableFilteredList } from "../hooks/useStableFilteredList.js";
 import { useVerticalDatum } from "../hooks/useVerticalDatum.js";
 import { useMissionTimeline } from "../hooks/useMissionTimeline.js";
 import { collectSnapCandidates } from "../engine/snapGeometry.js";
-import { analyzeRoutePreflight } from "../engine/routePreflight.js";
+import { analyzeRoutePreflightWithTerrain } from "../engine/routePreflight.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../config/hudConfig.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
@@ -283,12 +283,16 @@ export default function MapWindow() {
   const mapDivRef = useRef(null);
   const { viewer, mapSource } = useCesiumViewer(mapDivRef);
   const verticalDatum = useVerticalDatum();
-  const routePreflightById = useMemo(() => {
-    const entries = renderedRoutes.map(route => [
+  const [routePreflightById, setRoutePreflightById] = useState({});
+  useEffect(() => {
+    let current = true;
+    Promise.all(renderedRoutes.map(async route => [
       route.id,
-      analyzeRoutePreflight(route, renderedZones, viewer),
-    ]);
-    return Object.fromEntries(entries);
+      await analyzeRoutePreflightWithTerrain(route, renderedZones, viewer),
+    ])).then(entries => {
+      if (current) setRoutePreflightById(Object.fromEntries(entries));
+    });
+    return () => { current = false; };
   }, [renderedRoutes, renderedZones, viewer]);
 
   // Selected airport (persistent tooltip) — see AirportLayer.jsx. Lives here
@@ -300,7 +304,7 @@ export default function MapWindow() {
   // ── Harita etkileşim ref'leri (MapLasso) + orta çift-tık/ölçüm menüsü state'i —
   // bkz. hooks/useMapInteractions.js
   const {
-    mouseCoord, mouseElevation,
+    mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
@@ -320,9 +324,21 @@ export default function MapWindow() {
     setExpanderOpen,
   });
 
-  const cursorEllipsoidHeight = mouseCoord && Number.isFinite(mouseElevation)
-    ? operatorMslToEllipsoidMeters(mouseElevation, mouseCoord[0], mouseCoord[1])
-    : null;
+  const cursorEllipsoidHeight = Number.isFinite(mouseTerrainSample?.ellipsoidHeightMeters)
+    ? mouseTerrainSample.ellipsoidHeightMeters
+    : mouseCoord && Number.isFinite(mouseElevation)
+      ? operatorMslToEllipsoidMeters(mouseElevation, mouseCoord[0], mouseCoord[1])
+      : null;
+  const cursorUnavailableLabel = mouseTerrainSample?.status === "PENDING"
+    ? "LOADING"
+    : mouseTerrainSample?.status === "DATUM_PENDING" ? "CALIBRATING" : "UNAVAILABLE";
+  const cursorAltitudeText = hudConfig.datumMode === DATUM_DISPLAY_MODE.WGS84
+    ? (cursorEllipsoidHeight == null ? cursorUnavailableLabel : `${Math.round(cursorEllipsoidHeight)} m`)
+    : hudConfig.datumMode === DATUM_DISPLAY_MODE.EGM96
+      ? (mouseElevation == null ? cursorUnavailableLabel : `${Math.round(mouseElevation)} m`)
+      : mouseElevation == null || cursorEllipsoidHeight == null
+        ? cursorUnavailableLabel
+        : `${Math.round(mouseElevation)} / ${Math.round(cursorEllipsoidHeight)} m`;
 
   const selectTool = { active: interactionMode === "SELECT", toggle: () => toggle("SELECT") };
 
@@ -944,15 +960,7 @@ export default function MapWindow() {
               ? "GROUND WGS84 h"
               : hudConfig.datumMode === DATUM_DISPLAY_MODE.EGM96
                 ? "GROUND MSL (EGM96)"
-                : "GROUND EGM96 / WGS84"}: <span>{
-              mouseElevation == null
-                ? "—"
-                : hudConfig.datumMode === DATUM_DISPLAY_MODE.WGS84
-                  ? (cursorEllipsoidHeight == null ? "—" : `${Math.round(cursorEllipsoidHeight)} m`)
-                  : hudConfig.datumMode === DATUM_DISPLAY_MODE.EGM96
-                    ? `${Math.round(mouseElevation)} m`
-                    : `${Math.round(mouseElevation)} / ${cursorEllipsoidHeight == null ? "—" : Math.round(cursorEllipsoidHeight)} m`
-            }</span>
+                : "GROUND EGM96 / WGS84"}: <span>{cursorAltitudeText}</span>
           </div>
         )}
         <div className="bottom-bar__item" title="WGS84 horizontal/ECEF; operator heights use EGM96 mean sea level">
@@ -974,6 +982,18 @@ export default function MapWindow() {
               : "No local map tiles and no network reachable — showing the low-resolution bundled offline basemap."
           }>
             MAP SRC: <span>{mapSource.imagery === "online" ? "ONLINE (no local tiles)" : "OFFLINE (bundled, low-res)"}</span>
+          </div>
+        )}
+        {mapSource.terrain && (
+          <div
+            className={`bottom-bar__item ${mapSource.terrain.global?.realElevation ? "" : "bottom-bar__item--warning"}`}
+            title={mapSource.terrain.global?.realElevation
+              ? `${mapSource.terrain.global.label}; ${mapSource.terrain.regional?.label ?? "no regional override"}`
+              : "Real global terrain is unavailable. The ellipsoid is used only to render the globe; elevation is not reported as terrain."}
+          >
+            TERRAIN: <span>{mapSource.terrain.global?.realElevation
+              ? `${mapSource.terrain.global.delivery} GLOBAL${mapSource.terrain.regional?.availability === "CONFIGURED" ? " + REGIONAL" : ""}`
+              : "UNAVAILABLE"}</span>
           </div>
         )}
         {(() => {

@@ -147,12 +147,14 @@ function dominantClusterHeading(group) {
 }
 
 function hasGuidanceTarget(ac) {
+  const target = ac?.mission?.activeWaypoint?.coordinate;
   return Boolean(
-    ac?.moving &&
+    ac?.mission?.status === "ACTIVE" &&
+    !ac?.telemetry?.stale &&
     Array.isArray(ac.currentCoords) &&
-    Array.isArray(ac.targetCoords) &&
-    (Math.abs(ac.currentCoords[0] - ac.targetCoords[0]) > 1e-8 ||
-      Math.abs(ac.currentCoords[1] - ac.targetCoords[1]) > 1e-8)
+    Array.isArray(target) &&
+    (Math.abs(ac.currentCoords[0] - target[0]) > 1e-8 ||
+      Math.abs(ac.currentCoords[1] - target[1]) > 1e-8)
   );
 }
 
@@ -465,11 +467,12 @@ export default function AircraftLayer({
             const shouldShow = showRouteGuidanceRef.current && hasGuidanceTarget(ac);
             guidance.show = shouldShow;
             if (shouldShow) {
+              const target = ac.mission.activeWaypoint.coordinate;
               const scratch = guidanceScratchPoolRef.current.get(ac.id);
               const height = displayHeight(ac, viewer);
               Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], height, undefined, scratch[0]);
-              const targetHeight = groundRenderHeightMeters(viewer, ac.targetCoords) ?? 0;
-              Cesium.Cartesian3.fromDegrees(ac.targetCoords[1], ac.targetCoords[0], targetHeight, undefined, scratch[1]);
+              const targetHeight = groundRenderHeightMeters(viewer, target) ?? 0;
+              Cesium.Cartesian3.fromDegrees(target[1], target[0], targetHeight, undefined, scratch[1]);
               guidance.positions = [scratch[0], scratch[1]];
               guidance.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.72);
             }

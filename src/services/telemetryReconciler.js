@@ -5,6 +5,7 @@ import { detectCollisionsGrid } from "../engine/spatialGrid.js";
 const DEFAULT_TRAIL_POINT_LIMIT = 600;
 const MIN_TRAIL_DISTANCE_METERS = 1;
 const STATIONARY_POSITION_TOLERANCE_METERS = 3;
+const STATIONARY_ALTITUDE_TOLERANCE_FEET = 10;
 const MAX_TRAIL_SAMPLE_GAP_MS = 5000;
 const COLLISION_HORIZONTAL_METERS = 50;
 const COLLISION_VERTICAL_METERS = 30;
@@ -38,6 +39,23 @@ function validLongitude(value) {
 function normalizeHeading(value) {
   if (!Number.isFinite(value) || value === 655.35 || value === 36000) return null;
   return ((value % 360) + 360) % 360;
+}
+
+function messageTimestamp(message) {
+  for (const field of ["timeUnixUsec", "timeUsec", "usec", "timeBootMs"]) {
+    if (message?.[field] != null) return { field, value: String(message[field]) };
+  }
+  return null;
+}
+
+function setPrioritized(update, field, value, source, priority, sourceTime) {
+  if (!Number.isFinite(value)) return;
+  const priorityField = `_${field}Priority`;
+  if ((update[priorityField] ?? Number.NEGATIVE_INFINITY) > priority) return;
+  update[field] = value;
+  update[priorityField] = priority;
+  update[`${field}Source`] = source;
+  update[`${field}SourceTimestamp`] = sourceTime;
 }
 
 function haversineMeters(a, b) {
@@ -108,7 +126,6 @@ function makeAircraft(sysid, now) {
     tailNumber: makeTailNumber(sysid - 1),
     origin: null,
     currentCoords: null,
-    targetCoords: null,
     waypoints: [],
     speed: null,
     airspeed: null,
@@ -158,7 +175,14 @@ function setPosition(update, lat, lon, options = {}) {
   if (!validLatitude(lat) || !validLongitude(lon)) return;
   update.currentCoords = [lat, lon];
   update.hasPosition = true;
-  if (Number.isFinite(options.altitudeMslFt)) update.altitudeMslFt = options.altitudeMslFt;
+  setPrioritized(
+    update,
+    "altitudeMslFt",
+    options.altitudeMslFt,
+    options.altitudeSource,
+    options.altitudePriority ?? 0,
+    options.sourceTimestamp,
+  );
   if (Number.isFinite(options.altitudeEllipsoidFt)) update.altitudeEllipsoidFt = options.altitudeEllipsoidFt;
   if (Number.isFinite(options.relativeAltitudeFt)) update.relativeAltitudeFt = options.relativeAltitudeFt;
   if (Number.isFinite(options.speedKmh)) update.speed = options.speedKmh;
@@ -177,6 +201,7 @@ function collectUpdates(frames) {
     update.signed = Boolean(frame.signed);
     update.signatureVerified = Boolean(frame.signatureVerified);
     const message = frame.message;
+    const sourceTime = messageTimestamp(message);
 
     switch (frame.messageName) {
       case "GLOBAL_POSITION_INT":
@@ -186,6 +211,9 @@ function collectUpdates(frames) {
           speedKmh: Math.hypot(message.vx, message.vy) / 100 * 3.6,
           climbRateMps: -message.vz / 100,
           headingDeg: message.hdg === 65535 ? null : message.hdg / 100,
+          altitudeSource: "MAVLink GLOBAL_POSITION_INT.alt",
+          altitudePriority: 30,
+          sourceTimestamp: sourceTime,
         });
         break;
       case "GPS_RAW_INT":
@@ -199,6 +227,9 @@ function collectUpdates(frames) {
             altitudeEllipsoidFt: update.altitudeEllipsoidFt,
             speedKmh: message.vel === 65535 ? null : message.vel / 100 * 3.6,
             headingDeg: message.cog === 65535 ? null : message.cog / 100,
+            altitudeSource: `MAVLink ${frame.messageName}.alt`,
+            altitudePriority: 20,
+            sourceTimestamp: sourceTime,
           });
         }
         update.gpsFixType = finite(message.fixType);
@@ -213,12 +244,12 @@ function collectUpdates(frames) {
       case "VFR_HUD":
         if (Number.isFinite(message.groundspeed)) update.speed = message.groundspeed * 3.6;
         if (Number.isFinite(message.airspeed) && message.airspeed >= 0) update.airspeed = message.airspeed * 3.6;
-        if (Number.isFinite(message.alt)) update.altitudeMslFt = metersToFeet(message.alt);
+        setPrioritized(update, "altitudeMslFt", metersToFeet(message.alt), "MAVLink VFR_HUD.alt", 10, sourceTime);
         if (Number.isFinite(message.climb)) update.climbRate = message.climb;
         if (update.heading == null) update.heading = normalizeHeading(message.heading);
         break;
       case "ALTITUDE":
-        if (Number.isFinite(message.altitudeAmsl)) update.altitudeMslFt = metersToFeet(message.altitudeAmsl);
+        setPrioritized(update, "altitudeMslFt", metersToFeet(message.altitudeAmsl), "MAVLink ALTITUDE.altitudeAmsl", 40, sourceTime);
         if (Number.isFinite(message.altitudeRelative)) update.relativeAltitudeFt = metersToFeet(message.altitudeRelative);
         if (Number.isFinite(message.altitudeTerrain)) update.terrainAltitudeFt = metersToFeet(message.altitudeTerrain);
         if (Number.isFinite(message.bottomClearance)) update.bottomClearanceFt = metersToFeet(message.bottomClearance);
@@ -269,9 +300,13 @@ export function mergeMavlinkMessages(state, frames, lastSeenAt, now = Date.now()
     ac.mavlinkVersion = update.protocolVersion ?? ac.mavlinkVersion;
     ac.signedTelemetry = update.signed ?? ac.signedTelemetry ?? false;
     ac.signatureVerified = update.signatureVerified ?? ac.signatureVerified ?? false;
+    const previousAltitudeMslFt = ac.altitudeMslFt;
+    const previousAltitudeSource = ac.altitudeMslFtSource;
+    const previousAltitudeSourceTimestamp = ac.altitudeMslFtSourceTimestamp;
 
     for (const [key, value] of Object.entries(update)) {
-      if (["sysid", "componentIds", "hasPosition", "protocolVersion", "signed", "signatureVerified"].includes(key)) continue;
+      if (["sysid", "componentIds", "hasPosition", "protocolVersion", "signed", "signatureVerified"].includes(key)
+          || key.startsWith("_")) continue;
       if (value !== undefined) ac[key] = value;
     }
 
@@ -293,6 +328,37 @@ export function mergeMavlinkMessages(state, frames, lastSeenAt, now = Date.now()
         ac.altitudeEllipsoidFt,
       ], now);
     }
+    const stationaryVertical = ac.landedState === 1
+      || ((finite(ac.speed) ?? 0) < 1 && Math.abs(finite(ac.climbRate) ?? 0) < 0.3);
+    if (stationaryVertical
+        && Number.isFinite(update.altitudeMslFt)
+        && Number.isFinite(previousAltitudeMslFt)
+        && Math.abs(update.altitudeMslFt - previousAltitudeMslFt) < STATIONARY_ALTITUDE_TOLERANCE_FEET) {
+      ac.altitudeMslFt = previousAltitudeMslFt;
+      ac.altitudeMslFtSource = previousAltitudeSource;
+      ac.altitudeMslFtSourceTimestamp = previousAltitudeSourceTimestamp;
+    }
+    ac.altitudeState = {
+      msl: Number.isFinite(ac.altitudeMslFt) ? {
+        valueFeet: ac.altitudeMslFt,
+        datum: "EGM96_MSL",
+        source: ac.altitudeMslFtSource ?? null,
+        sourceTimestamp: ac.altitudeMslFtSourceTimestamp ?? null,
+        receivedAt: now,
+      } : null,
+      ellipsoid: Number.isFinite(ac.altitudeEllipsoidFt) ? {
+        valueFeet: ac.altitudeEllipsoidFt,
+        datum: "WGS84_ELLIPSOID",
+        source: "MAVLink GPS_RAW_INT.altEllipsoid",
+        receivedAt: now,
+      } : null,
+      relative: Number.isFinite(ac.relativeAltitudeFt) ? {
+        valueFeet: ac.relativeAltitudeFt,
+        datum: "RELATIVE_TO_HOME",
+        source: "MAVLink GLOBAL_POSITION_INT.relativeAlt",
+        receivedAt: now,
+      } : null,
+    };
     ac.altitude = ac.altitudeMslFt;
     const speed = finite(ac.speed);
     ac.moving = ac.landedState === 1 ? false : speed != null && speed >= 1;

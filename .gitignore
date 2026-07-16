@@ -36,6 +36,10 @@ simülasyon-backend/venv/
 venv/
 kinematik/venv/
 
+# Global quantized-mesh terrain is a deployment dataset (millions of tiles),
+# mounted or mirrored locally and never stored in the source repository.
+public/assets/terrain-global/
+
 # Python bytecode cache — çalıştırılan yorumlayıcıya göre değişir, kaynak değil.
 __pycache__/
 *.pyc

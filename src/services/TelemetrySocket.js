@@ -1,68 +1,61 @@
-// Framework-independent WebSocket transport for complete MAVLink byte frames.
-// It reconnects with exponential backoff after an unexpected disconnect and
-// never reconnects after an intentional disconnect.
-//
-// LATEST-WINS BACKPRESSURE: 250 uçak @ 30Hz'de sunucu ~33ms'de bir mesaj
-// yayınlar. Eskiden onmessage her mesajı ANINDA decode edip onFrame'e
-// veriyordu — ana thread bir tick'te 33ms'i aşarsa (ağır bir render karesi,
-// GC duraklaması vb.) tarayıcının kendi mesaj kuyruğu birikir ve uygulama
-// gerçek zamandan (arkadan) kopar, sonraki her mesaj bir öncekinin işlenmesini
-// beklemek zorunda kalır. Düzeltme: onmessage SADECE en son gelen ArrayBuffer'ı
-// bir değişkende saklar; asıl decode+dispatch işi requestAnimationFrame ile
-// (render döngüsüyle aynı hızda, kare başına en fazla bir kez) yapılır — ARADA
-// gelmiş bayat mesajlar sessizce ATLANIR, her zaman sadece EN GÜNCEL durum
-// işlenir. Atlanan mesaj sayısı `getDroppedMessageCount()` ile izlenebilir.
-
 import { decodeMavlinkBatch } from "./mavlinkDecoder.js";
 
 const BACKOFF_INITIAL_MS = 500;
-const BACKOFF_MAX_MS = 10000;
+const BACKOFF_MAX_MS = 10_000;
 const BACKOFF_JITTER = 0.2;
+const MAX_QUEUED_BUFFERS = 2048;
+const MAX_BUFFERS_PER_FRAME = 8;
 
-export const WS_STATUS = {
+export const WS_STATUS = Object.freeze({
   IDLE: "IDLE",
   CONNECTING: "CONNECTING",
   OPEN: "OPEN",
   RECONNECTING: "RECONNECTING",
   CLOSED: "CLOSED",
-  // Reserved for protocol or authenticated-transport failures surfaced by callers.
   FAILED: "FAILED",
-};
+});
 
+/**
+ * Ordered MAVLink WebSocket transport.
+ *
+ * Complete WebSocket messages are decoded in arrival order. Batches are
+ * drained on animation frames to avoid monopolizing the UI thread, but they
+ * are never replaced by newer position data because the same batch may carry
+ * one-shot mission and command events.
+ */
 export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) {
   let socket = null;
   let status = WS_STATUS.IDLE;
   let backoffMs = BACKOFF_INITIAL_MS;
   let reconnectTimer = null;
   let intentionallyClosed = false;
-
-  // Latest-wins backpressure durumu (bkz. dosya başı yorumu).
-  let pendingBuffer = null;
   let rafId = null;
-  let droppedMessageCount = 0;
+  let forcedFlushCount = 0;
+  const pendingBuffers = [];
 
-  const processPending = () => {
-    rafId = requestAnimationFrame(processPending);
-    if (!pendingBuffer) return;
-    const buffer = pendingBuffer;
-    pendingBuffer = null;
-    // decodeTelemetryBatch kendi içinde bozuk/eksik çerçeveleri zaten atlıyor
-    // (asla fırlatmaz) — yine de tamamen beklenmedik bir istisnaya karşı
-    // (örn. buffer hiç ArrayBuffer değilse) döngüyü kesmeden sadece bu
-    // mesajı yoksay.
-    let messages;
-    try {
-      messages = decodeMavlinkBatch(buffer);
-    } catch {
-      return;
-    }
-    if (messages.length > 0) onMessages?.(messages);
-  };
-
-  const setStatus = (next) => {
+  const setStatus = next => {
     if (status === next) return;
     status = next;
     onStatusChange?.(next);
+  };
+
+  const flushPending = (limit = MAX_BUFFERS_PER_FRAME) => {
+    const frames = [];
+    const count = Math.min(limit, pendingBuffers.length);
+    for (let index = 0; index < count; index += 1) {
+      const buffer = pendingBuffers.shift();
+      try {
+        frames.push(...decodeMavlinkBatch(buffer));
+      } catch {
+        // Reject only the malformed transport message; preserve later frames.
+      }
+    }
+    if (frames.length > 0) onMessages?.(frames);
+  };
+
+  const processPending = () => {
+    rafId = requestAnimationFrame(processPending);
+    flushPending();
   };
 
   const scheduleReconnect = () => {
@@ -82,7 +75,7 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
     setStatus(WS_STATUS.CONNECTING);
     try {
       socket = new WebSocket(url);
-      socket.binaryType = "arraybuffer"; // event.data doğrudan ArrayBuffer olsun — Blob'a çevirmek için ekstra async adım gerekmesin
+      socket.binaryType = "arraybuffer";
     } catch {
       scheduleReconnect();
       return;
@@ -92,21 +85,14 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
       backoffMs = BACKOFF_INITIAL_MS;
       setStatus(WS_STATUS.OPEN);
     };
-
-    socket.onmessage = (event) => {
-      // Decode/dispatch BURADA yapılmaz — sadece en son ArrayBuffer saklanır,
-      // asıl işleme processPending'in requestAnimationFrame döngüsünde olur
-      // (bkz. dosya başı "LATEST-WINS BACKPRESSURE" yorumu). Önceki, henüz
-      // işlenmemiş bir mesaj varsa (rAF'ın işleyemediği kadar hızlı geldiyse)
-      // o bayat mesaj sessizce üzerine yazılıp atlanmış sayılır.
-      if (pendingBuffer) droppedMessageCount++;
-      pendingBuffer = event.data;
+    socket.onmessage = event => {
+      pendingBuffers.push(event.data);
+      if (pendingBuffers.length >= MAX_QUEUED_BUFFERS) {
+        forcedFlushCount += 1;
+        flushPending(Number.POSITIVE_INFINITY);
+      }
     };
-
-    socket.onerror = () => {
-      // onclose zaten peşinden gelir, burada ekstra bir şey yapmaya gerek yok
-    };
-
+    socket.onerror = () => {};
     socket.onclose = () => {
       socket = null;
       if (!intentionallyClosed) scheduleReconnect();
@@ -123,8 +109,11 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
     intentionallyClosed = true;
     clearTimeout(reconnectTimer);
     backoffMs = BACKOFF_INITIAL_MS;
-    if (rafId != null) { cancelAnimationFrame(rafId); rafId = null; }
-    pendingBuffer = null;
+    if (rafId != null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    pendingBuffers.length = 0;
     if (socket) {
       socket.onopen = null;
       socket.onmessage = null;
@@ -136,9 +125,7 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
     setStatus(WS_STATUS.CLOSED);
   };
 
-  // getDroppedMessageCount: ileride bir perf HUD'da gösterilebilecek, ana
-  // thread'in mesaj yetiştiremediği (latest-wins tarafından atlanan) mesaj sayısı.
-  const send = (bytes) => {
+  const send = bytes => {
     if (!socket || socket.readyState !== WebSocket.OPEN) return false;
     socket.send(bytes);
     return true;
@@ -148,7 +135,9 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
     connect,
     disconnect,
     send,
-    getDroppedMessageCount: () => droppedMessageCount,
+    getDroppedMessageCount: () => 0,
+    getForcedFlushCount: () => forcedFlushCount,
+    getQueuedMessageCount: () => pendingBuffers.length,
     getStatus: () => status,
   };
 }

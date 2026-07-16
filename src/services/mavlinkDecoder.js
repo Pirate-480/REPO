@@ -1,6 +1,7 @@
 import { MSG_ID_MAGIC_NUMBER } from "mavlink-mappings/dist/lib/magic-numbers.js";
 import * as minimal from "mavlink-mappings/dist/lib/minimal.js";
 import * as common from "mavlink-mappings/dist/lib/common.js";
+import * as standard from "mavlink-mappings/dist/lib/standard.js";
 import * as ardupilotmega from "mavlink-mappings/dist/lib/ardupilotmega.js";
 
 const MAVLINK_V2_STX = 0xfd;
@@ -14,7 +15,7 @@ const SUPPORTED_INCOMPAT_FLAGS = MAVLINK_IFLAG_SIGNED;
 
 function buildMessageRegistry() {
   const registry = new Map();
-  for (const dialect of [minimal, common, ardupilotmega]) {
+  for (const dialect of [minimal, standard, common, ardupilotmega]) {
     for (const value of Object.values(dialect)) {
       if (typeof value !== "function" || !Object.hasOwn(value, "MSG_ID")) continue;
       if (!registry.has(value.MSG_ID)) registry.set(value.MSG_ID, value);
@@ -113,7 +114,7 @@ function frameMetadata(bytes, offset, version) {
  * Decode complete MAVLink frames contained in a WebSocket message.
  *
  * MAVLink 2 is preferred; MAVLink 1 is accepted as a compatibility fallback.
- * Valid messages from the minimal, common, and ArduPilotMega dialects are
+ * Valid messages from the minimal, standard, common, and ArduPilotMega dialects are
  * decoded. Unknown or unsupported messages are skipped without losing frame
  * synchronization. Signed frames are parsed and marked, but signature
  * verification remains the responsibility of the authenticated transport.
@@ -187,6 +188,6 @@ export function decodeMavlinkBatch(arrayBuffer) {
 
 export const MAVLINK_DIALECT_SUPPORT = Object.freeze({
   protocolVersions: [2, 1],
-  dialects: ["minimal", "common", "ardupilotmega"],
+  dialects: ["minimal", "standard", "common", "ardupilotmega"],
   decodedMessageCount: MESSAGE_BY_ID.size,
 });

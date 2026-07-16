@@ -13,6 +13,8 @@
 // billboards, so the global catalog does not become global marker clutter.
 
 const AIRPORTS_CSV_URL = "assets/airports.csv";
+const AIRPORT_TILE_ROOT = import.meta.env?.VITE_AIRPORT_TILE_URL?.trim() || "assets/airports-tiles";
+const MAX_TILE_CACHE = 192;
 
 const COLUMNS = [
   "id", "ident", "type", "name", "latitude_deg", "longitude_deg", "elevation_ft",
@@ -94,6 +96,115 @@ export function parseAirportsCsv(text) {
 
 let cachedAirports = null;
 let inFlight = null;
+let manifestPromise = null;
+const airportTileCache = new Map();
+const airportTileRequests = new Map();
+
+function clamp(value, minimum, maximum) {
+  return Math.min(maximum, Math.max(minimum, value));
+}
+
+function tileX(longitude, zoom) {
+  const count = 2 ** (zoom + 1);
+  return clamp(Math.floor(((longitude + 180) / 360) * count), 0, count - 1);
+}
+
+function tileY(latitude, zoom) {
+  const count = 2 ** zoom;
+  return clamp(Math.floor(((latitude + 90) / 180) * count), 0, count - 1);
+}
+
+export function airportTileKeysForBounds(bounds, zoom) {
+  const south = clamp(Number(bounds.south), -90, 90);
+  const north = clamp(Number(bounds.north), -90, 90);
+  const west = clamp(Number(bounds.west), -180, 180);
+  const east = clamp(Number(bounds.east), -180, 180);
+  if (![south, north, west, east].every(Number.isFinite)) return [];
+
+  const longitudeRanges = west <= east ? [[west, east]] : [[west, 180], [-180, east]];
+  const keys = new Set();
+  const firstY = tileY(Math.min(south, north), zoom);
+  const lastY = tileY(Math.max(south, north), zoom);
+  for (const [rangeWest, rangeEast] of longitudeRanges) {
+    const firstX = tileX(rangeWest, zoom);
+    const lastX = tileX(rangeEast, zoom);
+    for (let x = firstX; x <= lastX; x += 1) {
+      for (let y = firstY; y <= lastY; y += 1) keys.add(`${zoom}/${x}/${y}`);
+    }
+  }
+  return Array.from(keys);
+}
+
+export function airportTileZoomForCameraHeight(heightMeters) {
+  if (heightMeters > 5_000_000) return 1;
+  if (heightMeters > 1_000_000) return 2;
+  if (heightMeters > 250_000) return 3;
+  return 4;
+}
+
+function expandAirportRecord(record) {
+  return {
+    id: record[0], ident: record[1], type: record[2], name: record[3],
+    coordinates: [record[4], record[5]], elevationFt: record[6],
+    country: record[7], region: record[8], municipality: record[9],
+    scheduledService: record[10] === 1, icao: record[11], iata: record[12],
+  };
+}
+
+async function loadAirportManifest() {
+  if (!manifestPromise) {
+    manifestPromise = fetch(`${AIRPORT_TILE_ROOT}/manifest.json`)
+      .then(response => (response.ok ? response.json() : Promise.reject(new Error(`${response.status}`))))
+      .then(manifest => {
+        if (manifest.format !== "suru-airport-pyramid-1" || manifest.projection !== "EPSG:4326") {
+          throw new Error("Unsupported airport tile manifest");
+        }
+        return manifest;
+      })
+      .catch(error => {
+        console.warn("Tiled airport catalogue unavailable; using the real CSV fallback.", error);
+        return null;
+      });
+  }
+  return manifestPromise;
+}
+
+function rememberTile(key, records) {
+  airportTileCache.delete(key);
+  airportTileCache.set(key, records);
+  while (airportTileCache.size > MAX_TILE_CACHE) {
+    airportTileCache.delete(airportTileCache.keys().next().value);
+  }
+  return records;
+}
+
+async function loadAirportTile(key) {
+  if (airportTileCache.has(key)) return rememberTile(key, airportTileCache.get(key));
+  if (airportTileRequests.has(key)) return airportTileRequests.get(key);
+  const request = fetch(`${AIRPORT_TILE_ROOT}/${key}.json`)
+    .then(response => (response.ok ? response.json() : response.status === 404 ? [] : Promise.reject(new Error(`${response.status}`))))
+    .then(records => rememberTile(key, records.map(expandAirportRecord)))
+    .finally(() => airportTileRequests.delete(key));
+  airportTileRequests.set(key, request);
+  return request;
+}
+
+export async function loadAirportsForView(bounds, cameraHeightMeters) {
+  const manifest = await loadAirportManifest();
+  if (!manifest) {
+    const airports = await loadAirports();
+    return airports.filter(airport => {
+      const [latitude, longitude] = airport.coordinates;
+      const longitudeVisible = bounds.west <= bounds.east
+        ? longitude >= bounds.west && longitude <= bounds.east
+        : longitude >= bounds.west || longitude <= bounds.east;
+      return latitude >= bounds.south && latitude <= bounds.north && longitudeVisible;
+    });
+  }
+  const zoom = airportTileZoomForCameraHeight(cameraHeightMeters);
+  const keys = airportTileKeysForBounds(bounds, zoom);
+  return (await Promise.all(keys.map(loadAirportTile))).flat();
+}
 
 function parseAirportsOffThread(text) {
   if (typeof Worker === "undefined") return Promise.resolve(parseAirportsCsv(text));

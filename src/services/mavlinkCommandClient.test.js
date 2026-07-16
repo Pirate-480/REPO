@@ -21,28 +21,46 @@ describe("createMavlinkCommandClient", () => {
 
   it("resolves a command only after the target aircraft acknowledges it", async () => {
     const sent = [];
-    const client = createMavlinkCommandClient({ send: bytes => (sent.push(bytes), true) });
+    const events = [];
+    const client = createMavlinkCommandClient({
+      send: bytes => (sent.push(bytes), true),
+      onEvent: event => events.push(event),
+    });
     const pending = client.sendCommandLong({ targetSystem: 7, command: MavCmd.NAV_RETURN_TO_LAUNCH });
     expect(decodeMavlinkBatch(sent[0])[0].messageName).toBe("COMMAND_LONG");
 
     client.handleFrames([commandAck(7, MavCmd.NAV_RETURN_TO_LAUNCH)]);
     await expect(pending).resolves.toMatchObject({ ok: true, acknowledged: true, targetSystem: 7 });
+    expect(events.map(event => event.type)).toEqual(["COMMAND_REQUESTED", "COMMAND_ACKNOWLEDGED"]);
+    expect(events[0].commandId).toBe(events[1].commandId);
   });
 
   it("retries a command and rejects after its bounded timeout", async () => {
     vi.useFakeTimers();
     const send = vi.fn(() => true);
-    const client = createMavlinkCommandClient({ send, ackTimeoutMs: 50, retries: 1 });
+    const events = [];
+    const client = createMavlinkCommandClient({
+      send, ackTimeoutMs: 50, retries: 1, onEvent: event => events.push(event),
+    });
     const pending = client.sendCommandLong({ targetSystem: 8, command: MavCmd.NAV_RETURN_TO_LAUNCH });
     const assertion = expect(pending).rejects.toThrow("timed out");
     await vi.advanceTimersByTimeAsync(101);
     await assertion;
     expect(send).toHaveBeenCalledTimes(2);
+    expect(events.map(event => event.type)).toEqual([
+      "COMMAND_REQUESTED",
+      "COMMAND_RETRYING",
+      "COMMAND_TIMEOUT",
+    ]);
   });
 
   it("uploads requested mission items and accepts the vehicle mission ACK", async () => {
     const sent = [];
-    const client = createMavlinkCommandClient({ send: bytes => (sent.push(bytes), true) });
+    const events = [];
+    const client = createMavlinkCommandClient({
+      send: bytes => (sent.push(bytes), true),
+      onEvent: event => events.push(event),
+    });
     const pending = client.uploadMission({
       targetSystem: 9,
       items: [{
@@ -67,6 +85,10 @@ describe("createMavlinkCommandClient", () => {
       message: { type: MavMissionResult.ACCEPTED },
     }]);
     await expect(pending).resolves.toMatchObject({ ok: true, acknowledged: true, targetSystem: 9 });
+    expect(events.map(event => event.type)).toEqual([
+      "MISSION_UPLOAD_REQUESTED",
+      "MISSION_UPLOAD_ACKNOWLEDGED",
+    ]);
   });
 
   it("falls back to legacy MISSION_ITEM when the vehicle requests it", async () => {

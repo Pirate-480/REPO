@@ -1,5 +1,5 @@
 import { polylineLengthMeters, segmentIntersectsPolygon } from "./geometry.js";
-import { groundElevationMeters } from "./cesiumInteraction.js";
+import { sampleTerrainHeight } from "./terrainSampling.js";
 
 const MIN_CLEARANCE_M = 60;
 
@@ -12,7 +12,7 @@ function warn(severity, label, detail) {
   return { severity, label, detail };
 }
 
-export function analyzeRoutePreflight(route, zones = [], viewer = null) {
+export function analyzeRoutePreflight(route, zones = [], terrainSamples = []) {
   const coordinates = route?.coordinates ?? [];
   const altitudes = routeAltitudes(route);
   const totalDistanceMeters = polylineLengthMeters(coordinates);
@@ -41,10 +41,10 @@ export function analyzeRoutePreflight(route, zones = [], viewer = null) {
   let minClearanceMeters = null;
   if (!hasAltitudeProfile) {
     warnings.push(warn("warning", "Missing altitude profile", "Add waypoint altitudes before dispatch"));
-  } else if (viewer) {
+  } else if (terrainSamples.length > 0) {
     const clearanceSamples = coordinates
       .map((coord, index) => {
-        const terrain = groundElevationMeters(viewer, coord);
+        const terrain = terrainSamples[index]?.orthometricHeightMeters;
         const altitude = Number(altitudes[index]);
         return Number.isFinite(terrain) ? altitude - terrain : null;
       })
@@ -75,4 +75,12 @@ export function analyzeRoutePreflight(route, zones = [], viewer = null) {
     warnings,
     ok: warnings.every(item => item.severity !== "danger"),
   };
+}
+
+export async function analyzeRoutePreflightWithTerrain(route, zones = [], viewer = null) {
+  const coordinates = route?.coordinates ?? [];
+  const terrainSamples = viewer
+    ? await Promise.all(coordinates.map(coordinate => sampleTerrainHeight(viewer, coordinate)))
+    : [];
+  return analyzeRoutePreflight(route, zones, terrainSamples);
 }

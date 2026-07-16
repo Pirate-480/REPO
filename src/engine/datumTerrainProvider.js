@@ -1,9 +1,10 @@
 import * as Cesium from "cesium";
-import { geoidSeparationMeters } from "./verticalDatum.js";
+import { HEIGHT_DATUM } from "../config/geodesy.js";
+import { convertHeightMeters } from "./verticalDatum.js";
 
 const MAX_QUANTIZED_HEIGHT = 32767;
 
-function calibrateQuantizedMesh(source, tilingScheme, x, y, level) {
+function calibrateQuantizedMesh(source, tilingScheme, x, y, level, sourceDatum) {
   if (!source?._quantizedVertices || !source?._heightValues) return source;
 
   const rectangle = tilingScheme.tileXYToRectangle(x, y, level);
@@ -23,13 +24,16 @@ function calibrateQuantizedMesh(source, tilingScheme, x, y, level) {
       source._maximumHeight,
       source._heightValues[index] / MAX_QUANTIZED_HEIGHT,
     );
-    const separation = geoidSeparationMeters(
-      "EGM2008",
+    const ellipsoidHeight = convertHeightMeters(
+      sourceHeight,
+      sourceDatum,
+      HEIGHT_DATUM.WGS84_ELLIPSOID,
       Cesium.Math.toDegrees(latitude),
       Cesium.Math.toDegrees(longitude),
     );
-    if (separation == null) return source;
-    const ellipsoidHeight = sourceHeight + separation;
+    if (ellipsoidHeight == null) {
+      throw new Error(`Vertical datum model unavailable for ${sourceDatum}`);
+    }
     heights[index] = ellipsoidHeight;
     minimumHeight = Math.min(minimumHeight, ellipsoidHeight);
     maximumHeight = Math.max(maximumHeight, ellipsoidHeight);
@@ -81,6 +85,9 @@ export class DatumTerrainProvider {
   constructor(source, options = {}) {
     this.source = source;
     this.coverage = options.coverage ?? null;
+    this.sourceDatum = options.sourceDatum ?? HEIGHT_DATUM.WGS84_ELLIPSOID;
+    this.terrainSource = options.terrainSource ?? null;
+    this.isRealTerrain = options.isRealTerrain ?? true;
   }
 
   get errorEvent() { return this.source.errorEvent; }
@@ -116,6 +123,13 @@ export class DatumTerrainProvider {
 
   requestTileGeometry(x, y, level, request) {
     const result = this.source.requestTileGeometry(x, y, level, request);
-    return result?.then(data => calibrateQuantizedMesh(data, this.tilingScheme, x, y, level));
+    return result?.then(data => calibrateQuantizedMesh(
+      data,
+      this.tilingScheme,
+      x,
+      y,
+      level,
+      this.sourceDatum,
+    ));
   }
 }

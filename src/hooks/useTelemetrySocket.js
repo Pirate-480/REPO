@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createTelemetrySocket, WS_STATUS } from "../services/TelemetrySocket.js";
-import { applyOperationalDetection, mergeMavlinkMessages } from "../services/telemetryReconciler.js";
+import { applyOperationalDetection } from "../services/telemetryReconciler.js";
 import { MAVLINK_DIALECT_SUPPORT } from "../services/mavlinkDecoder.js";
 import { createMavlinkCommandClient } from "../services/mavlinkCommandClient.js";
+import { createOperationalState } from "../services/operationalState.js";
 import { degToCompass } from "../services/TelemetryData.js";
 import {
   MavCmd,
@@ -83,13 +84,14 @@ function updateSequenceStats(sequenceByLinkRef, linkStatsRef, frames) {
 
 export function useTelemetrySocket(active = true) {
   const acRef = useRef([]);
-  const byIdRef = useRef(new Map());
-  const lastSeenAtRef = useRef(new Map());
+  const operationalStateRef = useRef(null);
+  if (!operationalStateRef.current) operationalStateRef.current = createOperationalState();
   const listenersRef = useRef(new Set());
   const blackboxRef = useRef(makeBlackbox());
   const alertLogRef = useRef([]);
   const cooldownsRef = useRef({});
   const missionsRef = useRef([]);
+  const operationalEventsRef = useRef(operationalStateRef.current.events);
   const weatherRef = useRef({ dir: null, degree: null, speed: null, source: null });
   const centerOfMassRef = useRef(null);
   const socketRef = useRef(null);
@@ -97,6 +99,7 @@ export function useTelemetrySocket(active = true) {
   const sequenceByLinkRef = useRef(new Map());
   const linkStatsRef = useRef({ receivedPackets: 0, droppedPackets: 0, protocolVersion: null });
   const commandClientRef = useRef(null);
+  const commandEventHandlerRef = useRef(() => {});
   const [wsStatus, setWsStatus] = useState(WS_STATUS.IDLE);
   const [fleetVersion, setFleetVersion] = useState(0);
   const fleetIdsRef = useRef("");
@@ -106,6 +109,7 @@ export function useTelemetrySocket(active = true) {
       send: bytes => socketRef.current?.send(bytes) ?? false,
       systemId: GCS_SYSTEM_ID,
       componentId: GCS_COMPONENT_ID,
+      onEvent: event => commandEventHandlerRef.current(event),
     });
   }
 
@@ -117,6 +121,24 @@ export function useTelemetrySocket(active = true) {
     listenersRef.current.add(listener);
     return () => listenersRef.current.delete(listener);
   }, []);
+
+  const publishOperationalSnapshot = useCallback((eventType = "operational-state") => {
+    const state = operationalStateRef.current;
+    acRef.current = Array.from(state.aircraftById.values());
+    missionsRef.current = state.getMissions();
+    operationalEventsRef.current = state.events;
+    const fleetIds = acRef.current.map(ac => ac.id).sort((a, b) => a - b).join(",");
+    if (fleetIds !== fleetIdsRef.current) {
+      fleetIdsRef.current = fleetIds;
+      setFleetVersion(version => version + 1);
+    }
+    notify({ type: eventType, timestamp: Date.now() });
+  }, [notify]);
+
+  commandEventHandlerRef.current = event => {
+    operationalStateRef.current.applyCommandLifecycle(event);
+    publishOperationalSnapshot("command-state");
+  };
 
   const safeAlert = useCallback((key, msg, type = "warning") => {
     const now = Date.now();
@@ -163,6 +185,8 @@ export function useTelemetrySocket(active = true) {
 
   useEffect(() => {
     if (!active) return undefined;
+    const state = operationalStateRef.current;
+    let processedOperationalEvents = state.events.length;
     const socket = createTelemetrySocket(DEFAULT_WS_URL, {
       onMessages: (frames) => {
         try {
@@ -170,13 +194,26 @@ export function useTelemetrySocket(active = true) {
           commandClientRef.current.handleFrames(frames);
           updateSequenceStats(sequenceByLinkRef, linkStatsRef, frames);
           updateWeatherFromFrames(weatherRef, frames);
-          mergeMavlinkMessages(byIdRef.current, frames, lastSeenAtRef.current, now);
+          state.reconcileFrames(frames, now);
           const aircraft = applyOperationalDetection(
-            Array.from(byIdRef.current.values()),
+            Array.from(state.aircraftById.values()),
             safeAlert,
           );
           acRef.current = aircraft;
+          missionsRef.current = state.getMissions();
+          operationalEventsRef.current = state.events;
           captureBlackbox(aircraft, now);
+
+          for (const event of state.events.slice(processedOperationalEvents)) {
+            if (event.type === "ROUTE_DEVIATION") {
+              safeAlert(
+                `ROUTE_DEVIATION:${event.aircraftId}:${event.newValue}`,
+                `Route ${String(event.newValue).toLowerCase()}: UNIT-${String(event.aircraftId).padStart(3, "0")} is ${Math.round(event.crossTrackErrorMeters)} m off route.`,
+                event.severity === "critical" ? "danger" : "warning",
+              );
+            }
+          }
+          processedOperationalEvents = state.events.length;
 
           if (frames.some(frame => frame.signed && !frame.signatureVerified)) {
             safeAlert(
@@ -186,27 +223,31 @@ export function useTelemetrySocket(active = true) {
             );
           }
 
-          const fleetIds = aircraft.map(ac => ac.id).sort((a, b) => a - b).join(",");
-          if (fleetIds !== fleetIdsRef.current) {
-            fleetIdsRef.current = fleetIds;
-            setFleetVersion(version => version + 1);
-          }
-          notify({ type: "telemetry", timestamp: now });
+          publishOperationalSnapshot("telemetry");
         } catch (error) {
           console.error("MAVLink telemetry batch rejected:", error);
           safeAlert("MAVLINK_BATCH_REJECTED", `MAVLink batch rejected: ${error.message}`, "danger");
         }
       },
-      onStatusChange: setWsStatus,
+      onStatusChange: status => {
+        state.setConnectionState(status);
+        setWsStatus(status);
+        publishOperationalSnapshot("connection-state");
+      },
     });
     socketRef.current = socket;
     socket.connect();
+    const staleTimer = setInterval(() => {
+      state.refresh(Date.now());
+      publishOperationalSnapshot("telemetry-age");
+    }, 1000);
     return () => {
+      clearInterval(staleTimer);
       commandClientRef.current.cancelAll("MAVLink connection closed");
       socket.disconnect();
       socketRef.current = null;
     };
-  }, [active, captureBlackbox, notify, safeAlert]);
+  }, [active, captureBlackbox, publishOperationalSnapshot, safeAlert]);
 
   const commandCapabilities = useMemo(() => {
     const reason = commandUnavailableReason(wsStatus);
@@ -227,7 +268,8 @@ export function useTelemetrySocket(active = true) {
     return { ok: false, acknowledged: false, error: message };
   }, [commandCapabilities.reason, safeAlert]);
 
-  const aircraftForSystem = useCallback((systemId) => byIdRef.current.get(Number(systemId)), []);
+  const aircraftForSystem = useCallback((systemId) =>
+    operationalStateRef.current.aircraftById.get(Number(systemId)), []);
   const componentForSystem = useCallback((systemId) => {
     const componentIds = aircraftForSystem(systemId)?.componentIds ?? [];
     return componentIds.includes(1) ? 1 : componentIds[0] ?? 1;
@@ -299,6 +341,10 @@ export function useTelemetrySocket(active = true) {
         frame: MavFrame.GLOBAL_RELATIVE_ALT_INT,
         command: MavCmd.NAV_WAYPOINT,
       }));
+      operationalStateRef.current.registerMissionUpload(systemId, items, {
+        missionType: 0,
+      });
+      publishOperationalSnapshot("mission-state");
       const upload = await commandClientRef.current.uploadMission({
         targetSystem: systemId,
         targetComponent: componentForSystem(systemId),
@@ -312,7 +358,7 @@ export function useTelemetrySocket(active = true) {
         parameters: [0, items.length - 1, 0, 0, 0, 0, 0],
       });
     });
-  }, [componentForSystem, executeForSelection, relativeAltitudeMeters]);
+  }, [componentForSystem, executeForSelection, publishOperationalSnapshot, relativeAltitudeMeters]);
 
   const sendRoute = useCallback((waypoints, selectedIds) =>
     uploadRoute(waypoints, selectedIds), [uploadRoute]);
@@ -382,8 +428,7 @@ export function useTelemetrySocket(active = true) {
   const swapSwarmMembership = useCallback(() => unsupportedCommand("Swap swarm membership", swarmCommandUnavailableReason), [unsupportedCommand]);
 
   const clearTelemetryCache = useCallback(() => {
-    byIdRef.current.clear();
-    lastSeenAtRef.current.clear();
+    operationalStateRef.current.clear();
     sequenceByLinkRef.current.clear();
     lastBlackboxSampleAtRef.current.clear();
     acRef.current = [];
@@ -398,6 +443,8 @@ export function useTelemetrySocket(active = true) {
     blackboxRef,
     alertLogRef,
     missionsRef,
+    operationalEventsRef,
+    operationalStateRef,
     weatherRef,
     centerOfMassRef,
     linkStatsRef,

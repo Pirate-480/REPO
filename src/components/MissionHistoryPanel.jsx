@@ -68,7 +68,7 @@ function MissionReplayMap({ record, sampleIndex, groupId, aircraftId }) {
     viewer.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
     viewer.scene.skyAtmosphere.show = false;
     viewer.scene.fog.enabled = false;
-    viewer.cesiumWidget.creditContainer.style.display = "none";
+    viewer.cesiumWidget.creditContainer.style.display = "block";
     viewer.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
     const dataSource = new Cesium.CustomDataSource("mission-replay");
     viewer.dataSources.add(dataSource);

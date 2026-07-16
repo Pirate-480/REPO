@@ -8,7 +8,7 @@ import { useEffect, useState } from "react";
 import * as Cesium from "cesium";
 import { GEODESY_CONFIG } from "../config/geodesy.js";
 import {
-  createImageryProvider, createLocalTerrainProvider, applyTerrainAwareCameraSettings,
+  createImageryProvider, createTerrainProvider, applyTerrainAwareCameraSettings,
 } from "../engine/cesiumProviders.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 
@@ -52,14 +52,12 @@ export function useCesiumViewer(mapDivRef) {
     // viewer'a takılır — hazır değilse/erişilemezse createLocalTerrainProvider
     // zaten düz zemine düşüyor, burada sadece unmount sonrası atama yapılmasın
     // diye `cancelled` kontrol ediliyor.
-    createLocalTerrainProvider().then((terrainProvider) => {
+    createTerrainProvider().then(({ provider: terrainProvider, source }) => {
       if (cancelled) return;
       v.terrainProvider = terrainProvider;
       setMapSource(s => ({
         ...s,
-        terrain: terrainProvider instanceof Cesium.EllipsoidTerrainProvider
-          ? "flat"
-          : terrainProvider.terrainTier ?? "local",
+        terrain: source,
       }));
       v.scene.requestRender();
     });
@@ -78,7 +76,7 @@ export function useCesiumViewer(mapDivRef) {
     // is disabled so half the globe never becomes operationally unreadable.
     v.scene.globe.enableLighting = false;
     v.scene.highDynamicRange = false;
-    v.cesiumWidget.creditContainer.style.display = "none"; // orijinal Leaflet sürümünde de attributionControl={false} idi
+    v.cesiumWidget.creditContainer.style.display = "block";
 
     // Kamera her zaman NORMAL/DRAW modundan bağımsız aynı davranmalı — bu
     // yüzden sol/sağ/orta tık bağlamaları burada, bir kere ve kalıcı olarak

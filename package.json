@@ -10,7 +10,10 @@
     "preview": "vite preview",
     "start": "vite preview",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "terrain:mirror-global": "node scripts/mirror_global_terrain.mjs",
+    "terrain:download-global-base": "node scripts/mirror_global_terrain.mjs --max-zoom=5 --max-bytes=2000000000 --accept-license",
+    "airports:tile": "node scripts/tile_airports.mjs"
   },
   "dependencies": {
     "cesium": "^1.143.0",

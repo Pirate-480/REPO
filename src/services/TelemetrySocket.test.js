@@ -23,7 +23,7 @@ class FakeWebSocket {
 const waitForFrame = () => new Promise(resolve => setTimeout(resolve, 20));
 const asArrayBuffer = bytes => Uint8Array.from(bytes).buffer;
 
-describe("createTelemetrySocket latest-wins backpressure", () => {
+describe("createTelemetrySocket ordered backpressure", () => {
   let originalWebSocket;
   let originalRaf;
   let originalCaf;
@@ -44,7 +44,7 @@ describe("createTelemetrySocket latest-wins backpressure", () => {
     global.cancelAnimationFrame = originalCaf;
   });
 
-  it("dispatches only the newest pending MAVLink message", async () => {
+  it("preserves every pending MAVLink message in arrival order", async () => {
     const onMessages = vi.fn();
     const client = createTelemetrySocket("ws://test", { onMessages });
     client.connect();
@@ -54,10 +54,14 @@ describe("createTelemetrySocket latest-wins backpressure", () => {
       socket.onmessage({ data: asArrayBuffer(mavlinkFrame(globalPositionMessage({ lat: 400000000 + sequence }), { sequence })) });
     }
 
-    expect(client.getDroppedMessageCount()).toBe(2);
+    expect(client.getDroppedMessageCount()).toBe(0);
     await waitForFrame();
     expect(onMessages).toHaveBeenCalledTimes(1);
-    expect(onMessages.mock.calls[0][0][0].message.lat).toBe(400000002);
+    expect(onMessages.mock.calls[0][0].map(frame => frame.message.lat)).toEqual([
+      400000000,
+      400000001,
+      400000002,
+    ]);
     client.disconnect();
   });
 

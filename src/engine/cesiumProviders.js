@@ -13,6 +13,7 @@ import { DatumTerrainProvider } from "./datumTerrainProvider.js";
 import { FallbackTerrainProvider } from "./fallbackTerrainProvider.js";
 import { loadVerticalDatumModels } from "./verticalDatum.js";
 import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
+import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
 
 // Vite `public/` dizinini site köküne aynen kopyalar — bu yüzden yol BAŞTA
 // `/` OLMADAN göreli bırakılıyor: tarayıcı bunu sayfanın kendi origin'ine
@@ -22,6 +23,8 @@ import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 //   public/assets/terrain/                — quantized-mesh (layer.json + karolar)
 export const LOCAL_TILES_URL_TEMPLATE = "assets/tiles/{z}/{x}/{y}.png";
 export const LOCAL_TERRAIN_URL = "assets/terrain";
+export const OFFLINE_GLOBAL_TERRAIN_URL = "assets/terrain-global";
+export const DEFAULT_GLOBAL_TERRAIN_URL = "https://terrain.reearth.land/cesium-mesh/ellipsoid";
 export const LOCAL_TERRAIN_COVERAGE = Object.freeze({
   west: 25,
   south: 35,
@@ -30,6 +33,191 @@ export const LOCAL_TERRAIN_COVERAGE = Object.freeze({
 });
 
 const MINIMUM_REGIONAL_TERRAIN_LEVEL = 4;
+const GLOBAL_TERRAIN_URL = import.meta.env.VITE_GLOBAL_TERRAIN_URL?.trim() || DEFAULT_GLOBAL_TERRAIN_URL;
+const CESIUM_ION_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN?.trim() || null;
+const GLOBAL_TERRAIN_DATUM = ({
+  WGS84: HEIGHT_DATUM.WGS84_ELLIPSOID,
+  WGS84_ELLIPSOID: HEIGHT_DATUM.WGS84_ELLIPSOID,
+  EGM96: HEIGHT_DATUM.EGM96_MSL,
+  EGM96_MSL: HEIGHT_DATUM.EGM96_MSL,
+  EGM2008: HEIGHT_DATUM.EGM2008_MSL,
+  EGM2008_MSL: HEIGHT_DATUM.EGM2008_MSL,
+})[import.meta.env.VITE_GLOBAL_TERRAIN_HEIGHT_DATUM?.trim()?.toUpperCase()] ?? HEIGHT_DATUM.WGS84_ELLIPSOID;
+
+export const TERRAIN_SOURCES = Object.freeze({
+  regional: Object.freeze({
+    id: "turkey-copernicus-regional",
+    label: "Turkey regional quantized mesh",
+    scope: "REGIONAL",
+    delivery: "OFFLINE",
+    coverage: LOCAL_TERRAIN_COVERAGE,
+    verticalDatum: GEODESY_CONFIG.terrainSourceHeightDatum,
+    realElevation: true,
+    availability: "CONFIGURED",
+  }),
+  globalUrl: Object.freeze({
+    id: "global-quantized-mesh",
+    label: "Global quantized mesh",
+    scope: "GLOBAL",
+    delivery: "ONLINE",
+    verticalDatum: GLOBAL_TERRAIN_DATUM,
+    realElevation: true,
+    availability: "CONFIGURED",
+    attribution: "Re:Earth Terrain / Mapterhorn / EGM2008",
+  }),
+  offlineGlobal: Object.freeze({
+    id: "offline-global-quantized-mesh",
+    label: "Offline global quantized mesh",
+    scope: "GLOBAL",
+    delivery: "OFFLINE",
+    verticalDatum: GLOBAL_TERRAIN_DATUM,
+    realElevation: true,
+    availability: "CONFIGURED",
+  }),
+  cesiumWorld: Object.freeze({
+    id: "cesium-world-terrain",
+    label: "Cesium World Terrain",
+    scope: "GLOBAL",
+    delivery: "ONLINE",
+    verticalDatum: HEIGHT_DATUM.WGS84_ELLIPSOID,
+    realElevation: true,
+    availability: "CONFIGURED",
+  }),
+  unavailable: Object.freeze({
+    id: "ellipsoid-unavailable",
+    label: "Terrain unavailable (ellipsoid rendering only)",
+    scope: "GLOBAL",
+    delivery: "NONE",
+    verticalDatum: null,
+    realElevation: false,
+    availability: "UNAVAILABLE",
+  }),
+});
+
+function annotateTerrainProvider(provider, source) {
+  provider.terrainSource = source;
+  provider.isRealTerrain = source.realElevation;
+  return provider;
+}
+
+async function loadOfflineGlobalManifest() {
+  try {
+    const response = await fetch(`${OFFLINE_GLOBAL_TERRAIN_URL}/layer.json`);
+    if (!response.ok) return null;
+    const manifest = await response.json();
+    const bounds = manifest.bounds?.map(Number);
+    const globalCoverage = bounds?.length === 4
+      && bounds[0] <= -180 && bounds[1] <= -90
+      && bounds[2] >= 180 && bounds[3] >= 90;
+    if (manifest.format !== "quantized-mesh-1.0" || !globalCoverage) return null;
+    return manifest;
+  } catch {
+    return null;
+  }
+}
+
+async function endpointAvailable(rootUrl) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), 3000);
+  try {
+    const response = await fetch(`${rootUrl.replace(/\/$/, "")}/layer.json`, { signal: controller.signal });
+    if (!response.ok) return false;
+    const manifest = await response.json();
+    return manifest.format === "quantized-mesh-1.0" && manifest.projection === "EPSG:4326";
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
+async function createOnlineGlobalTerrainProvider() {
+  if (GLOBAL_TERRAIN_URL && await endpointAvailable(GLOBAL_TERRAIN_URL)) {
+    if (GLOBAL_TERRAIN_DATUM !== HEIGHT_DATUM.WGS84_ELLIPSOID) await loadVerticalDatumModels();
+    const source = await Cesium.CesiumTerrainProvider.fromUrl(GLOBAL_TERRAIN_URL, {
+      requestVertexNormals: false,
+      requestWaterMask: false,
+    });
+    const terrainSource = Object.freeze({
+      ...TERRAIN_SOURCES.globalUrl,
+      endpoint: GLOBAL_TERRAIN_URL,
+    });
+    return {
+      provider: new DatumTerrainProvider(source, {
+        sourceDatum: GLOBAL_TERRAIN_DATUM,
+        terrainSource,
+      }),
+      source: terrainSource,
+    };
+  }
+  if (CESIUM_ION_TOKEN) {
+    Cesium.Ion.defaultAccessToken = CESIUM_ION_TOKEN;
+    const provider = await Cesium.createWorldTerrainAsync({
+      requestVertexNormals: false,
+      requestWaterMask: false,
+    });
+    return {
+      provider: annotateTerrainProvider(provider, TERRAIN_SOURCES.cesiumWorld),
+      source: TERRAIN_SOURCES.cesiumWorld,
+    };
+  }
+  return {
+    provider: annotateTerrainProvider(new Cesium.EllipsoidTerrainProvider(), TERRAIN_SOURCES.unavailable),
+    source: TERRAIN_SOURCES.unavailable,
+  };
+}
+
+async function createGlobalTerrainProvider() {
+  const [offlineManifest, online] = await Promise.all([
+    loadOfflineGlobalManifest(),
+    createOnlineGlobalTerrainProvider(),
+  ]);
+  if (!offlineManifest) return online;
+
+  if (GLOBAL_TERRAIN_DATUM !== HEIGHT_DATUM.WGS84_ELLIPSOID) await loadVerticalDatumModels();
+  const source = await Cesium.CesiumTerrainProvider.fromUrl(OFFLINE_GLOBAL_TERRAIN_URL, {
+    requestVertexNormals: false,
+    requestWaterMask: false,
+  });
+  const offlineSource = Object.freeze({
+    ...TERRAIN_SOURCES.offlineGlobal,
+    version: offlineManifest.version ?? null,
+    minzoom: offlineManifest.minzoom ?? null,
+    maxzoom: offlineManifest.maxzoom ?? null,
+    bounds: offlineManifest.bounds,
+    mirroredFrom: offlineManifest.mirroredFrom ?? null,
+  });
+  const offlineProvider = new DatumTerrainProvider(source, {
+    sourceDatum: GLOBAL_TERRAIN_DATUM,
+    terrainSource: offlineSource,
+  });
+  offlineProvider.sampleFallbackLevels = [Number(offlineManifest.maxzoom)];
+
+  if (!online.source.realElevation) {
+    return { provider: offlineProvider, source: offlineSource };
+  }
+
+  const hybridSource = Object.freeze({
+    id: "hybrid-global-quantized-mesh",
+    label: `Offline global L0-${offlineManifest.maxzoom} + online detail`,
+    scope: "GLOBAL",
+    delivery: "HYBRID",
+    verticalDatum: GLOBAL_TERRAIN_DATUM,
+    realElevation: true,
+    availability: "CONFIGURED",
+    offline: offlineSource,
+    online: online.source,
+  });
+  return {
+    provider: new FallbackTerrainProvider(offlineProvider, online.provider, {
+      maximumPrimaryLevel: Number(offlineManifest.maxzoom),
+      terrainTier: "offline-global-base-with-online-detail",
+      regionalSource: offlineSource,
+      globalSource: hybridSource,
+    }),
+    source: hybridSource,
+  };
+}
 
 // Yerel karo sunucusundan okuyan senkron bir ImageryProvider — Cesium Ion'a
 // veya Google'a hiçbir istek atmaz. UrlTemplateImageryProvider'ın kendisi
@@ -146,17 +334,25 @@ export async function createImageryProvider() {
 // ortamında `public/assets/terrain/` boşsa) SESSİZCE düz zemine
 // (EllipsoidTerrainProvider) düşer — uygulama çökmek yerine eski (düz)
 // davranışına geri döner, sadece bir konsol uyarısı bırakır.
-export async function createLocalTerrainProvider() {
+async function createRegionalTerrainProvider(globalTerrain) {
   try {
     const source = await Cesium.CesiumTerrainProvider.fromUrl(LOCAL_TERRAIN_URL, {
       requestVertexNormals: false,
     });
     await loadVerticalDatumModels();
-    const regional = new DatumTerrainProvider(source, { coverage: LOCAL_TERRAIN_COVERAGE });
-    const globalFallback = new Cesium.EllipsoidTerrainProvider({ tilingScheme: source.tilingScheme });
-    return new FallbackTerrainProvider(regional, globalFallback, {
+    const regional = new DatumTerrainProvider(source, {
+      coverage: LOCAL_TERRAIN_COVERAGE,
+      sourceDatum: GEODESY_CONFIG.terrainSourceHeightDatum,
+      terrainSource: TERRAIN_SOURCES.regional,
+    });
+    return new FallbackTerrainProvider(regional, globalTerrain.provider, {
       coverage: LOCAL_TERRAIN_COVERAGE,
       minimumPrimaryLevel: MINIMUM_REGIONAL_TERRAIN_LEVEL,
+      terrainTier: globalTerrain.source.realElevation
+        ? "regional-with-global-real-terrain"
+        : "regional-only-global-unavailable",
+      regionalSource: TERRAIN_SOURCES.regional,
+      globalSource: globalTerrain.source,
     });
   } catch (err) {
     console.warn(
@@ -164,8 +360,45 @@ export async function createLocalTerrainProvider() {
       "Gerçek irtifa/kamera-odak davranışı için quantized-mesh arazi verisini bu yola yerleştirin.",
       err
     );
-    return new Cesium.EllipsoidTerrainProvider();
+    return null;
   }
+}
+
+export async function createTerrainProvider() {
+  let globalTerrain;
+  try {
+    globalTerrain = await createGlobalTerrainProvider();
+  } catch (error) {
+    console.error("Configured global terrain could not be loaded; global elevation is unavailable.", error);
+    globalTerrain = {
+      provider: annotateTerrainProvider(new Cesium.EllipsoidTerrainProvider(), TERRAIN_SOURCES.unavailable),
+      source: TERRAIN_SOURCES.unavailable,
+    };
+  }
+
+  const regional = await createRegionalTerrainProvider(globalTerrain);
+  if (regional) {
+    return {
+      provider: regional,
+      source: {
+        tier: regional.terrainTier,
+        regional: TERRAIN_SOURCES.regional,
+        global: globalTerrain.source,
+      },
+    };
+  }
+  return {
+    provider: globalTerrain.provider,
+    source: {
+      tier: globalTerrain.source.realElevation ? "global-real-terrain" : "terrain-unavailable",
+      regional: { ...TERRAIN_SOURCES.regional, availability: "UNAVAILABLE" },
+      global: globalTerrain.source,
+    },
+  };
+}
+
+export async function createLocalTerrainProvider() {
+  return (await createTerrainProvider()).provider;
 }
 
 // Kameranın yer yüzeyinin (gerçek arazinin) altına girmesini engeller ve

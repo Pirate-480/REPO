@@ -8,13 +8,13 @@ import {
   RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, RISK_LEVELS,
 } from "../services/TelemetryData.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
-import { groundElevationMeters } from "../engine/cesiumInteraction.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { barometerReading } from "../engine/barometer.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { feetToMeters, metersToFeet } from "../engine/units.js";
 import DisclosureSection from "./DisclosureSection.jsx";
 import Icon from "./icons/Icon.jsx";
+import { useTerrainHeight } from "../hooks/useTerrainHeight.js";
 
 // targets/markers: drawingStore's type==="target"/"marker" drawings — feed the
 // "Marker/Target Distance" dropdown.
@@ -88,6 +88,7 @@ function AircraftCard({
 }) {
   const [distTargetKey, setDistTargetKey] = useState("");
   const [activeTab, setActiveTab] = useState("flight");
+  const terrainSample = useTerrainHeight(viewer, ac.currentCoords);
 
   const batClass = Number.isFinite(ac.battery)
     ? ac.battery < RTB_BATTERY_THRESHOLD ? "crit" : ac.battery < 25 ? "warn" : ""
@@ -105,6 +106,9 @@ function AircraftCard({
                  :                     "IDLE";
 
   const activeMission = missions.find(m => m.status === "ACTIVE" && m.aircraftIds.includes(ac.id));
+  const activeWaypoint = activeMission?.activeWaypoint?.coordinate ?? null;
+  const crossTrack = ac.navigation?.crossTrackErrorMeters;
+  const routeProgress = ac.navigation?.progress;
 
   const distanceOptions = [
     ...targets.map(t => ({ key: `target-${t.id}`, label: t.properties?.name || "Target", coordinates: t.coordinates })),
@@ -128,7 +132,7 @@ function AircraftCard({
   const altitudeEllipsoidFt = Number.isFinite(ac.altitudeEllipsoidFt)
     ? ac.altitudeEllipsoidFt
     : Number.isFinite(convertedEllipsoidM) ? metersToFeet(convertedEllipsoidM) : null;
-  const terrainMslM = viewer ? groundElevationMeters(viewer, ac.currentCoords) : null;
+  const terrainMslM = terrainSample?.orthometricHeightMeters;
   const altitudeAglFt = Number.isFinite(terrainMslM) && altitudeMslM != null
     ? Math.max(0, metersToFeet(altitudeMslM - terrainMslM))
     : null;
@@ -217,18 +221,21 @@ function AircraftCard({
             value={`${ac.currentCoords[0].toFixed(4)}`}
             unit={`, ${ac.currentCoords[1].toFixed(4)}`}
             small/>
-          {ac.moving && Array.isArray(ac.targetCoords) ? (
+          {Array.isArray(activeWaypoint) ? (
             <>
-              <Metric label="Target Position"
-                value={`${ac.targetCoords[0].toFixed(4)}`}
-                unit={`, ${ac.targetCoords[1].toFixed(4)}`}
+              <Metric label="Active Waypoint"
+                value={`${activeWaypoint[0].toFixed(4)}`}
+                unit={`, ${activeWaypoint[1].toFixed(4)}`}
                 small/>
-              <Metric label="Distance to Target" value={formatTelemetryNumber(distKm(ac.currentCoords, ac.targetCoords), 1)} unit=" km"/>
-              <Metric label="ETA to Target"
+              <Metric label="Distance to Waypoint" value={formatTelemetryNumber(distKm(ac.currentCoords, activeWaypoint), 1)} unit=" km"/>
+              <Metric label="ETA to Waypoint"
                 value={Number.isFinite(ac.speed) && ac.speed > 0
-                  ? formatEta(distKm(ac.currentCoords, ac.targetCoords) / ac.speed * 3600)
+                  ? formatEta(distKm(ac.currentCoords, activeWaypoint) / ac.speed * 3600)
                   : null}
                 unit=""/>
+              <Metric label="Route Status" value={ac.navigation?.level} unit="" small/>
+              <Metric label="Cross-track" value={Number.isFinite(crossTrack) ? Math.round(crossTrack) : null} unit=" m"/>
+              <Metric label="Route Progress" value={Number.isFinite(routeProgress) ? Math.round(routeProgress * 100) : null} unit="%"/>
             </>
           ) : (
             <Metric label="Status" value="Holding position" unit="" small/>

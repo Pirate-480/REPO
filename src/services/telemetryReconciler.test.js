@@ -43,6 +43,44 @@ describe("mergeMavlinkMessages", () => {
     expect(original.batteryTimeRemainingSeconds).toBe(900);
   });
 
+  it("uses explicit altitude source priority instead of frame arrival order", () => {
+    const state = new Map();
+    const lastSeen = new Map();
+    const altitude = new common.Altitude();
+    Object.assign(altitude, { timeUsec: 123n, altitudeAmsl: 1500, altitudeRelative: 100 });
+    const vfr = new common.VfrHud();
+    Object.assign(vfr, { alt: 900, groundspeed: 20, airspeed: 21, heading: 90, climb: 0 });
+    mergeMavlinkMessages(state, [
+      positionFrame({ alt: 1200000 }),
+      decodedFrame(altitude),
+      decodedFrame(vfr),
+    ], lastSeen, 1000);
+    const aircraft = state.get(1);
+    expect(aircraft.altitudeMslFt).toBeCloseTo(4921.26, 1);
+    expect(aircraft.altitudeState.msl).toMatchObject({
+      datum: "EGM96_MSL",
+      source: "MAVLink ALTITUDE.altitudeAmsl",
+      sourceTimestamp: { field: "timeUsec", value: "123" },
+    });
+  });
+
+  it("suppresses small landed altitude jitter without hiding material changes", () => {
+    const state = new Map();
+    const lastSeen = new Map();
+    mergeMavlinkMessages(state, [positionFrame({ alt: 100000 })], lastSeen, 1000);
+    const initial = state.get(1).altitudeMslFt;
+    const landed = new common.ExtendedSysState();
+    landed.landedState = 1;
+    mergeMavlinkMessages(state, [
+      decodedFrame(landed),
+      positionFrame({ alt: 101000, vx: 0, vy: 0 }),
+    ], lastSeen, 1100);
+    expect(state.get(1).altitudeMslFt).toBe(initial);
+
+    mergeMavlinkMessages(state, [positionFrame({ alt: 110000, vx: 0, vy: 0 })], lastSeen, 1200);
+    expect(state.get(1).altitudeMslFt).not.toBe(initial);
+  });
+
   it("samples stable trails and caps their size", () => {
     const state = new Map();
     const lastSeen = new Map();

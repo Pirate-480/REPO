@@ -19,7 +19,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, worldToWindowPx, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { getAirportIconCanvas } from "../engine/iconCache.js";
-import { loadAirports } from "../engine/airportData.js";
+import { loadAirportsForView } from "../engine/airportData.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 import Icon from "./icons/Icon.jsx";
 
@@ -53,6 +53,11 @@ function airportPriority(airport) {
   return typeScore * 10 + (airport.scheduledService ? 2 : 0) + (airport.icao ? 1 : 0);
 }
 
+function sameAirportIds(previous, next) {
+  return previous.length === next.length
+    && previous.every((airport, index) => String(airport.id) === String(next[index].id));
+}
+
 export default function AirportLayer({
   viewer,
   visible = true,
@@ -61,7 +66,6 @@ export default function AirportLayer({
   onSelectAirport = () => {},
   sidebarWidth = 208,
 }) {
-  const [airports, setAirports] = useState([]);
   const [renderAirports, setRenderAirports] = useState([]);
   const [labelItems, setLabelItems] = useState([]);
   const [hoveredId, setHoveredId] = useState(null);
@@ -70,34 +74,39 @@ export default function AirportLayer({
   const selectedIdRef = useRef(selectedAirportId); selectedIdRef.current = selectedAirportId;
 
   useEffect(() => {
-    let cancelled = false;
-    loadAirports().then(list => { if (!cancelled) setAirports(list); });
-    return () => { cancelled = true; };
-  }, []);
-
-  useEffect(() => {
-    if (!viewer || !visible || airports.length === 0) {
+    if (!viewer || !visible) {
       setRenderAirports([]);
       return undefined;
     }
-    const recompute = () => {
+    let cancelled = false;
+    let generation = 0;
+    const recompute = async () => {
+      const requestGeneration = ++generation;
       const rectangle = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
       if (!rectangle) return;
       const height = viewer.camera.positionCartographic?.height ?? Infinity;
       const budget = AIRPORT_RENDER_BUDGETS.find(entry => height <= entry.maxHeight) ?? AIRPORT_RENDER_BUDGETS.at(-1);
-      const candidates = [];
-      for (const airport of airports) {
-        if (!budget.types.has(airport.type)) continue;
-        const cartographic = Cesium.Cartographic.fromDegrees(airport.coordinates[1], airport.coordinates[0]);
-        if (Cesium.Rectangle.contains(rectangle, cartographic)) candidates.push(airport);
-      }
+      const bounds = {
+        west: Cesium.Math.toDegrees(rectangle.west),
+        south: Cesium.Math.toDegrees(rectangle.south),
+        east: Cesium.Math.toDegrees(rectangle.east),
+        north: Cesium.Math.toDegrees(rectangle.north),
+      };
+      const visibleAirports = await loadAirportsForView(bounds, height);
+      if (cancelled || requestGeneration !== generation) return;
+      const candidates = visibleAirports.filter(airport => budget.types.has(airport.type));
       candidates.sort((a, b) => airportPriority(b) - airportPriority(a));
-      setRenderAirports(candidates.slice(0, budget.limit));
+      const next = candidates.slice(0, budget.limit);
+      setRenderAirports(previous => sameAirportIds(previous, next) ? previous : next);
     };
-    recompute();
-    viewer.camera.moveEnd.addEventListener(recompute);
-    return () => safeViewerCleanup(viewer, () => viewer.camera.moveEnd.removeEventListener(recompute));
-  }, [viewer, visible, airports]);
+    void recompute();
+    const onMoveEnd = () => { void recompute(); };
+    viewer.camera.moveEnd.addEventListener(onMoveEnd);
+    return () => {
+      cancelled = true;
+      safeViewerCleanup(viewer, () => viewer.camera.moveEnd.removeEventListener(onMoveEnd));
+    };
+  }, [viewer, visible]);
 
   useEffect(() => {
     airportsByIdRef.current = new Map(renderAirports.map(a => [String(a.id), a]));

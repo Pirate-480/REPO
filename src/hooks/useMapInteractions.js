@@ -8,7 +8,8 @@
 
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLngWithElevation } from "../engine/cesiumInteraction.js";
+import { pickGroundLatLng } from "../engine/cesiumInteraction.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 
 export function useMapInteractions({
   viewer, engine, selection, formationRef,
@@ -18,6 +19,7 @@ export function useMapInteractions({
   setTargetCoord, setExpanderOpen = () => {},
 }) {
   const [mouseCoord, setMouseCoord] = useState(null);
+  const [mouseTerrainSample, setMouseTerrainSample] = useState(null);
   const [mouseElevation, setMouseElevation] = useState(null); // metre | null ("mevcut değil" — bkz. UI-004)
   const [contextMenu, setContextMenu] = useState(null); // orta çift-tık menüsü — {x,y,latlng} | null
   const [measureContextMenu, setMeasureContextMenu] = useState(null); // ölçüm sağ-tık silme menüsü — {id,x,y} | null
@@ -41,6 +43,7 @@ export function useMapInteractions({
     if (!viewer) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     let lastReadoutAt = 0;
+    let requestSequence = 0;
     const CURSOR_READOUT_THROTTLE_MS = 200; // ≈5Hz — bkz. yukarıdaki not
     handler.setInputAction((e) => {
       const now = performance.now();
@@ -50,13 +53,24 @@ export function useMapInteractions({
       // pickGroundLatLngWithElevation'ın yorumu) — gerçek arazi vurulamadıysa
       // ALT kasıtlı olarak null'dır, UI bunu "—" gösterir (yanlış/tutarsız bir
       // rakım göstermek yerine).
-      const hit = pickGroundLatLngWithElevation(viewer, e.endPosition);
-      if (hit) {
-        setMouseCoord(hit.latlng);
-        setMouseElevation(hit.elevation);
-      }
+      const coordinate = pickGroundLatLng(viewer, e.endPosition);
+      if (!coordinate) return;
+      const requestId = ++requestSequence;
+      setMouseCoord(coordinate);
+      setMouseElevation(null);
+      setMouseTerrainSample({ status: TERRAIN_SAMPLE_STATUS.PENDING, coordinate });
+      sampleTerrainHeight(viewer, coordinate).then(sample => {
+        if (requestId !== requestSequence) return;
+        setMouseTerrainSample(sample);
+        setMouseElevation(Number.isFinite(sample.orthometricHeightMeters)
+          ? sample.orthometricHeightMeters
+          : null);
+      });
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
-    return () => handler.destroy();
+    return () => {
+      requestSequence += 1;
+      handler.destroy();
+    };
   }, [viewer]);
 
   // ── Orta tık hedef gönderme ────────────────────────────────
@@ -166,7 +180,7 @@ export function useMapInteractions({
   }, [engine, selection]);
 
   return {
-    mouseCoord, mouseElevation,
+    mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,

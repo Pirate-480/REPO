@@ -4,7 +4,6 @@ import {
   MavMissionResult,
   MavMissionType,
   MavResult,
-  MissionAck,
   MissionCount,
   MissionItem,
   MissionItemInt,
@@ -55,6 +54,7 @@ function missionItemMessage(ItemClass, targetSystem, targetComponent, item, sequ
 
 export function createMavlinkCommandClient({
   send,
+  onEvent = () => {},
   systemId = 254,
   componentId = 190,
   ackTimeoutMs = DEFAULT_ACK_TIMEOUT_MS,
@@ -64,6 +64,21 @@ export function createMavlinkCommandClient({
   const pendingCommands = new Map();
   const pendingMissions = new Map();
   let sequence = 0;
+  let commandSequence = 0;
+
+  const emit = (type, pending, detail = {}) => {
+    onEvent({
+      type,
+      commandId: pending.commandId,
+      kind: pending.kind,
+      targetSystem: pending.targetSystem,
+      targetComponent: pending.targetComponent,
+      command: pending.command ?? null,
+      attempt: pending.attempts,
+      receivedAt: Date.now(),
+      ...detail,
+    });
+  };
 
   const transmit = (message) => send(encodeMavlinkV2(message, {
     sequence: sequence++,
@@ -76,6 +91,20 @@ export function createMavlinkCommandClient({
     if (!pending) return;
     clearTimeout(pending.timer);
     pendingCommands.delete(key);
+    if (error) {
+      const cancelled = error.code === "CANCELLED";
+      emit(cancelled ? "COMMAND_CANCELLED" : error.code === "TIMEOUT" ? "COMMAND_TIMEOUT" : "COMMAND_FAILED", pending, {
+        status: cancelled ? "CANCELLED" : error.code === "TIMEOUT" ? "TIMEOUT" : "FAILED",
+        error: error.message,
+      });
+    } else {
+      emit(result.ok ? "COMMAND_ACKNOWLEDGED" : "COMMAND_REJECTED", pending, {
+        status: result.ok ? "ACKNOWLEDGED" : "REJECTED",
+        result: result.result,
+        resultName: result.resultName,
+        progress: result.progress,
+      });
+    }
     if (error) pending.reject(error);
     else pending.resolve(result);
   };
@@ -86,10 +115,13 @@ export function createMavlinkCommandClient({
     clearTimeout(pending.timer);
     pending.timer = setTimeout(() => {
       if (pending.attempts > retries) {
-        settleCommand(key, null, new Error(`MAVLink command ${pending.command} timed out for system ${pending.targetSystem}`));
+        const error = new Error(`MAVLink command ${pending.command} timed out for system ${pending.targetSystem}`);
+        error.code = "TIMEOUT";
+        settleCommand(key, null, error);
         return;
       }
       pending.attempts += 1;
+      emit("COMMAND_RETRYING", pending, { status: "PENDING" });
       if (pending.message instanceof CommandLong) pending.message.confirmation = pending.attempts - 1;
       if (!transmit(pending.message)) {
         settleCommand(key, null, new Error("MAVLink command transport is not open"));
@@ -105,15 +137,20 @@ export function createMavlinkCommandClient({
       return Promise.reject(new Error(`MAVLink command ${message.command} is already pending for system ${message.targetSystem}`));
     }
     return new Promise((resolve, reject) => {
-      pendingCommands.set(key, {
+      const pending = {
+        commandId: `CMD-${Date.now()}-${++commandSequence}`,
+        kind: "COMMAND",
         targetSystem: message.targetSystem,
+        targetComponent: message.targetComponent,
         command: message.command,
         message,
         attempts: 1,
         timer: null,
         resolve,
         reject,
-      });
+      };
+      pendingCommands.set(key, pending);
+      emit("COMMAND_REQUESTED", pending, { status: "PENDING" });
       if (!transmit(message)) {
         settleCommand(key, null, new Error("MAVLink command transport is not open"));
         return;
@@ -153,6 +190,19 @@ export function createMavlinkCommandClient({
     if (!pending) return;
     clearTimeout(pending.timer);
     pendingMissions.delete(targetSystem);
+    if (error) {
+      const cancelled = error.code === "CANCELLED";
+      emit(cancelled ? "MISSION_UPLOAD_CANCELLED" : error.code === "TIMEOUT" ? "MISSION_UPLOAD_TIMEOUT" : "MISSION_UPLOAD_FAILED", pending, {
+        status: cancelled ? "CANCELLED" : error.code === "TIMEOUT" ? "TIMEOUT" : "FAILED",
+        error: error.message,
+      });
+    } else {
+      emit(result.ok ? "MISSION_UPLOAD_ACKNOWLEDGED" : "MISSION_UPLOAD_REJECTED", pending, {
+        status: result.ok ? "ACKNOWLEDGED" : "REJECTED",
+        result: result.result,
+        resultName: result.resultName,
+      });
+    }
     if (error) pending.reject(error);
     else pending.resolve(result);
   };
@@ -172,10 +222,13 @@ export function createMavlinkCommandClient({
     clearTimeout(pending.timer);
     pending.timer = setTimeout(() => {
       if (pending.attempts > retries) {
-        settleMission(targetSystem, null, new Error(`Mission upload timed out for system ${targetSystem}`));
+        const error = new Error(`Mission upload timed out for system ${targetSystem}`);
+        error.code = "TIMEOUT";
+        settleMission(targetSystem, null, error);
         return;
       }
       pending.attempts += 1;
+      emit("MISSION_UPLOAD_RETRYING", pending, { status: "PENDING" });
       const sent = pending.lastSequence == null
         ? sendMissionCount(pending)
         : transmit(missionItemMessage(
@@ -202,6 +255,8 @@ export function createMavlinkCommandClient({
     }
     return new Promise((resolve, reject) => {
       const pending = {
+        commandId: `MISSION-${Date.now()}-${++commandSequence}`,
+        kind: "MISSION_UPLOAD",
         targetSystem,
         targetComponent,
         items,
@@ -213,6 +268,10 @@ export function createMavlinkCommandClient({
         reject,
       };
       pendingMissions.set(targetSystem, pending);
+      emit("MISSION_UPLOAD_REQUESTED", pending, {
+        status: "PENDING",
+        waypointCount: items.length,
+      });
       if (!sendMissionCount(pending)) {
         settleMission(targetSystem, null, new Error("MAVLink command transport is not open"));
         return;
@@ -229,6 +288,10 @@ export function createMavlinkCommandClient({
         if (!pending) continue;
         const result = Number(frame.message.result);
         if (result === MavResult.IN_PROGRESS) {
+          emit("COMMAND_IN_PROGRESS", pending, {
+            status: "IN_PROGRESS",
+            progress: Number(frame.message.progress),
+          });
           armCommandTimeout(key);
           continue;
         }
@@ -282,8 +345,9 @@ export function createMavlinkCommandClient({
 
   const cancelAll = (reason = "MAVLink command client closed") => {
     const error = new Error(reason);
-    for (const key of [...pendingCommands.keys()]) settleCommand(key, null, error);
-    for (const targetSystem of [...pendingMissions.keys()]) settleMission(targetSystem, null, error);
+    error.code = "CANCELLED";
+    for (const key of pendingCommands.keys()) settleCommand(key, null, error);
+    for (const targetSystem of pendingMissions.keys()) settleMission(targetSystem, null, error);
   };
 
   return { sendCommandLong, sendCommandInt, uploadMission, handleFrames, cancelAll };
