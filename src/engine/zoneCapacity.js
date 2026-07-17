@@ -6,7 +6,8 @@
 // pattern startZonePlacement.js already uses elsewhere for this same zone
 // kind, so the number this predicts and the number startZonePlacement.js can
 // actually seat stay consistent with each other.
-import { filledPolygonAreaM2, polylineLengthMeters } from "./geometry.js";
+import { polylineLengthMeters } from "./geometry.js";
+import { drawingAreaMeters } from "./drawingGeometry.js";
 
 export const DEFAULT_AIRCRAFT_FOOTPRINT_METERS = 3.5; // typical small tactical UAV wingspan
 
@@ -32,11 +33,15 @@ export function estimateZoneCapacity({
 }
 
 // Convenience wrapper straight from a zone's stored geometry/properties.
-export function estimateZoneCapacityFromZone(zone, aircraftFootprintMeters) {
+// geometryMode/enforceBoundaryRules should be the operator's current HUD CFG
+// setting (see ZoneDetailsPanel.jsx's own area readout, drawingAreaMeters) —
+// otherwise this can predict a capacity the map itself wouldn't agree the
+// zone's area supports.
+export function estimateZoneCapacityFromZone(zone, aircraftFootprintMeters, geometryMode, enforceBoundaryRules) {
   if (!zone?.coordinates || zone.coordinates.length < 3) {
     return { capacity: 0, usableAreaM2: 0, cellAreaM2: 0, cellSideM: 0 };
   }
-  const areaM2 = filledPolygonAreaM2(zone.coordinates);
+  const areaM2 = drawingAreaMeters(zone.coordinates, geometryMode, enforceBoundaryRules);
   const perimeterM = polylineLengthMeters([...zone.coordinates, zone.coordinates[0]]);
   return estimateZoneCapacity({
     areaM2,

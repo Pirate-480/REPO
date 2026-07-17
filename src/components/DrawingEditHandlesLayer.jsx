@@ -72,6 +72,18 @@ function replacePoint(drawing, index, point) {
   return drawing.coordinates.map((coord, coordIndex) => coordIndex === index ? point : coord);
 }
 
+// A zone's ring and an AREA measurement's ring both need to stay a valid
+// closed boundary while being dragged (drawingAreaIsValid) — a route
+// waypoint, a LINEAR measurement point, and a CIRCLE measurement's single
+// center point have no such concept. Previously only "zone" was guarded
+// here; an AREA measurement could be dragged into an invalid/self-crossing
+// state with no rejection and no warning, silently going invisible on the
+// next render (see MeasureLayer.jsx's hasValidRing) while a Zone doing the
+// exact same thing was stopped in place with a notice.
+function needsBoundaryValidation(type, drawing) {
+  return type === "zone" || (type === "measurement" && drawing?.properties?.kind === "AREA");
+}
+
 // components/DrawingEditHandlesLayer.jsx
 // Draggable vertex handles for zones/routes/measurements, opened for editing
 // via their details popup (ZoneDetailsPanel/RouteDetailsPanel/
@@ -270,7 +282,7 @@ export default function DrawingEditHandlesLayer({
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     let lastMoveAt = 0;
     let lastPoint = null;
-    let rejectedZonePoint = false;
+    let rejectedInvalidPoint = false;
     let previousInputsEnabled = true;
 
     const restoreInputs = () => {
@@ -286,7 +298,7 @@ export default function DrawingEditHandlesLayer({
       // drawing happens to occupy that ref slot now.
       if (!current || current.id !== info.drawingId) return;
       const coordinates = replacePoint(current, info.index, point);
-      if (info.type === "zone" && !drawingAreaIsValid(coordinates, geometryMode, enforceBoundaryRules)) return false;
+      if (needsBoundaryValidation(info.type, current) && !drawingAreaIsValid(coordinates, geometryMode, enforceBoundaryRules)) return false;
       const historyMode = info.hasCommitted ? "replace" : "append";
       onUpdateRefs[info.type].current(info.drawingId, coordinates, { historyMode });
       info.hasCommitted = true;
@@ -341,7 +353,7 @@ export default function DrawingEditHandlesLayer({
       dragRef.current = null;
       selectedHandleRef.current = null;
       lastPoint = null;
-      rejectedZonePoint = false;
+      rejectedInvalidPoint = false;
       restoreInputs();
     };
 
@@ -388,9 +400,14 @@ export default function DrawingEditHandlesLayer({
         originalPoint: drawing.coordinates[info.index],
         isPinpointDrag: isPinpointTarget,
         hasCommitted: false,
+        // Computed once per drag, not per mousemove — which type/drawingId
+        // to exclude never changes mid-gesture, so re-filtering the full
+        // snap candidate list (every route/zone/target/marker/measurement
+        // point in the app) on every raw mousemove was pure waste.
+        candidates: snapCandidatesRef.current.filter(c => !(c.type === info.type && c.sourceId === info.drawingId)),
       };
       lastPoint = null;
-      rejectedZonePoint = false;
+      rejectedInvalidPoint = false;
       setHoveredHandleId(null);
       selectedHandleRef.current = `edit-${info.type}-${info.drawingId}-${info.index}`;
       applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "dragging");
@@ -424,20 +441,18 @@ export default function DrawingEditHandlesLayer({
       // candidates — snapping a vertex onto a sibling vertex of the same
       // shape would silently collapse a segment (zero-length edge), which
       // is never what "snap to nearby geometry" is meant to do here.
-      const candidates = snapCandidatesRef.current.filter(
-        c => !(c.type === drag.type && c.sourceId === drag.drawingId)
-      );
+      // (Filtered once at LEFT_DOWN — see dragRef.current.candidates.)
       const point = resolveSnapPointFromScreen(
-        viewer, picked, event.endPosition, candidates, snapEnabledRef.current,
+        viewer, picked, event.endPosition, drag.candidates, snapEnabledRef.current,
       );
 
       const current = drawingRefs[drag.type].current;
       const nextCoordinates = replacePoint(current, drag.index, point);
-      if (drag.type === "zone" && !drawingAreaIsValid(nextCoordinates, geometryMode, enforceBoundaryRules)) {
-        rejectedZonePoint = true;
+      if (needsBoundaryValidation(drag.type, current) && !drawingAreaIsValid(nextCoordinates, geometryMode, enforceBoundaryRules)) {
+        rejectedInvalidPoint = true;
         return;
       }
-      rejectedZonePoint = false;
+      rejectedInvalidPoint = false;
 
       lastPoint = point;
       // The dragged point's own on-screen position updates on every raw
@@ -472,13 +487,15 @@ export default function DrawingEditHandlesLayer({
         if (lastPoint) commit(drag, lastPoint);
         applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle");
       }
-      if (rejectedZonePoint) {
-        onInvalidZoneRef.current("Zone vertex stopped before the boundary lost its last enclosed area.");
+      if (rejectedInvalidPoint) {
+        onInvalidZoneRef.current(drag.type === "zone"
+          ? "Zone vertex stopped before the boundary lost its last enclosed area."
+          : "Measurement vertex stopped before the boundary lost its last enclosed area.");
       }
       dragRef.current = null;
       selectedHandleRef.current = null;
       lastPoint = null;
-      rejectedZonePoint = false;
+      rejectedInvalidPoint = false;
       restoreInputs();
     }, Cesium.ScreenSpaceEventType.LEFT_UP);
 

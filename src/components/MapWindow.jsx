@@ -240,6 +240,7 @@ export default function MapWindow() {
   const routeTool   = useRouteTool({
     drawingStore, interactionMode, toggle, setInteractionMode,
     engine, selection, formationRef, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
   });
 
   // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
@@ -366,6 +367,8 @@ export default function MapWindow() {
       separationMeters,
       boundaryMarginMeters: Number(zone.properties?.boundarySafetyMarginMeters) || 0,
       pattern: requestedPattern ?? zone.properties?.placementPattern,
+      geometryMode: hudConfig.drawingGeometryMode,
+      enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
     });
     if (!placementPlan.ok) {
       mapNotice.show(placementPlan.reason === "INSUFFICIENT_USABLE_AREA"
@@ -523,7 +526,12 @@ export default function MapWindow() {
     aircraft: engine.acRef.current,
     zones: renderedZones,
     safetyRules: fleetStore.safetyRules,
-  }), [fleetStore.entities, fleetStore.safetyRules, renderedZones, engine.fleetVersion]);
+    geometryMode: hudConfig.drawingGeometryMode,
+    enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+  }), [
+    fleetStore.entities, fleetStore.safetyRules, renderedZones, engine.fleetVersion,
+    hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules,
+  ]);
   const previousFleetConflictsRef = useRef(new Map());
   useEffect(() => {
     const previous = previousFleetConflictsRef.current;
@@ -558,12 +566,15 @@ export default function MapWindow() {
     let current = true;
     Promise.all(renderedRoutes.map(async route => [
       route.id,
-      await analyzeRoutePreflightWithTerrain(route, renderedZones, viewer),
+      await analyzeRoutePreflightWithTerrain(
+        route, renderedZones, viewer,
+        hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules,
+      ),
     ])).then(entries => {
       if (current) setRoutePreflightById(Object.fromEntries(entries));
     });
     return () => { current = false; };
-  }, [renderedRoutes, renderedZones, viewer]);
+  }, [renderedRoutes, renderedZones, viewer, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules]);
 
   // Selected airport (persistent tooltip) — see AirportLayer.jsx. Lives here
   // rather than inside AirportLayer itself so a click routed through
@@ -1187,6 +1198,7 @@ export default function MapWindow() {
               snapCandidates={snapCandidates}
               geometryMode={hudConfig.drawingGeometryMode}
               enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
+              onInvalid={mapNotice.show}
             />
 
             <MarkerLayer viewer={viewer} markers={markers} visible={layerVisibility.markers} showLabels={layerVisibility.labels}/>
@@ -1416,6 +1428,7 @@ export default function MapWindow() {
             (latlng) => gcsTool.save(gcsId, { position: latlng }),
             "GCS position",
           )}
+          pinpointActiveRef={pinpoint.activeRef}
           onAssignAircraft={(aircraftId, gcsId) => engine.assignAircraftToGcs(aircraftId, gcsId)}
           onAssignSwarm={(swarmId, gcsId) => engine.assignSwarmToGcs(swarmId, gcsId)}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
@@ -1449,6 +1462,7 @@ export default function MapWindow() {
           selCount={selCount}
           onSendToSelection={routeTool.sendToSelection}
           onRequestPinpoint={pinpoint.request}
+          pinpointActiveRef={pinpoint.activeRef}
           onCenterPoint={focusCameraOnPoint}
           onCenterGeometry={focusCameraOnGeometry}
           commandEnabled={engine.commandCapabilities.target}
@@ -1472,6 +1486,7 @@ export default function MapWindow() {
           onDelete={(id) => deleteReviewed("zone", zoneTool.remove, zoneTool.closeEditing, id)}
           onClose={() => closeReviewedEditor("zone", zoneReview, zoneTool.closeEditing)}
           onRequestPinpoint={pinpoint.request}
+          pinpointActiveRef={pinpoint.activeRef}
           onCenterPoint={focusCameraOnPoint}
           onCenterGeometry={focusCameraOnGeometry}
           selectedCount={selCount}
@@ -1505,6 +1520,7 @@ export default function MapWindow() {
           onDelete={(id) => deleteReviewed("measurement", measureTool.remove, measureTool.closeEditing, id)}
           onClose={() => closeReviewedEditor("measurement", measureReview, measureTool.closeEditing)}
           onRequestPinpoint={pinpoint.request}
+          pinpointActiveRef={pinpoint.activeRef}
           onCenterPoint={focusCameraOnPoint}
           onCenterGeometry={focusCameraOnGeometry}
           selectedCount={selCount}

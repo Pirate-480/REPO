@@ -8,6 +8,7 @@ import { useState } from "react";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
 import { buildAvoidingRoute } from "../engine/geometry.js";
+import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 
 const isRoute = (d) => d.type === "route";
@@ -21,16 +22,23 @@ const isRoute = (d) => d.type === "route";
 // drew. Returns `{ waypoints: null, blocked: true }` if no valid detour fits
 // within budget — the caller must not silently send a route that cuts
 // through a zone.
-function avoidRestrictedZones(waypoints, drawings) {
+function avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundaryRules) {
   if (!Array.isArray(waypoints) || waypoints.length < 2) return { waypoints, blocked: false };
   const restrictedZones = drawings.filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
   if (restrictedZones.length === 0) return { waypoints, blocked: false };
-  const avoided = buildAvoidingRoute(waypoints[0], waypoints.slice(1), restrictedZones);
+  // Mode-aware — a No-Fly Zone the map hides (invalid under the operator's
+  // current Geometry Mode/Boundary Rules) must not still silently detour a
+  // route around it, and vice versa (see drawingGeometry.js's header note).
+  const intersects = (p1, p2, polygon) => drawingSegmentIntersectsPolygon(p1, p2, polygon, geometryMode, enforceBoundaryRules);
+  const avoided = buildAvoidingRoute(waypoints[0], waypoints.slice(1), restrictedZones, intersects);
   if (!avoided) return { waypoints: null, blocked: true };
   return { waypoints: [waypoints[0], ...avoided], blocked: false };
 }
 
-export function useRouteTool({ drawingStore, interactionMode, toggle, setInteractionMode, engine, selection, formationRef, notify }) {
+export function useRouteTool({
+  drawingStore, interactionMode, toggle, setInteractionMode, engine, selection, formationRef, notify,
+  geometryMode, enforceBoundaryRules,
+}) {
   const [editingId, setEditingId] = useState(null);
 
   // See useStableFilteredList.js — stable across unrelated (different-type
@@ -48,7 +56,7 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
     }
     setInteractionMode("NORMAL");
     if (selection.selectedRef.current.size > 0) {
-      const safe = avoidRestrictedZones(waypoints, drawingStore.drawings);
+      const safe = avoidRestrictedZones(waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules);
       if (safe.blocked) {
         notify("Route saved but not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
         return;
@@ -70,7 +78,7 @@ export function useRouteTool({ drawingStore, interactionMode, toggle, setInterac
   // hiçbir komut basmaz.
   const sendToSelection = async (waypoints) => {
     if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 2) return;
-    const safe = avoidRestrictedZones(waypoints, drawingStore.drawings);
+    const safe = avoidRestrictedZones(waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules);
     if (safe.blocked) {
       notify("Route not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
       return;

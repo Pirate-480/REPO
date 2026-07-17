@@ -13,7 +13,7 @@ const DESIGNATIONS = ["PRIMARY", "BACKUP"];
 
 export default function GcsDetailsPanel({
   gcs, acs = [], swarms = [], conflicts = [], onSave, onDelete, onClose,
-  onGoTo = () => {}, onRequestReposition = () => {},
+  onGoTo = () => {}, onRequestReposition = () => {}, pinpointActiveRef = null,
   onAssignAircraft = () => {}, onAssignSwarm = () => {}, sidebarWidth = 208,
   wide = false,
 }) {
@@ -70,6 +70,7 @@ export default function GcsDetailsPanel({
       onClose={onClose}
       pinned={pinned}
       onTogglePin={() => setPinned(current => !current)}
+      pinpointActiveRef={pinpointActiveRef}
       sidebarWidth={sidebarWidth}
       topOffset={170}
       width={wide ? FLEET_HUB_WIDTH : 360}

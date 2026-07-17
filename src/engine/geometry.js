@@ -429,8 +429,16 @@ function pointInSimplePolygon(point, polygon) {
   return inside;
 }
 
+// Faces-based core — shared by pointInPolygon below AND by
+// drawingGeometry.js's mode-aware drawingPointInPolygon (Terrain/Legacy ×
+// Rules On/Off decide how a raw ring becomes `faces`; this is the one place
+// that then answers "is this point inside them").
+export function pointInFaces(point, faces) {
+  return faces.some(face => pointInSimplePolygon(point, face));
+}
+
 export function pointInPolygon(point, polygon) {
-  return filledPolygonFaces(polygon).some(face => pointInSimplePolygon(point, face));
+  return pointInFaces(point, filledPolygonFaces(polygon));
 }
 
 function segmentsIntersect(p1, p2, p3, p4) {
@@ -446,8 +454,8 @@ function segmentsIntersect(p1, p2, p3, p4) {
 // Bir doğru parçası çokgenin herhangi bir kenarını kesiyor mu (ya da uçlarından biri içeride mi)?
 // Degenerate (<3 nokta) bir çokgen hiçbir kenar/alan tanımlamaz — pointInPolygon
 // ile aynı guard, tutarlılık için burada da erken `false` döner.
-export function segmentIntersectsPolygon(p1, p2, polygon) {
-  const faces = filledPolygonFaces(polygon);
+// Faces-based core — see pointInFaces above for why this is split out.
+export function segmentIntersectsFaces(p1, p2, faces) {
   for (const face of faces) {
     if (pointInSimplePolygon(p1, face) || pointInSimplePolygon(p2, face)) return true;
     for (let i = 0; i < face.length; i++) {
@@ -457,6 +465,10 @@ export function segmentIntersectsPolygon(p1, p2, polygon) {
     }
   }
   return false;
+}
+
+export function segmentIntersectsPolygon(p1, p2, polygon) {
+  return segmentIntersectsFaces(p1, p2, filledPolygonFaces(polygon));
 }
 
 function dist(a, b) {
@@ -507,7 +519,7 @@ function boundingBoxCorners(polygon) {
 // bile (iki aday sürekli birbirini "en iyi" seçip dursa da) routeAroundZones
 // bu SIRALI listedeki bir sonraki adaya geçtiğinden nihayetinde ya bir çözüm
 // bulunur ya da gerçekten tüm adaylar tükenir.
-function rankedDetourCandidates(start, end, polygon) {
+function rankedDetourCandidates(start, end, polygon, intersects) {
   const allCorners = boundingBoxCorners(polygon);
   const corners = allCorners.filter(c => !isSamePoint(c, start) && !isSamePoint(c, end));
   const candidates = corners.length ? corners : allCorners; // uç durum: hepsi start/end'e eşitse (pratikte olmaz) eski adaylara düş
@@ -516,8 +528,8 @@ function rankedDetourCandidates(start, end, polygon) {
     (dist(start, a) + dist(a, end)) - (dist(start, b) + dist(b, end))
   );
 
-  const fullyClear   = candidates.filter(c => !segmentIntersectsPolygon(start, c, polygon) && !segmentIntersectsPolygon(c, end, polygon));
-  const startLegOnly = candidates.filter(c => !fullyClear.includes(c) && !segmentIntersectsPolygon(start, c, polygon));
+  const fullyClear   = candidates.filter(c => !intersects(start, c, polygon) && !intersects(c, end, polygon));
+  const startLegOnly = candidates.filter(c => !fullyClear.includes(c) && !intersects(start, c, polygon));
   const rest         = candidates.filter(c => !fullyClear.includes(c) && !startLegOnly.includes(c));
 
   return [...byTotalDist(fullyClear), ...byTotalDist(startLegOnly), ...byTotalDist(rest)];
@@ -531,18 +543,25 @@ function rankedDetourCandidates(start, end, polygon) {
 // ÖNEMLİ: hem start→detour hem detour→end bacaklarını AYRI AYRI tekrar kontrol
 // eder — sadece ikincisini kontrol etmek, uçağın kaçınma noktasına GİDERKEN
 // bölgenin kenarından geçebilmesine yol açan bir açık kapı bırakıyordu.
-export function routeAroundZones(start, end, zones, maxDetours = 2) {
+// `intersects(p1, p2, polygon)` is injectable so callers who need the
+// Terrain/Legacy × Rules On/Off-aware boundary test (see drawingGeometry.js's
+// drawingSegmentIntersectsPolygon) can pass it in without this module having
+// to import that mode-aware layer itself (drawingGeometry.js already imports
+// FROM here — importing back would be circular). Defaults to the plain
+// mode-agnostic segmentIntersectsPolygon, preserving every existing caller's
+// behavior exactly.
+export function routeAroundZones(start, end, zones, maxDetours = 2, intersects = segmentIntersectsPolygon) {
   if (!zones || zones.length === 0) return [end];
 
-  const blocking = zones.find(z => segmentIntersectsPolygon(start, end, z.coordinates));
+  const blocking = zones.find(z => intersects(start, end, z.coordinates));
   if (!blocking) return [end];
   if (maxDetours <= 0) return null; // kaçınma bütçesi tükendi — geçerli bir rota kurulamadı
 
   // Adayları sırayla dene (geriye izleme) — biri çözüme götürmezse bir sonrakine geç.
-  for (const detour of rankedDetourCandidates(start, end, blocking.coordinates)) {
-    const toDetour = routeAroundZones(start, detour, zones, maxDetours - 1); // her zaman `detour` ile biter
+  for (const detour of rankedDetourCandidates(start, end, blocking.coordinates, intersects)) {
+    const toDetour = routeAroundZones(start, detour, zones, maxDetours - 1, intersects); // her zaman `detour` ile biter
     if (!toDetour) continue;
-    const fromDetour = routeAroundZones(detour, end, zones, maxDetours - 1); // her zaman `end` ile biter
+    const fromDetour = routeAroundZones(detour, end, zones, maxDetours - 1, intersects); // her zaman `end` ile biter
     if (!fromDetour) continue;
     return [...toDetour.slice(0, -1), detour, ...fromDetour];
   }
@@ -555,11 +574,11 @@ export function routeAroundZones(start, end, zones, maxDetours = 2) {
 // orijinal noktaların hepsi sırayla içinde); herhangi bir bacak için geçerli bir
 // kaçınma rotası bulunamazsa `null` (çağıran taraf bunu "rota planlanamadı"
 // olarak ele almalı — sessizce bölgeyi kesen bir rota asla döndürülmez).
-export function buildAvoidingRoute(start, points, zones) {
+export function buildAvoidingRoute(start, points, zones, intersects = segmentIntersectsPolygon) {
   const result = [];
   let from = start;
   for (const to of points) {
-    const leg = routeAroundZones(from, to, zones);
+    const leg = routeAroundZones(from, to, zones, 2, intersects);
     if (!leg) return null;
     result.push(...leg);
     from = to;

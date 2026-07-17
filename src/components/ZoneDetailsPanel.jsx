@@ -29,7 +29,7 @@ function toPoints(zone) {
 }
 
 export default function ZoneDetailsPanel({
-  zone, onSave, onDelete, onClose, onRequestPinpoint = () => {}, onCenterPoint = () => {}, sidebarWidth = 208,
+  zone, onSave, onDelete, onClose, onRequestPinpoint = () => {}, pinpointActiveRef = null, onCenterPoint = () => {}, sidebarWidth = 208,
   onCenterGeometry = () => {},
   selectedCount = 0,
   commandEnabled = false,
@@ -171,6 +171,7 @@ export default function ZoneDetailsPanel({
       onClose={onClose}
       pinned={pinned}
       onTogglePin={() => setPinned(current => !current)}
+      pinpointActiveRef={pinpointActiveRef}
       sidebarWidth={sidebarWidth}
       topOffset={90}
       width={wide ? FLEET_HUB_WIDTH : 380}

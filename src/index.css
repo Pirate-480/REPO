@@ -847,6 +847,11 @@ button.fleet-validation-item { cursor:pointer; }
 .hud-cfg-rules-info > div { display:grid; grid-template-columns:56px 1fr; gap:8px; align-items:start; }
 .hud-cfg-rules-info b { color:var(--c-text); font:800 9px var(--font-mono); text-transform:uppercase; }
 .hud-cfg-rules-info span { color:var(--c-muted); font-size:8.5px; line-height:1.4; }
+div.hud-cfg-rules-info__note {
+  display:block; margin-top:2px; padding-top:6px;
+  border-top:1px solid color-mix(in srgb, var(--c-accent) 16%, var(--c-border));
+  color:var(--c-muted); font-size:8.5px; line-height:1.5;
+}
 
 /* ── Shared "sectioned config popup" pattern — AircraftConfigPanel.jsx,
    GcsDetailsPanel.jsx, ZoneDetailsPanel.jsx: groups a form's fields under a

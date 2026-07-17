@@ -1,9 +1,9 @@
+import { haversineMeters } from "./geometry.js";
 import {
-  haversineMeters,
-  isFillableBoundary,
-  pointInPolygon,
-  segmentIntersectsPolygon,
-} from "./geometry.js";
+  drawingIsFillableBoundary,
+  drawingPointInPolygon,
+  drawingSegmentIntersectsPolygon,
+} from "./drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import { normalizeFleetSafetyRules, strictestDistance } from "../config/fleetSafety.js";
 
@@ -22,11 +22,13 @@ function finitePosition(position) {
     && Number.isFinite(position[1]);
 }
 
-function polygonIntersectsPolygon(a, b) {
-  if (!isFillableBoundary(a) || !isFillableBoundary(b)) return false;
-  if (a.some(point => pointInPolygon(point, b)) || b.some(point => pointInPolygon(point, a))) return true;
+function polygonIntersectsPolygon(a, b, geometryMode, enforceBoundaryRules) {
+  if (!drawingIsFillableBoundary(a, geometryMode, enforceBoundaryRules) ||
+      !drawingIsFillableBoundary(b, geometryMode, enforceBoundaryRules)) return false;
+  if (a.some(point => drawingPointInPolygon(point, b, geometryMode, enforceBoundaryRules)) ||
+      b.some(point => drawingPointInPolygon(point, a, geometryMode, enforceBoundaryRules))) return true;
   for (let index = 0; index < a.length; index += 1) {
-    if (segmentIntersectsPolygon(a[index], a[(index + 1) % a.length], b)) return true;
+    if (drawingSegmentIntersectsPolygon(a[index], a[(index + 1) % a.length], b, geometryMode, enforceBoundaryRules)) return true;
   }
   return false;
 }
@@ -62,8 +64,8 @@ function distanceToBoundaryMeters(point, polygon) {
   return closest;
 }
 
-function polygonDistanceMeters(first, second) {
-  if (polygonIntersectsPolygon(first, second)) return 0;
+function polygonDistanceMeters(first, second, geometryMode, enforceBoundaryRules) {
+  if (polygonIntersectsPolygon(first, second, geometryMode, enforceBoundaryRules)) return 0;
   let closest = Number.POSITIVE_INFINITY;
   for (const point of first) closest = Math.min(closest, distanceToBoundaryMeters(point, second));
   for (const point of second) closest = Math.min(closest, distanceToBoundaryMeters(point, first));
@@ -86,7 +88,10 @@ function worstSeverity(conflicts) {
   return severity;
 }
 
-export function validateFleetConfiguration({ fleetEntities = [], aircraft = [], zones = [], safetyRules = {} } = {}) {
+export function validateFleetConfiguration({
+  fleetEntities = [], aircraft = [], zones = [], safetyRules = {},
+  geometryMode, enforceBoundaryRules,
+} = {}) {
   const rules = normalizeFleetSafetyRules(safetyRules);
   const conflicts = [];
   const bySubjectId = new Map();
@@ -162,7 +167,7 @@ export function validateFleetConfiguration({ fleetEntities = [], aircraft = [], 
       const position = aircraftConfiguredPosition(member, configuredById);
       if (!position) {
         addConflict("PLACEMENT_UNVERIFIED", "warning", `${member.name} has no planned ground position in ${zone.properties?.name || zone.id}.`, [subjectId, zone.id]);
-      } else if (!pointInPolygon(position, zone.coordinates)) {
+      } else if (!drawingPointInPolygon(position, zone.coordinates, geometryMode, enforceBoundaryRules)) {
         addConflict("OUTSIDE_START_ZONE", "critical", `${member.name} is positioned outside ${zone.properties?.name || zone.id}.`, [subjectId, zone.id], { coordinates: position });
       } else {
         const margin = strictestDistance(
@@ -193,7 +198,7 @@ export function validateFleetConfiguration({ fleetEntities = [], aircraft = [], 
   }
 
   for (const zone of startZones) {
-    if (!isFillableBoundary(zone.coordinates)) {
+    if (!drawingIsFillableBoundary(zone.coordinates, geometryMode, enforceBoundaryRules)) {
       addConflict("INVALID_START_ZONE", "critical", `${zone.properties?.name || zone.id} has invalid or non-enclosing geometry.`, [zone.id]);
       continue;
     }
@@ -233,7 +238,7 @@ export function validateFleetConfiguration({ fleetEntities = [], aircraft = [], 
     for (let second = first + 1; second < startZones.length; second += 1) {
       const firstZone = startZones[first];
       const secondZone = startZones[second];
-      const actual = polygonDistanceMeters(firstZone.coordinates, secondZone.coordinates);
+      const actual = polygonDistanceMeters(firstZone.coordinates, secondZone.coordinates, geometryMode, enforceBoundaryRules);
       const required = strictestDistance(
         rules.minStartZoneSeparationMeters,
         firstZone.properties?.minZoneSeparationMeters,
@@ -246,8 +251,8 @@ export function validateFleetConfiguration({ fleetEntities = [], aircraft = [], 
       }
     }
     for (const restricted of restrictedZones) {
-      if (!isFillableBoundary(restricted.coordinates)) continue;
-      const actual = polygonDistanceMeters(startZones[first].coordinates, restricted.coordinates);
+      if (!drawingIsFillableBoundary(restricted.coordinates, geometryMode, enforceBoundaryRules)) continue;
+      const actual = polygonDistanceMeters(startZones[first].coordinates, restricted.coordinates, geometryMode, enforceBoundaryRules);
       const required = strictestDistance(
         rules.minRestrictedZoneClearanceMeters,
         startZones[first].properties?.restrictedZoneClearanceMeters,

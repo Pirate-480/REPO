@@ -33,7 +33,7 @@ function toPoints(measurement) {
 }
 
 export default function MeasurementDetailsPanel({
-  measurement, onSave, onDelete, onClose, onRequestPinpoint = () => {}, onCenterPoint = () => {}, sidebarWidth = 208,
+  measurement, onSave, onDelete, onClose, onRequestPinpoint = () => {}, pinpointActiveRef = null, onCenterPoint = () => {}, sidebarWidth = 208,
   onCenterGeometry = () => {},
   selectedCount = 0,
   commandEnabled = false,
@@ -92,6 +92,7 @@ export default function MeasurementDetailsPanel({
       onClose={onClose}
       pinned={pinned}
       onTogglePin={() => setPinned(p => !p)}
+      pinpointActiveRef={pinpointActiveRef}
       sidebarWidth={sidebarWidth}
       topOffset={210}
       width={300}

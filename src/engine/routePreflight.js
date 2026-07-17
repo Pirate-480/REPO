@@ -1,4 +1,5 @@
-import { polylineLengthMeters, segmentIntersectsPolygon } from "./geometry.js";
+import { polylineLengthMeters } from "./geometry.js";
+import { drawingSegmentIntersectsPolygon } from "./drawingGeometry.js";
 import { sampleTerrainHeight } from "./terrainSampling.js";
 
 const MIN_CLEARANCE_M = 60;
@@ -12,7 +13,7 @@ function warn(severity, label, detail) {
   return { severity, label, detail };
 }
 
-export function analyzeRoutePreflight(route, zones = [], terrainSamples = []) {
+export function analyzeRoutePreflight(route, zones = [], terrainSamples = [], geometryMode, enforceBoundaryRules) {
   const coordinates = route?.coordinates ?? [];
   const altitudes = routeAltitudes(route);
   const totalDistanceMeters = polylineLengthMeters(coordinates);
@@ -22,7 +23,7 @@ export function analyzeRoutePreflight(route, zones = [], terrainSamples = []) {
     const zoneCoords = zone.coordinates ?? [];
     if (zoneCoords.length < 3 || coordinates.length < 2) return false;
     for (let i = 1; i < coordinates.length; i++) {
-      if (segmentIntersectsPolygon(coordinates[i - 1], coordinates[i], zoneCoords)) return true;
+      if (drawingSegmentIntersectsPolygon(coordinates[i - 1], coordinates[i], zoneCoords, geometryMode, enforceBoundaryRules)) return true;
     }
     return false;
   });
@@ -77,10 +78,10 @@ export function analyzeRoutePreflight(route, zones = [], terrainSamples = []) {
   };
 }
 
-export async function analyzeRoutePreflightWithTerrain(route, zones = [], viewer = null) {
+export async function analyzeRoutePreflightWithTerrain(route, zones = [], viewer = null, geometryMode, enforceBoundaryRules) {
   const coordinates = route?.coordinates ?? [];
   const terrainSamples = viewer
     ? await Promise.all(coordinates.map(coordinate => sampleTerrainHeight(viewer, coordinate)))
     : [];
-  return analyzeRoutePreflight(route, zones, terrainSamples);
+  return analyzeRoutePreflight(route, zones, terrainSamples, geometryMode, enforceBoundaryRules);
 }

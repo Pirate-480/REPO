@@ -3,9 +3,10 @@ import {
   centroid,
   filledPolygonCentroid,
   filledPolygonFaces,
-  isFillableBoundary,
   isSimplePolygon,
+  pointInFaces,
   polygonAreaM2,
+  segmentIntersectsFaces,
 } from "./geometry.js";
 
 const BOUNDARY_EPSILON = 1e-10;
@@ -36,12 +37,21 @@ function renderableBoundary(points) {
   return distinct.size >= 3 ? boundary : [];
 }
 
+// Every function below normalizes `points` to `boundary` FIRST and then
+// operates on that same array consistently — they used to mix raw `points`
+// and the normalized `boundary` inconsistently across branches, which meant
+// the same ring could be re-normalized redundantly (each landing in its own
+// filledPolygonFaces() WeakMap cache slot) and, in one real case, get a
+// different face decomposition depending on which function you asked
+// (see drawingAreaAnchor's old Terrain+RulesOff branch, fixed below).
 export function drawingAreaIsValid(points, geometryMode, enforceBoundaryRules = true) {
-  if (!enforceBoundaryRules) return renderableBoundary(points).length >= 3;
+  const boundary = renderableBoundary(points);
+  if (!boundary.length) return false;
+  if (!enforceBoundaryRules) return true;
   const mode = normalizeDrawingGeometryMode(geometryMode);
   return mode === DRAWING_GEOMETRY_MODE.LEGACY
-    ? isSimplePolygon(points)
-    : isFillableBoundary(points);
+    ? isSimplePolygon(boundary)
+    : filledPolygonFaces(boundary).length > 0;
 }
 
 export function drawingAreaFaces(points, geometryMode, enforceBoundaryRules = true) {
@@ -58,7 +68,7 @@ export function drawingAreaFaces(points, geometryMode, enforceBoundaryRules = tr
   }
 
   if (mode === DRAWING_GEOMETRY_MODE.LEGACY) return isSimplePolygon(boundary) ? [boundary] : [];
-  return filledPolygonFaces(points);
+  return filledPolygonFaces(boundary);
 }
 
 export function drawingAreaMeters(points, geometryMode, enforceBoundaryRules = true) {
@@ -69,10 +79,45 @@ export function drawingAreaMeters(points, geometryMode, enforceBoundaryRules = t
   return faces.reduce((total, face) => total + polygonAreaM2(face), 0);
 }
 
-export function drawingAreaAnchor(points, geometryMode, enforceBoundaryRules = true) {
+// Legacy mode always renders a SINGLE undecomposed ring (drawingAreaFaces'
+// Legacy branches both return `[boundary]` or `[]`, never a multi-face
+// split), so the plain vertex-average centroid matches what's on screen.
+// Terrain mode renders whatever filledPolygonFaces decomposes the ring into
+// (one or more lobes) in BOTH Rules On and Rules Off — a self-intersecting
+// shape's name label needs the area-weighted multi-face centroid to land
+// inside one of the actually-filled lobes; filledPolygonCentroid already
+// falls back to the plain centroid on its own when there's nothing to
+// decompose, so this needs no separate Rules Off special-case.
+// enforceBoundaryRules kept in the signature only for symmetry with
+// drawingAreaIsValid/Faces/Meters above (same call shape everywhere it's
+// used) — the anchor style is decided by mode alone, per the comment above.
+export function drawingAreaAnchor(points, geometryMode, _enforceBoundaryRules = true) {
   const mode = normalizeDrawingGeometryMode(geometryMode);
   const boundary = renderableBoundary(points);
   if (!boundary.length) return [0, 0];
-  if (!enforceBoundaryRules || mode === DRAWING_GEOMETRY_MODE.LEGACY) return centroid(boundary);
+  if (mode === DRAWING_GEOMETRY_MODE.LEGACY) return centroid(boundary);
   return filledPolygonCentroid(boundary);
+}
+
+// ── Mode-aware polygon-relation tests ───────────────────────────────────
+// Safety-critical consumers (fleetValidation.js, routePreflight.js,
+// startZonePlacement.js, useRouteTool.js's route avoidance) used to import
+// isFillableBoundary/pointInPolygon/segmentIntersectsPolygon straight from
+// geometry.js — which always uses Terrain-style face decomposition,
+// completely ignoring the operator's Geometry Mode/Boundary Rules HUD CFG
+// setting. That let a zone the map hides (e.g. a self-intersecting boundary
+// under Legacy+Rules On) keep silently blocking routes / triggering conflict
+// checks as if it were still fully valid — a real map-vs-reality mismatch.
+// These wrap the same geometry.js primitives around drawingAreaFaces so
+// every consumer agrees with what's actually rendered/valid on the map.
+export function drawingIsFillableBoundary(polygon, geometryMode, enforceBoundaryRules = true) {
+  return drawingAreaFaces(polygon, geometryMode, enforceBoundaryRules).length > 0;
+}
+
+export function drawingPointInPolygon(point, polygon, geometryMode, enforceBoundaryRules = true) {
+  return pointInFaces(point, drawingAreaFaces(polygon, geometryMode, enforceBoundaryRules));
+}
+
+export function drawingSegmentIntersectsPolygon(p1, p2, polygon, geometryMode, enforceBoundaryRules = true) {
+  return segmentIntersectsFaces(p1, p2, drawingAreaFaces(polygon, geometryMode, enforceBoundaryRules));
 }

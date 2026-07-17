@@ -1,0 +1,32 @@
+// engine/drawingLineStyle.js
+// Single source of truth for every "edge" line (zone/area/circle boundaries,
+// route/linear paths) across ZoneDrawLayer/RouteDrawLayer/MeasureLayer, live
+// preview AND finished/permanent rendering alike. Before this, each layer
+// picked its own width/dash values independently — widths scattered across
+// 1.25/1.4/2/2.2/2.4/2.5/4px and dash lengths across 6/8/10/12/18px with no
+// shared reasoning, so the SAME conceptual thing (a boundary) looked
+// different depending on which tool drew it, and some shapes' own line
+// visibly changed width the instant you finished drawing them (LINEAR
+// measurement: 2.2px while drafting -> 4px once saved). Two deliberate
+// categories now, used consistently everywhere:
+//   - CLOSED shapes (zone, area/circle ruler) — a boundary you don't cross.
+//     Dashed while still being drafted (nothing is committed yet), solid
+//     once finished — EXCEPT Staging Zones, which stay dashed permanently
+//     as a deliberate kind-differentiator (see ZoneDrawLayer.jsx).
+//   - OPEN paths (route, linear ruler) — a line you travel along. Dashed in
+//     both states; there's no "closed vs open" transition to signal.
+import * as Cesium from "cesium";
+
+export const CLOSED_EDGE_WIDTH = 2.2;
+export const OPEN_EDGE_WIDTH = 2.5;
+export const DASH_LENGTH = 10;
+export const CLOSE_INDICATOR_WIDTH = 2.4;
+export const CLOSE_INDICATOR_COLOR = Cesium.Color.fromCssColorString("#4ade80");
+
+export function solidLineMaterial(color, alpha = 0.92) {
+  return color.withAlpha(alpha);
+}
+
+export function dashedLineMaterial(color, alpha = 0.9, dashLength = DASH_LENGTH) {
+  return new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(alpha), dashLength });
+}

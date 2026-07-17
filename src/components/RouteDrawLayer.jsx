@@ -12,6 +12,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
+import { OPEN_EDGE_WIDTH, dashedLineMaterial } from "../engine/drawingLineStyle.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -85,6 +86,31 @@ export default function RouteDrawLayer({
     onCancel,
   });
 
+  const undoLastPoint = () => {
+    const next = pointsRef.current.slice(0, -1);
+    pointsRef.current = next;
+    setPoints(next);
+  };
+
+  // ZoneDrawLayer/MeasureLayer both get Backspace-to-undo and Enter-to-finish
+  // while drawing; this layer previously had neither — the only way to fix a
+  // bad waypoint was Escape (full cancel) and starting over.
+  useEffect(() => {
+    if (!active) return;
+    const onKeyDown = (event) => {
+      if (event.target instanceof HTMLInputElement || event.target instanceof HTMLTextAreaElement) return;
+      if (event.key === "Backspace" || event.key === "Delete") {
+        event.preventDefault();
+        undoLastPoint();
+      } else if (event.key === "Enter" && pointsRef.current.length >= 2) {
+        event.preventDefault();
+        finish();
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [active]);
+
   // Numbered vertex marker — shared shape for both the live drawing preview
   // and saved routes (see below), matching the design system's "numbered
   // point = path vertex" convention (precision mission-planning needs to see
@@ -146,9 +172,9 @@ export default function RouteDrawLayer({
       entities.push(viewer.entities.add({
         polyline: {
           positions,
-          width: 2.5,
+          width: OPEN_EDGE_WIDTH,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.82), dashLength: 18 }),
+          material: dashedLineMaterial(ROUTE_COLOR, 0.82),
         },
       }));
     }
@@ -184,9 +210,9 @@ export default function RouteDrawLayer({
         id: routeId,
         polyline: {
           positions,
-          width: 2.5,
+          width: OPEN_EDGE_WIDTH,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: ROUTE_COLOR.withAlpha(0.78), dashLength: 18 }),
+          material: dashedLineMaterial(ROUTE_COLOR, 0.78),
         },
       }));
       // Invisible, much wider companion line classifying back to the same
@@ -223,5 +249,26 @@ export default function RouteDrawLayer({
     className: "cesium-route-label",
   })) : [];
 
-  return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
+  return (
+    <>
+      <CesiumLabelOverlay viewer={viewer} items={labelItems} />
+      {active && (
+        <div className="zone-draw-controls" onPointerDown={event => event.stopPropagation()}>
+          <div className="zone-draw-controls__status">
+            <span>ROUTE</span>
+            <strong>{points.length} {points.length === 1 ? "POINT" : "POINTS"}</strong>
+          </div>
+          <button type="button" onClick={undoLastPoint} disabled={points.length === 0} title="Undo last point (Backspace)">
+            Undo
+          </button>
+          <button type="button" className="zone-draw-controls__close" onClick={() => finish()} disabled={points.length < 2} title="Finish route (Enter, or double-click on the map)">
+            Finish Route
+          </button>
+          <button type="button" className="zone-draw-controls__cancel" onClick={onCancel} title="Cancel drawing (Esc)">
+            Cancel
+          </button>
+        </div>
+      )}
+    </>
+  );
 }

@@ -12,13 +12,16 @@ import * as Cesium from "cesium";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid } from "../engine/drawingGeometry.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
+import {
+  CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH,
+  dashedLineMaterial, solidLineMaterial,
+} from "../engine/drawingLineStyle.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const CLOSE_HIT_PX = 16; // imleç ilk noktaya bu kadar piksel yaklaşınca "kapatmaya hazır" sayılır
-const ZONE_CLOSE_COLOR = Cesium.Color.fromCssColorString("#4ade80");
 
 export default function ZoneDrawLayer({
   viewer,
@@ -47,6 +50,13 @@ export default function ZoneDrawLayer({
   onFinishRef.current = onFinish;
   const onInvalidRef = useRef(onInvalid);
   onInvalidRef.current = onInvalid;
+  // Tracks which zones were visible under the PREVIOUS Geometry Mode/Boundary
+  // Rules setting, so switching to a stricter setting (e.g. Legacy + Rules
+  // On, which requires a strictly simple boundary) can warn the operator
+  // instead of silently dropping a self-intersecting No-Fly Zone off the map
+  // with no explanation — see the mode-switch effect below.
+  const previousValidZoneIdsRef = useRef(null);
+  const previousModeKeyRef = useRef(`${geometryMode}:${enforceBoundaryRules}`);
 
   // Mod her açıldığında temiz başla
   useEffect(() => {
@@ -147,6 +157,24 @@ export default function ZoneDrawLayer({
   useEffect(() => {
     if (!viewer || !visible) return;
     const validZones = zones.filter(z => drawingAreaIsValid(z.coordinates, geometryMode, enforceBoundaryRules));
+
+    // Warn only when a Geometry Mode/Boundary Rules change is what caused a
+    // previously-visible zone to drop out — not on ordinary zone add/edit/
+    // delete, and not on first mount.
+    const modeKey = `${geometryMode}:${enforceBoundaryRules}`;
+    const validIds = new Set(validZones.map(z => z.id));
+    if (previousValidZoneIdsRef.current && modeKey !== previousModeKeyRef.current) {
+      const newlyHidden = zones.filter(z => previousValidZoneIdsRef.current.has(z.id) && !validIds.has(z.id));
+      if (newlyHidden.length > 0) {
+        const names = newlyHidden.map(z => z.properties?.name || z.id.replace("zone-", "ZONE-")).join(", ");
+        onInvalidRef.current(
+          `${newlyHidden.length} zone${newlyHidden.length > 1 ? "s" : ""} (${names}) ${newlyHidden.length > 1 ? "are" : "is"} hidden under the new Geometry Mode/Boundary Rules setting — their boundary self-intersects, which this setting doesn't allow. They still exist; switch the setting back to see them.`,
+        );
+      }
+    }
+    previousValidZoneIdsRef.current = validIds;
+    previousModeKeyRef.current = modeKey;
+
     const entities = validZones.flatMap(z => {
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");
       const fills = drawingAreaFaces(z.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
@@ -175,11 +203,9 @@ export default function ZoneDrawLayer({
         id: `zone-${z.id}#border`,
         polyline: {
           positions: ring,
-          width: 2.2,
+          width: CLOSED_EDGE_WIDTH,
           clampToGround: true,
-          material: isStartZone
-            ? new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(0.92), dashLength: 12 })
-            : color.withAlpha(0.92),
+          material: isStartZone ? dashedLineMaterial(color, 0.92) : solidLineMaterial(color),
         },
       });
       return [...fills, border];
@@ -210,9 +236,9 @@ export default function ZoneDrawLayer({
       entities.push(viewer.entities.add({
         polyline: {
           positions: linePoints.map(p => latLngToCartesian(p)),
-          width: 2.2,
+          width: CLOSED_EDGE_WIDTH,
           clampToGround: true,
-          material: new Cesium.PolylineDashMaterialProperty({ color: previewColor.withAlpha(0.95), dashLength: 8 }),
+          material: dashedLineMaterial(previewColor, 0.95),
         },
       }));
     }
@@ -220,9 +246,9 @@ export default function ZoneDrawLayer({
       entities.push(viewer.entities.add({
         polyline: {
           positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
-          width: 2.4,
+          width: CLOSE_INDICATOR_WIDTH,
           clampToGround: true,
-          material: ZONE_CLOSE_COLOR,
+          material: CLOSE_INDICATOR_COLOR,
         },
       }));
     }
@@ -231,7 +257,7 @@ export default function ZoneDrawLayer({
       point: drawingPointStyle({
         color: previewColor,
         fillColor: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor.withAlpha(0.86),
-        outlineColor: i === 0 && nearClose ? ZONE_CLOSE_COLOR : Cesium.Color.WHITE.withAlpha(0.88),
+        outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : Cesium.Color.WHITE.withAlpha(0.88),
         outlineWidth: i === 0 && nearClose ? 3 : 2,
         size: i === 0 ? (nearClose ? "close" : "endpoint") : "vertex",
         geometryMode,
@@ -260,9 +286,9 @@ export default function ZoneDrawLayer({
       position: latLngToCartesian(points[0]),
       point: {
         ...drawingPointStyle({
-          color: ZONE_CLOSE_COLOR,
-          fillColor: ZONE_CLOSE_COLOR.withAlpha(0.12),
-          outlineColor: ZONE_CLOSE_COLOR,
+          color: CLOSE_INDICATOR_COLOR,
+          fillColor: CLOSE_INDICATOR_COLOR.withAlpha(0.12),
+          outlineColor: CLOSE_INDICATOR_COLOR,
           outlineWidth: 2,
           size: "pulse",
           geometryMode,

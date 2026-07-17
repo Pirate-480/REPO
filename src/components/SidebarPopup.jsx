@@ -28,6 +28,7 @@ export default function SidebarPopup({
   onLayoutChange,
   anchorSide = "left",
   isActive = true,
+  pinpointActiveRef = null,
 }) {
   const rootRef = useRef(null);
   const [maximized, setMaximized] = useState(false);
@@ -83,6 +84,13 @@ export default function SidebarPopup({
     if (maximized || pinned) return;
     const onDown = (e) => {
       if (rootRef.current?.contains(e.target)) return;
+      // A "Pin on Map" vertex-relocate capture (see PointCoordinateList.jsx)
+      // owns the NEXT map click by design — that click is this popup's own
+      // request, not a dismissal of it. Without this guard, using "Pin on
+      // Map" on an unpinned Zone/Route/Measurement details popup closed the
+      // whole popup the instant you clicked the map to place the point,
+      // instead of just resolving the pin.
+      if (pinpointActiveRef?.current) return;
       requestClose();
     };
     const id = setTimeout(() => document.addEventListener("mousedown", onDown), 180);
@@ -90,7 +98,7 @@ export default function SidebarPopup({
       clearTimeout(id);
       document.removeEventListener("mousedown", onDown);
     };
-  }, [maximized, pinned, requestClose]);
+  }, [maximized, pinned, requestClose, pinpointActiveRef]);
 
   const viewportWidth = typeof window === "undefined" ? 1024 : window.innerWidth;
   const viewportHeight = typeof window === "undefined" ? 768 : window.innerHeight;

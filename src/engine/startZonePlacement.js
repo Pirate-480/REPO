@@ -1,4 +1,4 @@
-import { isFillableBoundary, pointInPolygon } from "./geometry.js";
+import { drawingIsFillableBoundary, drawingPointInPolygon } from "./drawingGeometry.js";
 
 const METERS_PER_DEGREE = 111_319.49079327357;
 
@@ -42,7 +42,8 @@ function boundaryDistance(point, polygon) {
 }
 
 export function planStartZonePlacement(coordinates, count, options = {}) {
-  if (!isFillableBoundary(coordinates)) {
+  const { geometryMode, enforceBoundaryRules } = options;
+  if (!drawingIsFillableBoundary(coordinates, geometryMode, enforceBoundaryRules)) {
     return { ok: false, positions: [], reason: "INVALID_ZONE_GEOMETRY" };
   }
   if (!Number.isInteger(count) || count < 0) {
@@ -69,7 +70,7 @@ export function planStartZonePlacement(coordinates, count, options = {}) {
     const offset = row % 2 ? separationMeters / 2 : 0;
     for (let x = minX + offset; x <= maxX + 0.001; x += separationMeters) {
       const coordinate = unproject([x, y], origin);
-      if (!pointInPolygon(coordinate, coordinates)) continue;
+      if (!drawingPointInPolygon(coordinate, coordinates, geometryMode, enforceBoundaryRules)) continue;
       if (boundaryDistance([x, y], polygon) + 0.01 < boundaryMarginMeters) continue;
       candidates.push({ coordinate, x, y, distanceToCenter: Math.hypot(x, y) });
     }

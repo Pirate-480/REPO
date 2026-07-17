@@ -1169,10 +1169,11 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
           </div>
           {rulesInfoOpen && (
             <div className="hud-cfg-rules-info">
-              <div><b>Terrain</b><span>Uses terrain-following drawing/ruler geometry so boundaries sit on the land and reflect height changes.</span></div>
-              <div><b>Legacy</b><span>Uses the older flat/simple boundary behavior for drawing and measuring.</span></div>
+              <div><b>Terrain</b><span>Allows a boundary to cross itself — each enclosed lobe (e.g. a bowtie or star shape) is filled and measured separately instead of being rejected.</span></div>
+              <div><b>Legacy</b><span>Requires a simple boundary that never crosses itself; a self-crossing shape is rejected instead of being split into lobes.</span></div>
               <div><b>Rules On</b><span>Keeps zone boundaries valid while editing: enough points, finite coordinates, and an enclosed usable area.</span></div>
               <div><b>Rules Off</b><span>Only requires enough valid points to render, so experimental or crossing boundaries can still be drawn.</span></div>
+              <div className="hud-cfg-rules-info__note">Every shape always follows real terrain elevation and stays pinned to the ground in both Terrain and Legacy — this setting only changes how self-crossing boundaries are handled. Switching it (or Boundary Rules) can hide an existing self-crossing zone or area measurement from the map; it still exists in your Zones/Measurements list.</div>
             </div>
           )}
         </HudConfigSection>

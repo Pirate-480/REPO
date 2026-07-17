@@ -38,7 +38,7 @@ function toPoints(route) {
 }
 
 export default function RouteDetailsPanel({
-  route, onSave, onDelete, onClose, selCount = 0, onSendToSelection = () => {}, onRequestPinpoint = () => {}, onCenterPoint = () => {},
+  route, onSave, onDelete, onClose, selCount = 0, onSendToSelection = () => {}, onRequestPinpoint = () => {}, pinpointActiveRef = null, onCenterPoint = () => {},
   onCenterGeometry = () => {},
   commandEnabled = false,
   onCommandPoint = null,
@@ -118,6 +118,7 @@ export default function RouteDetailsPanel({
       onClose={onClose}
       pinned={pinned}
       onTogglePin={() => setPinned(p => !p)}
+      pinpointActiveRef={pinpointActiveRef}
       sidebarWidth={sidebarWidth}
       topOffset={130}
       width={360}
