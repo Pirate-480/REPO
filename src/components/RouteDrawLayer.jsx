@@ -11,6 +11,7 @@
 import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -89,22 +90,21 @@ export default function RouteDrawLayer({
   // point = path vertex" convention (precision mission-planning needs to see
   // vertex ORDER, not just position — bkz. design.md "Route/Path Drafting:
   // Show numbered points").
-  const numberedPoint = (position, index, { pixelSize = 16, alpha = 1, activeVertex = false, id } = {}) => {
-    const markerSize = activeVertex ? pixelSize + 4 : (index === 0 ? pixelSize + 2 : pixelSize);
+  const numberedPoint = (position, index, { alpha = 1, activeVertex = false, id } = {}) => {
+    const markerSize = activeVertex ? 13 : (index === 0 ? 12 : 10);
     return {
       id,
       position,
-      point: {
-        pixelSize: markerSize,
-        color: activeVertex ? Cesium.Color.WHITE.withAlpha(0.92) : ROUTE_COLOR.withAlpha(0.28 * alpha),
+      point: drawingPointStyle({
+        color: ROUTE_COLOR.withAlpha(alpha),
+        fillColor: activeVertex ? Cesium.Color.WHITE.withAlpha(0.92) : ROUTE_COLOR.withAlpha(0.28 * alpha),
         outlineColor: ROUTE_COLOR.withAlpha(alpha),
         outlineWidth: activeVertex ? 3 : 2,
-        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-        disableDepthTestDistance: Number.POSITIVE_INFINITY,
-      },
+        size: activeVertex ? "active" : index === 0 ? "endpoint" : "vertex",
+      }),
       label: {
         text: String(index + 1),
-        font: `800 ${markerSize >= 18 ? 11 : 10}px monospace`,
+        font: `800 ${markerSize >= 13 ? 11 : 10}px monospace`,
         fillColor: activeVertex ? ROUTE_COLOR : Cesium.Color.WHITE.withAlpha(alpha),
         outlineColor: Cesium.Color.BLACK.withAlpha(0.75),
         outlineWidth: 2,
@@ -120,14 +120,13 @@ export default function RouteDrawLayer({
 
   const previewPoint = (position) => ({
     position,
-    point: {
-      pixelSize: 14,
-      color: Cesium.Color.WHITE.withAlpha(0.88),
+    point: drawingPointStyle({
+      color: ROUTE_COLOR,
+      fillColor: Cesium.Color.WHITE.withAlpha(0.88),
       outlineColor: ROUTE_COLOR,
       outlineWidth: 2,
-      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-      disableDepthTestDistance: Number.POSITIVE_INFINITY,
-    },
+      size: "hover",
+    }),
   });
 
   useEffect(() => {
@@ -211,7 +210,7 @@ export default function RouteDrawLayer({
       // much bigger, easier target than the line itself, so clicking one
       // should select the route just as reliably as clicking the line does.
       r.coordinates.forEach((p, i) => entities.push(viewer.entities.add(
-        numberedPoint(latLngToCartesian(p), i, { pixelSize: 15, alpha: 0.9, id: `${routeId}#v${i}` })
+        numberedPoint(latLngToCartesian(p), i, { alpha: 0.9, id: `${routeId}#v${i}` })
       )));
     });
     return () => removeCesiumEntities(viewer, entities);

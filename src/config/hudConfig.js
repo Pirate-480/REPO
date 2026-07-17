@@ -1,4 +1,5 @@
 import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
+import { DRAWING_GEOMETRY_MODE, normalizeDrawingGeometryMode } from "./drawingGeometry.js";
 import { DATUM_DISPLAY_MODE } from "./geodesy.js";
 
 const STORAGE_KEY = "gcs.hud-config.v1";
@@ -6,7 +7,13 @@ const DENSITIES = new Set(["compact", "comfortable"]);
 const ACCENTS = new Set(["cyan", "amber", "green"]);
 const DATUM_MODES = new Set(Object.values(DATUM_DISPLAY_MODE));
 const BAROMETER_MODES = new Set(Object.values(BAROMETER_MODE));
-const HUD_CONFIG_VERSION = 4;
+const HUD_CONFIG_VERSION = 7;
+
+export const PINPOINT_CAMERA_MODE = Object.freeze({
+  CONTEXT: "context",
+  FOCUS: "focus",
+});
+const PINPOINT_CAMERA_MODES = new Set(Object.values(PINPOINT_CAMERA_MODE));
 
 // "auto" keeps the existing probe-based selection (local tiles -> online
 // satellite -> bundled offline; same for terrain). "online"/"offline" let the
@@ -37,6 +44,8 @@ export const DEFAULT_LAYER_VISIBILITY = {
   trails: true,
   routeGuidance: true,
   aircraftClusters: true,
+  fleetConflicts: true,
+  swarmCentroids: true,
 };
 
 export const DEFAULT_HUD_CONFIG = {
@@ -47,9 +56,13 @@ export const DEFAULT_HUD_CONFIG = {
   showCommandHint: true,
   showBottomHint: true,
   editReviewMode: false,
+  rememberPopupPositions: false,
   alertFilter: { info: true, warning: true, danger: true },
   layerVisibility: DEFAULT_LAYER_VISIBILITY,
   snapToGeometry: false,
+  drawingGeometryMode: DRAWING_GEOMETRY_MODE.TERRAIN,
+  enforceDrawingBoundaryRules: true,
+  pinpointCameraMode: PINPOINT_CAMERA_MODE.CONTEXT,
   datumMode: DATUM_DISPLAY_MODE.COMBINED,
   mapMode: MAP_MODE.AUTO,
   barometer: {
@@ -76,7 +89,11 @@ function normalizedHudConfig(source = {}) {
     showCommandHint: storedBoolean(source, "showCommandHint", defaults.showCommandHint),
     showBottomHint: storedBoolean(source, "showBottomHint", defaults.showBottomHint),
     editReviewMode: storedBoolean(source, "editReviewMode", defaults.editReviewMode),
+    rememberPopupPositions: storedBoolean(source, "rememberPopupPositions", defaults.rememberPopupPositions),
     snapToGeometry: storedBoolean(source, "snapToGeometry", defaults.snapToGeometry),
+    drawingGeometryMode: normalizeDrawingGeometryMode(source.drawingGeometryMode),
+    enforceDrawingBoundaryRules: storedBoolean(source, "enforceDrawingBoundaryRules", defaults.enforceDrawingBoundaryRules),
+    pinpointCameraMode: PINPOINT_CAMERA_MODES.has(source.pinpointCameraMode) ? source.pinpointCameraMode : defaults.pinpointCameraMode,
     datumMode: DATUM_MODES.has(source.datumMode) ? source.datumMode : defaults.datumMode,
     mapMode: MAP_MODES.has(source.mapMode) ? source.mapMode : defaults.mapMode,
     alertFilter: {

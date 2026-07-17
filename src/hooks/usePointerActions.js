@@ -30,11 +30,13 @@ function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
 
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
-  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, targets = [], setGcsClass,
+  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, targets = [], markers = [], setGcsClass,
   editHandleActivityRef = null, pinpointActiveRef = null,
 }) {
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
+  const markersRef = useRef(markers);
+  markersRef.current = markers;
 
   useEffect(() => {
     if (!viewer) return;
@@ -50,6 +52,7 @@ export function usePointerActions({
     let lastClick = null;
     let lastHoverPickAt = 0;
     let lastHoveredTargetId = null;
+    let lastHoveredMarkerId = null;
 
     const clearPendingSingleClick = () => {
       if (!singleClickTimer) return;
@@ -151,20 +154,35 @@ export function usePointerActions({
       if (now - lastHoverPickAt <= 50) return;
       lastHoverPickAt = now;
 
-      let hoveredId = null;
+      let hoveredTargetId = null;
+      let hoveredMarkerId = null;
       let nearestDistance = TARGET_HOVER_MARGIN_PX;
 
       targetsRef.current.forEach((target) => {
         const distance = pixelDistance(viewer, target.coordinates, event.endPosition);
         if (distance <= nearestDistance) {
           nearestDistance = distance;
-          hoveredId = target.id;
+          hoveredTargetId = target.id;
+          hoveredMarkerId = null;
         }
       });
 
-      if (hoveredId !== lastHoveredTargetId) {
-        lastHoveredTargetId = hoveredId;
-        onTargetHoverRef.current(hoveredId);
+      markersRef.current.forEach((marker) => {
+        const distance = pixelDistance(viewer, marker.coordinates, event.endPosition);
+        if (distance <= nearestDistance) {
+          nearestDistance = distance;
+          hoveredTargetId = null;
+          hoveredMarkerId = marker.id;
+        }
+      });
+
+      if (hoveredTargetId !== lastHoveredTargetId) {
+        lastHoveredTargetId = hoveredTargetId;
+        onTargetHoverRef.current(hoveredTargetId);
+      }
+      if (hoveredMarkerId !== lastHoveredMarkerId) {
+        lastHoveredMarkerId = hoveredMarkerId;
+        onMarkerHoverRef?.current?.(hoveredMarkerId);
       }
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
@@ -181,6 +199,7 @@ export function usePointerActions({
       clearPendingSingleClick();
       resetPan();
       onTargetHoverRef.current(null);
+      onMarkerHoverRef?.current?.(null);
     };
   }, [viewer, setGcsClass]);
 }

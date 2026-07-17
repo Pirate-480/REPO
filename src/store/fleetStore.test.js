@@ -1,0 +1,87 @@
+import { describe, expect, it } from "vitest";
+import { createFleetStore } from "./fleetStore.js";
+
+describe("createFleetStore", () => {
+  it("cleans dependent relationships when a GCS or swarm is deleted", () => {
+    const store = createFleetStore([]);
+    const gcsId = store.add("gcs", { name: "Primary" }, [39, 32]);
+    const swarmId = store.add("swarm", { name: "Alpha" });
+    const numericSwarmId = Number(swarmId.split("-").at(-1));
+    const aircraftId = store.add("aircraft", {
+      systemId: 7,
+      assignedGcsId: gcsId,
+      swarmId: numericSwarmId,
+    }, [39.001, 32.001]);
+
+    store.remove(gcsId);
+    expect(store.getById(aircraftId).properties.assignedGcsId).toBeNull();
+    store.remove(swarmId);
+    expect(store.getById(aircraftId).properties.swarmId).toBeNull();
+    expect(store.getHistory().some(event => event.action === "DELETED" && event.entityId === gcsId)).toBe(true);
+  });
+
+  it("exports and imports the versioned schema with audit history", () => {
+    const source = createFleetStore([]);
+    source.add("gcs", { callsign: "GCS-A" }, [39, 32]);
+    source.add("aircraft", { systemId: 4, name: "UNIT-004" }, [39.01, 32.01]);
+    const exported = source.toJSON();
+
+    const destination = createFleetStore([]);
+    const result = destination.loadJSON(exported);
+    expect(result).toEqual({ importedCount: 2, version: 3 });
+    expect(destination.getAll()).toHaveLength(2);
+    expect(destination.getHistory().at(-1).action).toBe("IMPORTED");
+  });
+
+  it("rejects duplicate MAVLink system ids before replacing current state", () => {
+    const store = createFleetStore([]);
+    store.add("aircraft", { systemId: 3 }, [39, 32]);
+    const invalid = {
+      version: 2,
+      entities: [
+        { id: "aircraft-1", type: "aircraft", position: [1, 1], properties: { systemId: 8 } },
+        { id: "aircraft-2", type: "aircraft", position: [2, 2], properties: { systemId: 8 } },
+      ],
+    };
+    expect(() => store.loadJSON(invalid)).toThrow(/system id 8 is duplicated/i);
+    expect(store.getAll()).toHaveLength(1);
+  });
+
+  it("rejects imported aircraft that reference a missing GCS", () => {
+    const store = createFleetStore([]);
+    expect(() => store.loadJSON({
+      version: 2,
+      entities: [{ id: "aircraft-1", type: "aircraft", position: [1, 1], properties: { assignedGcsId: "gcs-missing" } }],
+    })).toThrow(/missing GCS/i);
+  });
+
+  it("updates a placement batch with one coherent result and audit entries", () => {
+    const store = createFleetStore([]);
+    const first = store.add("aircraft", { systemId: 1 });
+    const second = store.add("aircraft", { systemId: 2 });
+
+    const result = store.updateMany([
+      { id: first, patch: { position: [39, 32], properties: { assignedStartZoneId: "zone-1" } } },
+      { id: second, patch: { position: [39.001, 32.001], properties: { assignedStartZoneId: "zone-1" } } },
+      { id: "aircraft-missing", patch: { position: [0, 0] } },
+    ]);
+
+    expect(result).toEqual({ updatedCount: 2, missingIds: ["aircraft-missing"] });
+    expect(store.getById(first).position).toEqual([39, 32]);
+    expect(store.getById(second).properties.assignedStartZoneId).toBe("zone-1");
+    expect(store.getHistory().filter(event => event.batch)).toHaveLength(2);
+  });
+
+  it("persists safety settings through a versioned export and import", () => {
+    const source = createFleetStore([]);
+    source.updateSafetyRules({ minAircraftSeparationMeters: 80, requireFullGcsCoverage: false });
+
+    const destination = createFleetStore([]);
+    destination.loadJSON(source.toJSON());
+
+    expect(destination.getSafetyRules()).toMatchObject({
+      minAircraftSeparationMeters: 80,
+      requireFullGcsCoverage: false,
+    });
+  });
+});

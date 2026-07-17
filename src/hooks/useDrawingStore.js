@@ -14,21 +14,29 @@ export function useDrawingStore(initial) {
 
   const drawingsRef = useRef(store.getAll());
   const [drawings, setDrawings] = useState(store.getAll());
+  // Every mutation that changes `drawings` has already pushed to the store's
+  // in-memory audit log by the time notify() fires, so re-reading it here in
+  // the same subscription callback keeps history in lockstep with drawings
+  // without a second listener.
+  const [history, setHistory] = useState(store.getHistory());
 
   useEffect(() => {
     return store.subscribe((next) => {
       drawingsRef.current = next;
       setDrawings(next);
+      setHistory(store.getHistory());
     });
   }, [store]);
 
   return useMemo(() => ({
     drawings,
     drawingsRef,
+    history,
     add: store.add,
     update: store.update,
     remove: store.remove,
     toJSON: store.toJSON,
+    validateJSON: store.validateJSON,
     loadJSON: store.loadJSON,
-  }), [drawings, store]);
+  }), [drawings, history, store]);
 }

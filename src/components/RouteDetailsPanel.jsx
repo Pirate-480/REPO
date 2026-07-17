@@ -23,6 +23,7 @@
 import { useState, useEffect } from "react";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
+import { PINPOINT_CAMERA_MODE } from "../config/hudConfig.js";
 import { polylineLengthMeters } from "../engine/geometry.js";
 import { formatDistanceMeters } from "../engine/formatters.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
@@ -38,8 +39,12 @@ function toPoints(route) {
 
 export default function RouteDetailsPanel({
   route, onSave, onDelete, onClose, selCount = 0, onSendToSelection = () => {}, onRequestPinpoint = () => {}, onCenterPoint = () => {},
+  onCenterGeometry = () => {},
+  commandEnabled = false,
+  onCommandPoint = null,
   preflight = null, sidebarWidth = 208,
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
+  pinpointCameraMode = PINPOINT_CAMERA_MODE.CONTEXT,
   reviewMode = false, canUndo = false, canRedo = false, onUndo = () => {}, onRedo = () => {},
 }) {
   const [name, setName] = useState(route.properties.name || "");
@@ -62,12 +67,19 @@ export default function RouteDetailsPanel({
   };
 
   const requestPinpoint = (index) => {
-    onCenterPoint(route.coordinates[index]);
+    if (pinpointCameraMode === PINPOINT_CAMERA_MODE.FOCUS) onCenterPoint(route.coordinates[index]);
+    else onCenterGeometry(route.coordinates);
     onRequestPinpoint(
       (latlng) => commitPoint(index, { ...points[index], lat: latlng[0], lng: latlng[1] }),
       `waypoint ${index + 1}`,
       { type: "route", drawingId: route.id, index },
     );
+  };
+
+  const goToPoint = (index) => {
+    const coordinate = route.coordinates[index];
+    if (selCount > 0 && commandEnabled && onCommandPoint) return onCommandPoint(coordinate);
+    return onCenterPoint(coordinate);
   };
 
   const handleReverse = () => {
@@ -131,6 +143,7 @@ export default function RouteDetailsPanel({
               pointLabel="Waypoint"
               onCommitPoint={commitPoint}
               onRequestPinpoint={requestPinpoint}
+              onGoToPoint={goToPoint}
               datumMode={datumMode}
             />
           </FormRow>

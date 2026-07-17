@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { summarizeSwarm } from "../engine/swarmGroups.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
@@ -10,7 +10,7 @@ import Icon from "./icons/Icon.jsx";
 export default function SwarmDetailsPanel({
   group, selectedIds, inspectedAircraftId, onInspectAircraft, onToggleSelection,
   swarmEntity = null, onRename = () => {}, onSetLeader = () => {}, onRemoveMember = () => {},
-  onDisbandAll = () => {},
+  onDisbandAll = () => {}, onSave = () => {}, gcsStations = [], startZones = [], conflicts = [],
 }) {
   const summary = summarizeSwarm(group.members);
   const selectedCount = group.members.filter(unit => selectedIds.has(unit.id)).length;
@@ -20,6 +20,25 @@ export default function SwarmDetailsPanel({
   const [nameDraft, setNameDraft] = useState(swarmEntity?.properties?.name || "");
   const leaderId = swarmEntity?.properties?.leaderId ?? null;
   const backupLeaderId = swarmEntity?.properties?.backupLeaderId ?? null;
+  const [assignedGcsId, setAssignedGcsId] = useState(swarmEntity?.properties?.assignedGcsId || "");
+  const [assignedStartZoneId, setAssignedStartZoneId] = useState(swarmEntity?.properties?.assignedStartZoneId || "");
+  const [formationType, setFormationType] = useState(swarmEntity?.properties?.formationType || "FREE");
+  const [formationSpacingMeters, setFormationSpacingMeters] = useState(swarmEntity?.properties?.formationSpacingMeters ?? 25);
+  const [minSeparationMeters, setMinSeparationMeters] = useState(swarmEntity?.properties?.minSeparationMeters ?? 20);
+  const [maxSwarmSize, setMaxSwarmSize] = useState(swarmEntity?.properties?.maxSwarmSize ?? "");
+  const [operationalState, setOperationalState] = useState(swarmEntity?.properties?.operationalState || "CONFIGURED");
+
+  useEffect(() => {
+    const properties = swarmEntity?.properties ?? {};
+    setNameDraft(properties.name || "");
+    setAssignedGcsId(properties.assignedGcsId || "");
+    setAssignedStartZoneId(properties.assignedStartZoneId || "");
+    setFormationType(properties.formationType || "FREE");
+    setFormationSpacingMeters(properties.formationSpacingMeters ?? 25);
+    setMinSeparationMeters(properties.minSeparationMeters ?? 20);
+    setMaxSwarmSize(properties.maxSwarmSize ?? "");
+    setOperationalState(properties.operationalState || "CONFIGURED");
+  }, [swarmEntity?.id, swarmEntity?.updatedAt]);
 
   const handleDisbandAll = () => onDisbandAll(group.members.map(u => u.id));
   const [confirmingDisband, triggerDisband] = useConfirmAction(handleDisbandAll);
@@ -64,6 +83,58 @@ export default function SwarmDetailsPanel({
         <SwarmMetric label="Alerts" value={summary.alerts} danger={summary.alerts > 0}/>
         <SwarmMetric label="Selected" value={selectedCount}/>
       </div>
+
+      {swarmEntity && (
+        <div className="swarm-popup__configuration">
+          <div className="swarm-popup__section-title"><span>Assignments &amp; Constraints</span><span>Saved configuration</span></div>
+          <div className="swarm-popup__config-grid">
+            <label><span>Assigned GCS</span>
+              <select value={assignedGcsId} onChange={event => setAssignedGcsId(event.target.value)}>
+                <option value="">Unassigned</option>
+                {gcsStations.map(gcs => <option key={gcs.id} value={gcs.id}>{gcs.properties?.callsign || gcs.properties?.name || gcs.id}</option>)}
+              </select>
+            </label>
+            <label><span>Staging Zone</span>
+              <select value={assignedStartZoneId} onChange={event => setAssignedStartZoneId(event.target.value)}>
+                <option value="">Unassigned</option>
+                {startZones.map(zone => <option key={zone.id} value={zone.id}>{zone.properties?.name || zone.id}</option>)}
+              </select>
+            </label>
+            <label><span>Formation</span>
+              <select value={formationType} onChange={event => setFormationType(event.target.value)}>
+                {["FREE", "LINE", "V", "GRID", "CIRCLE"].map(value => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
+            <label><span>Operational State</span>
+              <select value={operationalState} onChange={event => setOperationalState(event.target.value)}>
+                {["CONFIGURED", "STANDBY", "ACTIVE", "MAINTENANCE"].map(value => <option key={value} value={value}>{value}</option>)}
+              </select>
+            </label>
+            <label><span>Formation Spacing (m)</span><input type="number" min="0" value={formationSpacingMeters} onChange={event => setFormationSpacingMeters(event.target.value)}/></label>
+            <label><span>Minimum Separation (m)</span><input type="number" min="0" value={minSeparationMeters} onChange={event => setMinSeparationMeters(event.target.value)}/></label>
+            <label><span>Maximum Members</span><input type="number" min="1" value={maxSwarmSize} onChange={event => setMaxSwarmSize(event.target.value)} placeholder="Unlimited"/></label>
+          </div>
+          <button type="button" className="btn" style={{ width: "100%" }} onClick={() => onSave({
+            assignedGcsId: assignedGcsId || null,
+            assignedStartZoneId: assignedStartZoneId || null,
+            formationType,
+            operationalState,
+            formationSpacingMeters: Number(formationSpacingMeters) || 0,
+            minSeparationMeters: Number(minSeparationMeters) || 0,
+            maxSwarmSize: maxSwarmSize === "" ? null : Number(maxSwarmSize) || null,
+          })}>Save Swarm Configuration</button>
+        </div>
+      )}
+
+      {conflicts.length > 0 && (
+        <div className="fleet-validation-list">
+          {conflicts.map(conflict => (
+            <div key={conflict.id} className={`fleet-validation-item fleet-validation-item--${conflict.severity}`}>
+              <Icon name="warning" size={11}/><span>{conflict.message}</span>
+            </div>
+          ))}
+        </div>
+      )}
 
       <div className="swarm-popup__section-title">
         <span>Aircraft</span>

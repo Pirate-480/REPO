@@ -1,36 +1,48 @@
 // components/ZoneDetailsPanel.jsx
-// Zone details — name, color, icon, fill/hatch, read-only area. Renders as a
-// non-blocking SidebarPopup (not a centered modal): a zone is opened for
-// editing by clicking it ON THE MAP, where DrawingEditHandlesLayer shows its
-// draggable vertex handles at the same time — a full-screen modal backdrop
-// would sit on top of those handles and make them unclickable. Defaults to
-// pinned so dragging a handle (a mousedown on the map, outside this popup)
-// doesn't count as an "outside click" and close the panel mid-drag.
-
-import { useState, useEffect } from "react";
-import { HEIGHT_DATUM } from "../config/geodesy.js";
-import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
-import { filledPolygonAreaM2, isFillableBoundary } from "../engine/geometry.js";
+// Zone details editor. Map-clicked zones keep the compact popup; Fleet-opened
+// staging zones use the wide pinned-child popup.
+import { useEffect, useState } from "react";
+import { HEIGHT_DATUM, DATUM_DISPLAY_MODE } from "../config/geodesy.js";
+import { PINPOINT_CAMERA_MODE } from "../config/hudConfig.js";
+import { polylineLengthMeters } from "../engine/geometry.js";
+import { drawingAreaIsValid, drawingAreaMeters } from "../engine/drawingGeometry.js";
 import { formatAreaM2 } from "../engine/formatters.js";
+import { estimateZoneCapacity, DEFAULT_AIRCRAFT_FOOTPRINT_METERS } from "../engine/zoneCapacity.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import SidebarPopup from "./SidebarPopup.jsx";
+import ConfigSectionPager, { DetailFormRow as FormRow } from "./ConfigSectionPager.jsx";
 import PointCoordinateList from "./PointCoordinateList.jsx";
 import EditReviewControls from "./EditReviewControls.jsx";
 import Icon from "./icons/Icon.jsx";
+import { FLEET_HUB_WIDTH, FLEET_CHILD_Z_BOOST } from "./SidePanel.jsx";
 
 const ZONE_ICONS = ["🚫", "⚠️", "🛑", "☣️", "🌊", "🏭"];
 
 function toPoints(zone) {
   const alts = zone.properties.altitudesM || [];
-  return zone.coordinates.map((c, i) => ({ lat: c[0], lng: c[1], altitude: alts[i] ?? 0 }));
+  return zone.coordinates.map((coordinate, index) => ({
+    lat: coordinate[0],
+    lng: coordinate[1],
+    altitude: alts[index] ?? 0,
+  }));
 }
 
 export default function ZoneDetailsPanel({
   zone, onSave, onDelete, onClose, onRequestPinpoint = () => {}, onCenterPoint = () => {}, sidebarWidth = 208,
+  onCenterGeometry = () => {},
+  selectedCount = 0,
+  commandEnabled = false,
+  onCommandPoint = null,
   reviewMode = false, canUndo = false, canRedo = false, onUndo = () => {}, onRedo = () => {},
   onValidationError = () => {},
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
+  acs = [], swarmEntities = [], conflicts = [], onAssignAircraft = () => {}, onAssignSwarm = () => {},
+  onAutoPlace = () => {},
+  wide = false,
+  geometryMode,
+  enforceBoundaryRules = true,
+  pinpointCameraMode = PINPOINT_CAMERA_MODE.CONTEXT,
 }) {
   const [name, setName] = useState(zone.properties.name || "");
   const [color, setColor] = useState(zone.properties.color || "#ff3b55");
@@ -45,7 +57,9 @@ export default function ZoneDetailsPanel({
   const [boundaryMarginM, setBoundaryMarginM] = useState(zone.properties.boundarySafetyMarginMeters ?? 10);
   const [launchHeading, setLaunchHeading] = useState(zone.properties.launchHeadingDeg ?? "");
   const [priority, setPriority] = useState(zone.properties.priority ?? "NORMAL");
+  const [placementPattern, setPlacementPattern] = useState(zone.properties.placementPattern ?? "GRID");
   const [zoneNotes, setZoneNotes] = useState(zone.properties.notes || "");
+  const [footprintM, setFootprintM] = useState(zone.properties.aircraftFootprintMeters ?? DEFAULT_AIRCRAFT_FOOTPRINT_METERS);
 
   useEffect(() => {
     setName(zone.properties.name || "");
@@ -58,26 +72,23 @@ export default function ZoneDetailsPanel({
     setBoundaryMarginM(zone.properties.boundarySafetyMarginMeters ?? 10);
     setLaunchHeading(zone.properties.launchHeadingDeg ?? "");
     setPriority(zone.properties.priority ?? "NORMAL");
+    setPlacementPattern(zone.properties.placementPattern ?? "GRID");
     setZoneNotes(zone.properties.notes || "");
+    setFootprintM(zone.properties.aircraftFootprintMeters ?? DEFAULT_AIRCRAFT_FOOTPRINT_METERS);
   }, [zone.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  // Vertex coordinates are NEVER mirrored into local state — same reasoning
-  // as RouteDetailsPanel.jsx's header comment: PointCoordinateList always
-  // renders straight from `zone.coordinates`/`altitudesM`, so a drag on the
-  // map and an edit made here (typed+confirmed or pinned-on-map) each show up
-  // on the other side immediately, with nothing here to go stale.
   const points = toPoints(zone);
-
   const commitPoint = (index, next) => {
-    const coordinates = zone.coordinates.map((c, i) => i === index ? [next.lat, next.lng] : c);
-    if (!isFillableBoundary(coordinates)) {
+    const coordinates = zone.coordinates.map((coordinate, coordinateIndex) =>
+      coordinateIndex === index ? [next.lat, next.lng] : coordinate);
+    if (!drawingAreaIsValid(coordinates, geometryMode, enforceBoundaryRules)) {
       onValidationError("Zone vertex rejected: the boundary must keep at least one enclosed area.");
       return false;
     }
     onSave(zone.id, {
       coordinates,
       properties: {
-        altitudesM: points.map((p, i) => i === index ? next.altitude : (p.altitude ?? 0)),
+        altitudesM: points.map((point, pointIndex) => pointIndex === index ? next.altitude : (point.altitude ?? 0)),
         altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
       },
     });
@@ -85,12 +96,19 @@ export default function ZoneDetailsPanel({
   };
 
   const requestPinpoint = (index) => {
-    onCenterPoint(zone.coordinates[index]);
+    if (pinpointCameraMode === PINPOINT_CAMERA_MODE.FOCUS) onCenterPoint(zone.coordinates[index]);
+    else onCenterGeometry(zone.coordinates);
     onRequestPinpoint(
-      (latlng) => commitPoint(index, { ...points[index], lat: latlng[0], lng: latlng[1] }),
+      latlng => commitPoint(index, { ...points[index], lat: latlng[0], lng: latlng[1] }),
       `vertex ${index + 1}`,
       { type: "zone", drawingId: zone.id, index },
     );
+  };
+
+  const goToPoint = (index) => {
+    const coordinate = zone.coordinates[index];
+    if (selectedCount > 0 && commandEnabled && onCommandPoint) return onCommandPoint(coordinate);
+    return onCenterPoint(coordinate);
   };
 
   const handleSave = () => {
@@ -104,150 +122,297 @@ export default function ZoneDetailsPanel({
         boundarySafetyMarginMeters: Number(boundaryMarginM) || 0,
         launchHeadingDeg: launchHeading === "" ? null : Number(launchHeading) || null,
         priority,
+        placementPattern,
         notes: zoneNotes,
+        aircraftFootprintMeters: Number(footprintM) || DEFAULT_AIRCRAFT_FOOTPRINT_METERS,
       };
     }
     onSave(zone.id, patch);
     onClose();
   };
 
-  // onDelete (see MapWindow.jsx's deleteReviewed) already closes the editor
-  // itself, unconditionally — it must NOT also call onClose() here, which
-  // would route through the review-comparison gate and pop the "Review
-  // Changes" modal for a drawing that was just deleted.
-  const handleDelete = () => {
-    onDelete(zone.id);
-  };
+  const handleDelete = () => onDelete(zone.id);
   const [confirmingDelete, triggerDelete] = useConfirmAction(handleDelete);
-
-  const areaM2 = filledPolygonAreaM2(zone.coordinates);
+  const areaM2 = drawingAreaMeters(zone.coordinates, geometryMode, enforceBoundaryRules);
+  const perimeterM = polylineLengthMeters([...zone.coordinates, zone.coordinates[0]]);
+  const capacityEstimate = isStartZone ? estimateZoneCapacity({
+    areaM2, perimeterM,
+    minSeparationMeters: Number(minSeparationM) || 0,
+    boundaryMarginMeters: Number(boundaryMarginM) || 0,
+    aircraftFootprintMeters: Number(footprintM) || DEFAULT_AIRCRAFT_FOOTPRINT_METERS,
+  }) : null;
+  const assignedAircraft = acs.filter(aircraft => aircraft.assignedStartZoneId === zone.id);
+  const assignedSwarms = swarmEntities.filter(swarm => swarm.properties?.assignedStartZoneId === zone.id);
+  const sections = [
+    identitySection({ name, setName, icon, setIcon, color, setColor, hatch, setHatch }),
+    geometrySection(areaM2),
+    ...(isStartZone ? [
+      capacitySafetySection({
+        maxAircraft, setMaxAircraft, maxSwarms, setMaxSwarms,
+        minSeparationM, setMinSeparationM, boundaryMarginM, setBoundaryMarginM,
+        footprintM, setFootprintM, capacityEstimate,
+      }),
+      operationsSection({
+        launchHeading, setLaunchHeading, priority, setPriority,
+        placementPattern, setPlacementPattern, zoneNotes, setZoneNotes,
+      }),
+      assignmentsSection({
+        zone, acs, swarmEntities, assignedAircraft, assignedSwarms,
+        placementPattern, onAssignAircraft, onAssignSwarm, onAutoPlace,
+      }),
+    ] : []),
+    ...validationSections(conflicts),
+    edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMode }),
+  ];
 
   return (
     <SidebarPopup
-      title={<span><Icon name="poly-shape" size={11}/> {isStartZone ? "Ground Start Zone" : "Zone"} Details</span>}
+      title={<span><Icon name="poly-shape" size={11}/> {isStartZone ? "Staging Zone" : "Zone"} Details</span>}
       onClose={onClose}
       pinned={pinned}
-      onTogglePin={() => setPinned(p => !p)}
+      onTogglePin={() => setPinned(current => !current)}
       sidebarWidth={sidebarWidth}
       topOffset={90}
-      width={320}
+      width={wide ? FLEET_HUB_WIDTH : 380}
+      zIndexBoost={wide ? FLEET_CHILD_Z_BOOST : 0}
     >
       <div style={{ padding: 12 }}>
         {reviewMode && <EditReviewControls canUndo={canUndo} canRedo={canRedo} onUndo={onUndo} onRedo={onRedo}/>}
-        <FormRow label="Name">
-          <input
-            value={name} onChange={e => setName(e.target.value)}
-            style={inputStyle} placeholder="Zone name"
-          />
-        </FormRow>
 
-        <FormRow label="Color">
-          <input
-            type="color" value={color} onChange={e => setColor(e.target.value)}
-            style={{ ...inputStyle, padding: 2, height: 30, width: 60 }}
-          />
-        </FormRow>
+        <ConfigSectionPager
+          sections={sections}
+          storageKey="gcs.zone-details-popup-view.v1"
+          ariaLabel={isStartZone ? "Staging Zone details" : "Zone details"}
+        />
 
-        <FormRow label="Icon">
-          <div style={{ display:"flex", gap:6 }}>
-            {ZONE_ICONS.map(ic => (
-              <button
-                key={ic}
-                onClick={() => setIcon(ic)}
-                style={{
-                  fontSize:16, padding:"5px 9px", borderRadius:5, cursor:"pointer",
-                  border: ic === icon ? "1px solid var(--c-accent)" : "1px solid var(--c-border)",
-                  background: ic === icon ? "rgba(0,194,255,.2)" : "rgba(0,15,40,.6)",
-                }}
-              >
-                {ic}
-              </button>
-            ))}
-          </div>
-        </FormRow>
-
-        <FormRow label="Appearance">
-          <div style={{ display:"flex", gap:6 }}>
-            <button
-              className={`quick-select-btn ${!hatch ? "active" : ""}`}
-              onClick={() => setHatch(false)}
-            >Filled</button>
-            <button
-              className={`quick-select-btn ${hatch ? "active" : ""}`}
-              onClick={() => setHatch(true)}
-            >Hatched</button>
-          </div>
-        </FormRow>
-
-        <FormRow label="Size">
-          <div style={{ fontFamily:"var(--font-mono)", fontSize:13, fontWeight:700, color:"var(--c-accent)" }}>
-            {formatAreaM2(areaM2)}
-          </div>
-        </FormRow>
-
-        {isStartZone && (
-          <>
-            <div style={{ display: "flex", gap: 8 }}>
-              <FormRow label="Max Aircraft">
-                <input type="number" min="0" value={maxAircraft} onChange={e => setMaxAircraft(e.target.value)} style={inputStyle} placeholder="Unlimited"/>
-              </FormRow>
-              <FormRow label="Max Swarms">
-                <input type="number" min="0" value={maxSwarms} onChange={e => setMaxSwarms(e.target.value)} style={inputStyle} placeholder="Unlimited"/>
-              </FormRow>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <FormRow label="Min Aircraft Separation (m)">
-                <input type="number" min="0" value={minSeparationM} onChange={e => setMinSeparationM(e.target.value)} style={inputStyle}/>
-              </FormRow>
-              <FormRow label="Boundary Safety Margin (m)">
-                <input type="number" min="0" value={boundaryMarginM} onChange={e => setBoundaryMarginM(e.target.value)} style={inputStyle}/>
-              </FormRow>
-            </div>
-            <div style={{ display: "flex", gap: 8 }}>
-              <FormRow label="Launch Heading (deg, optional)">
-                <input type="number" min="0" max="359" value={launchHeading} onChange={e => setLaunchHeading(e.target.value)} style={inputStyle} placeholder="Any"/>
-              </FormRow>
-              <FormRow label="Priority">
-                <select value={priority} onChange={e => setPriority(e.target.value)} style={inputStyle}>
-                  {["LOW", "NORMAL", "HIGH"].map(p => <option key={p} value={p} style={{ background: "var(--c-bg)" }}>{p}</option>)}
-                </select>
-              </FormRow>
-            </div>
-            <FormRow label="Notes">
-              <textarea value={zoneNotes} onChange={e => setZoneNotes(e.target.value)} style={{ ...inputStyle, minHeight: 44, resize: "vertical" }}/>
-            </FormRow>
-          </>
-        )}
-
-        <FormRow label={`Edges (${points.length})`}>
-          <PointCoordinateList
-            points={points}
-            pointLabel="Vertex"
-            onCommitPoint={commitPoint}
-            onRequestPinpoint={requestPinpoint}
-            datumMode={datumMode}
-          />
-        </FormRow>
-
-        <div style={{ display:"flex", gap:8, marginTop:4 }}>
-          <button className="btn" style={{ flex:1 }} onClick={handleSave}>Save</button>
-          <button className="btn danger" style={{ flex:1 }} onClick={triggerDelete}>{confirmingDelete ? "Confirm Delete?" : "Delete"}</button>
+        <div style={{ display: "flex", gap: 8, marginTop: 4 }}>
+          <button className="btn" style={{ flex: 1 }} onClick={handleSave}>Save</button>
+          <button className="btn danger" style={{ flex: 1 }} onClick={triggerDelete}>{confirmingDelete ? "Confirm Delete?" : "Delete"}</button>
         </div>
       </div>
     </SidebarPopup>
   );
 }
 
-function FormRow({ label, children }) {
-  return (
-    <div style={{ marginBottom: 12 }}>
-      <div style={{
-        fontSize: 9, fontWeight: 700, letterSpacing: ".1em", color: "var(--c-muted)",
-        textTransform: "uppercase", marginBottom: 5,
-      }}>{label}</div>
-      {children}
-    </div>
-  );
+function identitySection({ name, setName, icon, setIcon, color, setColor, hatch, setHatch }) {
+  return {
+    id: "identity",
+    title: "Identity",
+    icon: "hash",
+    content: (
+      <div className="config-grid">
+        <FormRow className="config-grid__full" label="Name">
+          <input value={name} onChange={event => setName(event.target.value)} style={inputStyle} placeholder="Zone name"/>
+        </FormRow>
+        <FormRow label="Icon">
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            {ZONE_ICONS.map(candidate => (
+              <button
+                key={candidate}
+                onClick={() => setIcon(candidate)}
+                style={{
+                  fontSize: 16, padding: "5px 9px", borderRadius: 5, cursor: "pointer",
+                  border: candidate === icon ? "1px solid var(--c-accent)" : "1px solid var(--c-border)",
+                  background: candidate === icon ? "rgba(0,194,255,.2)" : "rgba(0,15,40,.6)",
+                }}
+              >
+                {candidate}
+              </button>
+            ))}
+          </div>
+        </FormRow>
+        <FormRow label="Color">
+          <input
+            type="color" value={color} onChange={event => setColor(event.target.value)}
+            style={{ ...inputStyle, padding: 2, height: 30, width: 60 }}
+          />
+        </FormRow>
+        <FormRow label="Appearance">
+          <div style={{ display: "flex", gap: 6 }}>
+            <button className={`quick-select-btn ${!hatch ? "active" : ""}`} onClick={() => setHatch(false)}>Filled</button>
+            <button className={`quick-select-btn ${hatch ? "active" : ""}`} onClick={() => setHatch(true)}>Hatched</button>
+          </div>
+        </FormRow>
+      </div>
+    ),
+  };
+}
+
+function geometrySection(areaM2) {
+  return {
+    id: "geometry",
+    title: "Geometry",
+    icon: "poly-shape",
+    content: (
+      <FormRow label="Size">
+        <div style={{ fontFamily: "var(--font-mono)", fontSize: 13, fontWeight: 700, color: "var(--c-accent)" }}>
+          {formatAreaM2(areaM2)}
+        </div>
+      </FormRow>
+    ),
+  };
+}
+
+function capacitySafetySection({
+  maxAircraft, setMaxAircraft, maxSwarms, setMaxSwarms,
+  minSeparationM, setMinSeparationM, boundaryMarginM, setBoundaryMarginM,
+  footprintM, setFootprintM, capacityEstimate,
+}) {
+  return {
+    id: "capacity",
+    title: "Capacity & Safety",
+    shortTitle: "Capacity",
+    icon: "warning",
+    content: (
+      <div className="config-grid">
+        <FormRow label="Max Aircraft">
+          <input type="number" min="0" value={maxAircraft} onChange={event => setMaxAircraft(event.target.value)} style={inputStyle} placeholder="Unlimited"/>
+        </FormRow>
+        <FormRow label="Max Swarms">
+          <input type="number" min="0" value={maxSwarms} onChange={event => setMaxSwarms(event.target.value)} style={inputStyle} placeholder="Unlimited"/>
+        </FormRow>
+        <FormRow label="Min Aircraft Separation (m)">
+          <input type="number" min="0" value={minSeparationM} onChange={event => setMinSeparationM(event.target.value)} style={inputStyle}/>
+        </FormRow>
+        <FormRow label="Boundary Safety Margin (m)">
+          <input type="number" min="0" value={boundaryMarginM} onChange={event => setBoundaryMarginM(event.target.value)} style={inputStyle}/>
+        </FormRow>
+        <FormRow label="Typical Aircraft Footprint (m)">
+          <input type="number" min="0.5" step="0.5" value={footprintM} onChange={event => setFootprintM(event.target.value)} style={inputStyle}/>
+        </FormRow>
+        <FormRow label={`Capacity Estimate (${formatAreaM2(capacityEstimate.usableAreaM2)} usable)`}>
+          <div style={{ display: "flex", gap: 6, alignItems: "center", height: 32 }}>
+            <div style={{ fontFamily: "var(--font-mono)", fontSize: 15, fontWeight: 700, color: "var(--c-accent)", minWidth: 28 }}>
+              {capacityEstimate.capacity}
+            </div>
+            <button type="button" className="quick-select-btn" onClick={() => setMaxAircraft(String(capacityEstimate.capacity))} title="Set Max Aircraft to this estimate">
+              Use as Max
+            </button>
+          </div>
+        </FormRow>
+      </div>
+    ),
+  };
+}
+
+function operationsSection({ launchHeading, setLaunchHeading, priority, setPriority, placementPattern, setPlacementPattern, zoneNotes, setZoneNotes }) {
+  return {
+    id: "operations",
+    title: "Operations",
+    icon: "settings",
+    content: (
+      <div className="config-grid">
+        <FormRow label="Launch Heading (deg, optional)">
+          <input type="number" min="0" max="359" value={launchHeading} onChange={event => setLaunchHeading(event.target.value)} style={inputStyle} placeholder="Any"/>
+        </FormRow>
+        <FormRow label="Priority">
+          <select value={priority} onChange={event => setPriority(event.target.value)} style={inputStyle}>
+            {["LOW", "NORMAL", "HIGH"].map(item => <option key={item} value={item} style={{ background: "var(--c-bg)" }}>{item}</option>)}
+          </select>
+        </FormRow>
+        <FormRow label="Auto-Placement Pattern">
+          <select value={placementPattern} onChange={event => setPlacementPattern(event.target.value)} style={inputStyle}>
+            <option value="GRID">Compact Grid</option>
+            <option value="LINE">Line</option>
+            <option value="COLUMN">Column</option>
+            <option value="RING">Ring</option>
+          </select>
+        </FormRow>
+        <FormRow className="config-grid__full" label="Notes">
+          <textarea value={zoneNotes} onChange={event => setZoneNotes(event.target.value)} style={{ ...inputStyle, minHeight: 60, resize: "vertical" }}/>
+        </FormRow>
+      </div>
+    ),
+  };
+}
+
+function assignmentsSection({
+  zone, acs, swarmEntities, assignedAircraft, assignedSwarms,
+  placementPattern, onAssignAircraft, onAssignSwarm, onAutoPlace,
+}) {
+  return {
+    id: "assignments",
+    title: "Assignments",
+    icon: "route",
+    content: (
+      <div className="config-grid">
+        <FormRow className="config-grid__full" label={`Assigned Aircraft (${assignedAircraft.length})`}>
+          <div className="fleet-assignment-list">
+            {acs.length === 0 && <div className="flyout-empty">No aircraft in the Fleet.</div>}
+            {acs.map(aircraft => (
+              <label key={aircraft.id}>
+                <input
+                  type="checkbox"
+                  checked={aircraft.assignedStartZoneId === zone.id}
+                  onChange={event => onAssignAircraft(aircraft.id, event.target.checked ? zone.id : null)}
+                />
+                <span>{aircraft.name}</span><small>{aircraft.fleetStatus || "UNCONFIGURED"}</small>
+              </label>
+            ))}
+          </div>
+        </FormRow>
+        <FormRow className="config-grid__full" label={`Assigned Swarms (${assignedSwarms.length})`}>
+          <div className="fleet-assignment-list">
+            {swarmEntities.length === 0 && <div className="flyout-empty">No configured swarms.</div>}
+            {swarmEntities.map(swarm => (
+              <label key={swarm.id}>
+                <input
+                  type="checkbox"
+                  checked={swarm.properties?.assignedStartZoneId === zone.id}
+                  onChange={event => onAssignSwarm(swarm.id, event.target.checked ? zone.id : null)}
+                />
+                <span>{swarm.properties?.name || swarm.id.toUpperCase()}</span>
+              </label>
+            ))}
+          </div>
+        </FormRow>
+        <button type="button" className="btn config-grid__full" onClick={() => onAutoPlace(placementPattern)}>
+          <Icon name="move" size={12}/> Auto Arrange Safe Ground Positions
+        </button>
+      </div>
+    ),
+  };
+}
+
+function validationSections(conflicts) {
+  if (conflicts.length === 0) return [];
+  return [{
+    id: "validation",
+    title: `Validation Findings (${conflicts.length})`,
+    shortTitle: `Validation ${conflicts.length}`,
+    icon: "warning",
+    content: (
+      <FormRow label={`Validation Findings (${conflicts.length})`}>
+        <div className="fleet-validation-list">
+          {conflicts.map(conflict => (
+            <div key={conflict.id} className={`fleet-validation-item fleet-validation-item--${conflict.severity}`}>
+              <Icon name="warning" size={11}/><span>{conflict.message}</span>
+            </div>
+          ))}
+        </div>
+      </FormRow>
+    ),
+  }];
+}
+
+function edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMode }) {
+  return {
+    id: "edges",
+    title: `Edges (${points.length})`,
+    icon: "poly-shape",
+    content: (
+      <FormRow label={`Edges (${points.length})`}>
+        <PointCoordinateList
+          points={points}
+          pointLabel="Vertex"
+          onCommitPoint={commitPoint}
+          onRequestPinpoint={requestPinpoint}
+          onGoToPoint={goToPoint}
+          datumMode={datumMode}
+        />
+      </FormRow>
+    ),
+  };
 }
 
 const inputStyle = {

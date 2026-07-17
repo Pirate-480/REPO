@@ -14,17 +14,25 @@ import Icon from "./icons/Icon.jsx";
 export default function TargetGoToButton({
   viewer,
   targets,
+  markers = [],
   hoveredTargetId,
+  hoveredMarkerId = null,
   hasSelection,
   commandEnabled = false,
   unavailableReason = "MAVLink command link unavailable",
-  onGoTo,
+  onFocus,
+  onCommand,
 }) {
   const elRef = useRef(null);
   const [sending, setSending] = useState(false);
-  const target = hasSelection && hoveredTargetId != null
+  const target = hoveredTargetId != null
     ? targets.find(t => t.id === hoveredTargetId) ?? null
-    : null;
+    : hoveredMarkerId != null
+      ? markers.find(marker => marker.id === hoveredMarkerId) ?? null
+      : null;
+  const label = hoveredMarkerId != null ? "marker" : "target";
+  const labelText = `${label[0].toUpperCase()}${label.slice(1)}`;
+  const titleLabel = target?.properties?.label || target?.properties?.name || labelText;
 
   useEffect(() => {
     if (!viewer || !target) return;
@@ -44,20 +52,33 @@ export default function TargetGoToButton({
 
   if (!target) return null;
 
+  const disabled = hasSelection && (!commandEnabled || !onCommand || sending);
+  const buttonLabel = hasSelection
+    ? sending ? "Awaiting ACK" : commandEnabled ? `Go to ${labelText}` : "Command Link Offline"
+    : `Show ${labelText}`;
+  const buttonTitle = hasSelection
+    ? commandEnabled ? `Send selected aircraft to ${titleLabel}` : unavailableReason
+    : `Focus the camera on ${titleLabel}`;
+
   return (
     <button
       ref={elRef}
       className="target-goto-btn"
       onMouseDown={e => e.stopPropagation()} // haritanın sol-tık pan/seçim mantığıyla çakışmasın
       onClick={async () => {
-        setSending(true);
-        try { await onGoTo(target.coordinates); }
-        finally { setSending(false); }
+        if (disabled) return;
+        if (hasSelection && onCommand) {
+          setSending(true);
+          try { await onCommand(target.coordinates); }
+          finally { setSending(false); }
+          return;
+        }
+        onFocus?.(target.coordinates);
       }}
-      disabled={!commandEnabled || sending}
-      title={commandEnabled ? "Send selected aircraft to this target" : unavailableReason}
+      disabled={disabled}
+      title={buttonTitle}
     >
-      <Icon name="target" size={14}/> {sending ? "Awaiting ACK" : commandEnabled ? "Go to Target" : "Command Link Offline"}
+      <Icon name={hasSelection ? "plane-send" : hoveredMarkerId != null ? "marker-pin" : "locate"} size={14}/> {buttonLabel}
     </button>
   );
 }

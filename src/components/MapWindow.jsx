@@ -29,6 +29,7 @@ import { useGcsTool } from "../hooks/useGcsTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
 import { useBlackboxReport } from "../hooks/useBlackboxReport.js";
 import { useDrawingFileIO } from "../hooks/useDrawingFileIO.js";
+import { useFleetFileIO } from "../hooks/useFleetFileIO.js";
 import { usePinpointCapture } from "../hooks/usePinpointCapture.js";
 import { useDraftEditSession } from "../hooks/useDraftEditSession.js";
 import { useStableFilteredList } from "../hooks/useStableFilteredList.js";
@@ -41,6 +42,10 @@ import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../confi
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import { validateFleetConfiguration } from "../engine/fleetValidation.js";
+import { planStartZonePlacement } from "../engine/startZonePlacement.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 
 import FormationBar   from "./FormationBar.jsx";
 import SidePanel, { SIDEBAR_WIDTH } from "./SidePanel.jsx";
@@ -57,6 +62,7 @@ import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
+import FleetConflictLayer from "./FleetConflictLayer.jsx";
 import GcsDetailsPanel from "./GcsDetailsPanel.jsx";
 import AircraftConfigPanel from "./AircraftConfigPanel.jsx";
 import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
@@ -121,6 +127,15 @@ function toggleInspectionPin(popups, subjectId) {
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
   const fleetStore = useFleetStore();
+  // Every silent action log in the app, merged into one chronological feed —
+  // fleetStore.history (aircraft/swarm/GCS/zone-assignment CRUD) and
+  // drawingStore.history (zone/route/target/marker/measurement CRUD) are
+  // independent stores with the same audit-entry shape (see each store's
+  // recordAudit), so a plain merge+sort is enough; no separate log store.
+  const combinedHistory = useMemo(
+    () => [...fleetStore.history, ...drawingStore.history].sort((a, b) => a.timestamp - b.timestamp),
+    [fleetStore.history, drawingStore.history],
+  );
   const rawEngine = useTelemetrySocket(true);
   // Wraps the raw telemetry engine with the Fleet-configured-aircraft merge
   // (see hooks/useFleetAwareEngine.js) and real local swarm operations —
@@ -134,6 +149,7 @@ export default function MapWindow() {
     aircraft: acs,
     missions,
     alertLogRef: engine.alertLogRef,
+    operationalEventsRef: engine.operationalEventsRef,
     source: "MAVLINK",
   });
   // See useStableFilteredList.js — stable across unrelated store mutations
@@ -270,6 +286,153 @@ export default function MapWindow() {
     if (entity) setEditingAircraftConfigId(entity.id);
   };
 
+  // GCS/Zone details can be opened two ways — clicking the entity ON THE MAP
+  // (useMapInteractions -> gcsTool.edit/zoneTool.edit directly), or clicking
+  // its row inside the Fleet Management popup. Both paths end up setting the
+  // exact same editingId, so there's nothing in that state alone to tell them
+  // apart. Rather than touching every other trigger site to stamp a flag,
+  // only the Fleet-hub path (below) records which id IT opened; any other
+  // path that changes the editing id makes this comparison false again on
+  // its own, with no explicit reset needed anywhere else. Aircraft needs no
+  // such tracking — openEditAircraftConfig/openNewAircraftConfig above are
+  // its ONLY entry points, so an aircraft editor is always Fleet-opened.
+  const gcsFleetEditIdRef = useRef(null);
+  const editGcsFromFleet = (id) => { gcsFleetEditIdRef.current = id; gcsTool.edit(id); };
+
+  const zoneFleetEditIdRef = useRef(null);
+  const editZoneFromFleet = (id) => { zoneFleetEditIdRef.current = id; zoneTool.edit(id); };
+
+  // GCS/Zone "New" in Fleet Management doesn't open a popup directly — it
+  // toggles map-draw mode (same as the main toolbar's own GCS/Staging-Zone
+  // buttons), and the details popup only appears once the operator finishes
+  // placing the point/polygon (useGcsTool.js/useZoneTool.js auto-open editing
+  // on finish). "Armed" here means "the NEXT thing that opens editing came
+  // from a Fleet-triggered draw" — consumed (and re-stamped into the same
+  // gcs/zoneFleetEditIdRef used for the plain-edit case above) the moment
+  // that happens, or dropped if the draw is cancelled without placing anything.
+  const [gcsDrawArmedFromFleet, setGcsDrawArmedFromFleet] = useState(false);
+  const toggleGcsDrawFromFleet = () => { setGcsDrawArmedFromFleet(true); gcsTool.toggleDraw(); };
+  useEffect(() => {
+    if (!gcsDrawArmedFromFleet) return;
+    if (gcsTool.editing) {
+      gcsFleetEditIdRef.current = gcsTool.editing.id;
+      setGcsDrawArmedFromFleet(false);
+    } else if (!gcsTool.active) {
+      setGcsDrawArmedFromFleet(false); // cancelled before placing a point
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [gcsTool.editing, gcsTool.active]);
+
+  const [zoneDrawArmedFromFleet, setZoneDrawArmedFromFleet] = useState(false);
+  const createStartZoneFromFleet = () => { setZoneDrawArmedFromFleet(true); zoneTool.toggleDraw(ZONE_KIND.GROUND_START); };
+  useEffect(() => {
+    if (!zoneDrawArmedFromFleet) return;
+    if (zoneTool.editing) {
+      zoneFleetEditIdRef.current = zoneTool.editing.id;
+      setZoneDrawArmedFromFleet(false);
+    } else if (!zoneTool.active) {
+      setZoneDrawArmedFromFleet(false); // cancelled before finishing the boundary
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [zoneTool.editing, zoneTool.active]);
+
+  const gcsEditFromFleet = Boolean(gcsTool.editing) && (
+    gcsFleetEditIdRef.current === gcsTool.editing.id || gcsDrawArmedFromFleet
+  );
+  const zoneEditFromFleet = Boolean(zoneTool.editing) && (
+    zoneFleetEditIdRef.current === zoneTool.editing.id ||
+    (zoneDrawArmedFromFleet && zoneKindOf(zoneTool.editing) === ZONE_KIND.GROUND_START)
+  );
+
+  // Fleet Management should stay pinned open (can't be auto-closed) for as
+  // long as ANY popup it spawned is open on top of it — mirrors the Layers
+  // popup's own auto-pin-while-a-detail-popup-is-open behavior.
+  const pinFleetHub = Boolean(editingAircraftConfig) || gcsEditFromFleet || zoneEditFromFleet;
+
+  const autoPlaceStartZone = async (zoneId, requestedPattern) => {
+    const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
+    if (!zone || zoneKindOf(zone) !== ZONE_KIND.GROUND_START) return { ok: false, reason: "START_ZONE_NOT_FOUND" };
+    const assignedSwarmIds = new Set(fleetStore.entities
+      .filter(entity => entity.type === "swarm" && entity.properties?.assignedStartZoneId === zoneId)
+      .map(entity => parseFleetNumericId(entity.id)));
+    const assignedAircraft = engine.acRef.current.filter(aircraft =>
+      aircraft.assignedStartZoneId === zoneId || assignedSwarmIds.has(Number(aircraft.swarmId)));
+    const separationMeters = Math.max(
+      Number(zone.properties?.minAircraftSeparationMeters) || 0,
+      ...assignedAircraft.map(aircraft => Number(aircraft.minSeparationMeters) || 0),
+      1,
+    );
+    const placementPlan = planStartZonePlacement(zone.coordinates, assignedAircraft.length, {
+      separationMeters,
+      boundaryMarginMeters: Number(zone.properties?.boundarySafetyMarginMeters) || 0,
+      pattern: requestedPattern ?? zone.properties?.placementPattern,
+    });
+    if (!placementPlan.ok) {
+      mapNotice.show(placementPlan.reason === "INSUFFICIENT_USABLE_AREA"
+        ? `Safe placement failed: ${placementPlan.candidateCount}/${placementPlan.requiredCount} positions fit at ${placementPlan.separationMeters} m separation.`
+        : "Safe placement failed: the Staging Zone geometry is invalid.");
+      return placementPlan;
+    }
+    const terrainSamples = viewer
+      ? await Promise.all(placementPlan.positions.map(position => sampleTerrainHeight(viewer, position)))
+      : placementPlan.positions.map(position => ({ status: TERRAIN_SAMPLE_STATUS.UNAVAILABLE, coordinate: position, reason: "VIEWER_UNAVAILABLE" }));
+    const terrainUnavailable = terrainSamples.filter(sample => sample.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE);
+    const terrainStatus = terrainUnavailable.length === 0 ? "AVAILABLE" : "UNAVAILABLE";
+    zoneTool.save(zone.id, {
+      properties: {
+        placementPattern: placementPlan.pattern,
+        terrainStatus,
+        terrainVerifiedAt: Date.now(),
+        terrainSource: terrainSamples.find(sample => sample.provenance)?.provenance?.source ?? null,
+      },
+    });
+    if (fleetStore.safetyRules.requireVerifiedTerrain && terrainUnavailable.length > 0) {
+      mapNotice.show(`Safe placement blocked: terrain elevation is unavailable for ${terrainUnavailable.length} planned position${terrainUnavailable.length === 1 ? "" : "s"}. Disable verified-terrain enforcement only when operational policy permits.`);
+      return { ...placementPlan, ok: false, reason: "TERRAIN_UNAVAILABLE", terrainSamples };
+    }
+
+    const updates = assignedAircraft.map((aircraft, index) => {
+      const configured = engine.ensureConfiguredAircraft(aircraft.id);
+      return {
+        id: configured.id,
+        patch: {
+          position: placementPlan.positions[index],
+          properties: {
+            assignedStartZoneId: zoneId,
+            startPosition: placementPlan.positions[index],
+            startElevationWgs84Meters: terrainSamples[index]?.ellipsoidHeightMeters ?? null,
+            startElevationEgm96Meters: terrainSamples[index]?.orthometricHeightMeters ?? null,
+            terrainStatus: terrainSamples[index]?.status ?? TERRAIN_SAMPLE_STATUS.UNAVAILABLE,
+          },
+        },
+      };
+    });
+    fleetStore.updateMany(updates);
+    mapNotice.show(`Placed ${assignedAircraft.length} aircraft in a ${placementPlan.pattern.toLowerCase()} pattern inside ${zone.properties?.name || zone.id} with ${separationMeters} m separation.`);
+    return { ...placementPlan, terrainSamples };
+  };
+
+  const bulkUpdateSelectedAircraft = (properties) => {
+    const updates = [...selection.selectedRef.current].map(aircraftId => {
+      const configured = engine.ensureConfiguredAircraft(aircraftId);
+      return { id: configured.id, patch: { properties } };
+    });
+    const result = fleetStore.updateMany(updates);
+    mapNotice.show(`Updated ${result.updatedCount} selected aircraft configuration${result.updatedCount === 1 ? "" : "s"}.`);
+    return result;
+  };
+
+  const bulkDeleteSelectedAircraft = () => {
+    const selected = selection.selectedRef.current;
+    const configuredIds = acs
+      .filter(aircraft => selected.has(aircraft.id) && aircraft.fleetEntityId)
+      .map(aircraft => aircraft.fleetEntityId);
+    configuredIds.forEach(fleetStore.remove);
+    selection.clearSelection();
+    mapNotice.show(`Deleted ${configuredIds.length} selected Fleet configuration${configuredIds.length === 1 ? "" : "s"}. Live telemetry remains visible if still connected.`);
+    return configuredIds.length;
+  };
+
   // Edit Review Mode (HUD CFG → Editing) — see useDraftEditSession.js. When
   // off (default) each `.applyPatch` is a transparent passthrough to
   // xxxTool.save, i.e. today's immediate-commit behavior, byte-for-byte.
@@ -298,6 +461,14 @@ export default function MapWindow() {
   // clears any already-open pendingReview for this session so a delete can't
   // leave a stale modal behind either.
   function deleteReviewed(kind, remove, closeEditing, id) {
+    if (kind === "zone") {
+      const deletedZone = drawingStore.drawingsRef.current.find(drawing => drawing.id === id);
+      if (deletedZone && zoneKindOf(deletedZone) === ZONE_KIND.GROUND_START) {
+        fleetStore.updateMany(fleetStore.entitiesRef.current
+          .filter(entity => entity.properties?.assignedStartZoneId === id)
+          .map(entity => ({ id: entity.id, patch: { properties: { assignedStartZoneId: null } } })));
+      }
+    }
     remove(id);
     closeEditing();
     setPendingReview(p => (p?.kind === kind ? null : p));
@@ -333,6 +504,7 @@ export default function MapWindow() {
   const visibleZones = layerVisibility.zones ? renderedZones : [];
   const visibleRoutes = layerVisibility.routes ? renderedRoutes : [];
   const visibleTargets = layerVisibility.targets ? targetTool.items : [];
+  const visibleMarkers = layerVisibility.markers ? markers : [];
   const snapCandidates = useMemo(
     () => collectSnapCandidates({
       routes: renderedRoutes,
@@ -345,6 +517,39 @@ export default function MapWindow() {
   );
   const blackbox = useBlackboxReport({ engine });
   const fileIO   = useDrawingFileIO({ drawingStore });
+  const fleetFileIO = useFleetFileIO({ fleetStore, drawingStore });
+  const fleetValidation = useMemo(() => validateFleetConfiguration({
+    fleetEntities: fleetStore.entities,
+    aircraft: engine.acRef.current,
+    zones: renderedZones,
+    safetyRules: fleetStore.safetyRules,
+  }), [fleetStore.entities, fleetStore.safetyRules, renderedZones, engine.fleetVersion]);
+  const previousFleetConflictsRef = useRef(new Map());
+  useEffect(() => {
+    const previous = previousFleetConflictsRef.current;
+    const current = new Map(fleetValidation.conflicts.map(conflict => [conflict.id, conflict]));
+    for (const [id, conflict] of current) {
+      if (!previous.has(id)) {
+        fleetStore.recordEvent("CONFLICT_DETECTED", "conflict", id, {
+          newValue: conflict,
+          severity: conflict.severity,
+          rule: conflict.rule,
+          subjectIds: conflict.subjectIds,
+        });
+      }
+    }
+    for (const [id, conflict] of previous) {
+      if (!current.has(id)) {
+        fleetStore.recordEvent("CONFLICT_RESOLVED", "conflict", id, {
+          previousValue: conflict,
+          severity: conflict.severity,
+          rule: conflict.rule,
+          subjectIds: conflict.subjectIds,
+        });
+      }
+    }
+    previousFleetConflictsRef.current = current;
+  }, [fleetStore.recordEvent, fleetValidation.conflicts]);
   const mapDivRef = useRef(null);
   const { viewer, mapSource } = useCesiumViewer(mapDivRef, hudConfig.mapMode);
   const verticalDatum = useVerticalDatum();
@@ -372,10 +577,10 @@ export default function MapWindow() {
     mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
-    hoveredTargetId,
+    hoveredTargetId, hoveredMarkerId,
   } = useMapInteractions({
     viewer, engine, selection, formationRef,
     setInteractionMode,
@@ -397,7 +602,7 @@ export default function MapWindow() {
       : null;
   const cursorUnavailableLabel = mouseTerrainSample?.status === "PENDING"
     ? "LOADING"
-    : mouseTerrainSample?.status === "DATUM_PENDING" ? "CALIBRATING" : "UNAVAILABLE";
+    : mouseTerrainSample?.datumStatus === "DATUM_PENDING" ? "CALIBRATING" : "UNAVAILABLE";
   const cursorAltitudeText = hudConfig.datumMode === DATUM_DISPLAY_MODE.WGS84
     ? (cursorEllipsoidHeight == null ? cursorUnavailableLabel : `${Math.round(cursorEllipsoidHeight)} m`)
     : hudConfig.datumMode === DATUM_DISPLAY_MODE.EGM96
@@ -676,6 +881,10 @@ export default function MapWindow() {
         onToggleCollapse={() => setSidebarCollapsed(c => !c)}
         onSaveDrawings={fileIO.save}
         onLoadDrawings={fileIO.triggerLoad}
+        onSaveFleet={fleetFileIO.save}
+        onLoadFleet={fleetFileIO.triggerLoad}
+        onImportAircraftJSON={fleetFileIO.triggerAircraftImport}
+        onDownloadAircraftTemplate={fleetFileIO.downloadAircraftImportTemplate}
         selectTool={selectTool}
         zoneTool={zoneTool}
         routeTool={routeTool}
@@ -684,12 +893,24 @@ export default function MapWindow() {
         measureTool={measureTool}
         markerTool={{ items: markers, remove: drawingStore.remove }}
         fleetStore={fleetStore}
+        fleetValidation={fleetValidation}
+        fleetHistory={combinedHistory}
         onCreateAircraft={openNewAircraftConfig}
         onEditAircraft={openEditAircraftConfig}
-        onEditGcs={gcsTool.edit}
+        onEditGcs={editGcsFromFleet}
+        onEditZoneFleet={editZoneFromFleet}
+        onCreateGcsFleet={toggleGcsDrawFromFleet}
+        onCreateStartZoneFleet={createStartZoneFromFleet}
+        pinFleetHub={pinFleetHub}
         onOpenSwarmCreate={() => setSwarmCreateOpen(true)}
         onInspectSwarm={inspectSwarm}
         onSelectAircraft={selection.selectAircraft}
+        selectedIds={selection.selectedIds}
+        onToggleAircraftSelection={selection.toggleAircraft}
+        onBulkUpdateSelected={bulkUpdateSelectedAircraft}
+        onBulkDeleteSelected={bulkDeleteSelectedAircraft}
+        safetyRules={fleetStore.safetyRules}
+        onSafetyRulesChange={fleetStore.updateSafetyRules}
         expanderOpen={expanderOpen}
         onToggleExpander={() => setExpanderOpen(o => !o)}
         centerOfMassRef={engine.centerOfMassRef}
@@ -774,6 +995,9 @@ export default function MapWindow() {
       {swarmPopups.map((popup, index) => {
         const group = activeSwarmGroups.find(candidate => candidate.swarmId === popup.subjectId);
         if (!group) return null;
+        const swarmEntity = fleetStore.entities.find(
+          entity => entity.type === "swarm" && parseFleetNumericId(entity.id) === group.swarmId,
+        ) ?? null;
         return (
           <SidebarPopup
             key={`swarm-${popup.subjectId}`}
@@ -796,21 +1020,19 @@ export default function MapWindow() {
               inspectedAircraftId={inspectedAircraftId}
               onInspectAircraft={inspectAircraft}
               onToggleSelection={() => selection.toggleMany(group.members.map(unit => unit.id))}
-              swarmEntity={fleetStore.entities.find(
-                e => e.type === "swarm" && parseFleetNumericId(e.id) === group.swarmId,
-              ) ?? null}
+              swarmEntity={swarmEntity}
               onRename={(name) => {
-                const entity = fleetStore.entities.find(
-                  e => e.type === "swarm" && parseFleetNumericId(e.id) === group.swarmId,
-                );
-                if (entity) fleetStore.update(entity.id, { properties: { name } });
+                if (swarmEntity) fleetStore.update(swarmEntity.id, { properties: { name } });
               }}
               onSetLeader={(aircraftId, backup) => {
-                const entity = fleetStore.entities.find(
-                  e => e.type === "swarm" && parseFleetNumericId(e.id) === group.swarmId,
-                );
-                if (entity) engine.setSwarmLeader(entity.id, aircraftId, backup);
+                if (swarmEntity) engine.setSwarmLeader(swarmEntity.id, aircraftId, backup);
               }}
+              onSave={(properties) => {
+                if (swarmEntity) fleetStore.update(swarmEntity.id, { properties });
+              }}
+              gcsStations={gcsTool.items}
+              startZones={renderedZones.filter(zone => zoneKindOf(zone) === ZONE_KIND.GROUND_START)}
+              conflicts={swarmEntity ? (fleetValidation.conflictsBySubjectId[swarmEntity.id] ?? []) : []}
               onRemoveMember={(aircraftId) => engine.disbandSwarm([aircraftId])}
               onDisbandAll={(aircraftIds) => engine.disbandSwarm(aircraftIds)}
             />
@@ -875,8 +1097,10 @@ export default function MapWindow() {
               onCancelToolRef={onCancelToolRef}
               onOpenContextMenuRef={onOpenContextMenuRef}
               onTargetHoverRef={onTargetHoverRef}
+              onMarkerHoverRef={onMarkerHoverRef}
               acRef={engine.acRef}
               targets={visibleTargets}
+              markers={visibleMarkers}
               zones={visibleZones}
               routes={visibleRoutes}
               setGcsClass={setGcsClass}
@@ -906,6 +1130,8 @@ export default function MapWindow() {
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
               onInvalid={mapNotice.show}
+              geometryMode={hudConfig.drawingGeometryMode}
+              enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -938,6 +1164,15 @@ export default function MapWindow() {
               showCoverage={layerVisibility.gcsCoverage}
               wsStatus={engine.wsStatus}
               selectedGcsId={gcsTool.editing?.id ?? null}
+              conflictSeverityById={fleetValidation.severityBySubjectId}
+            />
+            <FleetConflictLayer
+              viewer={viewer}
+              conflicts={fleetValidation.conflicts}
+              fleetEntities={fleetStore.entities}
+              aircraft={acs}
+              zones={renderedZones}
+              visible={layerVisibility.fleetConflicts}
             />
             <MeasureLayer
               viewer={viewer}
@@ -950,6 +1185,8 @@ export default function MapWindow() {
               showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
+              geometryMode={hudConfig.drawingGeometryMode}
+              enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
             />
 
             <MarkerLayer viewer={viewer} markers={markers} visible={layerVisibility.markers} showLabels={layerVisibility.labels}/>
@@ -985,6 +1222,13 @@ export default function MapWindow() {
               pinpointActiveRef={pinpoint.activeRef}
               onResolvePinpoint={pinpoint.resolve}
               onInvalidZone={mapNotice.show}
+              geometryMode={hudConfig.drawingGeometryMode}
+              enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
+              onGoToPoint={focusCameraOnPoint}
+              selectedCount={selCount}
+              commandEnabled={engine.commandCapabilities.target}
+              commandUnavailableReason={engine.commandCapabilities.reason}
+              onCommandPoint={handleSendSelectedToTarget}
             />
 
             <AircraftLayer
@@ -999,18 +1243,21 @@ export default function MapWindow() {
 
             <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
 
-            <SwarmCentroidLayer viewer={viewer} engine={engine} selection={selection}/>
+            <SwarmCentroidLayer viewer={viewer} engine={engine} selection={selection} visible={layerVisibility.swarmCentroids}/>
 
             <TargetPingLayer viewer={viewer} coord={targetCoord} show={movingCount > 0}/>
 
             <TargetGoToButton
               viewer={viewer}
               targets={visibleTargets}
+              markers={visibleMarkers}
               hoveredTargetId={hoveredTargetId}
+              hoveredMarkerId={hoveredMarkerId}
               hasSelection={selCount > 0}
               commandEnabled={engine.commandCapabilities.target}
               unavailableReason={engine.commandCapabilities.reason}
-              onGoTo={(latlng) => onTargetRef.current(latlng)}
+              onFocus={focusCameraOnPoint}
+              onCommand={handleSendSelectedToTarget}
             />
           </>
         )}
@@ -1159,6 +1406,8 @@ export default function MapWindow() {
         <GcsDetailsPanel
           gcs={gcsTool.editing}
           acs={acs}
+          swarms={fleetStore.entities.filter(entity => entity.type === "swarm")}
+          conflicts={fleetValidation.conflictsBySubjectId[gcsTool.editing.id] ?? []}
           onSave={gcsTool.save}
           onDelete={gcsTool.remove}
           onClose={gcsTool.closeEditing}
@@ -1168,7 +1417,9 @@ export default function MapWindow() {
             "GCS position",
           )}
           onAssignAircraft={(aircraftId, gcsId) => engine.assignAircraftToGcs(aircraftId, gcsId)}
+          onAssignSwarm={(swarmId, gcsId) => engine.assignSwarmToGcs(swarmId, gcsId)}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
+          wide={gcsEditFromFleet}
         />
       )}
 
@@ -1176,12 +1427,16 @@ export default function MapWindow() {
         <AircraftConfigPanel
           entity={editingAircraftConfig}
           gcsStations={gcsTool.items}
+          startZones={renderedZones.filter(zone => zoneKindOf(zone) === ZONE_KIND.GROUND_START)}
           swarms={fleetStore.entities.filter(e => e.type === "swarm").map(e => ({ ...e, numericId: parseFleetNumericId(e.id) }))}
+          existingAircraft={fleetStore.entities.filter(entity => entity.type === "aircraft")}
+          conflicts={fleetValidation.conflictsBySubjectId[editingAircraftConfig.id] ?? []}
           onSave={saveAircraftConfig}
           onDelete={deleteAircraftConfig}
           onClose={() => setEditingAircraftConfigId(null)}
           onGoTo={() => editingAircraftConfig.position && focusCameraOnPoint(editingAircraftConfig.position)}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
+          wide
         />
       )}
 
@@ -1195,6 +1450,9 @@ export default function MapWindow() {
           onSendToSelection={routeTool.sendToSelection}
           onRequestPinpoint={pinpoint.request}
           onCenterPoint={focusCameraOnPoint}
+          onCenterGeometry={focusCameraOnGeometry}
+          commandEnabled={engine.commandCapabilities.target}
+          onCommandPoint={handleSendSelectedToTarget}
           preflight={routePreflightById[routeReview.current.id] ?? null}
           reviewMode={hudConfig.editReviewMode}
           canUndo={routeReview.canUndo}
@@ -1203,6 +1461,7 @@ export default function MapWindow() {
           onRedo={routeReview.redo}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
+          pinpointCameraMode={hudConfig.pinpointCameraMode}
         />
       )}
 
@@ -1214,14 +1473,28 @@ export default function MapWindow() {
           onClose={() => closeReviewedEditor("zone", zoneReview, zoneTool.closeEditing)}
           onRequestPinpoint={pinpoint.request}
           onCenterPoint={focusCameraOnPoint}
+          onCenterGeometry={focusCameraOnGeometry}
+          selectedCount={selCount}
+          commandEnabled={engine.commandCapabilities.target}
+          onCommandPoint={handleSendSelectedToTarget}
           reviewMode={hudConfig.editReviewMode}
           canUndo={zoneReview.canUndo}
           canRedo={zoneReview.canRedo}
           onUndo={zoneReview.undo}
           onRedo={zoneReview.redo}
           onValidationError={mapNotice.show}
+          acs={acs}
+          swarmEntities={fleetStore.entities.filter(entity => entity.type === "swarm")}
+          conflicts={fleetValidation.conflictsBySubjectId[zoneReview.current.id] ?? []}
+          onAssignAircraft={(aircraftId, zoneId) => engine.assignAircraftToStartZone(aircraftId, zoneId)}
+          onAssignSwarm={(swarmId, zoneId) => engine.assignSwarmToStartZone(swarmId, zoneId)}
+          onAutoPlace={(pattern) => autoPlaceStartZone(zoneReview.current.id, pattern)}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
+          wide={zoneEditFromFleet}
+          geometryMode={hudConfig.drawingGeometryMode}
+          enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
+          pinpointCameraMode={hudConfig.pinpointCameraMode}
         />
       )}
 
@@ -1233,6 +1506,10 @@ export default function MapWindow() {
           onClose={() => closeReviewedEditor("measurement", measureReview, measureTool.closeEditing)}
           onRequestPinpoint={pinpoint.request}
           onCenterPoint={focusCameraOnPoint}
+          onCenterGeometry={focusCameraOnGeometry}
+          selectedCount={selCount}
+          commandEnabled={engine.commandCapabilities.target}
+          onCommandPoint={handleSendSelectedToTarget}
           reviewMode={hudConfig.editReviewMode}
           canUndo={measureReview.canUndo}
           canRedo={measureReview.canRedo}
@@ -1240,6 +1517,9 @@ export default function MapWindow() {
           onRedo={measureReview.redo}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
+          geometryMode={hudConfig.drawingGeometryMode}
+          enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
+          pinpointCameraMode={hudConfig.pinpointCameraMode}
         />
       )}
 
@@ -1295,11 +1575,53 @@ export default function MapWindow() {
         type="file" accept=".json,application/json" ref={fileIO.fileInputRef}
         style={{ display:"none" }} onChange={fileIO.handleFileChange}
       />
+      <input
+        type="file" accept=".json,application/json" ref={fleetFileIO.fileInputRef}
+        style={{ display:"none" }} onChange={fleetFileIO.handleFileChange}
+      />
+      <input
+        type="file" accept=".json,application/json" ref={fleetFileIO.aircraftFileInputRef}
+        style={{ display:"none" }} onChange={fleetFileIO.handleAircraftFileChange}
+      />
 
       {fileIO.loadError && (
         <div className="error-toast">
           <span className="error-toast__msg"><Icon name="warning" size={13}/> {fileIO.loadError}</span>
           <button className="error-toast__close" onClick={fileIO.clearError}>CLOSE</button>
+        </div>
+      )}
+
+      {fleetFileIO.loadError && (
+        <div className="error-toast">
+          <span className="error-toast__msg"><Icon name="warning" size={13}/> {fleetFileIO.loadError}</span>
+          <button className="error-toast__close" onClick={fleetFileIO.clearError}>CLOSE</button>
+        </div>
+      )}
+
+      {fleetFileIO.lastImport && (
+        <div className="error-toast error-toast--info">
+          <span className="error-toast__msg">
+            Imported {fleetFileIO.lastImport.importedCount} Fleet entities
+            {fleetFileIO.lastImport.drawingCount != null ? ` and ${fleetFileIO.lastImport.drawingCount} map drawings` : ""}
+            {` from ${fleetFileIO.lastImport.fileName}`}
+          </span>
+          <button className="error-toast__close" onClick={fleetFileIO.clearLastImport}>CLOSE</button>
+        </div>
+      )}
+
+      {fleetFileIO.aircraftImportError && (
+        <div className="error-toast">
+          <span className="error-toast__msg"><Icon name="warning" size={13}/> {fleetFileIO.aircraftImportError}</span>
+          <button className="error-toast__close" onClick={fleetFileIO.clearAircraftImportError}>CLOSE</button>
+        </div>
+      )}
+
+      {fleetFileIO.lastAircraftImport && (
+        <div className="error-toast error-toast--info">
+          <span className="error-toast__msg">
+            Imported {fleetFileIO.lastAircraftImport.importedCount} aircraft from {fleetFileIO.lastAircraftImport.fileName}
+          </span>
+          <button className="error-toast__close" onClick={fleetFileIO.clearLastAircraftImport}>CLOSE</button>
         </div>
       )}
 

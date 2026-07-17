@@ -1,8 +1,9 @@
-import { useEffect, useMemo, useRef } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { latLngToCartesian, pickGroundLatLng } from "../engine/cesiumInteraction.js";
-import { isFillableBoundary } from "../engine/geometry.js";
+import { groundRenderHeightMeters, latLngToCartesian, pickGroundLatLng, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { drawingAreaIsValid } from "../engine/drawingGeometry.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
+import Icon from "./icons/Icon.jsx";
 
 const ROUTE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 const ZONE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#ff8a00");
@@ -11,7 +12,7 @@ const MEASUREMENT_HANDLE_COLOR = Cesium.Color.fromCssColorString("#ff9d00");
 // measurement orange-amber, drag-white, RTB amber, selection cyan) so a
 // pin-on-map target is unmistakable at a glance regardless of which drawing
 // type it belongs to — see PointCoordinateList.jsx's "Pin on Map" action.
-const PINPOINT_TARGET_COLOR = Cesium.Color.fromCssColorString("#ff2ee9");
+const PINPOINT_TARGET_COLOR = Cesium.Color.fromCssColorString("#b56cff");
 const HANDLE_TYPES = ["route", "zone", "measurement"];
 const MOVE_COMMIT_THROTTLE_MS = 32;
 
@@ -22,12 +23,12 @@ const MOVE_COMMIT_THROTTLE_MS = 32;
 // hand actually on the point should read louder than an armed-but-idle target.
 function styleForVariant(variant, color) {
   if (variant === "dragging") {
-    return { pixelSize: 17, color: Cesium.Color.WHITE.withAlpha(0.92), outlineColor: color, outlineWidth: 4 };
+    return { pixelSize: 13, color: Cesium.Color.WHITE.withAlpha(0.92), outlineColor: color, outlineWidth: 3 };
   }
   if (variant === "pinpoint") {
-    return { pixelSize: 19, color: PINPOINT_TARGET_COLOR.withAlpha(0.85), outlineColor: PINPOINT_TARGET_COLOR, outlineWidth: 3 };
+    return { pixelSize: 14, color: PINPOINT_TARGET_COLOR.withAlpha(0.62), outlineColor: PINPOINT_TARGET_COLOR.withAlpha(0.95), outlineWidth: 3 };
   }
-  return { pixelSize: 13, color: color.withAlpha(0.72), outlineColor: color, outlineWidth: 2 };
+  return { pixelSize: 9, color: color.withAlpha(0.72), outlineColor: color, outlineWidth: 2 };
 }
 
 function handleEntity(viewer, { id, coordinate, color, variant = "idle" }) {
@@ -127,9 +128,17 @@ export default function DrawingEditHandlesLayer({
   pinpointActiveRef = null,
   onResolvePinpoint = null,
   onInvalidZone = () => {},
+  geometryMode,
+  enforceBoundaryRules = true,
+  onGoToPoint = null,
+  selectedCount = 0,
+  commandEnabled = false,
+  commandUnavailableReason = "MAVLink command link unavailable",
+  onCommandPoint = null,
 }) {
   const dragRef = useRef(null);
   const selectedHandleRef = useRef(null);
+  const [hoveredHandleId, setHoveredHandleId] = useState(null);
   const entitiesByIdRef = useRef(new Map()); // handle id -> { entity, color }
   const pinpointHandleIdRef = useRef(null);
   const pinpointTargetRef = useRef(pinpointTarget); pinpointTargetRef.current = pinpointTarget;
@@ -161,16 +170,22 @@ export default function DrawingEditHandlesLayer({
   const handleDefs = useMemo(() => {
     const defs = [];
     route?.coordinates?.forEach((coordinate, index) => {
-      defs.push({ id: `edit-route-${route.id}-${index}`, coordinate, color: ROUTE_HANDLE_COLOR });
+      defs.push({ id: `edit-route-${route.id}-${index}`, coordinate, color: ROUTE_HANDLE_COLOR, label: `Waypoint ${index + 1}` });
     });
     zone?.coordinates?.forEach((coordinate, index) => {
-      defs.push({ id: `edit-zone-${zone.id}-${index}`, coordinate, color: ZONE_HANDLE_COLOR });
+      defs.push({ id: `edit-zone-${zone.id}-${index}`, coordinate, color: ZONE_HANDLE_COLOR, label: `Vertex ${index + 1}` });
     });
     measurement?.coordinates?.forEach((coordinate, index) => {
-      defs.push({ id: `edit-measurement-${measurement.id}-${index}`, coordinate, color: MEASUREMENT_HANDLE_COLOR });
+      const label = measurement.properties?.kind === "CIRCLE" ? "Center" : `Point ${index + 1}`;
+      defs.push({ id: `edit-measurement-${measurement.id}-${index}`, coordinate, color: MEASUREMENT_HANDLE_COLOR, label });
     });
     return defs;
   }, [route, zone, measurement]);
+  const handleDefsById = useMemo(() => new Map(handleDefs.map(def => [def.id, def])), [handleDefs]);
+
+  useEffect(() => {
+    if (hoveredHandleId && !handleDefsById.has(hoveredHandleId)) setHoveredHandleId(null);
+  }, [handleDefsById, hoveredHandleId]);
 
   // Sync Cesium point entities to match handleDefs by diff — add/remove only
   // what changed, update existing handles' positions in place. This is the
@@ -271,7 +286,7 @@ export default function DrawingEditHandlesLayer({
       // drawing happens to occupy that ref slot now.
       if (!current || current.id !== info.drawingId) return;
       const coordinates = replacePoint(current, info.index, point);
-      if (info.type === "zone" && !isFillableBoundary(coordinates)) return false;
+      if (info.type === "zone" && !drawingAreaIsValid(coordinates, geometryMode, enforceBoundaryRules)) return false;
       const historyMode = info.hasCommitted ? "replace" : "append";
       onUpdateRefs[info.type].current(info.drawingId, coordinates, { historyMode });
       info.hasCommitted = true;
@@ -281,6 +296,22 @@ export default function DrawingEditHandlesLayer({
     const moveHandleVisual = (point) => {
       const entry = entitiesByIdRef.current.get(selectedHandleRef.current);
       if (entry) entry.entity.position = latLngToCartesian(point);
+    };
+
+    const pickHandleInfo = (screenPosition) => {
+      if (!screenPosition) return null;
+      const picks = viewer.scene.drillPick(screenPosition, 6);
+      for (const pick of picks) {
+        const info = parseHandleId(pick?.id?.id ?? pick?.id);
+        if (info) return info;
+      }
+      return null;
+    };
+
+    const setHoveredHandle = (screenPosition) => {
+      const info = pickHandleInfo(screenPosition);
+      const id = info ? `edit-${info.type}-${info.drawingId}-${info.index}` : null;
+      setHoveredHandleId(current => current === id ? current : id);
     };
 
     // Shared by right-click-cancel and the window-blur safety net below —
@@ -326,12 +357,7 @@ export default function DrawingEditHandlesLayer({
       // a waypoint doesn't reliably work" symptom. drillPick looks past the
       // top hit for an actual "edit-" handle at this pixel instead of trusting
       // pick order.
-      const picks = viewer.scene.drillPick(event.position, 6);
-      let info = null;
-      for (const p of picks) {
-        info = parseHandleId(p?.id?.id ?? p?.id);
-        if (info) break;
-      }
+      const info = pickHandleInfo(event.position);
       if (!info) return;
 
       // A pinpoint capture (see usePinpointCapture.js) owns the very next
@@ -365,6 +391,7 @@ export default function DrawingEditHandlesLayer({
       };
       lastPoint = null;
       rejectedZonePoint = false;
+      setHoveredHandleId(null);
       selectedHandleRef.current = `edit-${info.type}-${info.drawingId}-${info.index}`;
       applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "dragging");
       const controller = viewer.scene.screenSpaceCameraController;
@@ -386,7 +413,10 @@ export default function DrawingEditHandlesLayer({
 
     handler.setInputAction((event) => {
       const drag = dragRef.current;
-      if (!drag) return;
+      if (!drag) {
+        setHoveredHandle(event.endPosition);
+        return;
+      }
 
       const picked = pickGroundLatLng(viewer, event.endPosition);
       if (!picked) return;
@@ -403,7 +433,7 @@ export default function DrawingEditHandlesLayer({
 
       const current = drawingRefs[drag.type].current;
       const nextCoordinates = replacePoint(current, drag.index, point);
-      if (drag.type === "zone" && !isFillableBoundary(nextCoordinates)) {
+      if (drag.type === "zone" && !drawingAreaIsValid(nextCoordinates, geometryMode, enforceBoundaryRules)) {
         rejectedZonePoint = true;
         return;
       }
@@ -463,7 +493,93 @@ export default function DrawingEditHandlesLayer({
       window.removeEventListener("blur", cancelDrag);
       handler.destroy();
     };
-  }, [viewer, activityRef]);
+  }, [viewer, activityRef, geometryMode, enforceBoundaryRules]);
 
-  return null;
+  const pinpointHandleId = handleIdFor(pinpointTarget);
+  const goToHandle = handleDefsById.get(hoveredHandleId ?? pinpointHandleId) ?? null;
+
+  return (
+    <VertexGoToButton
+      viewer={viewer}
+      handle={goToHandle}
+      onGoTo={onGoToPoint}
+      selectedCount={selectedCount}
+      commandEnabled={commandEnabled}
+      commandUnavailableReason={commandUnavailableReason}
+      onCommandPoint={onCommandPoint}
+    />
+  );
+}
+
+function VertexGoToButton({
+  viewer,
+  handle,
+  onGoTo,
+  selectedCount,
+  commandEnabled,
+  commandUnavailableReason,
+  onCommandPoint,
+}) {
+  const elRef = useRef(null);
+  const [sending, setSending] = useState(false);
+  const hasSelection = selectedCount > 0;
+
+  useEffect(() => {
+    if (!viewer || !handle || !onGoTo) return;
+    const update = () => {
+      const el = elRef.current;
+      if (!el) return;
+      const height = groundRenderHeightMeters(viewer, handle.coordinate) ?? 0;
+      const win = Cesium.SceneTransforms.worldToWindowCoordinates(
+        viewer.scene,
+        latLngToCartesian(handle.coordinate, height),
+      );
+      if (!win) {
+        el.style.display = "none";
+        return;
+      }
+      el.style.display = "flex";
+      el.style.left = `${win.x}px`;
+      el.style.top = `${win.y}px`;
+    };
+    viewer.scene.postRender.addEventListener(update);
+    update();
+    return () => safeViewerCleanup(viewer, () => viewer.scene.postRender.removeEventListener(update));
+  }, [viewer, handle, onGoTo]);
+
+  if (!viewer || !handle || !onGoTo) return null;
+
+  const stopMapGesture = (event) => event.stopPropagation();
+  const disabled = hasSelection && (!commandEnabled || !onCommandPoint || sending);
+  const label = hasSelection
+    ? sending ? "Awaiting ACK" : commandEnabled ? `Go to Point (${selectedCount})` : "Command Link Offline"
+    : "Go To";
+  const title = hasSelection
+    ? commandEnabled ? `Send selected aircraft to ${handle.label.toLowerCase()}` : commandUnavailableReason
+    : `Focus the camera on ${handle.label.toLowerCase()}`;
+
+  return (
+    <button
+      ref={elRef}
+      type="button"
+      className="target-goto-btn vertex-goto-btn"
+      onPointerDown={stopMapGesture}
+      onMouseDown={stopMapGesture}
+      onClick={async (event) => {
+        event.stopPropagation();
+        if (disabled) return;
+        if (hasSelection && onCommandPoint) {
+          setSending(true);
+          try { await onCommandPoint(handle.coordinate); }
+          finally { setSending(false); }
+          return;
+        }
+        onGoTo(handle.coordinate);
+      }}
+      disabled={disabled}
+      title={title}
+    >
+      <Icon name={hasSelection ? "plane-send" : "locate"} size={12}/> {label}
+    </button>
+  );
 }

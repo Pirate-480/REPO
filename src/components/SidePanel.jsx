@@ -7,8 +7,9 @@ import MissionHistoryPanel from "./MissionHistoryPanel.jsx";
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
+import { DRAWING_GEOMETRY_MODE } from "../config/drawingGeometry.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
-import { DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY, MAP_MODE } from "../config/hudConfig.js";
+import { DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY, MAP_MODE, PINPOINT_CAMERA_MODE } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import DisclosureSection from "./DisclosureSection.jsx";
@@ -47,6 +48,7 @@ const ACCENT_OPTIONS = [
 // (SidebarPopup) listing that category's items. Icon-only in collapsed mode.
 const ASSET_CATEGORIES = [
   { id:"ZONES",        label:"Zones",        icon:"poly-shape" },
+  { id:"GCS",          label:"GCS",          icon:"hash" },
   { id:"ROUTES",       label:"Routes",       icon:"route" },
   { id:"TARGETS",      label:"Targets",      icon:"target" },
   { id:"MEASUREMENTS", label:"Measurements", icon:"ruler" },
@@ -63,12 +65,34 @@ const SYSTEM_CATEGORIES = [
 ];
 
 export const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
+// Shared with AircraftConfigPanel.jsx/GcsDetailsPanel.jsx/ZoneDetailsPanel.jsx's
+// own `wide` prop — when one of those opens FROM Fleet Management (see
+// MapWindow.jsx's pinFleetHub/gcsEditFromFleet/zoneEditFromFleet), it's sized
+// to match this popup's own default width and stacked above it via
+// FLEET_CHILD_Z_BOOST, comfortably clear of Fleet's own zIndexBoost (which
+// only grows by 1 per popup focus/open — this session realistically never
+// gets near 300).
+export const FLEET_HUB_WIDTH = 760;
+export const FLEET_CHILD_Z_BOOST = 350;
 const HUD_CFG_WIDTH = 300;
+// Mirrors SidebarPopup.jsx's own private EDGE_MARGIN/left-position formula —
+// needed here so a "docked" secondary popup (e.g. the Layers row detail
+// popup) can compute where the PRIMARY popup's right edge actually lands and
+// sit immediately next to it, rather than anchoring off the viewport edge.
+const POPUP_EDGE_MARGIN = 10;
+const clampNum = (value, min, max) => Math.min(Math.max(value, min), max);
+const LAYERS_POPUP_WIDTH = 420; // wide enough for the 2-column layer grid
 const COLLAPSED_SUBTOOL_BUTTON_SIZE = 28;
 const COLLAPSED_SUBTOOL_GAP = 4;
 const COLLAPSED_SUBTOOL_PADDING_Y = 10;
 const COLLAPSED_SUBTOOL_EDGE_MARGIN = 8;
 const POPUP_LAYOUT_STORAGE_KEY = "gcs.sidebar-popup-layouts.v1";
+const FLEET_VIEW_STORAGE_KEY = "gcs.fleet-view-mode.v1";
+
+function loadFleetViewMode() {
+  if (typeof window === "undefined") return "TABBED";
+  return window.localStorage.getItem(FLEET_VIEW_STORAGE_KEY) === "SINGLE" ? "SINGLE" : "TABBED";
+}
 
 function loadPopupLayouts() {
   if (typeof window === "undefined") return {};
@@ -121,6 +145,10 @@ export default function SidePanel({
   onToggleCollapse = () => {},
   onSaveDrawings = () => {},
   onLoadDrawings = () => {},
+  onSaveFleet = () => {},
+  onLoadFleet = () => {},
+  onImportAircraftJSON = () => {},
+  onDownloadAircraftTemplate = () => {},
   selectTool = {},
   zoneTool = {},
   routeTool = {},
@@ -145,12 +173,24 @@ export default function SidePanel({
   onStartFreeformLoiter = () => {},
   onStopLoiter = () => {},
   fleetStore = null,
+  fleetValidation = { conflicts: [], conflictsBySubjectId: {}, severityBySubjectId: {}, counts: { critical: 0, warning: 0, info: 0 } },
+  fleetHistory = [],
   onCreateAircraft = () => {},
   onEditAircraft = () => {},
   onEditGcs = () => {},
+  onEditZoneFleet = null,
+  onCreateGcsFleet = null,
+  onCreateStartZoneFleet = null,
+  pinFleetHub = false,
   onOpenSwarmCreate = () => {},
   onInspectSwarm = () => {},
   onSelectAircraft = () => {},
+  selectedIds = new Set(),
+  onToggleAircraftSelection = () => {},
+  onBulkUpdateSelected = () => {},
+  onBulkDeleteSelected = () => {},
+  safetyRules = {},
+  onSafetyRulesChange = () => {},
 }) {
   // Each tool hook (useZoneTool, useRouteTool, ...) returns a cohesive object;
   // unpacked here to the old flat names so the JSX below stays readable.
@@ -197,6 +237,20 @@ export default function SidePanel({
   // transient so the sidebar does not turn into accidental window clutter.
   const [openPopups, setOpenPopups] = useState([]);
   const [popupLayouts, setPopupLayouts] = useState(loadPopupLayouts);
+  // The Layers popup's per-row detail popup: {key, pinned} | null. Its own
+  // independent pin/close lifecycle — deliberately NOT stored in openPopups,
+  // so it can outlive the main Layers popup being manually unpinned+closed.
+  const [layerOptionPopup, setLayerOptionPopup] = useState(null);
+  // True only while we auto-pinned the main Layers popup to protect it from
+  // outside-click/category-switch while a detail popup is open — tracked
+  // separately from the user's own pin choice so closing the last detail
+  // popup only un-pins Layers if WE pinned it, not if the user did.
+  const [layersAutoPinned, setLayersAutoPinned] = useState(false);
+  // Same pattern, for the Fleet Management popup — pinned open for as long
+  // as MapWindow reports a popup it spawned (Aircraft Config, or a GCS/Zone
+  // editor opened via a Fleet row click specifically — see pinFleetHub prop)
+  // is still open on top of it.
+  const [fleetAutoPinned, setFleetAutoPinned] = useState(false);
   const zCounterRef = useRef(0);
   const rulerButtonRef = useRef(null);
   const drawButtonRef = useRef(null);
@@ -216,6 +270,23 @@ export default function SidePanel({
   useEffect(() => {
     if (!collapsed) setCollapsedFlyoutTop(null);
   }, [collapsed]);
+
+  useEffect(() => {
+    if (pinFleetHub) {
+      setOpenPopups(prev => {
+        const fleetEntry = prev.find(p => p.id === "FLEET");
+        if (fleetEntry && !fleetEntry.pinned) {
+          setFleetAutoPinned(true);
+          return prev.map(p => p.id === "FLEET" ? { ...p, pinned: true } : p);
+        }
+        return prev;
+      });
+    } else if (fleetAutoPinned) {
+      setOpenPopups(prev => prev.map(p => p.id === "FLEET" ? { ...p, pinned: false } : p));
+      setFleetAutoPinned(false);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pinFleetHub]);
 
   useEffect(() => {
     try {
@@ -284,12 +355,43 @@ export default function SidePanel({
     });
   };
   const closePopup = (id) => setOpenPopups(prev => prev.filter(p => p.id !== id));
-  const togglePin = (id) => setOpenPopups(prev => prev.map(p => p.id === id ? { ...p, pinned: !p.pinned } : p));
+  const togglePin = (id) => {
+    // A manual pin/unpin on Layers overrides whatever auto-pin bookkeeping
+    // was in effect — from now on the user owns that pin state, so closing
+    // the detail popup should no longer touch it.
+    if (id === "LAYERS") setLayersAutoPinned(false);
+    if (id === "FLEET") setFleetAutoPinned(false);
+    setOpenPopups(prev => prev.map(p => p.id === id ? { ...p, pinned: !p.pinned } : p));
+  };
   const focusPopup = (id) => {
     zCounterRef.current += 1;
     const z = zCounterRef.current;
     setOpenPopups(prev => prev.map(p => p.id === id ? { ...p, z } : p));
   };
+
+  // Opening ANY layer-row detail popup pins the main Layers popup (if open)
+  // so it can't be auto-closed while the operator is browsing options; the
+  // pin is released again once the last detail popup closes — but only if
+  // we were the one who set it (see layersAutoPinned above).
+  const openLayerOptionDetail = (key) => {
+    setOpenPopups(prev => {
+      const layersEntry = prev.find(p => p.id === "LAYERS");
+      if (layersEntry && !layersEntry.pinned) {
+        setLayersAutoPinned(true);
+        return prev.map(p => p.id === "LAYERS" ? { ...p, pinned: true } : p);
+      }
+      return prev;
+    });
+    setLayerOptionPopup(prev => (prev && prev.key === key ? prev : { key, pinned: false }));
+  };
+  const closeLayerOptionDetail = () => {
+    setLayerOptionPopup(null);
+    if (layersAutoPinned) {
+      setOpenPopups(prev => prev.map(p => p.id === "LAYERS" ? { ...p, pinned: false } : p));
+      setLayersAutoPinned(false);
+    }
+  };
+  const toggleLayerOptionPin = () => setLayerOptionPopup(prev => prev ? { ...prev, pinned: !prev.pinned } : prev);
   const toggleHudConfig = () => {
     setOpenPopups(prev => prev.filter(p => p.pinned));
     setOpenFlyout(null);
@@ -317,7 +419,7 @@ export default function SidePanel({
   const effectiveLayerVisibility = { ...DEFAULT_LAYER_VISIBILITY, ...layerVisibility };
   const enabledLayerCount = Object.values(effectiveLayerVisibility).filter(Boolean).length;
   const categoryCount = (id) => ({
-    ZONES: zones.length, ROUTES: routes.length, TARGETS: targets.length,
+    ZONES: zones.length, GCS: stations.length, ROUTES: routes.length, TARGETS: targets.length,
     MEASUREMENTS: measurements.length, MARKERS: markers.length,
     MISSIONS: activeMissions.length, LAYERS: enabledLayerCount, LOITER: selCount, ALERTS: alertCount, FLEET: acs.length,
   }[id] ?? null);
@@ -406,8 +508,8 @@ export default function SidePanel({
             <button className={subBtnCls(zoneDrawActive && zonePendingKind === ZONE_KIND.RESTRICTED)} data-tool="zone" onClick={handleZoneSubClick} title="Draw No-Fly Zone">
               <Icon name="poly-shape" size={12}/><SubLabel>No-Fly Zone</SubLabel>
             </button>
-            <button className={subBtnCls(zoneDrawActive && zonePendingKind === ZONE_KIND.GROUND_START)} data-tool="zone" onClick={handleStartZoneSubClick} title="Draw Ground Start Zone">
-              <Icon name="poly-shape" size={12}/><SubLabel>Ground Start Zone</SubLabel>
+            <button className={subBtnCls(zoneDrawActive && zonePendingKind === ZONE_KIND.GROUND_START)} data-tool="zone" onClick={handleStartZoneSubClick} title="Draw Staging Zone">
+              <Icon name="poly-shape" size={12}/><SubLabel>Staging Zone</SubLabel>
             </button>
             <button
               className={subBtnCls(routeDrawActive)}
@@ -433,6 +535,71 @@ export default function SidePanel({
       : <div className="flyout-list">{items.map(render)}</div>
   );
 
+  // Live per-layer counts/breakdowns for the Layers row detail popups — only
+  // populated for layers whose source data already lives in this component's
+  // scope (airports/airspaces/grid load their own data deep inside their map
+  // layer components, so they're left as description-only).
+  const layerCounts = {
+    zones: zones.length, routes: routes.length, targets: targets.length,
+    measurements: measurements.length, markers: markers.length,
+    gcs: stations.length, gcsCoverage: stations.length,
+    fleetConflicts: fleetValidation.conflicts.length,
+  };
+  const layerBreakdowns = {
+    // Kind split, plus (only when at least one Staging Zone has a capacity
+    // set) a distinct "how many are actually full" stat — a piece of
+    // content-specific insight no other layer here has an equivalent of,
+    // since capacity is a concept unique to Staging Zones.
+    zones: (() => {
+      const kindCounts = zones.reduce((acc, z) => {
+        const label = zoneKindOf(z) === ZONE_KIND.GROUND_START ? "Staging Zones" : "No-Fly Zones";
+        acc[label] = (acc[label] ?? 0) + 1;
+        return acc;
+      }, {});
+      const entries = Object.entries(kindCounts);
+      const stagingWithCapacity = zones.filter(z => zoneKindOf(z) === ZONE_KIND.GROUND_START && z.properties?.maxAircraftCapacity != null);
+      if (stagingWithCapacity.length > 0) {
+        const atCapacity = stagingWithCapacity.filter(z =>
+          acs.filter(a => a.assignedStartZoneId === z.id).length >= z.properties.maxAircraftCapacity).length;
+        entries.push(["At/Over Capacity", `${atCapacity} of ${stagingWithCapacity.length}`]);
+      }
+      return entries;
+    })(),
+    targets: Object.entries(targets.reduce((acc, t) => {
+      const level = TARGET_IMPORTANCE_LEVELS.find(l => l.id === t.properties?.importance);
+      const label = level?.label ?? "Unclassified";
+      acc[label] = (acc[label] ?? 0) + 1;
+      return acc;
+    }, {})),
+    measurements: Object.entries(measurements.reduce((acc, m) => {
+      const label = MEASURE_MODES.find(mode => mode.id === m.properties?.kind)?.label ?? m.properties?.kind ?? "Other";
+      acc[label] = (acc[label] ?? 0) + 1;
+      return acc;
+    }, {})),
+    // Designation x state — the two dimensions that actually distinguish one
+    // GCS from another operationally.
+    gcs: Object.entries(stations.reduce((acc, g) => {
+      const designation = g.properties?.designation === "BACKUP" ? "Backup" : "Primary";
+      const state = g.properties?.operationalState === "INACTIVE" ? "Inactive" : "Active";
+      const label = `${designation} · ${state}`;
+      acc[label] = (acc[label] ?? 0) + 1;
+      return acc;
+    }, {})),
+    // Severity is the one dimension that actually matters for a conflicts
+    // layer — count/kind breakdowns (as used elsewhere) don't apply since
+    // every entry here already IS a single flat list of findings.
+    fleetConflicts: Object.entries(fleetValidation.counts || {})
+      .filter(([, value]) => value > 0)
+      .map(([severity, value]) => [severity.charAt(0).toUpperCase() + severity.slice(1), value]),
+  };
+  layerBreakdowns.gcsCoverage = layerBreakdowns.gcs;
+  // Raw entity arrays behind the Layers detail popup's "Jump to" preview
+  // list (see LAYER_ITEM_ADAPTERS) — same scope restriction as layerCounts
+  // above, hence no entry for airports/airspaces/grid.
+  const layerRowSources = {
+    zones, routes, targets, measurements, markers, gcs: stations, gcsCoverage: stations,
+  };
+
   // Returns { title, body } for the active popup id.
   const getPopupContent = (id) => {
     switch (id) {
@@ -441,12 +608,22 @@ export default function SidePanel({
           <AssetRow key={z.id}
             swatch={z.properties.color}
             title={z.properties.name || z.id.replace("zone-", "ZONE-")}
-            meta={`${z.coordinates.length} pts${zoneKindOf(z) === ZONE_KIND.GROUND_START ? " · Ground Start Zone" : ""}`}
+            meta={`${z.coordinates.length} pts${zoneKindOf(z) === ZONE_KIND.GROUND_START ? " · Staging Zone" : ""}`}
             onClick={() => onEditZone(z.id)}
             onDelete={() => onRemoveZone(z.id)}
             actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(z.coordinates) }]}
           />
         ), "No zones drawn yet.") };
+      case "GCS":
+        return { title: "Ground Control Stations", body: assetList(stations, g => (
+          <AssetRow key={g.id}
+            title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
+            meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}`}
+            onClick={() => onEditGcs(g.id)}
+            onDelete={() => onRemoveGcs(g.id)}
+            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
+          />
+        ), "No GCS locations placed yet.") };
       case "ROUTES":
         return { title: "Routes", body: assetList(routes, r => (
           (() => {
@@ -472,7 +649,7 @@ export default function SidePanel({
           })()
         ), "No routes drawn yet.") };
       case "LAYERS":
-        return { title: "Layers", body: (
+        return { title: "Layers", width: LAYERS_POPUP_WIDTH, body: (
           <LayerManager
             visibility={effectiveLayerVisibility}
             onChange={(key, value) => onLayerVisibilityChange({ ...effectiveLayerVisibility, [key]: value })}
@@ -480,6 +657,9 @@ export default function SidePanel({
             onApplyPreset={(preset) => onApplyLayerPreset({ ...DEFAULT_LAYER_VISIBILITY, ...preset.visibility })}
             snapToGeometry={snapToGeometry}
             onSnapToGeometryChange={onSnapToGeometryChange}
+            counts={layerCounts}
+            activeDetailKey={layerOptionPopup?.key ?? null}
+            onOpenDetail={openLayerOptionDetail}
           />
         ) };
       case "LOITER":
@@ -504,6 +684,7 @@ export default function SidePanel({
               meta={level?.label ?? "—"}
               onClick={() => onGoToLocation(t.coordinates)}
               onDelete={() => onRemoveTarget(t.id)}
+              actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(t.coordinates) }]}
             />
           );
         }, "No targets marked yet.") };
@@ -511,9 +692,10 @@ export default function SidePanel({
         return { title: "Measurements", body: assetList(measurements, m => (
           <AssetRow key={m.id}
             title={m.id.replace("measurement-", "MEASURE-")}
-            meta={measurementLabel(m)}
+            meta={measurementLabel(m, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules)}
             onClick={() => onGoToLocation(m.coordinates)}
             onDelete={() => onRemoveMeasurement(m.id)}
+            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(m.coordinates) }]}
           />
         ), "No measurements yet.") };
       case "MARKERS":
@@ -522,6 +704,7 @@ export default function SidePanel({
             title={mk.properties.label || mk.id.replace("marker-", "MARKER-")}
             onClick={() => onGoToLocation(mk.coordinates)}
             onDelete={() => onRemoveMarker(mk.id)}
+            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(mk.coordinates) }]}
           />
         ), "No markers placed yet.") };
       case "MISSIONS":
@@ -570,23 +753,14 @@ export default function SidePanel({
           </div>
         ) };
       case "FLEET":
-        return { title: "Fleet", body: (
+        return { title: "Fleet Management", width: FLEET_HUB_WIDTH, body: (
           <div className="flyout-list">
-            <div className="count-selector">
-              <div className="count-selector__label">
-                Operational MAVLink Feed
-                <span className="source-status">
-                  <span className="source-status__dot" style={{ background: (WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).color }}/>
-                  {(WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE).label}
-                </span>
-              </div>
-              <div className="operational-feed-meta">
-                <div><span>Endpoint</span><strong title={telemetryUrl}>{telemetryUrl || "Not configured"}</strong></div>
-                <div><span>Protocol</span><strong>{(mavlinkSupport.protocolVersions ?? []).map(v => `v${v}`).join(" / ") || "MAVLink"}</strong></div>
-                <div><span>Dialects</span><strong>{(mavlinkSupport.dialects ?? []).join(", ") || "Unavailable"}</strong></div>
-                <div><span>Commands</span><strong className={commandCapabilities.target ? "success" : "warning"}>{commandCapabilities.target ? "ACK transport ready" : "Read-only"}</strong></div>
-              </div>
-            </div>
+            <OperationalFeedBadge
+              wsStatus={wsStatus}
+              telemetryUrl={telemetryUrl}
+              mavlinkSupport={mavlinkSupport}
+              commandCapabilities={commandCapabilities}
+            />
 
             <div className="stat-grid stat-grid--flyout">
               <div className="stat-card">
@@ -614,18 +788,30 @@ export default function SidePanel({
               stations={stations}
               zones={zones}
               fleetStore={fleetStore}
+              validation={fleetValidation}
+              history={fleetHistory}
+              onSaveFleet={onSaveFleet}
+              onLoadFleet={onLoadFleet}
+              onImportAircraftJSON={onImportAircraftJSON}
+              onDownloadAircraftTemplate={onDownloadAircraftTemplate}
               onCreateAircraft={onCreateAircraft}
               onEditAircraft={onEditAircraft}
               onRemoveGcs={onRemoveGcs}
               onEditGcs={onEditGcs}
-              onToggleGcsDraw={onToggleGcsDraw}
+              onToggleGcsDraw={onCreateGcsFleet ?? onToggleGcsDraw}
               onOpenSwarmCreate={onOpenSwarmCreate}
               onInspectSwarm={onInspectSwarm}
               onSelectAircraft={onSelectAircraft}
               onGoToLocation={onGoToLocation}
               selCount={selCount}
-              onToggleStartZoneDraw={handleStartZoneSubClick}
-              onEditZone={onEditZone}
+              onToggleStartZoneDraw={onCreateStartZoneFleet ? () => { setOpenFlyout(null); onCreateStartZoneFleet(); } : handleStartZoneSubClick}
+              onEditZone={onEditZoneFleet ?? onEditZone}
+              selectedIds={selectedIds}
+              onToggleAircraftSelection={onToggleAircraftSelection}
+              onBulkUpdateSelected={onBulkUpdateSelected}
+              onBulkDeleteSelected={onBulkDeleteSelected}
+              safetyRules={safetyRules}
+              onSafetyRulesChange={onSafetyRulesChange}
             />
           </div>
         ) };
@@ -672,8 +858,8 @@ export default function SidePanel({
               className={`collapsed-subtool-btn ${zoneDrawActive && zonePendingKind === ZONE_KIND.GROUND_START ? "active" : ""}`.trim()}
               data-tool="zone"
               onClick={handleStartZoneSubClick}
-              title="Draw Ground Start Zone"
-              aria-label="Draw Ground Start Zone"
+              title="Draw Staging Zone"
+              aria-label="Draw Staging Zone"
             >
               <Icon name="poly-shape" size={13}/>
             </button>
@@ -750,14 +936,93 @@ export default function SidePanel({
             onFocus={() => focusPopup(p.id)}
             zIndexBoost={p.z}
             isActive={p.z === Math.max(...openPopups.map(popup => popup.z))}
-            layout={popupLayouts[p.id]}
-            onLayoutChange={(layout) => rememberPopupLayout(p.id, layout)}
+            layout={!hudConfig.rememberPopupPositions ? null
+              : p.id === "FLEET" && popupLayouts[p.id]
+                ? { ...popupLayouts[p.id], width: Math.max(640, popupLayouts[p.id].width) }
+                : popupLayouts[p.id]}
+            onLayoutChange={(layout) => { if (hudConfig.rememberPopupPositions) rememberPopupLayout(p.id, layout); }}
             width={width}
           >
             {body}
           </SidebarPopup>
         );
       })}
+
+      {layerOptionPopup && (() => {
+        const [key, label, hint, icon] = LAYER_ROW_DEFS.find(([k]) => k === layerOptionPopup.key) ?? [layerOptionPopup.key, layerOptionPopup.key, "", "layers"];
+        const categoryPopupId = LAYER_ROW_CATEGORY_POPUP[key];
+
+        // Dock immediately to the right of the MAIN Layers popup itself —
+        // not the viewport/right-sidebar edge. Replicates SidebarPopup's own
+        // left-position formula for the Layers popup instance to find its
+        // real on-screen right edge (position + drag offset + resize width),
+        // then hands that off as this popup's `sidebarWidth` baseline (with
+        // the default left anchor) so it sits flush against it. SidebarPopup's
+        // own viewport clamp still applies on top of this, so it can never
+        // push this popup off-screen even if Layers is dragged near the edge.
+        const mainSidebarWidth = hudCfgOpen ? HUD_CFG_WIDTH : collapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded;
+        const viewportWidth = typeof window === "undefined" ? 1024 : window.innerWidth;
+        const layersStackIndex = Math.max(0, openPopups.findIndex(p => p.id === "LAYERS"));
+        const layersLayout = popupLayouts.LAYERS;
+        const layersWidth = clampNum(
+          layersLayout?.width ?? LAYERS_POPUP_WIDTH,
+          240, Math.max(240, viewportWidth - POPUP_EDGE_MARGIN * 2),
+        );
+        const layersRawLeft = mainSidebarWidth + layersStackIndex * 18 + (layersLayout?.dragOffset?.x ?? 0);
+        const layersLeft = clampNum(layersRawLeft, POPUP_EDGE_MARGIN, Math.max(POPUP_EDGE_MARGIN, viewportWidth - layersWidth - POPUP_EDGE_MARGIN));
+        const dockedSidebarWidth = layersLeft + layersWidth + 8;
+
+        const rawItems = layerRowSources[key];
+        const adapter = LAYER_ITEM_ADAPTERS[key];
+        const previewItems = rawItems && adapter ? rawItems.map(adapter) : null;
+
+        const isolateLayer = () => {
+          const next = {};
+          for (const [rowKey] of LAYER_ROW_DEFS) next[rowKey] = rowKey === key;
+          onLayerVisibilityChange({ ...effectiveLayerVisibility, ...next });
+        };
+
+        // Measurements are scratch/temporary by nature (unlike zones/routes,
+        // which are persistent planning assets) — a bulk "clear all" is a
+        // genuinely useful action here that would be dangerous to offer on
+        // any other layer, so it's wired up for this key only.
+        const clearAllMeasurements = key === "measurements" && measurements.length > 0
+          ? () => measurements.forEach(m => onRemoveMeasurement(m.id))
+          : null;
+
+        return (
+          <SidebarPopup
+            key={`layer-detail-${key}`}
+            sidebarWidth={dockedSidebarWidth}
+            stackIndex={0}
+            title={label}
+            pinned={layerOptionPopup.pinned}
+            onTogglePin={toggleLayerOptionPin}
+            onClose={closeLayerOptionDetail}
+            onFocus={() => {}}
+            zIndexBoost={500}
+            isActive
+            width={300}
+          >
+            <LayerOptionDetail
+              label={label}
+              hint={hint}
+              icon={icon}
+              checked={effectiveLayerVisibility[key] !== false}
+              onChange={(value) => onLayerVisibilityChange({ ...effectiveLayerVisibility, [key]: value })}
+              count={layerCounts[key]}
+              breakdown={layerBreakdowns[key]}
+              items={previewItems}
+              onGoToItem={onGoToLocation}
+              onOpenCategory={categoryPopupId ? () => openPopup(categoryPopupId) : null}
+              onIsolate={isolateLayer}
+              onClearAll={clearAllMeasurements}
+              clearAllLabel="Clear all Measurements"
+              onResetDefault={() => onLayerVisibilityChange({ ...effectiveLayerVisibility, [key]: DEFAULT_LAYER_VISIBILITY[key] })}
+            />
+          </SidebarPopup>
+        );
+      })()}
 
       {hudCfgOpen && (
         <HudConfigOverlay
@@ -773,6 +1038,8 @@ export default function SidePanel({
 }
 
 function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
+  const [rulesInfoOpen, setRulesInfoOpen] = useState(false);
+
   useEffect(() => {
     const onKey = (e) => { if (e.key === "Escape") onClose(); };
     window.addEventListener("keydown", onKey);
@@ -838,6 +1105,81 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
         <HudConfigSection title="Editing">
           <ToggleRow label="Edit Review Mode" hint="Zone/route/measurement edits are staged with undo/redo — an old-vs-new comparison opens before applying. Off: edits save immediately, as before."
             checked={hudConfig.editReviewMode} onChange={v => setHudConfig({ editReviewMode: v })}/>
+        </HudConfigSection>
+
+        <HudConfigSection title="Drawing & Ruler">
+          <div className="hud-cfg-control-label">Geometry Mode</div>
+          <div className="hud-barometer-modes hud-barometer-modes--two" role="group" aria-label="Drawing and ruler geometry">
+            {[
+              { id: DRAWING_GEOMETRY_MODE.TERRAIN, label: "Terrain" },
+              { id: DRAWING_GEOMETRY_MODE.LEGACY, label: "Legacy" },
+            ].map(option => (
+              <button
+                key={option.id}
+                type="button"
+                className={`hud-barometer-mode ${hudConfig.drawingGeometryMode === option.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ drawingGeometryMode: option.id })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="hud-cfg-control-label">Boundary Rules</div>
+          <div className="hud-barometer-modes hud-barometer-modes--two" role="group" aria-label="Drawing boundary rules">
+            {[
+              { id: true, label: "Rules On" },
+              { id: false, label: "Rules Off" },
+            ].map(option => (
+              <button
+                key={String(option.id)}
+                type="button"
+                className={`hud-barometer-mode ${hudConfig.enforceDrawingBoundaryRules === option.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ enforceDrawingBoundaryRules: option.id })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="hud-cfg-control-label">Pin on Map Camera</div>
+          <div className="hud-barometer-modes hud-barometer-modes--two" role="group" aria-label="Pin on map camera behavior">
+            {[
+              { id: PINPOINT_CAMERA_MODE.CONTEXT, label: "Context Pin" },
+              { id: PINPOINT_CAMERA_MODE.FOCUS, label: "Focused Pin" },
+            ].map(option => (
+              <button
+                key={option.id}
+                type="button"
+                className={`hud-barometer-mode ${hudConfig.pinpointCameraMode === option.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ pinpointCameraMode: option.id })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="hud-cfg-inline-note">
+            <span>Context Pin keeps the whole shape in view; Focused Pin jumps to the selected point.</span>
+            <button
+              type="button"
+              className="hud-cfg-info-link"
+              onClick={() => setRulesInfoOpen(open => !open)}
+              aria-expanded={rulesInfoOpen}
+            >
+              {rulesInfoOpen ? "Hide rules" : "More info"}
+            </button>
+          </div>
+          {rulesInfoOpen && (
+            <div className="hud-cfg-rules-info">
+              <div><b>Terrain</b><span>Uses terrain-following drawing/ruler geometry so boundaries sit on the land and reflect height changes.</span></div>
+              <div><b>Legacy</b><span>Uses the older flat/simple boundary behavior for drawing and measuring.</span></div>
+              <div><b>Rules On</b><span>Keeps zone boundaries valid while editing: enough points, finite coordinates, and an enclosed usable area.</span></div>
+              <div><b>Rules Off</b><span>Only requires enough valid points to render, so experimental or crossing boundaries can still be drawn.</span></div>
+            </div>
+          )}
+        </HudConfigSection>
+
+        <HudConfigSection title="Popups">
+          <ToggleRow label="Remember Popup Positions" hint="On: a dragged/resized popup reopens where you last left it. Off (default): every popup always opens at its default position."
+            checked={hudConfig.rememberPopupPositions} onChange={v => setHudConfig({ rememberPopupPositions: v })}/>
         </HudConfigSection>
 
         <HudConfigSection title="Altitude Datum">
@@ -981,9 +1323,11 @@ function LoiterControl({
     if (Number.isFinite(number)) setRadiusMeters(Math.max(50, Math.min(50_000, number)));
   };
 
+  const selectionState = canCommand ? "ready" : !commandEnabled ? "unavailable" : "empty";
+
   return (
     <div className="loiter-control">
-      <div className={`loiter-control__selection ${canCommand ? "ready" : ""}`}>
+      <div className={`loiter-control__selection loiter-control__selection--${selectionState}`}>
         <Icon name="plane-send" size={13}/>
         {canCommand
           ? `${selectedCount} aircraft selected`
@@ -993,22 +1337,20 @@ function LoiterControl({
       </div>
 
       <section className="loiter-control__section">
-        <div className="loiter-control__heading">Circular Orbit</div>
+        <div className="loiter-control__heading"><Icon name="orbit" size={12}/> Circular Orbit</div>
         <div className="loiter-control__hint">Centered on the selected group at command time.</div>
-        <label className="loiter-control__field">
-          <span>Radius</span>
-          <span className="loiter-control__number">
-            <input
-              type="number"
-              min="50"
-              max="50000"
-              step="50"
-              value={radiusMeters}
-              onChange={event => updateRadius(event.target.value)}
-            />
-            <small>m</small>
-          </span>
-        </label>
+        <div className="loiter-control__label">Radius</div>
+        <span className="loiter-control__number">
+          <input
+            type="number"
+            min="50"
+            max="50000"
+            step="50"
+            value={radiusMeters}
+            onChange={event => updateRadius(event.target.value)}
+          />
+          <small>m</small>
+        </span>
         <input
           className="loiter-control__range"
           type="range"
@@ -1024,9 +1366,12 @@ function LoiterControl({
         </button>
       </section>
 
+      <div className="sidebar-popup__divider"/>
+
       <section className="loiter-control__section">
-        <div className="loiter-control__heading">Freeform Loop</div>
+        <div className="loiter-control__heading"><Icon name="route" size={12}/> Freeform Loop</div>
         <div className="loiter-control__hint">Continuously cycles a saved route, including its final-to-first leg.</div>
+        <div className="loiter-control__label">Route</div>
         <select value={selectedRoute?.id ?? ""} onChange={event => setRouteId(event.target.value)} disabled={routes.length === 0}>
           {routes.length === 0 && <option value="">No saved routes</option>}
           {routes.map(route => (
@@ -1067,6 +1412,108 @@ function ToggleRow({ label, hint, checked, onChange }) {
   );
 }
 
+// Like ToggleRow, but the whole row is clickable (opens a per-layer detail
+// popup) — the switch stops propagation so toggling doesn't also open it.
+// Kept separate from ToggleRow rather than adding an optional onClick there,
+// since ToggleRow is reused in HUD CFG/Alerts for plain non-clickable rows.
+//
+// A single flow-layout row — icon, label+hint, count, toggle, chevron all on
+// one line via .hud-toggle-row's flex/space-between. This is the original
+// shape used before a boxed-card redesign; restored per feedback that it
+// read cleaner. The chevron stays in normal document flow at the end of the
+// row (never absolutely positioned), so it can't overlap the toggle switch
+// next to it regardless of label/hint length.
+function LayerRow({ label, hint, icon, checked, onChange, count, active, onOpenDetail }) {
+  const openDetail = () => onOpenDetail?.();
+  return (
+    <div
+      className={`hud-toggle-row hud-toggle-row--clickable ${active ? "is-active" : ""}`}
+      role="button"
+      tabIndex={0}
+      onClick={openDetail}
+      onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); openDetail(); } }}
+    >
+      <Icon name={icon} size={12} className="hud-toggle-row__icon"/>
+      <div className="hud-toggle-row__text">
+        <div className="hud-toggle-row__label">{label}</div>
+        {hint && <div className="hud-toggle-row__hint">{hint}</div>}
+      </div>
+      {count != null && <span className="hud-toggle-row__count">{count}</span>}
+      <button
+        type="button"
+        className={`toggle-switch ${checked ? "on" : ""}`}
+        role="switch"
+        aria-checked={checked}
+        aria-label={`Toggle ${label} visibility`}
+        onClick={(e) => { e.stopPropagation(); onChange(!checked); }}
+      >
+        <span className="toggle-switch__knob"/>
+      </button>
+      <Icon name="expand" size={10} className="hud-toggle-row__chevron"/>
+    </div>
+  );
+}
+
+// group: which subsection header this card renders under (see
+// LayerManager's grouping below) — purely a display grouping, no bearing on
+// behavior.
+const LAYER_ROW_DEFS = [
+  ["zones", "Zones", "No-fly and restricted polygons", "poly-shape", "Planning"],
+  ["routes", "Routes", "Saved route paths and waypoint circles", "route", "Planning"],
+  ["targets", "Targets", "Target points and names", "target", "Planning"],
+  ["measurements", "Measurements", "Ruler lines, areas, circles, and anchors", "ruler", "Planning"],
+  ["markers", "Markers", "Operator map notes", "marker-pin", "Planning"],
+  ["gcs", "Ground Control Stations", "GCS markers and connection/backup/warning state icons", "hash", "Fleet"],
+  ["gcsCoverage", "GCS Coverage Rings", "Estimated command-link coverage radius around each GCS", "circle-shape", "Fleet"],
+  ["fleetConflicts", "Fleet Conflicts", "Validated separation, coverage, assignment, and placement conflicts", "warning", "Fleet"],
+  ["swarmCentroids", "Swarm Center of Mass", "\"+\" marker at the centroid of a selected swarm's members", "orbit", "Fleet"],
+  ["airports", "Airports", "Airport and heliport reference markers", "locate", "Reference"],
+  ["airspaces", "Real Airspace", "Published CTR, TMA, restricted, and controlled polygons from configured GeoJSON", "hexagon-outline", "Reference"],
+  ["coordinateGrid", "Lat / Lon Grid", "Adaptive WGS84 graticule for 2D and 2.5D map views", "layers", "Map Overlays"],
+  ["coordinateGridLabels", "Grid Labels", "Adaptive latitude and longitude labels", "list", "Map Overlays"],
+  ["labels", "Labels", "Route, zone, target, marker, measurement, and airport text", "expander", "Map Overlays"],
+  ["trails", "Aircraft Trails", "Recent aircraft path traces", "move", "Map Overlays"],
+  ["routeGuidance", "Route Guidance", "Dashed active leg from each moving aircraft to its next waypoint", "swap", "Map Overlays"],
+  ["aircraftClusters", "Traffic Clusters", "Optional aggregate markers for dense low-zoom traffic", "checkall", "Map Overlays"],
+];
+
+// LAYER_ROW_DEFS grouped by its own 5th element, in first-seen order — each
+// group renders as its own collapsible DisclosureSection instead of one
+// undifferentiated 17-row list.
+const LAYER_ROW_GROUPS = LAYER_ROW_DEFS.reduce((groups, row) => {
+  const group = row[4];
+  let bucket = groups.find(g => g.group === group);
+  if (!bucket) { bucket = { group, rows: [] }; groups.push(bucket); }
+  bucket.rows.push(row);
+  return groups;
+}, []);
+
+// Which LayerManager row keys map to an existing category popup — powers the
+// detail popup's "Open list" quick action. Keys with no entry here (grid,
+// labels, trails, route guidance, clusters, coverage rings, airports,
+// airspaces) have no dedicated item-list popup to jump to.
+const LAYER_ROW_CATEGORY_POPUP = {
+  zones: "ZONES", routes: "ROUTES", targets: "TARGETS",
+  measurements: "MEASUREMENTS", markers: "MARKERS",
+  gcs: "GCS", gcsCoverage: "GCS", fleetConflicts: "FLEET",
+};
+
+// Per-layer adapter: turns that layer's own raw record shape into the
+// { id, label, goTo } shape the detail popup's mini preview list renders —
+// each entity type stores its name/position under different field names
+// (drawingStore records use .coordinates, fleetStore GCS records use a
+// single .position point), so this is the one place that difference is
+// normalized away.
+const LAYER_ITEM_ADAPTERS = {
+  zones: (z) => ({ id: z.id, label: z.properties?.name || z.id.replace("zone-", "ZONE-"), goTo: z.coordinates }),
+  routes: (r) => ({ id: r.id, label: r.properties?.name || r.id.replace("route-", "ROUTE-"), goTo: r.coordinates }),
+  targets: (t) => ({ id: t.id, label: t.properties?.name || t.id.replace("target-", "TARGET-"), goTo: t.coordinates }),
+  measurements: (m) => ({ id: m.id, label: measurementLabel(m), goTo: m.coordinates }),
+  markers: (mk) => ({ id: mk.id, label: mk.properties?.name || mk.id.replace("marker-", "MARKER-"), goTo: mk.coordinates }),
+  gcs: (g) => ({ id: g.id, label: g.properties?.callsign || g.properties?.name || g.id.toUpperCase(), goTo: g.position }),
+  gcsCoverage: (g) => ({ id: g.id, label: g.properties?.callsign || g.properties?.name || g.id.toUpperCase(), goTo: g.position }),
+};
+
 function LayerManager({
   visibility,
   onChange,
@@ -1074,23 +1521,10 @@ function LayerManager({
   onApplyPreset,
   snapToGeometry,
   onSnapToGeometryChange,
+  counts = {},
+  activeDetailKey = null,
+  onOpenDetail = () => {},
 }) {
-  const layerRows = [
-    ["zones", "Zones", "No-fly and restricted polygons"],
-    ["routes", "Routes", "Saved route paths and waypoint circles"],
-    ["targets", "Targets", "Target points and names"],
-    ["measurements", "Measurements", "Ruler lines, areas, circles, and anchors"],
-    ["markers", "Markers", "Operator map notes"],
-    ["airports", "Airports", "Airport and heliport reference markers"],
-    ["airspaces", "Real Airspace", "Published CTR, TMA, restricted, and controlled polygons from configured GeoJSON"],
-    ["coordinateGrid", "Latitude / Longitude Grid", "Adaptive WGS84 graticule for 2D and 2.5D map views"],
-    ["coordinateGridLabels", "Coordinate Grid Labels", "Adaptive latitude and longitude labels"],
-    ["labels", "Labels", "Route, zone, target, marker, measurement, and airport text"],
-    ["trails", "Aircraft Trails", "Recent aircraft path traces"],
-    ["routeGuidance", "Route Guidance", "Dashed active leg from each moving aircraft to its next waypoint"],
-    ["aircraftClusters", "Traffic Clusters", "Optional aggregate markers for dense low-zoom traffic"],
-  ];
-
   return (
     <div className="layer-manager">
       <div className="layer-manager__presets">
@@ -1108,16 +1542,22 @@ function LayerManager({
         ))}
       </div>
 
-      <div className="sidebar-popup__divider"/>
-
-      {layerRows.map(([key, label, hint]) => (
-        <ToggleRow
-          key={key}
-          label={label}
-          hint={hint}
-          checked={visibility[key] !== false}
-          onChange={(value) => onChange(key, value)}
-        />
+      {LAYER_ROW_GROUPS.map(({ group, rows }) => (
+        <DisclosureSection key={group} title={group} className="layer-group" defaultOpen>
+          {rows.map(([key, label, hint, icon]) => (
+            <LayerRow
+              key={key}
+              label={label}
+              hint={hint}
+              icon={icon}
+              checked={visibility[key] !== false}
+              onChange={(value) => onChange(key, value)}
+              count={counts[key]}
+              active={activeDetailKey === key}
+              onOpenDetail={() => onOpenDetail(key)}
+            />
+          ))}
+        </DisclosureSection>
       ))}
 
       <div className="sidebar-popup__divider"/>
@@ -1132,11 +1572,114 @@ function LayerManager({
   );
 }
 
-function AssetRow({ swatch, title, meta, onClick, onDelete, actions = [] }) {
+const MINI_PREVIEW_LIMIT = 5;
+
+// Body content for a single layer's detail popup — opened by clicking a
+// LayerManager card. Shows the same toggle (kept in sync with the card), a
+// live count/breakdown where the data is cheaply available in SidePanel's
+// scope, a short "jump straight to it" preview of the actual entities on
+// this layer (via LAYER_ITEM_ADAPTERS), an "Isolate" quick action that hides
+// every OTHER layer so this one stands alone on the map, and an "Open list"
+// jump to that category's own popup when one exists.
+function LayerOptionDetail({
+  label, hint, icon, checked, onChange, count, breakdown, items, onGoToItem,
+  onOpenCategory, onResetDefault, onIsolate, onClearAll, clearAllLabel,
+}) {
   return (
-    <div className="asset-row">
+    <div className="layer-option-detail">
+      <div className="layer-option-detail__head">
+        <span className="layer-option-detail__head-icon"><Icon name={icon} size={15}/></span>
+        <p className="layer-option-detail__desc">{hint}</p>
+      </div>
+
+      <div className="layer-option-detail__visible-row">
+        <span>Visible on Map</span>
+        <button
+          type="button"
+          className={`toggle-switch ${checked ? "on" : ""}`}
+          role="switch"
+          aria-checked={checked}
+          onClick={() => onChange(!checked)}
+        >
+          <span className="toggle-switch__knob"/>
+        </button>
+      </div>
+
+      {count != null && (
+        <div className="layer-option-detail__stat">
+          <span>Currently on the map</span>
+          <strong>{count}</strong>
+        </div>
+      )}
+
+      {breakdown && breakdown.length > 0 && (
+        <div className="layer-option-detail__breakdown">
+          {breakdown.map(([bLabel, bValue]) => (
+            <div key={bLabel} className="layer-option-detail__breakdown-row">
+              <span>{bLabel}</span><strong>{bValue}</strong>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {items && items.length > 0 && (
+        <>
+          <div className="sidebar-popup__divider"/>
+          <div className="layer-option-detail__preview-header">
+            <span>Jump to</span>
+            {items.length > MINI_PREVIEW_LIMIT && <small>{MINI_PREVIEW_LIMIT} of {items.length}</small>}
+          </div>
+          <div className="layer-option-detail__preview">
+            {items.slice(0, MINI_PREVIEW_LIMIT).map(item => (
+              <button
+                key={item.id}
+                type="button"
+                className="layer-option-detail__preview-row"
+                onClick={() => onGoToItem(item.goTo)}
+                title="Go to location"
+              >
+                <Icon name="locate" size={10}/>
+                <span>{item.label}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+
+      <div className="sidebar-popup__divider"/>
+
+      <div className="layer-option-detail__actions">
+        {onOpenCategory && (
+          <button type="button" className="btn" onClick={onOpenCategory}>
+            <Icon name="expand" size={11}/> Open {label} list
+          </button>
+        )}
+        <button type="button" className="btn ghost" onClick={onIsolate} title="Hide every other layer, keeping only this one visible">
+          <Icon name="target" size={11}/> Isolate this layer
+        </button>
+        {onClearAll && (
+          <button type="button" className="btn danger" onClick={onClearAll}>
+            <Icon name="trash" size={11}/> {clearAllLabel || `Clear all ${label}`}
+          </button>
+        )}
+        <button type="button" className="btn ghost" onClick={onResetDefault}>
+          Reset to default
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function AssetRow({ swatch, title, meta, onClick, onDelete, actions = [], severity = null, selected = false }) {
+  return (
+    <div className={`asset-row ${severity ? `asset-row--${severity}` : ""} ${selected ? "is-selected" : ""}`.trim()}>
       <div className={`asset-row__body ${onClick ? "asset-row__body--clickable" : ""}`} onClick={onClick}>
-        {swatch && <span className="color-swatch" style={{ background: swatch }}/>}
+        {swatch && (
+          <span className="color-swatch" style={{ background: swatch }}/>
+        )}
+        {severity && (
+          <Icon name="warning" size={11} title={`${severity} validation finding`}/>
+        )}
         <span className="asset-row__main">
           <span className="asset-row__title">{title}</span>
           {meta != null && <span className="asset-row__meta">{meta}</span>}
@@ -1146,7 +1689,7 @@ function AssetRow({ swatch, title, meta, onClick, onDelete, actions = [] }) {
         <button
           key={i}
           type="button"
-          className="asset-row__action"
+          className={`asset-row__action ${a.active ? "active" : ""}`.trim()}
           style={{ display: "flex", alignItems: "center", justifyContent: "center" }}
           onClick={a.onClick}
           title={a.title}
@@ -1154,15 +1697,17 @@ function AssetRow({ swatch, title, meta, onClick, onDelete, actions = [] }) {
           <Icon name={a.icon} size={12}/>
         </button>
       ))}
-      <button
-        type="button"
-        className="asset-row__delete"
-        style={{ display: "flex", alignItems: "center", justifyContent: "center" }}
-        onClick={onDelete}
-        title="Delete"
-      >
-        <Icon name="trash" size={12}/>
-      </button>
+      {onDelete && (
+        <button
+          type="button"
+          className="asset-row__delete"
+          style={{ display: "flex", alignItems: "center", justifyContent: "center" }}
+          onClick={onDelete}
+          title="Delete"
+        >
+          <Icon name="trash" size={12}/>
+        </button>
+      )}
     </div>
   );
 }
@@ -1174,6 +1719,37 @@ const FLEET_STATUS_META = {
   UNCONFIGURED:        { label: "Unconfigured",         cls: "" },
   DISABLED:            { label: "Disabled",             cls: "warning" },
 };
+
+function OperationalFeedBadge({ wsStatus, telemetryUrl, mavlinkSupport, commandCapabilities }) {
+  const [open, setOpen] = useState(false);
+  const status = WS_STATUS_META[wsStatus] ?? WS_STATUS_META.IDLE;
+  const protocols = (mavlinkSupport.protocolVersions ?? []).map(version => `v${version}`).join(" / ") || "MAVLink";
+  const dialects = (mavlinkSupport.dialects ?? []).join(", ") || "Unavailable";
+
+  return (
+    <div className={`operational-feed-badge ${open ? "is-open" : ""}`}>
+      <button
+        type="button"
+        className="operational-feed-badge__trigger"
+        onClick={() => setOpen(current => !current)}
+        aria-expanded={open}
+        aria-describedby="operational-feed-details"
+      >
+        <span className="source-status__dot" style={{ background: status.color }}/>
+        <span>MAVLink</span>
+        <strong>{status.label}</strong>
+        <Icon name="expand" size={10}/>
+      </button>
+      <div id="operational-feed-details" className="operational-feed-badge__details" role="tooltip">
+        <div><span>Endpoint</span><strong title={telemetryUrl}>{telemetryUrl || "Not configured"}</strong></div>
+        <div><span>Protocol</span><strong>{protocols}</strong></div>
+        <div><span>Dialects</span><strong>{dialects}</strong></div>
+        <div><span>Commands</span><strong className={commandCapabilities.target ? "success" : "warning"}>{commandCapabilities.target ? "ACK transport ready" : "Read-only"}</strong></div>
+        <small>Hover, focus, or click the badge to inspect the live feed.</small>
+      </div>
+    </div>
+  );
+}
 
 // The primary Fleet Management hub: browse/search/create/edit aircraft,
 // swarms, and GCS locations. Lives inside SidePanel's "FLEET" category
@@ -1188,22 +1764,75 @@ function FleetHubSection({
   acs, stations, zones = [], fleetStore, onCreateAircraft, onEditAircraft, onRemoveGcs, onEditGcs,
   onToggleGcsDraw, onOpenSwarmCreate, onInspectSwarm, onSelectAircraft, onGoToLocation, selCount,
   onToggleStartZoneDraw = () => {}, onEditZone = () => {},
+  validation = { conflicts: [], conflictsBySubjectId: {}, severityBySubjectId: {}, counts: {} },
+  history = [], onSaveFleet = () => {}, onLoadFleet = () => {},
+  onImportAircraftJSON = () => {}, onDownloadAircraftTemplate = () => {},
+  selectedIds = new Set(), onToggleAircraftSelection = () => {},
+  onBulkUpdateSelected = () => {}, onBulkDeleteSelected = () => {},
+  safetyRules = {}, onSafetyRulesChange = () => {},
 }) {
   const [query, setQuery] = useState("");
+  const [statusFilter, setStatusFilter] = useState("ALL");
+  const [sortMode, setSortMode] = useState("NAME");
+  const [bulkGcsId, setBulkGcsId] = useState("");
+  const [bulkStartZoneId, setBulkStartZoneId] = useState("");
+  const [deleteArmed, setDeleteArmed] = useState(false);
+  const [viewMode, setViewMode] = useState(loadFleetViewMode);
+  const [activeTab, setActiveTab] = useState("AIRCRAFT");
   const q = query.trim().toLowerCase();
   const matches = (text) => !q || String(text || "").toLowerCase().includes(q);
 
   const swarmEntities = fleetStore ? fleetStore.getByType("swarm") : [];
   const startZones = zones.filter(z => zoneKindOf(z) === ZONE_KIND.GROUND_START);
-  const filteredAircraft = acs.filter(ac => matches(ac.name) || matches(ac.tailNumber));
+  const filteredAircraft = acs
+    .filter(ac => matches(ac.name) || matches(ac.tailNumber) || matches(ac.callsign))
+    .filter(ac => {
+      if (statusFilter === "ALL") return true;
+      if (statusFilter === "ISSUES") return Boolean(validation.severityBySubjectId[ac.fleetEntityId ?? ac.id]);
+      return ac.fleetStatus === statusFilter;
+    })
+    .sort((first, second) => {
+      if (sortMode === "STATUS") return String(first.fleetStatus).localeCompare(String(second.fleetStatus));
+      if (sortMode === "SYSTEM_ID") return Number(first.id) - Number(second.id);
+      return String(first.name).localeCompare(String(second.name));
+    });
   const filteredGcs = stations.filter(g => matches(g.properties.name) || matches(g.properties.callsign));
   const filteredSwarms = swarmEntities.filter(s => matches(s.properties.name) || matches(`SWARM-${parseFleetNumericId(s.id)}`));
   const filteredStartZones = startZones.filter(z => matches(z.properties.name));
   const disabledCount = acs.filter(ac => ac.fleetStatus === "DISABLED").length;
-  const conflictCount = 0; // wired once the conflict engine (Task 7) publishes per-entity results.
+  const conflictCount = validation.conflicts.length;
+  const subjectSeverity = id => validation.severityBySubjectId[id] ?? null;
+  const showPage = page => viewMode === "SINGLE" || activeTab === page;
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(FLEET_VIEW_STORAGE_KEY, viewMode);
+    } catch {
+      // Preference persistence is optional in restricted browser sessions.
+    }
+  }, [viewMode]);
 
   return (
-    <div className="fleet-hub">
+    <div className={`fleet-hub fleet-hub--${viewMode.toLowerCase()}`}>
+      <div className="fleet-hub__view-switch" role="group" aria-label="Fleet layout">
+        <button type="button" className={viewMode === "TABBED" ? "active" : ""} onClick={() => setViewMode("TABBED")}>Tabbed</button>
+        <button type="button" className={viewMode === "SINGLE" ? "active" : ""} onClick={() => setViewMode("SINGLE")}>Single Page</button>
+      </div>
+      {viewMode === "TABBED" && (
+        <div className="fleet-hub__tabs" role="tablist" aria-label="Fleet management pages">
+          {[
+            ["AIRCRAFT", `Aircraft ${filteredAircraft.length}`],
+            ["SWARMS", `Swarms ${filteredSwarms.length}`],
+            ["GCS", `GCS ${filteredGcs.length}`],
+            ["START_ZONES", `Staging Zones ${filteredStartZones.length}`],
+            ["SAFETY", "Safety"],
+            ["CONFLICTS", `Conflicts ${conflictCount}`],
+            ["HISTORY", "History"],
+          ].map(([id, label]) => (
+            <button key={id} type="button" role="tab" aria-selected={activeTab === id} className={activeTab === id ? "active" : ""} onClick={() => setActiveTab(id)}>{label}</button>
+          ))}
+        </div>
+      )}
       <input
         className="context-menu__input"
         style={{ width: "100%", margin: "10px 0 8px" }}
@@ -1211,11 +1840,95 @@ function FleetHubSection({
         value={query}
         onChange={e => setQuery(e.target.value)}
       />
+      <div className="fleet-hub__filters">
+        <select value={statusFilter} onChange={event => setStatusFilter(event.target.value)} aria-label="Filter aircraft status">
+          <option value="ALL">All status</option>
+          <option value="CONNECTED">Connected</option>
+          <option value="AWAITING_TELEMETRY">Awaiting telemetry</option>
+          <option value="CONFIGURED">Configured</option>
+          <option value="DISABLED">Disabled</option>
+          <option value="ISSUES">Validation issues</option>
+        </select>
+        <select value={sortMode} onChange={event => setSortMode(event.target.value)} aria-label="Sort aircraft">
+          <option value="NAME">Sort: Name</option>
+          <option value="SYSTEM_ID">Sort: System ID</option>
+          <option value="STATUS">Sort: Status</option>
+        </select>
+      </div>
+      <div className="fleet-hub__toolbar">
+        <button type="button" className="cmd-btn ghost" onClick={onSaveFleet} title="Export Fleet entities, safety rules, and map drawings"><Icon name="save" size={11}/> Export</button>
+        <button type="button" className="cmd-btn ghost" onClick={onLoadFleet} title="Validate and import a Fleet workspace"><Icon name="load" size={11}/> Import</button>
+        <span className={validation.counts.critical ? "critical" : validation.counts.warning ? "warning" : "success"}>
+          {conflictCount ? `${conflictCount} finding${conflictCount === 1 ? "" : "s"}` : "Validated"}
+        </span>
+      </div>
 
-      <FleetHubSubsection
+      <div className="sidebar-popup__divider"/>
+
+      {selCount > 0 && showPage("AIRCRAFT") && (
+        <DisclosureSection title={`Bulk Operations (${selCount})`} defaultOpen>
+          <div className="fleet-bulk-grid">
+            <select value={bulkGcsId} onChange={event => setBulkGcsId(event.target.value)} aria-label="Bulk GCS assignment">
+              <option value="">Choose GCS</option>
+              <option value="__CLEAR__">Remove GCS assignment</option>
+              {stations.map(station => <option key={station.id} value={station.id}>{station.properties.callsign || station.properties.name || station.id}</option>)}
+            </select>
+            <button type="button" className="cmd-btn ghost" disabled={!bulkGcsId} onClick={() => onBulkUpdateSelected({ assignedGcsId: bulkGcsId === "__CLEAR__" ? null : bulkGcsId })}>Apply GCS</button>
+            <select value={bulkStartZoneId} onChange={event => setBulkStartZoneId(event.target.value)} aria-label="Bulk Staging Zone assignment">
+              <option value="">Choose Staging Zone</option>
+              <option value="__CLEAR__">Remove staging assignment</option>
+              {startZones.map(zone => <option key={zone.id} value={zone.id}>{zone.properties.name || zone.id}</option>)}
+            </select>
+            <button type="button" className="cmd-btn ghost" disabled={!bulkStartZoneId} onClick={() => onBulkUpdateSelected({ assignedStartZoneId: bulkStartZoneId === "__CLEAR__" ? null : bulkStartZoneId })}>Apply Staging</button>
+            <button type="button" className="cmd-btn ghost" onClick={() => onBulkUpdateSelected({ enabled: true })}>Enable</button>
+            <button type="button" className="cmd-btn ghost" onClick={() => onBulkUpdateSelected({ enabled: false })}>Disable</button>
+            <button
+              type="button"
+              className={`cmd-btn ${deleteArmed ? "danger" : "ghost"}`}
+              onClick={() => {
+                if (!deleteArmed) {
+                  setDeleteArmed(true);
+                  return;
+                }
+                onBulkDeleteSelected();
+                setDeleteArmed(false);
+              }}
+            >
+              {deleteArmed ? "Confirm Delete Configs" : "Delete Configs"}
+            </button>
+          </div>
+        </DisclosureSection>
+      )}
+
+      {showPage("SAFETY") && <DisclosureSection title="Safety Rules" defaultOpen={viewMode === "TABBED"}>
+        <div className="fleet-safety-grid">
+          {[
+            ["minAircraftSeparationMeters", "Aircraft separation"],
+            ["minGcsSeparationMeters", "GCS separation"],
+            ["minStartZoneSeparationMeters", "Staging Zone separation"],
+            ["minRestrictedZoneClearanceMeters", "Restricted clearance"],
+            ["boundarySafetyMarginMeters", "Boundary margin"],
+          ].map(([key, label]) => (
+            <label key={key}><span>{label}</span><input type="number" min="0" step="1" value={safetyRules[key] ?? 0} onChange={event => onSafetyRulesChange({ [key]: Math.max(0, Number(event.target.value) || 0) })}/><small>m</small></label>
+          ))}
+          <label className="fleet-safety-toggle"><input type="checkbox" checked={safetyRules.requireVerifiedTerrain !== false} onChange={event => onSafetyRulesChange({ requireVerifiedTerrain: event.target.checked })}/><span>Require verified terrain</span></label>
+          <label className="fleet-safety-toggle"><input type="checkbox" checked={safetyRules.requireFullGcsCoverage !== false} onChange={event => onSafetyRulesChange({ requireFullGcsCoverage: event.target.checked })}/><span>Require full GCS coverage</span></label>
+        </div>
+      </DisclosureSection>}
+
+      <div className="fleet-hub__sections">
+      {showPage("AIRCRAFT") && <FleetHubSubsection
         title={`Aircraft (${filteredAircraft.length}${disabledCount ? ` · ${disabledCount} disabled` : ""})`}
         onCreate={onCreateAircraft}
         createTitle="Configure a new aircraft"
+        extraHeaderActions={<>
+          <button type="button" className="cmd-btn ghost" style={{ padding: "2px 6px" }} onClick={onDownloadAircraftTemplate} title="Download an example aircraft-import JSON file showing the format">
+            <Icon name="save" size={11}/> Template
+          </button>
+          <button type="button" className="cmd-btn ghost" style={{ padding: "2px 6px" }} onClick={onImportAircraftJSON} title="Bulk-create aircraft from a JSON file — see Template for the format">
+            <Icon name="load" size={11}/> Import JSON
+          </button>
+        </>}
       >
         {filteredAircraft.length === 0 && <div className="flyout-empty">No aircraft configured or connected.</div>}
         {filteredAircraft.map(ac => {
@@ -1224,18 +1937,23 @@ function FleetHubSection({
             <AssetRow key={ac.id}
               title={ac.name}
               meta={`${meta.label}${ac.swarmId != null ? ` · SWARM-${ac.swarmId}` : ""}${ac.assignedGcsId ? " · GCS-assigned" : ""}`}
+              severity={subjectSeverity(ac.fleetEntityId ?? ac.id)}
+              selected={selectedIds.has(ac.id)}
               onClick={() => {
                 onSelectAircraft(ac.id);
                 if (ac.currentCoords) onGoToLocation(ac.currentCoords);
                 onEditAircraft(ac.id);
               }}
-              actions={ac.currentCoords ? [{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(ac.currentCoords) }] : []}
+              actions={[
+                { icon: "check", active: selectedIds.has(ac.id), title: selectedIds.has(ac.id) ? "Remove from selection" : "Add to selection", onClick: () => onToggleAircraftSelection(ac.id) },
+                ac.currentCoords && { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(ac.currentCoords) },
+              ].filter(Boolean)}
             />
           );
         })}
-      </FleetHubSubsection>
+      </FleetHubSubsection>}
 
-      <FleetHubSubsection
+      {showPage("SWARMS") && <FleetHubSubsection
         title={`Swarms (${filteredSwarms.length})`}
         onCreate={selCount >= 2 ? onOpenSwarmCreate : null}
         createTitle={selCount >= 2 ? "Create swarm from selection" : "Select 2+ aircraft on the map first"}
@@ -1248,13 +1966,14 @@ function FleetHubSection({
             <AssetRow key={s.id}
               title={s.properties.name || `SWARM-${numericId}`}
               meta={`${memberCount} aircraft${s.properties.leaderId != null ? " · has leader" : " · no leader"}`}
+              severity={subjectSeverity(s.id)}
               onClick={() => onInspectSwarm(numericId)}
             />
           );
         })}
-      </FleetHubSubsection>
+      </FleetHubSubsection>}
 
-      <FleetHubSubsection
+      {showPage("GCS") && <FleetHubSubsection
         title={`GCS (${filteredGcs.length})`}
         onCreate={onToggleGcsDraw}
         createTitle="Click a point on the map to place a GCS"
@@ -1264,18 +1983,19 @@ function FleetHubSection({
           <AssetRow key={g.id}
             title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
             meta={`${g.properties.operationalState || "ACTIVE"} · ${g.properties.designation || "PRIMARY"}`}
+            severity={subjectSeverity(g.id)}
             onClick={() => { onGoToLocation(g.position); onEditGcs(g.id); }}
             onDelete={() => onRemoveGcs(g.id)}
           />
         ))}
-      </FleetHubSubsection>
+      </FleetHubSubsection>}
 
-      <FleetHubSubsection
-        title={`Start Zones (${filteredStartZones.length})`}
+      {showPage("START_ZONES") && <FleetHubSubsection
+        title={`Staging Zones (${filteredStartZones.length})`}
         onCreate={onToggleStartZoneDraw}
-        createTitle="Draw a Ground Start Zone on the map"
+        createTitle="Draw a Staging Zone on the map"
       >
-        {filteredStartZones.length === 0 && <div className="flyout-empty">No Ground Start Zones drawn yet.</div>}
+        {filteredStartZones.length === 0 && <div className="flyout-empty">No Staging Zones drawn yet.</div>}
         {filteredStartZones.map(z => {
           const assignedCount = acs.filter(ac => ac.assignedStartZoneId === z.id).length;
           const capacity = z.properties.maxAircraftCapacity;
@@ -1284,33 +2004,61 @@ function FleetHubSection({
               swatch={z.properties.color}
               title={z.properties.name || z.id.replace("zone-", "ZONE-")}
               meta={`${assignedCount}${capacity ? `/${capacity}` : ""} aircraft assigned`}
+              severity={subjectSeverity(z.id)}
               onClick={() => { onGoToLocation(z.coordinates); onEditZone(z.id); }}
             />
           );
         })}
-      </FleetHubSubsection>
+      </FleetHubSubsection>}
+      </div>
 
-      {conflictCount > 0 && (
-        <div className="flyout-section-header"><span>Conflicts ({conflictCount})</span></div>
+      {showPage("CONFLICTS") && (
+        <>
+          <div className="sidebar-popup__divider"/>
+          <div className="flyout-section-header"><span>Conflicts ({conflictCount})</span></div>
+          <div className="fleet-validation-list">
+            {conflictCount === 0 && <div className="flyout-empty">No Fleet validation conflicts.</div>}
+            {validation.conflicts.slice(0, 20).map(conflict => (
+              <button key={conflict.id} type="button" className={`fleet-validation-item fleet-validation-item--${conflict.severity}`}
+                onClick={() => conflict.coordinates && onGoToLocation(conflict.coordinates)}>
+                <Icon name="warning" size={11}/><span>{conflict.message}</span>
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {showPage("HISTORY") && (
+        <>
+          <div className="sidebar-popup__divider"/>
+          <div className="flyout-section-header"><span>Recent Activity</span></div>
+          <div className="fleet-history-list">
+            {history.length === 0 && <div className="flyout-empty">No activity recorded yet.</div>}
+            {[...history].reverse().slice(0, 8).map(event => (
+              <div key={event.id}><time>{new Date(event.timestamp).toLocaleTimeString("en-GB", { hour12: false })}</time><span>{event.action} {event.entityId}</span></div>
+            ))}
+          </div>
+        </>
       )}
     </div>
   );
 }
 
-function FleetHubSubsection({ title, onCreate, createTitle, children }) {
+function FleetHubSubsection({ title, onCreate, createTitle, extraHeaderActions, children }) {
   return (
-    <>
-      <div className="sidebar-popup__divider"/>
+    <section className="fleet-hub__section">
       <div className="flyout-section-header">
         <span>{title}</span>
-        {onCreate && (
-          <button type="button" className="cmd-btn ghost" style={{ padding: "2px 6px" }} onClick={onCreate} title={createTitle}>
-            <Icon name="plus" size={11}/> New
-          </button>
-        )}
+        <div className="flyout-section-header__actions">
+          {extraHeaderActions}
+          {onCreate && (
+            <button type="button" className="cmd-btn ghost" style={{ padding: "2px 6px" }} onClick={onCreate} title={createTitle}>
+              <Icon name="plus" size={11}/> New
+            </button>
+          )}
+        </div>
       </div>
       {children}
-    </>
+    </section>
   );
 }
 

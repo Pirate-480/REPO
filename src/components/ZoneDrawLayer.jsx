@@ -7,10 +7,11 @@
 // useLeftClickTool bu öneki tıklama yönlendirmesinde tanır (ZoneDetailsPanel'i
 // açmak için).
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
-import { filledPolygonCentroid, filledPolygonFaces, isFillableBoundary } from "../engine/geometry.js";
+import { drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid } from "../engine/drawingGeometry.js";
+import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
@@ -31,10 +32,12 @@ export default function ZoneDrawLayer({
   snapEnabled = false,
   snapCandidates = [],
   onInvalid = () => {},
+  geometryMode,
+  enforceBoundaryRules = true,
 }) {
-  const previewColor = Cesium.Color.fromCssColorString(
+  const previewColor = useMemo(() => Cesium.Color.fromCssColorString(
     (ZONE_KIND_DEFAULTS[activeKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED]).color,
-  );
+  ), [activeKind]);
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
   const [hoverPoint, setHoverPoint] = useState(null); // fare imlecinin anlık, henüz tıklanmamış konumu
@@ -76,7 +79,7 @@ export default function ZoneDrawLayer({
   // Zone butonunun hepsi buraya gelir. Self-crossing boundaries are accepted
   // whenever they enclose at least one bounded face.
   const finish = (candidatePoints = pointsRef.current) => {
-    if (!isFillableBoundary(candidatePoints)) {
+    if (!drawingAreaIsValid(candidatePoints, geometryMode, enforceBoundaryRules)) {
       onInvalidRef.current("The boundary cannot close yet. Add points until it encloses an area.");
       return;
     }
@@ -128,14 +131,14 @@ export default function ZoneDrawLayer({
       if (event.key === "Backspace" || event.key === "Delete") {
         event.preventDefault();
         undoLastPoint();
-      } else if (event.key === "Enter" && isFillableBoundary(pointsRef.current)) {
+      } else if (event.key === "Enter" && drawingAreaIsValid(pointsRef.current, geometryMode, enforceBoundaryRules)) {
         event.preventDefault();
         finish();
       }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [active]);
+  }, [active, geometryMode, enforceBoundaryRules]);
 
   // Kalıcı bölgeler — mod ne olursa olsun her zaman render edilir. Dejenere
   // (< 3 geometrik olarak ayrı nokta) bir halka CLAMP_TO_GROUND polygon'da
@@ -143,10 +146,10 @@ export default function ZoneDrawLayer({
   // guard prevents invalid geometry from reaching Cesium.
   useEffect(() => {
     if (!viewer || !visible) return;
-    const validZones = zones.filter(z => isFillableBoundary(z.coordinates));
+    const validZones = zones.filter(z => drawingAreaIsValid(z.coordinates, geometryMode, enforceBoundaryRules));
     const entities = validZones.flatMap(z => {
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");
-      const fills = filledPolygonFaces(z.coordinates).map((face, faceIndex) => viewer.entities.add({
+      const fills = drawingAreaFaces(z.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
         id: `zone-${z.id}#face${faceIndex}`,
         polygon: {
           hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
@@ -162,7 +165,7 @@ export default function ZoneDrawLayer({
           outline: false,
         },
       }));
-      // Ground Start Zones get a dashed border on top of their distinct
+      // Staging Zones get a dashed border on top of their distinct
       // default color — a shape/pattern difference, not color alone, so the
       // kind still reads correctly for an operator who can't distinguish
       // the two colors (see iconCache.js's GCS icon for the same principle).
@@ -182,7 +185,7 @@ export default function ZoneDrawLayer({
       return [...fills, border];
     });
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, zones, visible]);
+  }, [viewer, zones, visible, geometryMode, enforceBoundaryRules]);
 
   // Devam eden çizim önizlemesi — dolgu + rubber-band çizgi + köşe noktaları.
   // Kapatma mesafesindeyken çizgi hoverPoint'e değil doğrudan ilk noktaya
@@ -192,7 +195,7 @@ export default function ZoneDrawLayer({
     const entities = [];
     const linePoints = hoverPoint && !nearClose ? [...points, hoverPoint] : points;
 
-    for (const face of filledPolygonFaces(linePoints)) {
+    for (const face of drawingAreaFaces(linePoints, geometryMode, enforceBoundaryRules)) {
       entities.push(viewer.entities.add({
         polygon: {
           hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
@@ -225,30 +228,30 @@ export default function ZoneDrawLayer({
     }
     points.forEach((p, i) => entities.push(viewer.entities.add({
       position: latLngToCartesian(p),
-      point: {
-        pixelSize: i === 0 ? (nearClose ? 16 : 12) : 10,
-        color: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor,
-        outlineColor: i === 0 && nearClose ? ZONE_CLOSE_COLOR : Cesium.Color.WHITE.withAlpha(0.9),
-        outlineWidth: i === 0 && nearClose ? 3 : 1,
-        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-        disableDepthTestDistance: Number.POSITIVE_INFINITY,
-      },
+      point: drawingPointStyle({
+        color: previewColor,
+        fillColor: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor.withAlpha(0.86),
+        outlineColor: i === 0 && nearClose ? ZONE_CLOSE_COLOR : Cesium.Color.WHITE.withAlpha(0.88),
+        outlineWidth: i === 0 && nearClose ? 3 : 2,
+        size: i === 0 ? (nearClose ? "close" : "endpoint") : "vertex",
+        geometryMode,
+      }),
     })));
     if (hoverPoint && points.length > 0 && !nearClose) {
       entities.push(viewer.entities.add({
         position: latLngToCartesian(hoverPoint),
-        point: {
-          pixelSize: 11,
-          color: Cesium.Color.WHITE.withAlpha(0.9),
+        point: drawingPointStyle({
+          color: previewColor,
+          fillColor: Cesium.Color.WHITE.withAlpha(0.88),
           outlineColor: previewColor,
-          outlineWidth: 3,
-          heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-          disableDepthTestDistance: Number.POSITIVE_INFINITY,
-        },
+          outlineWidth: 2,
+          size: "hover",
+          geometryMode,
+        }),
       }));
     }
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points, hoverPoint, nearClose]);
+  }, [viewer, active, points, hoverPoint, nearClose, geometryMode, enforceBoundaryRules, previewColor]);
 
   useEffect(() => {
     if (!viewer || !active || !nearClose || !points[0]) return undefined;
@@ -256,26 +259,29 @@ export default function ZoneDrawLayer({
     const indicator = viewer.entities.add({
       position: latLngToCartesian(points[0]),
       point: {
-        pixelSize: new Cesium.CallbackProperty(() => 20 + Math.sin((performance.now() - startedAt) / 150) * 3, false),
-        color: ZONE_CLOSE_COLOR.withAlpha(0.12),
-        outlineColor: ZONE_CLOSE_COLOR,
-        outlineWidth: 2,
-        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-        disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        ...drawingPointStyle({
+          color: ZONE_CLOSE_COLOR,
+          fillColor: ZONE_CLOSE_COLOR.withAlpha(0.12),
+          outlineColor: ZONE_CLOSE_COLOR,
+          outlineWidth: 2,
+          size: "pulse",
+          geometryMode,
+        }),
+        pixelSize: new Cesium.CallbackProperty(() => 12 + Math.sin((performance.now() - startedAt) / 150) * 1.2, false),
       },
     });
     return () => removeCesiumEntities(viewer, [indicator]);
-  }, [viewer, active, nearClose, points]);
+  }, [viewer, active, nearClose, points, geometryMode]);
 
-  const labelItems = visible && showLabels ? zones.filter(z => isFillableBoundary(z.coordinates)).map(z => ({
+  const labelItems = visible && showLabels ? zones.filter(z => drawingAreaIsValid(z.coordinates, geometryMode, enforceBoundaryRules)).map(z => ({
     id: z.id,
-    anchor: filledPolygonCentroid(z.coordinates),
+    anchor: drawingAreaAnchor(z.coordinates, geometryMode, enforceBoundaryRules),
     label: (z.properties.name || z.id.replace("zone-", "ZONE-"))
-      + (zoneKindOf(z) === ZONE_KIND.GROUND_START ? " (START ZONE)" : ""),
+      + (zoneKindOf(z) === ZONE_KIND.GROUND_START ? " (STAGING ZONE)" : ""),
     className: "cesium-zone-label",
   })) : [];
 
-  const canClose = isFillableBoundary(points);
+  const canClose = drawingAreaIsValid(points, geometryMode, enforceBoundaryRules);
 
   return (
     <>

@@ -2,9 +2,10 @@
 // Seçili HA'ların içinde bulunduğu her BENZERSİZ sürünün ağırlık merkezini
 // (centroid — bkz. engine/swarmMath.js) haritada küçük bir "+" işaretiyle
 // gösterir. DivePredictionLayer.jsx ile AYNI imperatif desen (React hiçbir
-// zaman entity reconcile etmez, engine.subscribe ile her tick mutasyon) —
-// AMA ayrı bir aç/kapa toggle'ı YOK: seçim varken otomatik görünür/kaybolur
-// (kullanıcının "seçildiğinde göstereceğiz" ifadesiyle tutarlı).
+// zaman entity reconcile etmez, engine.subscribe ile her tick mutasyon).
+// Auto-shows/hides with selection as before; `visible` is a separate master
+// on/off (layerVisibility.swarmCentroids, defaults on) so it can still be
+// turned off entirely regardless of selection, matching every other layer.
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
@@ -13,11 +14,19 @@ import { latLngToCartesian, safeViewerCleanup } from "../engine/cesiumInteractio
 
 const CENTROID_COLOR = Cesium.Color.fromCssColorString("#ffd23f");
 
-export default function SwarmCentroidLayer({ viewer, engine, selection }) {
+export default function SwarmCentroidLayer({ viewer, engine, selection, visible = true }) {
   const entitiesBySwarmRef = useRef(new Map()); // swarmId -> Cesium.Entity
 
   useEffect(() => {
     if (!viewer) return;
+    if (!visible) {
+      entitiesBySwarmRef.current.forEach((_, swarmId) => {
+        const entity = entitiesBySwarmRef.current.get(swarmId);
+        if (entity) safeViewerCleanup(viewer, () => viewer.entities.remove(entity));
+      });
+      entitiesBySwarmRef.current.clear();
+      return undefined;
+    }
 
     const removeEntity = (swarmId) => {
       const entity = entitiesBySwarmRef.current.get(swarmId);
@@ -76,7 +85,7 @@ export default function SwarmCentroidLayer({ viewer, engine, selection }) {
       unsub();
       Array.from(entitiesBySwarmRef.current.keys()).forEach(removeEntity);
     };
-  }, [viewer, engine, selection]);
+  }, [viewer, engine, selection, visible]);
 
   return null;
 }

@@ -62,7 +62,8 @@ export function createTerrainSampler(provider, options = {}) {
     );
     return {
       ...base,
-      status: Number.isFinite(orthometricHeightMeters)
+      status: TERRAIN_SAMPLE_STATUS.AVAILABLE,
+      datumStatus: Number.isFinite(orthometricHeightMeters)
         ? TERRAIN_SAMPLE_STATUS.AVAILABLE
         : TERRAIN_SAMPLE_STATUS.DATUM_PENDING,
       orthometricHeightMeters,

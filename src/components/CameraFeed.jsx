@@ -28,10 +28,13 @@ function tileUrlForCoords(lat, lng) {
 }
 
 export default function CameraFeed({ displayData, big = false, onSwap = () => {} }) {
-  // Sadece uçuştaki (moving=true), konumu olan uçaklar kamerada görünür —
-  // geç/eksik telemetri karesinde ac veya ac.currentCoords olmadan devam etmek
-  // aşağıdaki tileUrlForCoords/HudOverlay'i çökertip haritayı beyaz ekrana düşürürdü.
-  const aircraft = (displayData || []).filter(ac => ac?.moving && ac?.currentCoords);
+  // Konumu bilinen HER uçak kamerada görünür (sadece uçuştakiler değil —
+  // "her uçak için kamera görünümü") — ac.currentCoords olmadan devam etmek
+  // aşağıdaki tileUrlForCoords/HudOverlay'i çökertip haritayı beyaz ekrana düşürürdü,
+  // o yüzden guard kalıyor. Uçan uçaklar önce listelenir (en olası izlenecekler).
+  const aircraft = (displayData || [])
+    .filter(ac => ac?.currentCoords)
+    .sort((a, b) => (b?.moving ? 1 : 0) - (a?.moving ? 1 : 0));
 
   const [visible,      setVisible]      = useState(true);
   const [currentIdx,   setCurrentIdx]   = useState(0);

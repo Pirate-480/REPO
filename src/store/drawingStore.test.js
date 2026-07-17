@@ -106,6 +106,16 @@ describe("createDrawingStore — loadJSON şema ve koordinat doğrulaması", () 
     const newId = store.add("zone", [[0, 0], [0, 1], [1, 1]]);
     expect(newId).toBe("zone-8");
   });
+
+  it("validates a workspace drawing section without replacing current drawings", () => {
+    const store = createDrawingStore();
+    store.add("target", [40, 29]);
+    const candidate = [{ id: "zone-7", type: "zone", coordinates: [[0, 0], [0, 1], [1, 1]] }];
+
+    expect(store.validateJSON(candidate)).toEqual(candidate);
+    expect(store.getByType("target")).toHaveLength(1);
+    expect(store.getByType("zone")).toHaveLength(0);
+  });
 });
 
 // Kullanıcının açık isteği: rota/hedef/bölge çizimlerinin (useRouteTool/

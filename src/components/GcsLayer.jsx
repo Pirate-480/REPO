@@ -13,6 +13,28 @@ import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.
 import { getGcsIconCanvas } from "../engine/iconCache.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
+const EARTH_RADIUS_METERS = 6_378_137;
+
+function coverageRing([latitude, longitude], radiusMeters, segments = 72) {
+  const latitudeRadians = Cesium.Math.toRadians(latitude);
+  const longitudeRadians = Cesium.Math.toRadians(longitude);
+  const angularDistance = radiusMeters / EARTH_RADIUS_METERS;
+  const positions = [];
+  for (let index = 0; index <= segments; index += 1) {
+    const bearing = (index / segments) * Cesium.Math.TWO_PI;
+    const ringLatitude = Math.asin(
+      Math.sin(latitudeRadians) * Math.cos(angularDistance)
+      + Math.cos(latitudeRadians) * Math.sin(angularDistance) * Math.cos(bearing),
+    );
+    const ringLongitude = longitudeRadians + Math.atan2(
+      Math.sin(bearing) * Math.sin(angularDistance) * Math.cos(latitudeRadians),
+      Math.cos(angularDistance) - Math.sin(latitudeRadians) * Math.sin(ringLatitude),
+    );
+    positions.push(Cesium.Cartesian3.fromRadians(ringLongitude, ringLatitude));
+  }
+  return positions;
+}
+
 // Maps a GCS record's configured operational state + live wsStatus into one
 // of the five icon states — WARNING/CRITICAL are reserved for validation
 // findings (over-capacity assignment, coverage conflicts, etc.), driven by
@@ -63,11 +85,16 @@ export default function GcsLayer({
         entity.ellipse = {
           semiMajorAxis: coverageRadius,
           semiMinorAxis: coverageRadius,
+          height: 0,
           heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
           material: Cesium.Color.fromCssColorString("#4ADE80").withAlpha(0.06),
-          outline: true,
-          outlineColor: Cesium.Color.fromCssColorString("#4ADE80").withAlpha(0.4),
-          outlineWidth: 1,
+          outline: false,
+        };
+        entity.polyline = {
+          positions: coverageRing(gcs.position, coverageRadius),
+          width: 1,
+          clampToGround: true,
+          material: Cesium.Color.fromCssColorString("#4ADE80").withAlpha(0.55),
         };
       }
       return viewer.entities.add(entity);

@@ -88,10 +88,11 @@ export function useFleetAwareEngine(engine, fleetStore) {
       memberIds: ids,
     });
     const swarmId = parseFleetNumericId(swarmEntityId);
-    for (const aircraftId of ids) {
+    const membershipUpdates = ids.map(aircraftId => {
       const configured = ensureConfiguredAircraft(aircraftId);
-      store.update(configured.id, { properties: { swarmId } });
-    }
+      return { id: configured.id, patch: { properties: { swarmId } } };
+    });
+    store.updateMany(membershipUpdates);
     recompute();
     return { ok: true, acknowledged: true, swarmId, swarmEntityId };
   }, [ensureConfiguredAircraft, recompute]);
@@ -103,11 +104,12 @@ export function useFleetAwareEngine(engine, fleetStore) {
     }
     const store = fleetStoreRef.current;
     const affectedSwarmIds = new Set();
-    for (const aircraftId of ids) {
+    const membershipUpdates = ids.map(aircraftId => {
       const configured = ensureConfiguredAircraft(aircraftId);
       if (configured.properties?.swarmId != null) affectedSwarmIds.add(configured.properties.swarmId);
-      store.update(configured.id, { properties: { swarmId: null } });
-    }
+      return { id: configured.id, patch: { properties: { swarmId: null } } };
+    });
+    store.updateMany(membershipUpdates);
     // Housekeeping: remove a swarm entity left with zero remaining members —
     // avoids orphaned empty swarm records accumulating in the store.
     for (const swarmId of affectedSwarmIds) {
@@ -129,8 +131,10 @@ export function useFleetAwareEngine(engine, fleetStore) {
     const b = ensureConfiguredAircraft(idB);
     const swarmIdA = a.properties?.swarmId ?? null;
     const swarmIdB = b.properties?.swarmId ?? null;
-    store.update(a.id, { properties: { swarmId: swarmIdB } });
-    store.update(b.id, { properties: { swarmId: swarmIdA } });
+    store.updateMany([
+      { id: a.id, patch: { properties: { swarmId: swarmIdB } } },
+      { id: b.id, patch: { properties: { swarmId: swarmIdA } } },
+    ]);
     recompute();
     return { ok: true, acknowledged: true };
   }, [ensureConfiguredAircraft, recompute]);
@@ -148,6 +152,20 @@ export function useFleetAwareEngine(engine, fleetStore) {
     recompute();
     return { ok: true };
   }, [ensureConfiguredAircraft, recompute]);
+
+  const assignSwarmToGcs = useCallback((swarmEntityId, gcsId) => {
+    const updated = fleetStoreRef.current.update(swarmEntityId, { properties: { assignedGcsId: gcsId } });
+    if (!updated) return { ok: false, error: "Swarm no longer exists." };
+    recompute();
+    return { ok: true };
+  }, [recompute]);
+
+  const assignSwarmToStartZone = useCallback((swarmEntityId, zoneId) => {
+    const updated = fleetStoreRef.current.update(swarmEntityId, { properties: { assignedStartZoneId: zoneId } });
+    if (!updated) return { ok: false, error: "Swarm no longer exists." };
+    recompute();
+    return { ok: true };
+  }, [recompute]);
 
   const setSwarmLeader = useCallback((swarmEntityId, leaderId, backup = false) => {
     fleetStoreRef.current.update(swarmEntityId, {
@@ -168,11 +186,14 @@ export function useFleetAwareEngine(engine, fleetStore) {
     swapSwarmMembership,
     assignAircraftToGcs,
     assignAircraftToStartZone,
+    assignSwarmToGcs,
+    assignSwarmToStartZone,
     setSwarmLeader,
     ensureConfiguredAircraft,
     commandCapabilities: { ...engine.commandCapabilities, swarmManagement: true },
   }), [
     engine, subscribe, fleetVersion, fleetStore, formSwarm, disbandSwarm, swapSwarmMembership,
-    assignAircraftToGcs, assignAircraftToStartZone, setSwarmLeader, ensureConfiguredAircraft,
+    assignAircraftToGcs, assignAircraftToStartZone, assignSwarmToGcs, assignSwarmToStartZone,
+    setSwarmLeader, ensureConfiguredAircraft,
   ]);
 }

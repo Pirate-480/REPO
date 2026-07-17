@@ -56,6 +56,32 @@ function aircraftStatus(ac) {
   return ac.currentTask || "IDLE";
 }
 
+function operationalEventMessage(event) {
+  if (event.message) return event.message;
+  const aircraft = event.aircraftId != null ? `UNIT-${event.aircraftId}` : "System";
+  switch (event.type) {
+    case "MISSION_UPLOAD_REQUESTED": return `${aircraft} mission upload requested`;
+    case "MISSION_CURRENT_WAYPOINT_CHANGED": return `${aircraft} active waypoint changed to ${event.newValue}`;
+    case "WAYPOINT_REACHED": return `${aircraft} reached waypoint ${event.waypointId ?? event.waypointSequence}`;
+    case "MISSION_COMPLETED": return `${aircraft} mission completed`;
+    case "COMMAND_ISSUED": return `${aircraft} command issued`;
+    case "COMMAND_ACKNOWLEDGED": return `${aircraft} command acknowledged`;
+    case "COMMAND_REJECTED": return `${aircraft} command rejected`;
+    case "COMMAND_TIMEOUT": return `${aircraft} command timed out`;
+    case "ROUTE_DEVIATION": return `${aircraft} route deviation detected`;
+    case "ROUTE_RECOVERED": return `${aircraft} returned within route tolerance`;
+    case "AIRCRAFT_STALE": return `${aircraft} telemetry became stale`;
+    case "AIRCRAFT_RECOVERED": return `${aircraft} telemetry recovered`;
+    default: return `${aircraft}: ${String(event.type || "operational event").replaceAll("_", " ").toLowerCase()}`;
+  }
+}
+
+function operationalEventLevel(event) {
+  if (event.level || event.severity) return event.level || event.severity;
+  if (/REJECTED|TIMEOUT|FAILED|DEVIATION|STALE|REMOVED/.test(event.type || "")) return "warning";
+  return "info";
+}
+
 function groupSnapshots(aircraft) {
   const groups = new Map();
   for (const member of aircraft) {
@@ -70,11 +96,12 @@ function groupSnapshots(aircraft) {
   }));
 }
 
-export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, source = "MAVLINK" }) {
+export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, operationalEventsRef, source = "MAVLINK" }) {
   const recordsRef = useRef(new Map());
   const runtimeRef = useRef(new Map());
   const eventsRef = useRef([]);
   const seenAlertsRef = useRef(new Set());
+  const seenOperationalEventsRef = useRef(new Set());
   const previousAircraftStateRef = useRef(new Map());
   const tripByAircraftRef = useRef(new Map());
   const tripCounterRef = useRef(0);
@@ -174,6 +201,8 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
             swarmId: member.swarmId ?? null,
             coordinates: [...member.currentCoords],
             altitudeMslFt: optionalNumber(member.altitudeMslFt ?? member.altitude),
+            altitudeDatum: "EGM96_MSL",
+            altitudeSource: member.telemetryProtocol || source,
             headingDeg: optionalNumber(member.heading),
             task: member.currentTask || "IDLE",
             status: aircraftStatus(member),
@@ -295,6 +324,8 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
           swarmId: member.swarmId ?? null,
           coordinates: [...member.currentCoords],
           altitudeMslFt: optionalNumber(member.altitudeMslFt ?? member.altitude),
+          altitudeDatum: "EGM96_MSL",
+          altitudeSource: member.telemetryProtocol || source,
           headingDeg: optionalNumber(member.heading),
           task: member.currentTask || "IDLE",
           status: aircraftStatus(member),
@@ -366,6 +397,28 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
       previousAircraftStateRef.current.set(member.id, { status: nextStatus, groupId: member.swarmId ?? null });
     }
 
+    for (const operationalEvent of operationalEventsRef?.current ?? []) {
+      const eventId = operationalEvent.id
+        ?? `${operationalEvent.type}:${operationalEvent.receivedAt ?? operationalEvent.timestamp}:${operationalEvent.aircraftId ?? ""}`;
+      if (seenOperationalEventsRef.current.has(eventId)) continue;
+      seenOperationalEventsRef.current.add(eventId);
+      const normalizedEvent = {
+        ...operationalEvent,
+        id: eventId,
+        timestamp: operationalEvent.receivedAt ?? operationalEvent.timestamp ?? now,
+        source: operationalEvent.source ?? source,
+        level: operationalEventLevel(operationalEvent),
+        message: operationalEventMessage(operationalEvent),
+      };
+      const matchingRecords = [...recordsRef.current.values()].filter(record =>
+        (operationalEvent.missionId != null && record.missionId === operationalEvent.missionId)
+        || (operationalEvent.aircraftId != null && record.aircraftIds.includes(operationalEvent.aircraftId) && record.status === "ACTIVE"));
+      for (const record of matchingRecords) {
+        if (!record.events.some(event => event.id === eventId)) record.events.push(normalizedEvent);
+      }
+      pushEvent(normalizedEvent);
+    }
+
     for (const alert of alertLogRef?.current ?? []) {
       const key = `${alert.timestamp ?? alert.time ?? ""}|${alert.msg ?? alert.message ?? alert.text ?? ""}|${alert.type ?? alert.level ?? ""}`;
       if (seenAlertsRef.current.has(key)) continue;
@@ -381,7 +434,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
       setVersion(value => value + 1);
       scheduleMissionHistorySave([...recordsRef.current.values()]);
     }
-  }, [aircraft, missions, alertLogRef, source]);
+  }, [aircraft, missions, alertLogRef, operationalEventsRef, source]);
 
   return useMemo(() => ({
     records: [...recordsRef.current.values()].sort((a, b) => b.startedAt - a.startedAt),

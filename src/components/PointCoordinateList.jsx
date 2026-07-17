@@ -21,6 +21,7 @@ export default function PointCoordinateList({
   pointLabel = "Point",
   onCommitPoint,   // (index, { lat, lng, altitude }) => void — applies immediately
   onRequestPinpoint, // (index) => void — arms "click the map" capture for that point
+  onGoToPoint = null,
   showAltitude = true,
   maxHeight = 260,
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
@@ -35,6 +36,7 @@ export default function PointCoordinateList({
           label={points.length > 1 ? `${pointLabel.toUpperCase()} ${i + 1}` : pointLabel.toUpperCase()}
           onCommit={onCommitPoint}
           onPinpoint={onRequestPinpoint}
+          onGoTo={onGoToPoint}
           showAltitude={showAltitude}
           datumMode={datumMode}
         />
@@ -55,7 +57,7 @@ function formatCoord(n) {
   return Number.isFinite(num) ? num.toFixed(6) : n;
 }
 
-function PointRow({ index, live, label, onCommit, onPinpoint, showAltitude, datumMode }) {
+function PointRow({ index, live, label, onCommit, onPinpoint, onGoTo, showAltitude, datumMode }) {
   const [draft, setDraft] = useState(null);
   const liveEllipsoidHeight = operatorMslToEllipsoidMeters(live.altitude, live.lat, live.lng);
   const presentedLive = {
@@ -106,14 +108,26 @@ function PointRow({ index, live, label, onCommit, onPinpoint, showAltitude, datu
     <div style={{ border:"1px solid var(--c-border)", borderRadius:6, padding:8, background:"rgba(0,15,40,.4)" }}>
       <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:5 }}>
         <span style={{ fontSize:9.5, fontWeight:700, color:"var(--c-muted)" }}>{label}</span>
-        <button
-          type="button"
-          className="point-row__pin-btn"
-          onClick={() => onPinpoint(index)}
-          title={`Click a new location on the map for ${label.toLowerCase()}`}
-        >
-          <Icon name="target" size={10}/> Pin on Map
-        </button>
+        <div style={{ display:"flex", alignItems:"center", gap:4 }}>
+          {onGoTo && (
+            <button
+              type="button"
+              className="point-row__pin-btn"
+              onClick={() => onGoTo(index, live)}
+              title={`Focus the camera on ${label.toLowerCase()}`}
+            >
+              <Icon name="locate" size={10}/> Go To
+            </button>
+          )}
+          <button
+            type="button"
+            className="point-row__pin-btn"
+            onClick={() => onPinpoint(index)}
+            title={`Click a new location on the map for ${label.toLowerCase()}`}
+          >
+            <Icon name="target" size={10}/> Pin on Map
+          </button>
+        </div>
       </div>
 
       <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:6, marginBottom:5 }}>

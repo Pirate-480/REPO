@@ -15,12 +15,17 @@ export const ZONE_KIND = Object.freeze({
 
 export const ZONE_KIND_DEFAULTS = Object.freeze({
   [ZONE_KIND.RESTRICTED]: Object.freeze({ color: "#ff3b55", icon: "🚫", hatch: false }),
-  [ZONE_KIND.GROUND_START]: Object.freeze({ color: "#3b9eff", icon: "🛫", hatch: true }),
+  [ZONE_KIND.GROUND_START]: Object.freeze({ color: "#3b9eff", icon: "🅿️", hatch: true }),
 });
 
+// Display label only — the internal key stays GROUND_START (touching that
+// would ripple through drawingStore records, fleetStore assignedStartZoneId
+// fields, and every file listed above). "Staging Zone" better reflects what
+// this actually is: a rest/parking area aircraft occupy before takeoff and
+// after landing, not just a launch point.
 export const ZONE_KIND_LABELS = Object.freeze({
   [ZONE_KIND.RESTRICTED]: "No-Fly Zone",
-  [ZONE_KIND.GROUND_START]: "Ground Start Zone",
+  [ZONE_KIND.GROUND_START]: "Staging Zone",
 });
 
 export function zoneKindOf(zone) {

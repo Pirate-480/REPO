@@ -14,7 +14,7 @@ export function useZoneTool({ drawingStore, interactionMode, setInteractionMode,
   const [editingId, setEditingId] = useState(null);
   // Which kind the NEXT drawn zone will be tagged as — set by toggleDraw's
   // kind argument (see SidePanel.jsx's Draw flyout: "No-Fly Zone" vs
-  // "Ground Start Zone" sub-buttons both enter the same DRAW_ZONE
+  // "Staging Zone" sub-buttons both enter the same DRAW_ZONE
   // interaction mode, distinguished only by this).
   const [pendingKind, setPendingKind] = useState(ZONE_KIND.RESTRICTED);
 
@@ -29,7 +29,19 @@ export function useZoneTool({ drawingStore, interactionMode, setInteractionMode,
   const onFinish = (points) => {
     if (isFillableBoundary(points)) {
       const defaults = ZONE_KIND_DEFAULTS[pendingKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED];
-      drawingStore.add("zone", points, { ...defaults, name: "", zoneKind: pendingKind });
+      const groundStartDefaults = pendingKind === ZONE_KIND.GROUND_START ? {
+        minAircraftSeparationMeters: 25,
+        boundarySafetyMarginMeters: 10,
+        placementPattern: "GRID",
+        terrainStatus: "UNVERIFIED",
+      } : {};
+      const id = drawingStore.add("zone", points, {
+        ...defaults,
+        ...groundStartDefaults,
+        name: "",
+        zoneKind: pendingKind,
+      });
+      setEditingId(id);
     } else {
       notify("Zone not saved: the boundary does not enclose an area yet.");
     }

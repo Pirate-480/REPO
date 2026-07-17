@@ -17,6 +17,7 @@
 import { useState } from "react";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
+import { PINPOINT_CAMERA_MODE } from "../config/hudConfig.js";
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
 import SidebarPopup from "./SidebarPopup.jsx";
@@ -33,8 +34,15 @@ function toPoints(measurement) {
 
 export default function MeasurementDetailsPanel({
   measurement, onSave, onDelete, onClose, onRequestPinpoint = () => {}, onCenterPoint = () => {}, sidebarWidth = 208,
+  onCenterGeometry = () => {},
+  selectedCount = 0,
+  commandEnabled = false,
+  onCommandPoint = null,
   reviewMode = false, canUndo = false, canRedo = false, onUndo = () => {}, onRedo = () => {},
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
+  geometryMode,
+  enforceBoundaryRules = true,
+  pinpointCameraMode = PINPOINT_CAMERA_MODE.CONTEXT,
 }) {
   const [pinned, setPinned] = useState(true);
 
@@ -63,12 +71,19 @@ export default function MeasurementDetailsPanel({
 
   const requestPinpoint = (index) => {
     const label = kind === "CIRCLE" ? "center" : `point ${index + 1}`;
-    onCenterPoint(measurement.coordinates[index]);
+    if (pinpointCameraMode === PINPOINT_CAMERA_MODE.FOCUS) onCenterPoint(measurement.coordinates[index]);
+    else onCenterGeometry(measurement.coordinates);
     onRequestPinpoint(
       (latlng) => commitPoint(index, { ...points[index], lat: latlng[0], lng: latlng[1] }),
       label,
       { type: "measurement", drawingId: measurement.id, index },
     );
+  };
+
+  const goToPoint = (index) => {
+    const coordinate = measurement.coordinates[index];
+    if (selectedCount > 0 && commandEnabled && onCommandPoint) return onCommandPoint(coordinate);
+    return onCenterPoint(coordinate);
   };
 
   return (
@@ -91,7 +106,7 @@ export default function MeasurementDetailsPanel({
 
         <FormRow label={kind === "CIRCLE" ? "Radius & Area" : kind === "AREA" ? "Area" : "Length"}>
           <div style={{ fontFamily:"var(--font-mono)", fontSize:13, fontWeight:700, color:"var(--c-accent)" }}>
-            {measurementLabel(measurement)}
+            {measurementLabel(measurement, geometryMode, enforceBoundaryRules)}
           </div>
         </FormRow>
 
@@ -101,6 +116,7 @@ export default function MeasurementDetailsPanel({
             pointLabel={kind === "CIRCLE" ? "Center" : "Point"}
             onCommitPoint={commitPoint}
             onRequestPinpoint={requestPinpoint}
+            onGoToPoint={goToPoint}
             datumMode={datumMode}
           />
         </FormRow>

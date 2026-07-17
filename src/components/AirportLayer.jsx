@@ -20,6 +20,7 @@ import * as Cesium from "cesium";
 import { latLngToCartesian, worldToWindowPx, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { getAirportIconCanvas } from "../engine/iconCache.js";
 import { loadAirportsForView } from "../engine/airportData.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 import Icon from "./icons/Icon.jsx";
 
@@ -120,6 +121,7 @@ export default function AirportLayer({
     const collection = new Cesium.BillboardCollection({ scene: viewer.scene });
     viewer.scene.primitives.add(collection);
     const byId = new Map();
+    let cancelled = false;
 
     renderAirports.forEach(a => {
       const size = ICON_SIZE[a.type] ?? 16;
@@ -132,7 +134,10 @@ export default function AirportLayer({
         // makes the icon visibly land on a DIFFERENT screen pixel than the
         // real airport location — it appears shifted to a nearby spot rather
         // than sitting on the airport itself. CLAMP_TO_GROUND re-projects the
-        // billboard onto the actual terrain surface at this lat/lng every frame.
+        // billboard onto the actual terrain surface at this lat/lng every frame
+        // — but it re-samples against whatever terrain LOD happens to be
+        // loaded THAT frame, so as finer tiles stream in during a zoom the
+        // clamped height (and so the on-screen pixel) visibly shifts/drifts.
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
         image: getAirportIconCanvas(a.type, String(a.id) === selectedIdRef.current),
         width: size, height: size,
@@ -140,10 +145,22 @@ export default function AirportLayer({
         id: `${AIRPORT_MARKER_PREFIX}${a.id}`,
       });
       byId.set(String(a.id), { billboard, type: a.type });
+
+      // Airports never move, so once a precise terrain height is known there's
+      // no reason to keep re-clamping every frame — lock the billboard to an
+      // absolute position at that height instead. This removes the zoom-time
+      // drift entirely rather than just narrowing it (cached per-coordinate,
+      // so repeat renders of the same airport resolve instantly).
+      sampleTerrainHeight(viewer, a.coordinates).then(result => {
+        if (cancelled || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
+        billboard.position = latLngToCartesian(a.coordinates, result.ellipsoidHeightMeters);
+        billboard.heightReference = Cesium.HeightReference.NONE;
+      });
     });
     billboardByIdRef.current = byId;
 
     return () => {
+      cancelled = true;
       safeViewerCleanup(viewer, () => viewer.scene.primitives.remove(collection));
       billboardByIdRef.current = new Map();
     };

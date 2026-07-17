@@ -11,6 +11,14 @@
 
 const VALID_TYPES = new Set(["zone", "route", "target", "measurement", "marker"]);
 
+// In-memory-only action log (deliberately NOT persisted — this store itself
+// isn't either; drawings only become durable via the existing Save/Load JSON
+// file flow). A silent audit trail: each entry is a single array push behind
+// an already-required notify(), no extra timers/writes/renders of its own —
+// see fleetStore.js's recordAudit for the sibling implementation this
+// mirrors (same shape) so a caller can merge both into one activity feed.
+const MAX_DRAWING_AUDIT_EVENTS = 300;
+
 function isFiniteLatLng(v) {
   return Array.isArray(v) && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1]);
 }
@@ -47,38 +55,64 @@ function computeStartCounter(drawings) {
 export function createDrawingStore(initial = []) {
   let drawings = [...initial];
   let counter = computeStartCounter(drawings);
+  let history = [];
+  let auditSequence = 0;
   const listeners = new Set();
 
   const notify = () => listeners.forEach(fn => fn(drawings));
   const nextId = (type) => { counter += 1; return `${type}-${counter}`; };
 
+  const recordAudit = (action, entityType, entityId, previousValue, newValue) => {
+    const timestamp = Date.now();
+    history.push({
+      id: `DRAWING-${timestamp}-${++auditSequence}`,
+      timestamp,
+      source: "OPERATOR",
+      category: "DRAWING",
+      action,
+      entityType,
+      entityId,
+      previousValue,
+      newValue,
+    });
+    if (history.length > MAX_DRAWING_AUDIT_EVENTS) history.splice(0, history.length - MAX_DRAWING_AUDIT_EVENTS);
+  };
+
   const add = (type, coordinates, properties = {}) => {
     const drawing = { id: nextId(type), type, coordinates, properties, createdAt: Date.now() };
     drawings = [...drawings, drawing];
+    recordAudit("CREATED", type, drawing.id, null, drawing);
     notify();
     return drawing.id;
   };
 
   const update = (id, patch) => {
+    const previous = drawings.find(d => d.id === id);
     drawings = drawings.map(d => d.id === id
       ? { ...d, ...patch, properties: { ...d.properties, ...patch.properties } }
       : d);
+    if (previous) recordAudit("UPDATED", previous.type, id, previous, drawings.find(d => d.id === id));
     notify();
   };
 
   const remove = (id) => {
+    const removed = drawings.find(d => d.id === id);
     drawings = drawings.filter(d => d.id !== id);
+    if (removed) recordAudit("DELETED", removed.type, id, removed, null);
     notify();
   };
 
   // type verilmezse tüm çizimleri temizler (örn. Yükle öncesi sıfırlama)
   const clear = (type) => {
+    const cleared = type ? drawings.filter(d => d.type === type) : drawings;
     drawings = type ? drawings.filter(d => d.type !== type) : [];
+    cleared.forEach(d => recordAudit("DELETED", d.type, d.id, d, null));
     notify();
   };
 
   const getAll = () => drawings;
   const getByType = (type) => drawings.filter(d => d.type === type);
+  const getHistory = () => history;
   const subscribe = (fn) => { listeners.add(fn); return () => listeners.delete(fn); };
 
   const toJSON = () => JSON.stringify(drawings, null, 2);
@@ -87,7 +121,7 @@ export function createDrawingStore(initial = []) {
   // JSON.parse'ın kendi hatası (senkron SyntaxError) ve şema uyuşmazlığı burada
   // tek bir yerde yakalanıp kullanıcıya gösterilebilir bir Türkçe mesaja çevrilir
   // (bkz. çağıran taraf: MapWindow.jsx'in handleLoadDrawingsFile'ı).
-  const loadJSON = (json) => {
+  const validateJSON = (json) => {
     let parsed;
     try {
       parsed = typeof json === "string" ? JSON.parse(json) : json;
@@ -100,10 +134,15 @@ export function createDrawingStore(initial = []) {
     if (!parsed.every(isValidDrawing)) {
       throw new Error("Invalid drawing file: one or more records have missing/invalid id/type/coordinates fields.");
     }
-    drawings = parsed;
+    return parsed;
+  };
+
+  const loadJSON = (json) => {
+    drawings = validateJSON(json);
     counter = computeStartCounter(drawings);
+    recordAudit("LOADED", "file", null, null, { count: drawings.length });
     notify();
   };
 
-  return { add, update, remove, clear, getAll, getByType, subscribe, toJSON, loadJSON };
+  return { add, update, remove, clear, getAll, getByType, getHistory, subscribe, toJSON, validateJSON, loadJSON };
 }

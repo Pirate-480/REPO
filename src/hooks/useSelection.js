@@ -13,10 +13,18 @@ export function useSelection(aircraftRef) {
     const s = next instanceof Set ? next : new Set(next);
     selectedRef.current = s;
     setSelectedIds(new Set(s));               // yeni referans → React re-render
+    // In-place mutation, NOT aircraftRef.current = array.map(...) — this ref
+    // is shared with the live telemetry engine (mergedAcRef in
+    // useFleetAwareEngine.js), which relies on aircraft objects keeping a
+    // stable identity across ticks (see fleetReconciliation.js's header).
+    // Replacing the array/objects here would silently violate that contract
+    // for any future object-identity-keyed consumer (a WeakMap cache, a
+    // Cesium entity map keyed by object reference, etc.) even though today's
+    // consumers happen to all key off selectedIds/selectedRef instead.
     if (aircraftRef?.current) {
-      aircraftRef.current = aircraftRef.current.map(ac => ({
-        ...ac, selected: s.has(ac.id),
-      }));
+      for (const ac of aircraftRef.current) {
+        ac.selected = s.has(ac.id);
+      }
     }
   }, [aircraftRef]);
 
