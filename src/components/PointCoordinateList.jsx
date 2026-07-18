@@ -1,242 +1,586 @@
 // components/PointCoordinateList.jsx
-// Shared per-point editor for Route/Zone/Measurement details panels — one row
-// per vertex with editable lat/lng/altitude, a "Pin on Map" action, and a
-// two-click confirm before a typed edit actually commits. Used alongside
-// (not instead of) DrawingEditHandlesLayer's drag handles: both write through
-// the same onCommitPoint → drawingStore.update path, so a drag on the map and
-// an edit made here immediately show up on the other side — there is only
-// ever one source of truth (the drawing's live `coordinates`), this list just
-// renders it. A row keeps its own typed-but-unconfirmed draft locally so an
-// in-progress keystroke is never lost or clobbered by an unrelated live
-// update elsewhere, but as soon as there's no draft it always tracks the
-// live point — including one just moved by dragging its handle on the map.
-import { useEffect, useRef, useState } from "react";
+// Shared live point editor for route, zone, and measurement details panels.
+// The parent remains the source of truth: this component buffers only the row
+// currently being typed, then writes accepted point edits straight through.
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
-import { formatDatumAltitude } from "../engine/formatters.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { ellipsoidToOperatorMslMeters, operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
 import Icon from "./icons/Icon.jsx";
 
+const EMPTY_POINTS = Object.freeze([]);
+const COORDINATE_DECIMALS = 6;
+const TERRAIN_CACHE_DECIMALS = 5;
+const TERRAIN_SAMPLE_DEBOUNCE_MS = 180;
+const TERRAIN_SAMPLE_CONCURRENCY = 3;
+
 export default function PointCoordinateList({
-  points,          // [{ lat, lng, altitude }] — always the LIVE values
+  points,
   pointLabel = "Point",
-  onCommitPoint,   // (index, { lat, lng, altitude }) => void — applies immediately
-  onRequestPinpoint, // (index) => void — arms "click the map" capture for that point
+  title = null,
+  onCommitPoint,
+  onRequestPinpoint = null,
   onGoToPoint = null,
   showAltitude = true,
   maxHeight = 260,
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
   viewer = null,
-  showElevation = true, // HUD CFG "Show Point Elevation" — see SidePanel.jsx
+  showElevation = true,
 }) {
+  const safePoints = Array.isArray(points) ? points : EMPTY_POINTS;
+  const commitPoint = useLatestCallback(onCommitPoint);
+  const requestPinpoint = useLatestCallback(onRequestPinpoint);
+  const goToPoint = useLatestCallback(onGoToPoint);
+  const elevations = usePointElevations(viewer, safePoints, showElevation);
+  const hasCommit = typeof onCommitPoint === "function";
+  const hasPinpoint = typeof onRequestPinpoint === "function";
+  const hasGoTo = typeof onGoToPoint === "function";
+  const listStyle = useMemo(() => ({
+    "--point-coordinate-list-max-height": typeof maxHeight === "number" ? `${maxHeight}px` : maxHeight,
+  }), [maxHeight]);
+  const labelPrefix = String(pointLabel || "Point").toUpperCase();
+  const headerTitle = title ?? `${labelPrefix}${safePoints.length === 1 ? "" : "S"} (${safePoints.length})`;
+
   return (
-    <div style={{ display:"flex", flexDirection:"column", gap:8, maxHeight, overflowY:"auto" }}>
-      {points.map((p, i) => (
-        <PointRow
-          key={i}
-          index={i}
-          live={p}
-          label={points.length > 1 ? `${pointLabel.toUpperCase()} ${i + 1}` : pointLabel.toUpperCase()}
-          onCommit={onCommitPoint}
-          onPinpoint={onRequestPinpoint}
-          onGoTo={onGoToPoint}
-          showAltitude={showAltitude}
-          datumMode={datumMode}
-          viewer={viewer}
-          showElevation={showElevation}
-        />
-      ))}
+    <div className="point-coordinate-shell">
+      <div className="point-coordinate-shell__header">
+        <span>{headerTitle}</span>
+      </div>
+
+      <div className="point-coordinate-list" style={listStyle}>
+        {safePoints.map((point, index) => (
+          <MemoPointRow
+            key={index}
+            index={index}
+            label={safePoints.length > 1 ? `${labelPrefix} ${index + 1}` : labelPrefix}
+            lat={point?.lat}
+            lng={point?.lng}
+            altitude={point?.altitude}
+            elevationSample={elevations[index] ?? null}
+            hasCommit={hasCommit}
+            hasPinpoint={hasPinpoint}
+            hasGoTo={hasGoTo}
+            onCommit={commitPoint}
+            onPinpoint={requestPinpoint}
+            onGoTo={goToPoint}
+            showAltitude={showAltitude}
+            datumMode={datumMode}
+            showElevation={showElevation}
+            viewer={viewer}
+          />
+        ))}
+      </div>
     </div>
   );
 }
 
-// 6 decimal places — matches the precision already shown elsewhere in the app
-// (TargetDetailsPanel's read-only position) and standard consumer/survey GPS
-// display (~11cm resolution at the equator), instead of the raw 10+ digit
-// float noise a Cesium pick or drag naturally produces. Only applied to the
-// LIVE (not-currently-being-typed) value — a draft in progress is shown and
-// stored exactly as typed, so truncating never fights the user's own input
-// or silently drops precision they explicitly entered.
-function formatCoord(n) {
-  const num = Number(n);
-  return Number.isFinite(num) ? num.toFixed(6) : n;
-}
-
-function PointRow({ index, live, label, onCommit, onPinpoint, onGoTo, showAltitude, datumMode, viewer, showElevation }) {
-  const [draft, setDraft] = useState(null);
-  // Real ground elevation at this point (NOT the same as `altitude` above,
-  // which is the aircraft's planned/configured altitude for a route
-  // waypoint and largely a vestigial 0 for zones/measurements — see
-  // useRouteTool.js's onFinish). Sampled the same way the live drawing
-  // altitude readout is (async, real terrain-data query, not a synchronous
-  // render-dependent pick — see ZoneDrawLayer.jsx's identical comment).
-  // Re-samples whenever this point's own coordinate changes (edited here,
-  // dragged on the map, or relocated via Pin on Map).
-  const [groundElevation, setGroundElevation] = useState(null);
-  const requestSequenceRef = useRef(0);
-  useEffect(() => {
-    if (!viewer || !showElevation || !Number.isFinite(live.lat) || !Number.isFinite(live.lng)) {
-      setGroundElevation(null);
-      return;
-    }
-    const requestId = ++requestSequenceRef.current;
-    setGroundElevation(null);
-    sampleTerrainHeight(viewer, [live.lat, live.lng]).then(sample => {
-      if (requestId !== requestSequenceRef.current) return;
-      setGroundElevation(sample.status === TERRAIN_SAMPLE_STATUS.AVAILABLE
-        ? { msl: sample.orthometricHeightMeters, ellipsoid: sample.ellipsoidHeightMeters }
-        : null);
-    });
-  }, [viewer, showElevation, live.lat, live.lng]);
-  const liveEllipsoidHeight = operatorMslToEllipsoidMeters(live.altitude, live.lat, live.lng);
-  const presentedLive = {
-    ...live,
-    lat: formatCoord(live.lat),
-    lng: formatCoord(live.lng),
-    altitude: datumMode === DATUM_DISPLAY_MODE.WGS84 && liveEllipsoidHeight != null
-      ? Number(liveEllipsoidHeight.toFixed(2))
-      : live.altitude,
-  };
-  const display = draft ?? presentedLive;
-  const isDirty = draft != null && (
-    String(draft.lat) !== String(presentedLive.lat) ||
-    String(draft.lng) !== String(presentedLive.lng) ||
-    String(draft.altitude) !== String(presentedLive.altitude)
-  );
-
-  const setField = (field, value) => setDraft(d => ({ ...(d ?? presentedLive), [field]: value }));
-
-  const commit = () => {
-    const lat = Number(draft.lat) || 0;
-    const lng = Number(draft.lng) || 0;
-    const enteredAltitude = Number(draft.altitude) || 0;
-    const altitude = datumMode === DATUM_DISPLAY_MODE.WGS84
-      ? ellipsoidToOperatorMslMeters(enteredAltitude, lat, lng) ?? enteredAltitude
-      : enteredAltitude;
-    const accepted = onCommit(index, { lat, lng, altitude });
-    if (accepted !== false) setDraft(null);
-  };
-  const [confirmArmed, triggerConfirm] = useConfirmAction(commit);
-  const cancelEdit = () => setDraft(null);
-  const ellipsoidHeight = datumMode === DATUM_DISPLAY_MODE.WGS84
-    ? Number(display.altitude) || 0
-    : operatorMslToEllipsoidMeters(
-        Number(display.altitude) || 0,
-        Number(display.lat) || 0,
-        Number(display.lng) || 0,
-      );
-  const mslHeight = datumMode === DATUM_DISPLAY_MODE.WGS84
-    ? ellipsoidToOperatorMslMeters(
-        Number(display.altitude) || 0,
-        Number(display.lat) || 0,
-        Number(display.lng) || 0,
-      )
-    : Number(display.altitude) || 0;
+function PointRow({
+  index,
+  label,
+  lat,
+  lng,
+  altitude,
+  elevationSample,
+  hasCommit,
+  hasPinpoint,
+  hasGoTo,
+  onCommit,
+  onPinpoint,
+  onGoTo,
+  showAltitude,
+  datumMode,
+  showElevation,
+  viewer,
+}) {
+  const draft = usePointDraft({
+    index,
+    lat,
+    lng,
+    altitude,
+    datumMode,
+    showAltitude,
+    canCommit: hasCommit,
+    onCommit,
+  });
+  const [confirmArmed, triggerConfirm] = useConfirmAction(draft.commit);
+  const canUpdate = draft.isDirty && draft.validation.valid && hasCommit;
+  const validationTitle = draft.validation.message || `Update ${label.toLowerCase()}`;
+  const rowClassName = [
+    "point-coordinate-row",
+    draft.isDirty ? "is-dirty" : "",
+    draft.isDirty && !draft.validation.valid ? "has-error" : "",
+  ].filter(Boolean).join(" ");
+  const livePoint = useMemo(() => ({ lat, lng, altitude }), [lat, lng, altitude]);
+  const groundText = elevationSample?.elevation
+    ? formatGroundElevation(elevationSample.elevation, datumMode)
+    : "N/A";
+  const hasGround = showElevation && viewer;
+  const hasMeta = hasGround || showAltitude;
+  const labelParts = useMemo(() => pointLabelParts(label), [label]);
 
   return (
-    <div style={{ border:"1px solid var(--c-border)", borderRadius:6, padding:8, background:"rgba(0,15,40,.4)" }}>
-      <div style={{ display:"flex", alignItems:"center", justifyContent:"space-between", marginBottom:5 }}>
-        <span style={{ fontSize:9.5, fontWeight:700, color:"var(--c-muted)" }}>{label}</span>
-        <div style={{ display:"flex", alignItems:"center", gap:4 }}>
-          {onGoTo && (
+    <article className={rowClassName}>
+      <div className="point-coordinate-row__grid">
+        <div className="point-coordinate-cell point-coordinate-cell--point">
+          <strong className="point-coordinate-row__point-title">
+            <span>{labelParts.prefix}</span>
+            {labelParts.suffix && <b>{labelParts.suffix}</b>}
+          </strong>
+        </div>
+
+        <PointInput
+          label="Lat"
+          value={draft.display.lat}
+          invalid={!!draft.validation.fieldErrors.lat}
+          title={draft.validation.fieldErrors.lat || "Latitude"}
+          ariaLabel={`${label} latitude`}
+          cellClassName="point-coordinate-cell--lat"
+          onChange={value => draft.setField("lat", value)}
+        />
+        <PointInput
+          label="Lon"
+          value={draft.display.lng}
+          invalid={!!draft.validation.fieldErrors.lng}
+          title={draft.validation.fieldErrors.lng || "Longitude"}
+          ariaLabel={`${label} longitude`}
+          cellClassName="point-coordinate-cell--lon"
+          onChange={value => draft.setField("lng", value)}
+        />
+
+        <div className="point-coordinate-cell point-coordinate-cell--actions">
+          {hasGoTo && (
             <button
               type="button"
-              className="point-row__pin-btn"
-              onClick={() => onGoTo(index, live)}
-              title={`Focus the camera on ${label.toLowerCase()}`}
+              className="point-coordinate-row__icon-btn"
+              onClick={() => onGoTo(index, livePoint)}
+              title={`Focus camera on ${label.toLowerCase()}`}
+              aria-label={`Focus camera on ${label.toLowerCase()}`}
             >
-              <Icon name="locate" size={10}/> Go To
+              <Icon name="locate" size={12}/>
             </button>
           )}
-          <button
-            type="button"
-            className="point-row__pin-btn"
-            onClick={() => onPinpoint(index)}
-            title={`Click a new location on the map for ${label.toLowerCase()}`}
-          >
-            <Icon name="target" size={10}/> Pin on Map
-          </button>
-        </div>
-      </div>
-
-      <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr", gap:6, marginBottom:5 }}>
-        <input type="number" step="0.000001" value={display.lat}
-          onChange={e => setField("lat", e.target.value)} style={smallInputStyle} title="Latitude"/>
-        <input type="number" step="0.000001" value={display.lng}
-          onChange={e => setField("lng", e.target.value)} style={smallInputStyle} title="Longitude"/>
-      </div>
-
-      {((showElevation && viewer) || showAltitude) && (
-        <div style={{
-          display:"flex", flexDirection:"column", gap:3,
-          borderTop:"1px solid var(--c-border)", paddingTop:4, marginBottom: isDirty ? 5 : 0,
-        }}>
-          {/* Read-only real terrain height at this point — NOT the same thing
-              as the editable altitude below (that's the planned/configured
-              value for this point, independent of the ground under it).
-              Label-beside-value (not label-above-value) keeps both fields to
-              one line each; the label itself still keeps them from reading
-              as duplicate/conflicting numbers. */}
-          {showElevation && viewer && (
-            <div style={{ display:"flex", alignItems:"center", gap:6 }}>
-              <span style={fieldLabelStyle}>Ground Elev.</span>
-              <span style={{ fontSize:10, fontFamily:"var(--font-mono)", color:"var(--c-text)" }}>
-                {groundElevation
-                  ? formatDatumAltitude(groundElevation.msl, groundElevation.ellipsoid, datumMode) ?? "—"
-                  : "—"}
-              </span>
-            </div>
-          )}
-
-          {showAltitude && (
-            <div style={{ display:"flex", alignItems:"center", gap:6 }}>
-              <span style={fieldLabelStyle}>Altitude</span>
-              <input type="number" value={display.altitude}
-                onChange={e => setField("altitude", e.target.value)} style={altitudeInputStyle}
-                title={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "WGS84 ellipsoid height (m)" : "Altitude above mean sea level (EGM96, m)"}/>
-              <span style={{ fontSize:9, color:"var(--c-muted)", whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>
-                {datumMode === DATUM_DISPLAY_MODE.WGS84
-                  ? `m WGS84 h${mslHeight == null ? "" : ` · EGM96 ${mslHeight.toFixed(0)}m`}`
-                  : datumMode === DATUM_DISPLAY_MODE.EGM96
-                    ? "m MSL EGM96"
-                    : `m MSL EGM96 · WGS84 h ${ellipsoidHeight == null ? "—" : `${ellipsoidHeight.toFixed(0)}m`}`}
-              </span>
-            </div>
+          {hasPinpoint && (
+            <button
+              type="button"
+              className="point-coordinate-row__icon-btn"
+              onClick={() => onPinpoint(index)}
+              title={`Pin ${label.toLowerCase()} on map`}
+              aria-label={`Pin ${label.toLowerCase()} on map`}
+            >
+              <Icon name="target" size={12}/>
+            </button>
           )}
         </div>
-      )}
 
-      {isDirty && (
-        <div style={{ display:"flex", gap:6, marginTop:6 }}>
-          <button type="button" className="btn" style={{ flex:1, padding:"4px 8px", fontSize:10.5 }} onClick={triggerConfirm}>
-            <Icon name="check" size={10}/> {confirmArmed ? "Confirm Update?" : "Update Point"}
-          </button>
-          <button type="button" className="btn" style={{ padding:"4px 8px", fontSize:10.5 }} onClick={cancelEdit} title="Discard this edit">
-            <Icon name="close" size={10}/>
-          </button>
-        </div>
-      )}
-    </div>
+        {hasMeta && (
+          <>
+            {hasGround && (
+              <div className={`point-coordinate-cell point-coordinate-cell--metric point-coordinate-cell--ground${showAltitude ? "" : " is-wide"}`}>
+                <span>Ground</span>
+                <strong>{groundText}</strong>
+              </div>
+            )}
+
+            {showAltitude && (
+              <label className={`point-coordinate-cell point-coordinate-cell--field point-coordinate-cell--altitude-msl${draft.validation.fieldErrors.altitudeMsl ? " has-error" : ""}`}>
+                <span>Alt MSL</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  className="point-coordinate-cell__input"
+                  value={draft.display.altitudeMsl}
+                  onChange={event => draft.setField("altitudeMsl", event.target.value)}
+                  title={draft.validation.fieldErrors.altitudeMsl || "Altitude above mean sea level in meters"}
+                  aria-label={`${label} altitude MSL`}
+                  aria-invalid={draft.validation.fieldErrors.altitudeMsl ? "true" : undefined}
+                />
+              </label>
+            )}
+
+            {showAltitude && (
+              <label className={`point-coordinate-cell point-coordinate-cell--field point-coordinate-cell--altitude-wgs84${draft.validation.fieldErrors.altitudeWgs84 ? " has-error" : ""}`}>
+                <span>Alt WGS84</span>
+                <input
+                  type="number"
+                  inputMode="decimal"
+                  step="any"
+                  className="point-coordinate-cell__input"
+                  value={draft.display.altitudeWgs84}
+                  onChange={event => draft.setField("altitudeWgs84", event.target.value)}
+                  title={draft.validation.fieldErrors.altitudeWgs84 || "WGS84 height in meters"}
+                  aria-label={`${label} altitude WGS84`}
+                  aria-invalid={draft.validation.fieldErrors.altitudeWgs84 ? "true" : undefined}
+                />
+              </label>
+            )}
+
+            {showAltitude && (
+              <div className="point-coordinate-cell point-coordinate-cell--datum">
+                <span>Datum</span>
+                <strong>{altitudeDatumText()}</strong>
+              </div>
+            )}
+          </>
+        )}
+
+        {draft.isDirty && (
+          <div className="point-coordinate-cell point-coordinate-cell--edit">
+            <button
+              type="button"
+              className="btn point-coordinate-row__update-btn"
+              onClick={triggerConfirm}
+              disabled={!canUpdate}
+              title={validationTitle}
+            >
+              <Icon name="check" size={11}/>
+              {confirmArmed ? "Confirm" : "Update"}
+            </button>
+            <button
+              type="button"
+              className="point-coordinate-row__discard-btn"
+              onClick={draft.cancel}
+              title="Discard edit"
+              aria-label={`Discard edit for ${label.toLowerCase()}`}
+            >
+              <Icon name="close" size={11}/>
+            </button>
+          </div>
+        )}
+      </div>
+    </article>
   );
 }
 
-const smallInputStyle = {
-  width: "100%", background: "rgba(0,15,40,0.8)", border: "1px solid var(--c-border)",
-  borderRadius: 4, color: "var(--c-text)", fontFamily: "var(--font-mono)", fontSize: 10.5,
-  padding: "4px 6px",
-};
+const MemoPointRow = memo(PointRow, (previous, next) => (
+  previous.index === next.index
+  && previous.label === next.label
+  && Object.is(previous.lat, next.lat)
+  && Object.is(previous.lng, next.lng)
+  && Object.is(previous.altitude, next.altitude)
+  && previous.elevationSample === next.elevationSample
+  && previous.hasCommit === next.hasCommit
+  && previous.hasPinpoint === next.hasPinpoint
+  && previous.hasGoTo === next.hasGoTo
+  && previous.showAltitude === next.showAltitude
+  && previous.datumMode === next.datumMode
+  && previous.showElevation === next.showElevation
+  && previous.viewer === next.viewer
+));
 
-// Fixed width so "Ground Elev." and "Altitude" (different lengths) still
-// line up their values in a common column — label-beside-value keeps each
-// field to one line instead of the label-above-value stack this replaced.
-const fieldLabelStyle = {
-  fontSize: 8.5, fontWeight: 700, color: "var(--c-muted)",
-  textTransform: "uppercase", letterSpacing: ".04em",
-  minWidth: 56, flexShrink: 0,
-};
+function PointInput({ label, value, invalid, title, ariaLabel, cellClassName = "", onChange }) {
+  return (
+    <label className={`point-coordinate-cell point-coordinate-cell--field ${cellClassName}${invalid ? " has-error" : ""}`.trim()}>
+      <span>{label}</span>
+      <input
+        type="number"
+        inputMode="decimal"
+        step="any"
+        className="point-coordinate-cell__input"
+        value={value}
+        onChange={event => onChange(event.target.value)}
+        title={title}
+        aria-label={ariaLabel}
+        aria-invalid={invalid ? "true" : undefined}
+      />
+    </label>
+  );
+}
 
-const altitudeInputStyle = {
-  ...smallInputStyle,
-  width: 60, flexShrink: 0,
-};
+function usePointDraft({ index, lat, lng, altitude, datumMode, showAltitude, canCommit, onCommit }) {
+  const [draft, setDraft] = useState(null);
+  const presentedLive = useMemo(
+    () => toPresentedLivePoint(lat, lng, altitude, datumMode),
+    [altitude, datumMode, lat, lng],
+  );
+  const display = draft ?? presentedLive;
+  const validation = useMemo(
+    () => validateDisplayPoint(display, showAltitude, presentedLive),
+    [display, presentedLive, showAltitude],
+  );
+  const isDirty = draft != null && !sameDisplayPoint(draft, presentedLive);
+  const setField = useCallback((field, value) => {
+    setDraft(current => updateDraftField(current ?? presentedLive, field, value));
+  }, [presentedLive]);
+  const cancel = useCallback(() => setDraft(null), []);
+  const commit = useCallback(() => {
+    if (!canCommit || !isDirty || !validation.valid) return false;
+    const accepted = onCommit(index, {
+      lat: validation.lat,
+      lng: validation.lng,
+      altitude: validation.altitudeMsl,
+    });
+    if (accepted !== false) setDraft(null);
+    return accepted;
+  }, [canCommit, index, isDirty, onCommit, validation]);
+
+  return { display, validation, isDirty, setField, cancel, commit };
+}
+
+function usePointElevations(viewer, points, enabled) {
+  const [samplesByIndex, setSamplesByIndex] = useState([]);
+  const requestSequenceRef = useRef(0);
+  const providerRef = useRef(null);
+  const cacheRef = useRef(new Map());
+  const provider = viewer?.terrainProvider ?? null;
+  const coordinateSignature = buildTerrainCoordinateSignature(points);
+
+  useEffect(() => {
+    const requestId = ++requestSequenceRef.current;
+    if (providerRef.current !== provider) {
+      providerRef.current = provider;
+      cacheRef.current = new Map();
+    }
+    const entries = parseTerrainCoordinateSignature(coordinateSignature);
+
+    if (!viewer || !enabled) {
+      setSamplesByIndex(previous => previous.length === 0 ? previous : []);
+      return undefined;
+    }
+
+    const missingByKey = new Map();
+    entries.forEach(entry => {
+      if (!entry || cacheRef.current.has(entry.key)) return;
+      const queued = missingByKey.get(entry.key);
+      if (queued) queued.indices.push(entry.index);
+      else missingByKey.set(entry.key, { ...entry, indices: [entry.index] });
+    });
+
+    setSamplesByIndex(previous => {
+      let changed = previous.length !== entries.length;
+      const next = Array(entries.length).fill(null);
+
+      entries.forEach(entry => {
+        if (!entry) return;
+        const cached = cacheRef.current.get(entry.key);
+        if (cached) {
+          next[entry.index] = cached;
+        } else if (previous[entry.index]?.key === entry.key) {
+          next[entry.index] = previous[entry.index];
+        } else {
+          next[entry.index] = { key: entry.key, elevation: null };
+        }
+        if (next[entry.index] !== previous[entry.index]) changed = true;
+      });
+
+      return changed ? next : previous;
+    });
+
+    const missingEntries = [...missingByKey.values()];
+    if (missingEntries.length === 0) return undefined;
+
+    let cancelled = false;
+    let cursor = 0;
+    const timerId = setTimeout(() => {
+      const workerCount = Math.min(TERRAIN_SAMPLE_CONCURRENCY, missingEntries.length);
+      const workers = Array.from({ length: workerCount }, async () => {
+        while (!cancelled && cursor < missingEntries.length) {
+          const entry = missingEntries[cursor];
+          cursor += 1;
+          const sample = await sampleTerrainHeight(viewer, [entry.lat, entry.lng]);
+          if (cancelled || requestId !== requestSequenceRef.current) return;
+          const nextSample = {
+            key: entry.key,
+            elevation: sample.status === TERRAIN_SAMPLE_STATUS.AVAILABLE
+              ? {
+                  msl: sample.orthometricHeightMeters,
+                  ellipsoid: sample.ellipsoidHeightMeters,
+                }
+              : null,
+          };
+          cacheRef.current.set(entry.key, nextSample);
+          setSamplesByIndex(previous => {
+            let changed = false;
+            const next = previous.slice();
+            entry.indices.forEach(index => {
+              if (next[index]?.key === entry.key) {
+                next[index] = nextSample;
+                changed = true;
+              }
+            });
+            return changed ? next : previous;
+          });
+        }
+      });
+      void Promise.all(workers);
+    }, TERRAIN_SAMPLE_DEBOUNCE_MS);
+
+    return () => {
+      cancelled = true;
+      clearTimeout(timerId);
+    };
+  }, [coordinateSignature, enabled, provider, viewer]);
+
+  return samplesByIndex;
+}
+
+function useLatestCallback(callback) {
+  const callbackRef = useRef(callback);
+  callbackRef.current = callback;
+  return useCallback((...args) => {
+    if (typeof callbackRef.current !== "function") return undefined;
+    return callbackRef.current(...args);
+  }, []);
+}
+
+function toPresentedLivePoint(lat, lng, altitude, datumMode) {
+  const numericLat = Number(lat);
+  const numericLng = Number(lng);
+  const numericAltitudeMsl = Number(altitude);
+  const ellipsoidAltitude = operatorMslToEllipsoidMeters(numericAltitudeMsl, numericLat, numericLng);
+  const altitudeMsl = formatAltitudeInput(numericAltitudeMsl);
+  const altitudeWgs84 = ellipsoidAltitude != null
+    ? formatAltitudeInput(ellipsoidAltitude)
+    : altitudeMsl;
+
+  return {
+    lat: formatCoordinateInput(numericLat),
+    lng: formatCoordinateInput(numericLng),
+    altitudeMsl,
+    altitudeWgs84,
+    altitudeSource: datumMode === DATUM_DISPLAY_MODE.WGS84 ? "wgs84" : "msl",
+  };
+}
+
+function validateDisplayPoint(display, showAltitude, presentedLive) {
+  const fieldErrors = {};
+  const lat = parseInputNumber(display.lat);
+  const lng = parseInputNumber(display.lng);
+  const altitudeMsl = showAltitude
+    ? parseInputNumber(display.altitudeMsl)
+    : parseInputNumber(presentedLive.altitudeMsl) || 0;
+  const altitudeWgs84 = showAltitude
+    ? parseInputNumber(display.altitudeWgs84)
+    : parseInputNumber(presentedLive.altitudeWgs84) || 0;
+
+  if (!Number.isFinite(lat)) fieldErrors.lat = "Latitude must be a number";
+  else if (lat < -90 || lat > 90) fieldErrors.lat = "Latitude must be between -90 and 90";
+
+  if (!Number.isFinite(lng)) fieldErrors.lng = "Longitude must be a number";
+  else if (lng < -180 || lng > 180) fieldErrors.lng = "Longitude must be between -180 and 180";
+
+  if (showAltitude && !Number.isFinite(altitudeMsl)) {
+    fieldErrors.altitudeMsl = "MSL altitude must be a number";
+  }
+  if (showAltitude && !Number.isFinite(altitudeWgs84)) {
+    fieldErrors.altitudeWgs84 = "WGS84 altitude must be a number";
+  }
+
+  const message = fieldErrors.lat || fieldErrors.lng || fieldErrors.altitudeMsl || fieldErrors.altitudeWgs84 || "";
+  return {
+    valid: !message,
+    message,
+    fieldErrors,
+    lat,
+    lng,
+    altitudeMsl: Number.isFinite(altitudeMsl) ? altitudeMsl : 0,
+    altitudeWgs84: Number.isFinite(altitudeWgs84) ? altitudeWgs84 : 0,
+  };
+}
+
+function sameDisplayPoint(a, b) {
+  return String(a.lat) === String(b.lat)
+    && String(a.lng) === String(b.lng)
+    && String(a.altitudeMsl) === String(b.altitudeMsl)
+    && String(a.altitudeWgs84) === String(b.altitudeWgs84);
+}
+
+function updateDraftField(current, field, value) {
+  const next = { ...current, [field]: value };
+  if (field === "altitudeMsl") {
+    next.altitudeSource = "msl";
+    syncAltitudeFromMsl(next);
+  } else if (field === "altitudeWgs84") {
+    next.altitudeSource = "wgs84";
+    syncAltitudeFromWgs84(next);
+  } else if (field === "lat" || field === "lng") {
+    if (next.altitudeSource === "wgs84") syncAltitudeFromWgs84(next);
+    else syncAltitudeFromMsl(next);
+  }
+  return next;
+}
+
+function syncAltitudeFromMsl(draft) {
+  const altitudeMsl = parseInputNumber(draft.altitudeMsl);
+  const lat = parseInputNumber(draft.lat);
+  const lng = parseInputNumber(draft.lng);
+  if (!Number.isFinite(altitudeMsl) || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  const altitudeWgs84 = operatorMslToEllipsoidMeters(altitudeMsl, lat, lng);
+  if (altitudeWgs84 != null) draft.altitudeWgs84 = formatAltitudeInput(altitudeWgs84);
+}
+
+function syncAltitudeFromWgs84(draft) {
+  const altitudeWgs84 = parseInputNumber(draft.altitudeWgs84);
+  const lat = parseInputNumber(draft.lat);
+  const lng = parseInputNumber(draft.lng);
+  if (!Number.isFinite(altitudeWgs84) || !Number.isFinite(lat) || !Number.isFinite(lng)) return;
+  const altitudeMsl = ellipsoidToOperatorMslMeters(altitudeWgs84, lat, lng);
+  if (altitudeMsl != null) draft.altitudeMsl = formatAltitudeInput(altitudeMsl);
+}
+
+function formatCoordinateInput(value) {
+  return Number.isFinite(value) ? value.toFixed(COORDINATE_DECIMALS) : "";
+}
+
+function formatAltitudeInput(value) {
+  if (!Number.isFinite(value)) return "0";
+  if (Number.isInteger(value)) return String(value);
+  return String(Number(value.toFixed(2)));
+}
+
+function parseInputNumber(value) {
+  if (value === "" || value == null) return NaN;
+  const parsed = Number(value);
+  return Number.isFinite(parsed) ? parsed : NaN;
+}
+
+function altitudeDatumText() {
+  return "MSL EGM96 | WGS84 h";
+}
+
+function formatGroundElevation(elevation, datumMode) {
+  if (datumMode === DATUM_DISPLAY_MODE.WGS84) {
+    return elevation.ellipsoid == null ? "N/A" : `${Math.round(elevation.ellipsoid)} m`;
+  }
+  if (datumMode === DATUM_DISPLAY_MODE.EGM96) {
+    return elevation.msl == null ? "N/A" : `${Math.round(elevation.msl)} m`;
+  }
+  if (elevation.msl == null || elevation.ellipsoid == null) return "N/A";
+  return `${Math.round(elevation.msl)} / ${Math.round(elevation.ellipsoid)} m`;
+}
+
+function pointLabelParts(label) {
+  const match = String(label).match(/^(.*?)(?:\s+(\d+))?$/);
+  return {
+    prefix: match?.[1] || label,
+    suffix: match?.[2] || "",
+  };
+}
+
+function terrainCacheKey(lat, lng) {
+  return `${lat.toFixed(TERRAIN_CACHE_DECIMALS)},${lng.toFixed(TERRAIN_CACHE_DECIMALS)}`;
+}
+
+function buildTerrainCoordinateSignature(points) {
+  return points.map((point, index) => {
+    const lat = Number(point?.lat);
+    const lng = Number(point?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return `${index};invalid`;
+    return `${index};${lat};${lng};${terrainCacheKey(lat, lng)}`;
+  }).join("|");
+}
+
+function parseTerrainCoordinateSignature(signature) {
+  if (!signature) return [];
+  return signature.split("|").map(chunk => {
+    const [indexText, latText, lngText, key] = chunk.split(";");
+    const index = Number(indexText);
+    const lat = Number(latText);
+    const lng = Number(lngText);
+    if (!Number.isInteger(index) || !Number.isFinite(lat) || !Number.isFinite(lng) || !key) {
+      return null;
+    }
+    return { index, lat, lng, key };
+  });
+}

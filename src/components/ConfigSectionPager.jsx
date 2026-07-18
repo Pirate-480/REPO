@@ -83,7 +83,7 @@ export function ConfigSection({ icon, title, children }) {
 export function DetailFormRow({ label, children, className = "" }) {
   return (
     <div className={`detail-form-row ${className}`.trim()}>
-      <div className="detail-form-row__label">{label}</div>
+      {label && <div className="detail-form-row__label">{label}</div>}
       {children}
     </div>
   );

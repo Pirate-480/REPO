@@ -404,10 +404,11 @@ function edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMo
     title: `Edges (${points.length})`,
     icon: "poly-shape",
     content: (
-      <FormRow label={`Edges (${points.length})`}>
+      <FormRow>
         <PointCoordinateList
           points={points}
           pointLabel="Vertex"
+          title={`Edges (${points.length})`}
           onCommitPoint={commitPoint}
           onRequestPinpoint={requestPinpoint}
           onGoToPoint={goToPoint}

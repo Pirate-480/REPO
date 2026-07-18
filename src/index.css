@@ -1854,19 +1854,246 @@ div.hud-cfg-rules-info__note {
    bulunduğu butonun/etiketin rengini otomatik devralır. ── */
 .icon { flex-shrink: 0; display: inline-block; vertical-align: middle; }
 
-/* ── Point-row "Pin on Map" (PointCoordinateList.jsx) — small ghost button,
-   same visual language as .quick-select-btn but compact enough for a row
-   header. ── */
-.point-row__pin-btn {
-  display:flex; align-items:center; gap:4px;
-  padding:3px 7px; border:1px solid var(--c-border); border-radius:4px;
-  background: color-mix(in srgb, var(--c-accent) 10%, transparent);
-  color: var(--c-muted); font-size:9.5px; font-weight:700; cursor:pointer;
-  font-family:var(--font-ui); white-space:nowrap; transition: all .15s;
+.point-coordinate-shell {
+  display:grid;
+  gap:5px;
+  min-width:0;
 }
-.point-row__pin-btn:hover {
-  background: color-mix(in srgb, var(--c-accent) 24%, transparent);
-  border-color: var(--c-accent); color: var(--c-text);
+.point-coordinate-shell__header {
+  display:flex;
+  align-items:center;
+  min-width:0;
+  min-height:24px;
+  padding:0 0 4px;
+  border-bottom:1px solid color-mix(in srgb, var(--c-border) 74%, transparent);
+}
+.point-coordinate-shell__header > span {
+  min-width:0;
+  overflow:hidden;
+  color:#b0bcc4;
+  font:850 9.5px/1 var(--font-mono);
+  letter-spacing:.12em;
+  text-overflow:ellipsis;
+  text-transform:uppercase;
+  white-space:nowrap;
+}
+
+/* PointCoordinateList.jsx: compact live coordinate editor used by routes,
+   zones, and measurements. Rows are dense because the map remains the primary
+   editing surface; the list is for exact numeric edits and point actions. */
+.point-coordinate-list {
+  display:flex;
+  flex-direction:column;
+  gap:6px;
+  max-height:var(--point-coordinate-list-max-height, 260px);
+  overflow-y:auto;
+  padding-right:2px;
+}
+.point-coordinate-row {
+  min-width:0;
+  padding:0;
+  border:1px solid color-mix(in srgb, var(--c-border) 78%, transparent);
+  border-left:2px solid color-mix(in srgb, var(--c-border-strong) 68%, transparent);
+  background:linear-gradient(180deg, rgba(7,13,18,.78), rgba(4,8,12,.52));
+}
+.point-coordinate-row.is-dirty {
+  border-color:color-mix(in srgb, var(--c-accent) 34%, var(--c-border));
+  border-left-color:var(--c-accent);
+  background:linear-gradient(180deg, color-mix(in srgb, var(--c-accent) 8%, rgba(7,13,18,.78)), rgba(4,8,12,.56));
+}
+.point-coordinate-row.has-error {
+  border-color:color-mix(in srgb, var(--c-danger) 56%, var(--c-border));
+  border-left-color:var(--c-danger);
+}
+.point-coordinate-row__grid {
+  display:grid;
+  grid-template-columns:58px minmax(0, 1fr) minmax(0, 1fr) 52px;
+  min-width:0;
+}
+.point-coordinate-cell {
+  display:grid;
+  align-content:center;
+  gap:3px;
+  min-width:0;
+  padding:0 7px;
+  min-height:34px;
+  border-right:1px solid color-mix(in srgb, var(--c-border) 58%, transparent);
+  border-bottom:1px solid color-mix(in srgb, var(--c-border) 58%, transparent);
+  background:rgba(0,0,0,.12);
+  transition:background-color .12s, box-shadow .12s;
+}
+.point-coordinate-cell > span {
+  min-width:0;
+  overflow:hidden;
+  color:var(--c-muted);
+  font:800 7.5px/1 var(--font-mono);
+  letter-spacing:.08em;
+  text-overflow:ellipsis;
+  text-transform:uppercase;
+  white-space:nowrap;
+}
+.point-coordinate-cell strong {
+  min-width:0;
+  overflow:hidden;
+  color:#d8e0e4;
+  font:800 10.75px/1.05 var(--font-mono);
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.point-coordinate-cell--point {
+  grid-column:1 / 4;
+  grid-row:1;
+  min-height:28px;
+  background:rgba(255,255,255,.018);
+}
+.point-coordinate-cell--point strong {
+  color:#a3b0b8;
+  font-size:10px;
+  letter-spacing:.04em;
+}
+.point-coordinate-row__point-title {
+  display:flex;
+  align-items:baseline;
+  gap:5px;
+  min-width:0;
+  line-height:1;
+}
+.point-coordinate-row__point-title span {
+  min-width:0;
+  overflow:hidden;
+  text-overflow:ellipsis;
+  white-space:nowrap;
+}
+.point-coordinate-row__point-title b {
+  color:#d8e0e4;
+  font-size:12.5px;
+  line-height:.9;
+}
+.point-coordinate-cell--lat {
+  grid-column:1 / 3;
+  grid-row:2;
+}
+.point-coordinate-cell--lon {
+  grid-column:3 / -1;
+  grid-row:2;
+}
+.point-coordinate-cell--field {
+  grid-template-rows:auto minmax(0, 1fr);
+}
+.point-coordinate-cell--field:focus-within {
+  background:#071218;
+  box-shadow:inset 0 -2px 0 color-mix(in srgb, var(--c-accent) 68%, var(--c-border-strong));
+}
+.point-coordinate-cell--field.has-error {
+  box-shadow:inset 0 -2px 0 color-mix(in srgb, var(--c-danger) 76%, var(--c-border));
+}
+.point-coordinate-cell__input {
+  width:100%;
+  min-width:0;
+  height:18px;
+  border:0;
+  background:transparent;
+  color:#d9e1e5;
+  padding:0;
+  font:800 11.25px/1 var(--font-mono);
+}
+.point-coordinate-cell__input:focus,
+.point-coordinate-cell__input:focus-visible {
+  outline:none;
+}
+.point-coordinate-cell.has-error .point-coordinate-cell__input {
+  color:#ffd8dc;
+}
+.point-coordinate-cell__input::-webkit-outer-spin-button,
+.point-coordinate-cell__input::-webkit-inner-spin-button {
+  margin:0;
+  -webkit-appearance:none;
+}
+.point-coordinate-cell__input[type="number"] {
+  appearance:textfield;
+  -moz-appearance:textfield;
+}
+.point-coordinate-cell--actions {
+  grid-column:4 / -1;
+  grid-row:1;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:3px;
+  padding-inline:4px;
+}
+.point-coordinate-row__icon-btn,
+.point-coordinate-row__discard-btn {
+  display:inline-flex;
+  align-items:center;
+  justify-content:center;
+  width:21px;
+  height:22px;
+  padding:0;
+  border:1px solid color-mix(in srgb, var(--c-border) 82%, transparent);
+  background:rgba(0,0,0,.12);
+  color:var(--c-muted);
+  cursor:pointer;
+  transition:border-color .12s, background-color .12s, color .12s;
+}
+.point-coordinate-row__icon-btn:hover,
+.point-coordinate-row__discard-btn:hover {
+  border-color:var(--c-accent);
+  background:color-mix(in srgb, var(--c-accent) 11%, transparent);
+  color:var(--c-text);
+}
+.point-coordinate-cell--metric {
+  min-height:30px;
+}
+.point-coordinate-cell--ground {
+  grid-column:1 / -1;
+  grid-row:3;
+}
+.point-coordinate-cell--ground.is-wide {
+  grid-column:1 / -1;
+}
+.point-coordinate-cell--altitude-msl {
+  grid-column:1 / 3;
+  grid-row:4;
+}
+.point-coordinate-cell--altitude-wgs84 {
+  grid-column:3 / -1;
+  grid-row:4;
+}
+.point-coordinate-cell--datum {
+  grid-column:1 / -1;
+  grid-row:5;
+  grid-template-columns:58px minmax(0, 1fr);
+  align-items:center;
+  min-height:24px;
+  gap:0;
+  background:rgba(255,255,255,.018);
+}
+.point-coordinate-cell--datum strong {
+  color:#8f9da6;
+  font:800 9px/1.1 var(--font-mono);
+  letter-spacing:.02em;
+  text-transform:uppercase;
+  white-space:normal;
+}
+.point-coordinate-cell--edit {
+  grid-column:1 / -1;
+  grid-row:6;
+  display:grid;
+  grid-template-columns:minmax(0, 1fr) 22px;
+  align-items:center;
+  gap:6px;
+  min-height:30px;
+}
+.point-coordinate-row__update-btn {
+  min-height:23px;
+  padding:0 8px;
+  font-size:10.75px;
+  line-height:1;
+}
+.point-coordinate-row__update-btn:disabled {
+  opacity:.42;
+  cursor:not-allowed;
 }
 
 /* ── Scrollbars — thin, theme-driven, applied globally so every scrollable
@@ -2047,7 +2274,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .loiter-control__selection, .loiter-control__section,
 .loiter-control input[type="number"], .loiter-control select,
 .loiter-control__primary, .loiter-control__stop,
-.map-layer-status, .point-row__pin-btn { border-radius: 0; }
+.map-layer-status, .point-coordinate-row,
+.point-coordinate-row__icon-btn, .point-coordinate-row__discard-btn,
+.point-coordinate-cell__input { border-radius: 0; }
 .loiter-control__section { background: rgba(0, 0, 0, .14); }
 .loiter-control__primary:hover:not(:disabled), .loiter-control__stop:hover:not(:disabled) {
   border-color: currentColor;

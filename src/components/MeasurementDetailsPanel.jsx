@@ -113,10 +113,11 @@ export default function MeasurementDetailsPanel({
           </div>
         </FormRow>
 
-        <FormRow label={kind === "CIRCLE" ? "Center" : `Points (${points.length})`}>
+        <FormRow>
           <PointCoordinateList
             points={points}
             pointLabel={kind === "CIRCLE" ? "Center" : "Point"}
+            title={kind === "CIRCLE" ? "Center" : `Points (${points.length})`}
             onCommitPoint={commitPoint}
             onRequestPinpoint={requestPinpoint}
             onGoToPoint={goToPoint}
@@ -148,10 +149,12 @@ export default function MeasurementDetailsPanel({
 function FormRow({ label, children }) {
   return (
     <div style={{ marginBottom: 12 }}>
-      <div style={{
-        fontSize: 9, fontWeight: 700, letterSpacing: ".1em", color: "var(--c-muted)",
-        textTransform: "uppercase", marginBottom: 5,
-      }}>{label}</div>
+      {label && (
+        <div style={{
+          fontSize: 9, fontWeight: 700, letterSpacing: ".1em", color: "var(--c-muted)",
+          textTransform: "uppercase", marginBottom: 5,
+        }}>{label}</div>
+      )}
       {children}
     </div>
   );
