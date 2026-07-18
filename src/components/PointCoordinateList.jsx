@@ -169,40 +169,39 @@ function PointRow({ index, live, label, onCommit, onPinpoint, onGoTo, showAltitu
 
       {((showElevation && viewer) || showAltitude) && (
         <div style={{
-          display:"flex", flexDirection:"column", gap:6,
-          borderTop:"1px solid var(--c-border)", paddingTop:6, marginBottom: isDirty ? 6 : 0,
+          display:"flex", flexDirection:"column", gap:3,
+          borderTop:"1px solid var(--c-border)", paddingTop:4, marginBottom: isDirty ? 5 : 0,
         }}>
           {/* Read-only real terrain height at this point — NOT the same thing
               as the editable altitude below (that's the planned/configured
-              value for this point, independent of the ground under it). Its
-              own label + a visually distinct read-only value keeps the two
-              from reading as duplicate/conflicting numbers. */}
+              value for this point, independent of the ground under it).
+              Label-beside-value (not label-above-value) keeps both fields to
+              one line each; the label itself still keeps them from reading
+              as duplicate/conflicting numbers. */}
           {showElevation && viewer && (
-            <div>
-              <div style={fieldLabelStyle}>Ground Elevation</div>
-              <div style={{ fontSize:10.5, fontFamily:"var(--font-mono)", color:"var(--c-text)" }}>
+            <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+              <span style={fieldLabelStyle}>Ground Elev.</span>
+              <span style={{ fontSize:10, fontFamily:"var(--font-mono)", color:"var(--c-text)" }}>
                 {groundElevation
                   ? formatDatumAltitude(groundElevation.msl, groundElevation.ellipsoid, datumMode) ?? "—"
                   : "—"}
-              </div>
+              </span>
             </div>
           )}
 
           {showAltitude && (
-            <div>
-              <div style={fieldLabelStyle}>Altitude</div>
-              <div style={{ display:"flex", alignItems:"center", gap:6 }}>
-                <input type="number" value={display.altitude}
-                  onChange={e => setField("altitude", e.target.value)} style={smallInputStyle}
-                  title={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "WGS84 ellipsoid height (m)" : "Altitude above mean sea level (EGM96, m)"}/>
-                <span style={{ fontSize:9, color:"var(--c-muted)", whiteSpace:"nowrap" }}>
-                  {datumMode === DATUM_DISPLAY_MODE.WGS84
-                    ? `m WGS84 h${mslHeight == null ? "" : ` · EGM96 ${mslHeight.toFixed(0)}m`}`
-                    : datumMode === DATUM_DISPLAY_MODE.EGM96
-                      ? "m MSL EGM96"
-                      : `m MSL EGM96 · WGS84 h ${ellipsoidHeight == null ? "—" : `${ellipsoidHeight.toFixed(0)}m`}`}
-                </span>
-              </div>
+            <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+              <span style={fieldLabelStyle}>Altitude</span>
+              <input type="number" value={display.altitude}
+                onChange={e => setField("altitude", e.target.value)} style={altitudeInputStyle}
+                title={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "WGS84 ellipsoid height (m)" : "Altitude above mean sea level (EGM96, m)"}/>
+              <span style={{ fontSize:9, color:"var(--c-muted)", whiteSpace:"nowrap", overflow:"hidden", textOverflow:"ellipsis" }}>
+                {datumMode === DATUM_DISPLAY_MODE.WGS84
+                  ? `m WGS84 h${mslHeight == null ? "" : ` · EGM96 ${mslHeight.toFixed(0)}m`}`
+                  : datumMode === DATUM_DISPLAY_MODE.EGM96
+                    ? "m MSL EGM96"
+                    : `m MSL EGM96 · WGS84 h ${ellipsoidHeight == null ? "—" : `${ellipsoidHeight.toFixed(0)}m`}`}
+              </span>
             </div>
           )}
         </div>
@@ -228,7 +227,16 @@ const smallInputStyle = {
   padding: "4px 6px",
 };
 
+// Fixed width so "Ground Elev." and "Altitude" (different lengths) still
+// line up their values in a common column — label-beside-value keeps each
+// field to one line instead of the label-above-value stack this replaced.
 const fieldLabelStyle = {
   fontSize: 8.5, fontWeight: 700, color: "var(--c-muted)",
-  textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 3,
+  textTransform: "uppercase", letterSpacing: ".04em",
+  minWidth: 56, flexShrink: 0,
+};
+
+const altitudeInputStyle = {
+  ...smallInputStyle,
+  width: 60, flexShrink: 0,
 };
