@@ -281,6 +281,7 @@ export default function DrawingEditHandlesLayer({
     if (!viewer) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     let lastMoveAt = 0;
+    let lastHoverAt = 0;
     let lastPoint = null;
     let rejectedInvalidPoint = false;
     let previousInputsEnabled = true;
@@ -431,6 +432,20 @@ export default function DrawingEditHandlesLayer({
     handler.setInputAction((event) => {
       const drag = dragRef.current;
       if (!drag) {
+        // Hover-only path (deciding whether to show the GoTo button and
+        // which handle to highlight) — throttled to the same ~20Hz every
+        // other hover-detection pass in this app uses (ZoneDrawLayer/
+        // MeasureLayer's own cursor tracking, usePointerActions' target/
+        // marker hover). This one was the odd one out: it ran a full
+        // drillPick (up to 6 objects) on EVERY raw native mousemove with no
+        // throttle at all, so just moving the cursor anywhere near a
+        // route/zone/measurement made the GoTo button noticeably laggy to
+        // reposition and, on a high-poll-rate mouse, cost real frame time
+        // even when nothing was being dragged. A real drag's own handling
+        // below is untouched — grabbing a handle must stay instant.
+        const now = performance.now();
+        if (now - lastHoverAt < 50) return;
+        lastHoverAt = now;
         setHoveredHandle(event.endPosition);
         return;
       }
