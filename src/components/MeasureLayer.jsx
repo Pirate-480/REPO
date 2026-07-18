@@ -15,7 +15,7 @@ import {
   haversineMeters,
   polylineLengthMeters,
 } from "../engine/geometry.js";
-import { formatDistanceMeters, formatAreaM2 } from "../engine/formatters.js";
+import { formatDistanceMeters, formatAreaM2, formatDatumAltitude } from "../engine/formatters.js";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid, drawingAreaMeters } from "../engine/drawingGeometry.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
@@ -23,6 +23,7 @@ import {
   CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH, OPEN_EDGE_WIDTH,
   dashedLineMaterial, solidLineMaterial,
 } from "../engine/drawingLineStyle.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -141,6 +142,8 @@ export default function MeasureLayer({
   geometryMode,
   enforceBoundaryRules = true,
   onInvalid = () => {},
+  datumMode,
+  showElevation = true,
 }) {
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]);
@@ -156,6 +159,9 @@ export default function MeasureLayer({
   // kullanıcı çizerken (son tıktan imlece kadar) hiçbir mesafe/alan
   // gösterilmiyordu ("doğru çizerken metre hesabı yapılmıyor" şikayeti).
   const [hoverPoint, setHoverPoint] = useState(null);
+  // The hovering (not-yet-placed) point's elevation, both datums — see
+  // ZoneDrawLayer.jsx's identical hoverElevation.
+  const [hoverElevation, setHoverElevation] = useState(null);
   // Same "about to close" signal as ZoneDrawLayer.jsx's nearClose — AREA is
   // the only mode with a closed-ring finish, so this only applies there.
   const [nearClose, setNearClose] = useState(false);
@@ -167,6 +173,7 @@ export default function MeasureLayer({
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
     setHoverPoint(null);
+    setHoverElevation(null);
     setNearClose(false);
   }, [active, mode]);
 
@@ -183,19 +190,34 @@ export default function MeasureLayer({
     if (!viewer || !active) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     let lastHoverAt = 0;
+    // See ZoneDrawLayer.jsx's identical comment — async sampleTerrainHeight,
+    // not scene.globe.pick, is what actually reliably resolves elevation.
+    let requestSequence = 0;
     handler.setInputAction((e) => {
       const now = performance.now();
       if (now - lastHoverAt < 50) return;
       lastHoverAt = now;
       const picked = pickGroundLatLng(viewer, e.endPosition);
-      setHoverPoint(resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled));
+      const resolved = resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled);
+      setHoverPoint(resolved);
+      if (resolved && showElevation) {
+        const requestId = ++requestSequence;
+        sampleTerrainHeight(viewer, resolved).then(sample => {
+          if (requestId !== requestSequence) return;
+          setHoverElevation(sample.status === TERRAIN_SAMPLE_STATUS.AVAILABLE
+            ? { msl: sample.orthometricHeightMeters, ellipsoid: sample.ellipsoidHeightMeters }
+            : null);
+        });
+      } else {
+        setHoverElevation(null);
+      }
       setNearClose(
         mode === "AREA" && pointsRef.current.length >= 3 &&
         pixelDistance(viewer, pointsRef.current[0], e.endPosition) < CLOSE_HIT_PX
       );
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
-  }, [viewer, active, mode, snapEnabled, snapCandidates]);
+  }, [viewer, active, mode, snapEnabled, snapCandidates, showElevation]);
 
   const finish = (finalPoints) => {
     if (mode === "AREA" && !drawingAreaIsValid(finalPoints, geometryMode, enforceBoundaryRules)) return;
@@ -435,13 +457,23 @@ export default function MeasureLayer({
 
   // Canlı (henüz kaydedilmemiş) ölçüm etiketi — imleç son noktaya bağlı
   // olarak mesafe/alan/yarıçapı ANLIK gösterir.
+  // Appended to whichever live measurement label is active below — same
+  // datum-mode formatting as the bottom bar's CURSOR/ALT readout (see
+  // engine/formatters.js#formatDatumAltitude).
+  const altitudeSuffix = hoverElevation
+    ? (() => {
+        const text = formatDatumAltitude(hoverElevation.msl, hoverElevation.ellipsoid, datumMode);
+        return text ? ` · ALT ${text}` : "";
+      })()
+    : "";
+
   const liveLabelItems = [];
   if (active && hoverPoint) {
     if (mode === "CIRCLE" && points.length === 1) {
       const radius = haversineMeters(points[0], hoverPoint);
       liveLabelItems.push({
         id: "live-measure", anchor: hoverPoint,
-        label: `r=${formatDistanceMeters(radius)}`,
+        label: `r=${formatDistanceMeters(radius)}${altitudeSuffix}`,
         className: "cesium-measure-label cesium-measure-label--live",
       });
     } else if (mode === "AREA" && points.length >= 2) {
@@ -451,13 +483,13 @@ export default function MeasureLayer({
       // instead of redoing the self-intersection decomposition a second time.
       liveLabelItems.push({
         id: "live-measure", anchor: hoverPoint,
-        label: formatAreaM2(drawingAreaMeters(linePoints, geometryMode, enforceBoundaryRules)),
+        label: `${formatAreaM2(drawingAreaMeters(linePoints, geometryMode, enforceBoundaryRules))}${altitudeSuffix}`,
         className: "cesium-measure-label cesium-measure-label--live",
       });
     } else if (mode === "LINEAR" && points.length >= 1) {
       liveLabelItems.push({
         id: "live-measure", anchor: hoverPoint,
-        label: formatDistanceMeters(polylineLengthMeters(linePoints)),
+        label: `${formatDistanceMeters(polylineLengthMeters(linePoints))}${altitudeSuffix}`,
         className: "cesium-measure-label cesium-measure-label--live",
       });
     }

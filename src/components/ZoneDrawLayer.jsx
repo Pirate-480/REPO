@@ -16,7 +16,9 @@ import {
   CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH,
   dashedLineMaterial, solidLineMaterial,
 } from "../engine/drawingLineStyle.js";
+import { formatDatumAltitude } from "../engine/formatters.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -37,6 +39,8 @@ export default function ZoneDrawLayer({
   onInvalid = () => {},
   geometryMode,
   enforceBoundaryRules = true,
+  datumMode,
+  showElevation = true,
 }) {
   const previewColor = useMemo(() => Cesium.Color.fromCssColorString(
     (ZONE_KIND_DEFAULTS[activeKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED]).color,
@@ -44,6 +48,10 @@ export default function ZoneDrawLayer({
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]); // senkron okuma — onFinish'i setState updater'ı İÇİNDE çağırmamak için
   const [hoverPoint, setHoverPoint] = useState(null); // fare imlecinin anlık, henüz tıklanmamış konumu
+  // The hovering (not-yet-placed) point's elevation, both datums — so the
+  // operator can see terrain height change corner to corner while placing
+  // them, not just once the shape is finished and reopened for editing.
+  const [hoverElevation, setHoverElevation] = useState(null); // {msl, ellipsoid} | null
   const [nearClose, setNearClose] = useState(false); // imleç kapatma mesafesinde mi
 
   const onFinishRef = useRef(onFinish);
@@ -62,6 +70,7 @@ export default function ZoneDrawLayer({
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
     setHoverPoint(null);
+    setHoverElevation(null);
     setNearClose(false);
   }, [active]);
 
@@ -71,19 +80,38 @@ export default function ZoneDrawLayer({
     if (!viewer || !active) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     let lastHoverAt = 0;
+    // Elevation comes from sampleTerrainHeight (async, real terrain-data
+    // query — see useMapInteractions.js's identical CURSOR/ALT pattern),
+    // NOT scene.globe.pick's synchronous ray-hit — that only succeeds when
+    // the terrain tile under the cursor happens to already be loaded and
+    // rendered THIS frame, which made the altitude readout blank far more
+    // often than the always-reliable bottom-bar one it's meant to match.
+    // requestSequence guards against an out-of-order response (cursor moved
+    // on to a new point before an older sample resolved) overwriting a
+    // newer, still-pending or already-resolved one.
+    let requestSequence = 0;
     handler.setInputAction((e) => {
       const now = performance.now();
       if (now - lastHoverAt < 50) return;
       lastHoverAt = now;
       const picked = pickGroundLatLng(viewer, e.endPosition);
-      setHoverPoint(resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled));
+      const resolved = resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled);
+      setHoverPoint(resolved);
       setNearClose(
         pointsRef.current.length >= 3 &&
         pixelDistance(viewer, pointsRef.current[0], e.endPosition) < CLOSE_HIT_PX
       );
+      if (!resolved || !showElevation) { setHoverElevation(null); return; }
+      const requestId = ++requestSequence;
+      sampleTerrainHeight(viewer, resolved).then(sample => {
+        if (requestId !== requestSequence) return;
+        setHoverElevation(sample.status === TERRAIN_SAMPLE_STATUS.AVAILABLE
+          ? { msl: sample.orthometricHeightMeters, ellipsoid: sample.ellipsoidHeightMeters }
+          : null);
+      });
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
-  }, [viewer, active, snapEnabled, snapCandidates]);
+  }, [viewer, active, snapEnabled, snapCandidates, showElevation]);
 
   // Kapanış tek giriş noktası — ilk noktaya tıklama, çift tık, Enter ve Close
   // Zone butonunun hepsi buraya gelir. Self-crossing boundaries are accepted
@@ -309,9 +337,25 @@ export default function ZoneDrawLayer({
 
   const canClose = drawingAreaIsValid(points, geometryMode, enforceBoundaryRules);
 
+  // Live altitude readout for the point about to be placed — same datum-mode
+  // formatting as the bottom bar's CURSOR/ALT readout (see
+  // engine/formatters.js#formatDatumAltitude), so a corner's height reads
+  // consistently everywhere in the app.
+  const liveLabelItems = [];
+  if (active && hoverPoint && hoverElevation) {
+    const altitudeText = formatDatumAltitude(hoverElevation.msl, hoverElevation.ellipsoid, datumMode);
+    if (altitudeText) {
+      liveLabelItems.push({
+        id: "live-zone-altitude", anchor: hoverPoint,
+        label: `ALT ${altitudeText}`,
+        className: "cesium-measure-label cesium-measure-label--live",
+      });
+    }
+  }
+
   return (
     <>
-      <CesiumLabelOverlay viewer={viewer} items={labelItems} />
+      <CesiumLabelOverlay viewer={viewer} items={[...labelItems, ...liveLabelItems]} />
       {active && (
         <div className="zone-draw-controls" onPointerDown={event => event.stopPropagation()}>
           <div className="zone-draw-controls__status">

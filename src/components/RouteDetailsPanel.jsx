@@ -46,6 +46,8 @@ export default function RouteDetailsPanel({
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
   pinpointCameraMode = PINPOINT_CAMERA_MODE.CONTEXT,
   reviewMode = false, canUndo = false, canRedo = false, onUndo = () => {}, onRedo = () => {},
+  viewer = null,
+  showElevation = true,
 }) {
   const [name, setName] = useState(route.properties.name || "");
   const [pinned, setPinned] = useState(true);
@@ -146,6 +148,8 @@ export default function RouteDetailsPanel({
               onRequestPinpoint={requestPinpoint}
               onGoToPoint={goToPoint}
               datumMode={datumMode}
+              viewer={viewer}
+              showElevation={showElevation}
             />
           </FormRow>
 

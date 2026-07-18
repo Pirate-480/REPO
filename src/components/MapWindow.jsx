@@ -1143,6 +1143,8 @@ export default function MapWindow() {
               onInvalid={mapNotice.show}
               geometryMode={hudConfig.drawingGeometryMode}
               enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -1154,6 +1156,8 @@ export default function MapWindow() {
               showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
             />
             <TargetLayer
               viewer={viewer}
@@ -1199,6 +1203,8 @@ export default function MapWindow() {
               geometryMode={hudConfig.drawingGeometryMode}
               enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
               onInvalid={mapNotice.show}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
             />
 
             <MarkerLayer viewer={viewer} markers={markers} visible={layerVisibility.markers} showLabels={layerVisibility.labels}/>
@@ -1476,6 +1482,8 @@ export default function MapWindow() {
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
           pinpointCameraMode={hudConfig.pinpointCameraMode}
+          viewer={viewer}
+          showElevation={hudConfig.showPointElevation}
         />
       )}
 
@@ -1510,6 +1518,8 @@ export default function MapWindow() {
           geometryMode={hudConfig.drawingGeometryMode}
           enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
           pinpointCameraMode={hudConfig.pinpointCameraMode}
+          viewer={viewer}
+          showElevation={hudConfig.showPointElevation}
         />
       )}
 
@@ -1536,6 +1546,8 @@ export default function MapWindow() {
           geometryMode={hudConfig.drawingGeometryMode}
           enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
           pinpointCameraMode={hudConfig.pinpointCameraMode}
+          viewer={viewer}
+          showElevation={hudConfig.showPointElevation}
         />
       )}
 

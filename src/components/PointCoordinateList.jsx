@@ -10,8 +10,10 @@
 // in-progress keystroke is never lost or clobbered by an unrelated live
 // update elsewhere, but as soon as there's no draft it always tracks the
 // live point — including one just moved by dragging its handle on the map.
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
+import { formatDatumAltitude } from "../engine/formatters.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { ellipsoidToOperatorMslMeters, operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
 import Icon from "./icons/Icon.jsx";
@@ -25,6 +27,8 @@ export default function PointCoordinateList({
   showAltitude = true,
   maxHeight = 260,
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
+  viewer = null,
+  showElevation = true, // HUD CFG "Show Point Elevation" — see SidePanel.jsx
 }) {
   return (
     <div style={{ display:"flex", flexDirection:"column", gap:8, maxHeight, overflowY:"auto" }}>
@@ -39,6 +43,8 @@ export default function PointCoordinateList({
           onGoTo={onGoToPoint}
           showAltitude={showAltitude}
           datumMode={datumMode}
+          viewer={viewer}
+          showElevation={showElevation}
         />
       ))}
     </div>
@@ -57,8 +63,32 @@ function formatCoord(n) {
   return Number.isFinite(num) ? num.toFixed(6) : n;
 }
 
-function PointRow({ index, live, label, onCommit, onPinpoint, onGoTo, showAltitude, datumMode }) {
+function PointRow({ index, live, label, onCommit, onPinpoint, onGoTo, showAltitude, datumMode, viewer, showElevation }) {
   const [draft, setDraft] = useState(null);
+  // Real ground elevation at this point (NOT the same as `altitude` above,
+  // which is the aircraft's planned/configured altitude for a route
+  // waypoint and largely a vestigial 0 for zones/measurements — see
+  // useRouteTool.js's onFinish). Sampled the same way the live drawing
+  // altitude readout is (async, real terrain-data query, not a synchronous
+  // render-dependent pick — see ZoneDrawLayer.jsx's identical comment).
+  // Re-samples whenever this point's own coordinate changes (edited here,
+  // dragged on the map, or relocated via Pin on Map).
+  const [groundElevation, setGroundElevation] = useState(null);
+  const requestSequenceRef = useRef(0);
+  useEffect(() => {
+    if (!viewer || !showElevation || !Number.isFinite(live.lat) || !Number.isFinite(live.lng)) {
+      setGroundElevation(null);
+      return;
+    }
+    const requestId = ++requestSequenceRef.current;
+    setGroundElevation(null);
+    sampleTerrainHeight(viewer, [live.lat, live.lng]).then(sample => {
+      if (requestId !== requestSequenceRef.current) return;
+      setGroundElevation(sample.status === TERRAIN_SAMPLE_STATUS.AVAILABLE
+        ? { msl: sample.orthometricHeightMeters, ellipsoid: sample.ellipsoidHeightMeters }
+        : null);
+    });
+  }, [viewer, showElevation, live.lat, live.lng]);
   const liveEllipsoidHeight = operatorMslToEllipsoidMeters(live.altitude, live.lat, live.lng);
   const presentedLive = {
     ...live,
@@ -137,18 +167,44 @@ function PointRow({ index, live, label, onCommit, onPinpoint, onGoTo, showAltitu
           onChange={e => setField("lng", e.target.value)} style={smallInputStyle} title="Longitude"/>
       </div>
 
-      {showAltitude && (
-        <div style={{ display:"flex", alignItems:"center", gap:6, marginBottom: isDirty ? 6 : 0 }}>
-          <input type="number" value={display.altitude}
-            onChange={e => setField("altitude", e.target.value)} style={smallInputStyle}
-            title={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "WGS84 ellipsoid height (m)" : "Altitude above mean sea level (EGM96, m)"}/>
-          <span style={{ fontSize:9, color:"var(--c-muted)", whiteSpace:"nowrap" }}>
-            {datumMode === DATUM_DISPLAY_MODE.WGS84
-              ? `m WGS84 h${mslHeight == null ? "" : ` · EGM96 ${mslHeight.toFixed(0)}m`}`
-              : datumMode === DATUM_DISPLAY_MODE.EGM96
-                ? "m MSL EGM96"
-                : `m MSL EGM96 · WGS84 h ${ellipsoidHeight == null ? "—" : `${ellipsoidHeight.toFixed(0)}m`}`}
-          </span>
+      {((showElevation && viewer) || showAltitude) && (
+        <div style={{
+          display:"flex", flexDirection:"column", gap:6,
+          borderTop:"1px solid var(--c-border)", paddingTop:6, marginBottom: isDirty ? 6 : 0,
+        }}>
+          {/* Read-only real terrain height at this point — NOT the same thing
+              as the editable altitude below (that's the planned/configured
+              value for this point, independent of the ground under it). Its
+              own label + a visually distinct read-only value keeps the two
+              from reading as duplicate/conflicting numbers. */}
+          {showElevation && viewer && (
+            <div>
+              <div style={fieldLabelStyle}>Ground Elevation</div>
+              <div style={{ fontSize:10.5, fontFamily:"var(--font-mono)", color:"var(--c-text)" }}>
+                {groundElevation
+                  ? formatDatumAltitude(groundElevation.msl, groundElevation.ellipsoid, datumMode) ?? "—"
+                  : "—"}
+              </div>
+            </div>
+          )}
+
+          {showAltitude && (
+            <div>
+              <div style={fieldLabelStyle}>Altitude</div>
+              <div style={{ display:"flex", alignItems:"center", gap:6 }}>
+                <input type="number" value={display.altitude}
+                  onChange={e => setField("altitude", e.target.value)} style={smallInputStyle}
+                  title={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "WGS84 ellipsoid height (m)" : "Altitude above mean sea level (EGM96, m)"}/>
+                <span style={{ fontSize:9, color:"var(--c-muted)", whiteSpace:"nowrap" }}>
+                  {datumMode === DATUM_DISPLAY_MODE.WGS84
+                    ? `m WGS84 h${mslHeight == null ? "" : ` · EGM96 ${mslHeight.toFixed(0)}m`}`
+                    : datumMode === DATUM_DISPLAY_MODE.EGM96
+                      ? "m MSL EGM96"
+                      : `m MSL EGM96 · WGS84 h ${ellipsoidHeight == null ? "—" : `${ellipsoidHeight.toFixed(0)}m`}`}
+                </span>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
@@ -170,4 +226,9 @@ const smallInputStyle = {
   width: "100%", background: "rgba(0,15,40,0.8)", border: "1px solid var(--c-border)",
   borderRadius: 4, color: "var(--c-text)", fontFamily: "var(--font-mono)", fontSize: 10.5,
   padding: "4px 6px",
+};
+
+const fieldLabelStyle = {
+  fontSize: 8.5, fontWeight: 700, color: "var(--c-muted)",
+  textTransform: "uppercase", letterSpacing: ".04em", marginBottom: 3,
 };

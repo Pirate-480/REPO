@@ -43,6 +43,8 @@ export default function MeasurementDetailsPanel({
   geometryMode,
   enforceBoundaryRules = true,
   pinpointCameraMode = PINPOINT_CAMERA_MODE.CONTEXT,
+  viewer = null,
+  showElevation = true,
 }) {
   const [pinned, setPinned] = useState(true);
 
@@ -119,6 +121,8 @@ export default function MeasurementDetailsPanel({
             onRequestPinpoint={requestPinpoint}
             onGoToPoint={goToPoint}
             datumMode={datumMode}
+            viewer={viewer}
+            showElevation={showElevation}
           />
         </FormRow>
 

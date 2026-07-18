@@ -13,7 +13,9 @@ import * as Cesium from "cesium";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import { OPEN_EDGE_WIDTH, dashedLineMaterial } from "../engine/drawingLineStyle.js";
+import { formatDatumAltitude } from "../engine/formatters.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
@@ -29,9 +31,15 @@ export default function RouteDrawLayer({
   showLabels = true,
   snapEnabled = false,
   snapCandidates = [],
+  datumMode,
+  showElevation = true,
 }) {
   const [points, setPoints] = useState([]);
   const [hoverPoint, setHoverPoint] = useState(null);
+  // See ZoneDrawLayer.jsx's identical hoverElevation — the waypoint about to
+  // be placed's altitude, both datums, so terrain height changes waypoint to
+  // waypoint are visible while routing, not just after the fact.
+  const [hoverElevation, setHoverElevation] = useState(null);
   const pointsRef = useRef([]);
 
   const onFinishRef = useRef(onFinish);
@@ -40,21 +48,34 @@ export default function RouteDrawLayer({
   useEffect(() => {
     if (active) { pointsRef.current = []; setPoints([]); }
     setHoverPoint(null);
+    setHoverElevation(null);
   }, [active]);
 
   useEffect(() => {
     if (!viewer || !active) return;
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     let lastHoverAt = 0;
+    // See ZoneDrawLayer.jsx's identical comment — async sampleTerrainHeight,
+    // not scene.globe.pick, is what actually reliably resolves elevation.
+    let requestSequence = 0;
     handler.setInputAction((e) => {
       const now = performance.now();
       if (now - lastHoverAt < 50) return;
       lastHoverAt = now;
       const picked = pickGroundLatLng(viewer, e.endPosition);
-      setHoverPoint(resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled));
+      const resolved = resolveSnapPointFromScreen(viewer, picked, e.endPosition, snapCandidates, snapEnabled);
+      setHoverPoint(resolved);
+      if (!resolved || !showElevation) { setHoverElevation(null); return; }
+      const requestId = ++requestSequence;
+      sampleTerrainHeight(viewer, resolved).then(sample => {
+        if (requestId !== requestSequence) return;
+        setHoverElevation(sample.status === TERRAIN_SAMPLE_STATUS.AVAILABLE
+          ? { msl: sample.orthometricHeightMeters, ellipsoid: sample.ellipsoidHeightMeters }
+          : null);
+      });
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
     return () => handler.destroy();
-  }, [viewer, active, snapEnabled, snapCandidates]);
+  }, [viewer, active, snapEnabled, snapCandidates, showElevation]);
 
   const finish = (candidatePoints = pointsRef.current) => {
     const finished = candidatePoints;
@@ -249,9 +270,21 @@ export default function RouteDrawLayer({
     className: "cesium-route-label",
   })) : [];
 
+  const liveLabelItems = [];
+  if (active && hoverPoint && hoverElevation) {
+    const altitudeText = formatDatumAltitude(hoverElevation.msl, hoverElevation.ellipsoid, datumMode);
+    if (altitudeText) {
+      liveLabelItems.push({
+        id: "live-route-altitude", anchor: hoverPoint,
+        label: `ALT ${altitudeText}`,
+        className: "cesium-measure-label cesium-measure-label--live",
+      });
+    }
+  }
+
   return (
     <>
-      <CesiumLabelOverlay viewer={viewer} items={labelItems} />
+      <CesiumLabelOverlay viewer={viewer} items={[...labelItems, ...liveLabelItems]} />
       {active && (
         <div className="zone-draw-controls" onPointerDown={event => event.stopPropagation()}>
           <div className="zone-draw-controls__status">

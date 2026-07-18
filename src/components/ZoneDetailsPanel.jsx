@@ -43,6 +43,8 @@ export default function ZoneDetailsPanel({
   geometryMode,
   enforceBoundaryRules = true,
   pinpointCameraMode = PINPOINT_CAMERA_MODE.CONTEXT,
+  viewer = null,
+  showElevation = true,
 }) {
   const [name, setName] = useState(zone.properties.name || "");
   const [color, setColor] = useState(zone.properties.color || "#ff3b55");
@@ -162,7 +164,7 @@ export default function ZoneDetailsPanel({
       }),
     ] : []),
     ...validationSections(conflicts),
-    edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMode }),
+    edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMode, viewer, showElevation }),
   ];
 
   return (
@@ -396,7 +398,7 @@ function validationSections(conflicts) {
   }];
 }
 
-function edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMode }) {
+function edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMode, viewer, showElevation }) {
   return {
     id: "edges",
     title: `Edges (${points.length})`,
@@ -410,6 +412,8 @@ function edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMo
           onRequestPinpoint={requestPinpoint}
           onGoToPoint={goToPoint}
           datumMode={datumMode}
+          viewer={viewer}
+          showElevation={showElevation}
         />
       </FormRow>
     ),

@@ -1176,6 +1176,8 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
               <div className="hud-cfg-rules-info__note">Every shape always follows real terrain elevation and stays pinned to the ground in both Terrain and Legacy — this setting only changes how self-crossing boundaries are handled. Switching it (or Boundary Rules) can hide an existing self-crossing zone or area measurement from the map; it still exists in your Zones/Measurements list.</div>
             </div>
           )}
+          <ToggleRow label="Show Point Elevation" hint="On: a live ground-elevation readout appears next to the point you're placing while drawing a zone/route/ruler, and each saved point's elevation shows in its details popup. Off: no elevation readout anywhere in drawing/editing — points show only lat/lng."
+            checked={hudConfig.showPointElevation} onChange={v => setHudConfig({ showPointElevation: v })}/>
         </HudConfigSection>
 
         <HudConfigSection title="Popups">
