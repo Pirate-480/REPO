@@ -25,6 +25,9 @@ import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
 //     writes to this exact path)
 //   public/assets/terrain/                — quantized-mesh (layer.json + karolar)
 export const LOCAL_TILES_URL_TEMPLATE = "assets/tiles/{z}/{x}/{y}.jpg";
+export const LOCAL_TILES_MANIFEST_URL = "assets/tiles/manifest.json";
+export const LOCAL_TILES_COVERAGE_URL = "assets/tiles/coverage.json";
+export const LOCAL_TILES_FALLBACK_MAXIMUM_LEVEL = 20;
 export const LOCAL_TERRAIN_URL = "assets/terrain";
 export const OFFLINE_GLOBAL_TERRAIN_URL = "assets/terrain-global";
 export const DEFAULT_GLOBAL_TERRAIN_URL = "https://terrain.reearth.land/cesium-mesh/ellipsoid";
@@ -38,6 +41,9 @@ export const LOCAL_TERRAIN_COVERAGE = Object.freeze({
 const MINIMUM_REGIONAL_TERRAIN_LEVEL = 4;
 const GLOBAL_TERRAIN_URL = import.meta.env.VITE_GLOBAL_TERRAIN_URL?.trim() || DEFAULT_GLOBAL_TERRAIN_URL;
 const CESIUM_ION_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN?.trim() || null;
+let localImageryManifestPromise = null;
+let localTilesAvailablePromise = null;
+let networkImageryAvailablePromise = null;
 const GLOBAL_TERRAIN_DATUM = ({
   WGS84: HEIGHT_DATUM.WGS84_ELLIPSOID,
   WGS84_ELLIPSOID: HEIGHT_DATUM.WGS84_ELLIPSOID,
@@ -255,12 +261,91 @@ async function createGlobalTerrainProvider(mode = "auto") {
 // zaten senkron kurulur (ağ isteği ilk karo talep edildiğinde başlar), bu
 // yüzden async/await gerektirmez — mevcut Google-tabanlı kurulumla (bkz.
 // services/config.js) birebir aynı çağrı şekli, sadece farklı bir url.
-export function createLocalImageryProvider() {
-  return new Cesium.UrlTemplateImageryProvider({
-    url: LOCAL_TILES_URL_TEMPLATE,
-    maximumLevel: 20,
-    credit: "Yerel Harita Verisi (offline)",
+function clampZoomLevel(value, fallback) {
+  const numeric = Number(value);
+  if (!Number.isFinite(numeric)) return fallback;
+  return Math.max(0, Math.min(30, Math.round(numeric)));
+}
+
+function normalizeLocalImageryManifest(manifest) {
+  const rawMaximumLevel = manifest?.maxZoom
+    ?? manifest?.maxzoom
+    ?? manifest?.maximumLevel
+    ?? manifest?.maximum_level;
+  const maximumLevel = clampZoomLevel(rawMaximumLevel, Number.NaN);
+  const tileCount = Number(manifest?.tileCount ?? manifest?.tile_count ?? 1);
+  if (!Number.isFinite(maximumLevel) || maximumLevel < 0 || tileCount <= 0) return null;
+
+  const minimumLevel = Math.min(
+    maximumLevel,
+    clampZoomLevel(manifest?.minZoom ?? manifest?.minzoom ?? manifest?.minimumLevel ?? 0, 0),
+  );
+  const tileFormat = typeof manifest?.tileFormat === "string" ? manifest.tileFormat.trim() : "";
+  const urlTemplate = typeof manifest?.tileTemplate === "string" && manifest.tileTemplate.trim()
+    ? manifest.tileTemplate.trim()
+    : tileFormat
+      ? `assets/tiles/${tileFormat.replace(/^\/+/, "")}`
+      : LOCAL_TILES_URL_TEMPLATE;
+  const attribution = typeof manifest?.attribution === "string" && manifest.attribution.trim()
+    ? manifest.attribution.trim()
+    : "Yerel Harita Verisi (offline)";
+  const bounds = Array.isArray(manifest?.bounds) ? manifest.bounds.map(Number) : null;
+  const rectangle = bounds?.length === 4 && bounds.every(Number.isFinite)
+    ? Cesium.Rectangle.fromDegrees(
+      Math.max(-180, bounds[0]),
+      Math.max(-85.05112878, bounds[1]),
+      Math.min(180, bounds[2]),
+      Math.min(85.05112878, bounds[3]),
+    )
+    : undefined;
+
+  return Object.freeze({
+    urlTemplate,
+    minimumLevel,
+    maximumLevel,
+    attribution,
+    rectangle,
   });
+}
+
+async function fetchLocalImageryManifest(url) {
+  try {
+    const response = await fetch(url, { cache: "force-cache" });
+    if (!response.ok) return null;
+    const manifest = await response.json();
+    return normalizeLocalImageryManifest(manifest);
+  } catch {
+    return null;
+  }
+}
+
+async function loadLocalImageryManifest() {
+  if (!localImageryManifestPromise) {
+    localImageryManifestPromise = (async () => (
+      await fetchLocalImageryManifest(LOCAL_TILES_COVERAGE_URL)
+      ?? await fetchLocalImageryManifest(LOCAL_TILES_MANIFEST_URL)
+    ))();
+  }
+  return localImageryManifestPromise;
+}
+
+function imageryPrewarmConfig(urlTemplate, minimumLevel = 0, maximumLevel = LOCAL_TILES_FALLBACK_MAXIMUM_LEVEL) {
+  return Object.freeze({
+    urlTemplate,
+    minimumLevel,
+    maximumLevel,
+  });
+}
+
+export function createLocalImageryProvider(manifest = null) {
+  const options = {
+    url: manifest?.urlTemplate ?? LOCAL_TILES_URL_TEMPLATE,
+    maximumLevel: manifest?.maximumLevel ?? LOCAL_TILES_FALLBACK_MAXIMUM_LEVEL,
+    credit: manifest?.attribution ?? "Yerel Harita Verisi (offline)",
+  };
+  if (manifest?.minimumLevel > 0) options.minimumLevel = manifest.minimumLevel;
+  if (manifest?.rectangle) options.rectangle = manifest.rectangle;
+  return new Cesium.UrlTemplateImageryProvider(options);
 }
 
 // WebMercatorTilingScheme'in (UrlTemplateImageryProvider'ın varsayılanı) 0.
@@ -272,14 +357,21 @@ export function createLocalImageryProvider() {
 // gerçek bir 404 yerine 200 OK + index.html döndürür. Bu yüzden yanıtın
 // GERÇEKTEN bir görüntü olup olmadığı content-type üzerinden de doğrulanır.
 async function localTilesAvailable() {
-  try {
-    const res = await fetch(LOCAL_TILES_URL_TEMPLATE.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0"));
-    if (!res.ok) return false;
-    const contentType = res.headers.get("content-type") || "";
-    return contentType.startsWith("image/");
-  } catch {
-    return false;
+  if (!localTilesAvailablePromise) {
+    localTilesAvailablePromise = (async () => {
+      try {
+        const res = await fetch(LOCAL_TILES_URL_TEMPLATE.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0"), {
+          cache: "force-cache",
+        });
+        if (!res.ok) return false;
+        const contentType = res.headers.get("content-type") || "";
+        return contentType.startsWith("image/");
+      } catch {
+        return false;
+      }
+    })();
   }
+  return localTilesAvailablePromise;
 }
 
 // Ağ erişimi gerçekten var mı — tek bir uydu karosunu (localTilesAvailable
@@ -289,18 +381,23 @@ async function localTilesAvailable() {
 // haritanın "hiçbir zaman kaybolmasın" garantisini geciktirirdi.
 const NETWORK_PROBE_TIMEOUT_MS = 2500;
 async function networkImageryAvailable() {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), NETWORK_PROBE_TIMEOUT_MS);
-  try {
-    const res = await fetch(satelliteProbeUrl(), { signal: controller.signal });
-    if (!res.ok) return false;
-    const contentType = res.headers.get("content-type") || "";
-    return contentType.startsWith("image/");
-  } catch {
-    return false;
-  } finally {
-    clearTimeout(timer);
+  if (!networkImageryAvailablePromise) {
+    networkImageryAvailablePromise = (async () => {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), NETWORK_PROBE_TIMEOUT_MS);
+      try {
+        const res = await fetch(satelliteProbeUrl(), { signal: controller.signal, cache: "force-cache" });
+        if (!res.ok) return false;
+        const contentType = res.headers.get("content-type") || "";
+        return contentType.startsWith("image/");
+      } catch {
+        return false;
+      } finally {
+        clearTimeout(timer);
+      }
+    })();
   }
+  return networkImageryAvailablePromise;
 }
 function satelliteProbeUrl() {
   return SATELLITE_TILE_URL_TEMPLATE.replace("{z}", "0").replace("{x}", "0").replace("{y}", "0");
@@ -344,8 +441,22 @@ async function createBundledOfflineImageryProvider() {
 // silently reusing local tiles) if it can't be reached; "auto" (default)
 // keeps the original local -> online -> bundled probe chain.
 export async function createImageryProvider(mode = "auto") {
-  if (mode !== "online" && await localTilesAvailable()) {
-    return { provider: createLocalImageryProvider(), tier: "local" };
+  if (mode !== "online") {
+    const manifest = await loadLocalImageryManifest();
+    if (manifest) {
+      return {
+        provider: createLocalImageryProvider(manifest),
+        tier: "local",
+        prewarm: imageryPrewarmConfig(manifest.urlTemplate, manifest.minimumLevel, manifest.maximumLevel),
+      };
+    }
+    if (await localTilesAvailable()) {
+      return {
+        provider: createLocalImageryProvider(),
+        tier: "local",
+        prewarm: imageryPrewarmConfig(LOCAL_TILES_URL_TEMPLATE),
+      };
+    }
   }
   if (mode !== "offline") {
     if (await networkImageryAvailable()) {
@@ -356,6 +467,7 @@ export async function createImageryProvider(mode = "auto") {
       return {
         provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 }),
         tier: "online",
+        prewarm: imageryPrewarmConfig(SATELLITE_TILE_URL_TEMPLATE, 0, 20),
       };
     }
     if (mode === "online") {
@@ -363,7 +475,7 @@ export async function createImageryProvider(mode = "auto") {
         "Online map imagery was requested (HUD map-mode control) but no network-reachable satellite " +
         "source was found; using the bundled offline basemap instead."
       );
-      return { provider: await createBundledOfflineImageryProvider(), tier: "online-unavailable" };
+      return { provider: await createBundledOfflineImageryProvider(), tier: "online-unavailable", prewarm: null };
     }
   }
   console.warn(
@@ -371,7 +483,7 @@ export async function createImageryProvider(mode = "auto") {
     "NaturalEarthII imagery offline. For full fidelity, place a real tile set under " +
     "public/assets/tiles (see docs/offline-map.md)."
   );
-  return { provider: await createBundledOfflineImageryProvider(), tier: "bundled-offline" };
+  return { provider: await createBundledOfflineImageryProvider(), tier: "bundled-offline", prewarm: null };
 }
 
 // Quantized-mesh formatındaki yerel arazi sunucusuna bağlanır. `fromUrl`,

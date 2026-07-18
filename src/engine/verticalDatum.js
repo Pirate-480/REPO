@@ -1,14 +1,21 @@
 import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
 
 const MODEL_ASSETS = Object.freeze({
-  EGM96: "assets/geoid/egm96-global-5min.json",
-  EGM2008: "assets/geoid/egm2008-global-5min.json",
+  EGM96: Object.freeze({
+    metadata: "assets/geoid/egm96-global-5min.json",
+    binary: "assets/geoid/egm96-global-5min.bin",
+  }),
+  EGM2008: Object.freeze({
+    metadata: "assets/geoid/egm2008-global-5min.json",
+    binary: "assets/geoid/egm2008-global-5min.bin",
+  }),
 });
 
 const models = new Map();
 const listeners = new Set();
 let loadPromise = null;
 let loadError = null;
+const HOST_IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 
 function notify() {
   const snapshot = verticalDatumStatus();
@@ -21,28 +28,47 @@ function datumModelName(datum) {
   return null;
 }
 
-async function loadModel(metadataUrl) {
-  const metadataResponse = await fetch(metadataUrl);
+function assetUrl(url) {
+  return new URL(url, window.location.href).toString();
+}
+
+function decodeUint16LittleEndian(buffer, expectedSamples) {
+  if (HOST_IS_LITTLE_ENDIAN) return new Uint16Array(buffer);
+  const view = new DataView(buffer);
+  const samples = new Uint16Array(expectedSamples);
+  for (let index = 0; index < samples.length; index++) samples[index] = view.getUint16(index * 2, true);
+  return samples;
+}
+
+async function loadModel(asset) {
+  const metadataUrl = assetUrl(asset.metadata);
+  const binaryUrl = assetUrl(asset.binary);
+  const metadataRequest = fetch(metadataUrl, { cache: "force-cache" });
+  const binaryRequest = fetch(binaryUrl, { cache: "force-cache" });
+
+  const metadataResponse = await metadataRequest;
   if (!metadataResponse.ok) throw new Error(`Unable to load geoid metadata: ${metadataUrl}`);
   const metadata = await metadataResponse.json();
-  const binaryUrl = new URL(metadata.binary, new URL(metadataUrl, window.location.href)).toString();
-  const binaryResponse = await fetch(binaryUrl);
+  const resolvedMetadataBinaryUrl = new URL(metadata.binary, metadataUrl).toString();
+  if (resolvedMetadataBinaryUrl !== binaryUrl) {
+    throw new Error(`Unexpected ${metadata.model} binary path: ${metadata.binary}`);
+  }
+
+  const binaryResponse = await binaryRequest;
   if (!binaryResponse.ok) throw new Error(`Unable to load geoid grid: ${binaryUrl}`);
   const buffer = await binaryResponse.arrayBuffer();
   const expectedBytes = metadata.rows * metadata.columns * 2;
   if (buffer.byteLength !== expectedBytes) {
     throw new Error(`Invalid ${metadata.model} grid size: expected ${expectedBytes}, received ${buffer.byteLength}`);
   }
-  const view = new DataView(buffer);
-  const samples = new Uint16Array(metadata.rows * metadata.columns);
-  for (let index = 0; index < samples.length; index++) samples[index] = view.getUint16(index * 2, true);
+  const samples = decodeUint16LittleEndian(buffer, metadata.rows * metadata.columns);
   return { metadata, samples };
 }
 
 export function loadVerticalDatumModels() {
   if (loadPromise) return loadPromise;
-  loadPromise = Promise.all(Object.entries(MODEL_ASSETS).map(async ([name, url]) => {
-    models.set(name, await loadModel(url));
+  loadPromise = Promise.all(Object.entries(MODEL_ASSETS).map(async ([name, asset]) => {
+    models.set(name, await loadModel(asset));
   })).then(() => {
     loadError = null;
     notify();

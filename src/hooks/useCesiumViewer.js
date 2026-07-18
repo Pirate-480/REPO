@@ -10,6 +10,7 @@ import { GEODESY_CONFIG } from "../config/geodesy.js";
 import {
   createImageryProvider, createTerrainProvider, applyTerrainAwareCameraSettings,
 } from "../engine/cesiumProviders.js";
+import { prewarmImageryTilesForCamera } from "../engine/imageryPrefetch.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 
 export function useCesiumViewer(mapDivRef, mapMode = "auto") {
@@ -22,6 +23,7 @@ export function useCesiumViewer(mapDivRef, mapMode = "auto") {
   // degraded offline fallback, instead of that only being visible in the
   // browser console.
   const [mapSource, setMapSource] = useState({ imagery: null, terrain: null });
+  const [imageryPrewarm, setImageryPrewarm] = useState(null);
 
   useEffect(() => {
     // Hava-boşluklu (offline) dağıtım: Cesium Ion'a hiçbir erişim
@@ -41,6 +43,9 @@ export function useCesiumViewer(mapDivRef, mapMode = "auto") {
     });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
+    v.scene.globe.tileCacheSize = Math.max(v.scene.globe.tileCacheSize ?? 100, 512);
+    v.scene.globe.preloadAncestors = true;
+    v.scene.globe.preloadSiblings = true;
     v.scene.skyAtmosphere.show = false;
     v.scene.fog.enabled = false;
     // Gerçek DEM yüksekliği çoğu yerde göreceli olarak küçük (onlarca/yüzlerce
@@ -139,11 +144,12 @@ export function useCesiumViewer(mapDivRef, mapMode = "auto") {
     if (!viewer) return;
     let cancelled = false;
 
-    createImageryProvider(mapMode).then(({ provider, tier }) => {
+    createImageryProvider(mapMode).then(({ provider, tier, prewarm }) => {
       if (cancelled) return;
       viewer.imageryLayers.removeAll();
       viewer.imageryLayers.addImageryProvider(provider);
       setMapSource(s => ({ ...s, imagery: tier }));
+      setImageryPrewarm(prewarm ?? null);
       viewer.scene.requestRender();
     });
 
@@ -156,6 +162,34 @@ export function useCesiumViewer(mapDivRef, mapMode = "auto") {
 
     return () => { cancelled = true; };
   }, [viewer, mapMode]);
+
+  useEffect(() => {
+    if (!viewer || !imageryPrewarm) return undefined;
+
+    let timer = null;
+    let lastRun = 0;
+    const queuePrewarm = (immediate = false) => {
+      if (timer) clearTimeout(timer);
+      const now = typeof performance !== "undefined" ? performance.now() : Date.now();
+      const delay = immediate ? 0 : Math.max(0, 180 - (now - lastRun));
+      timer = setTimeout(() => {
+        timer = null;
+        lastRun = typeof performance !== "undefined" ? performance.now() : Date.now();
+        prewarmImageryTilesForCamera(viewer, imageryPrewarm);
+      }, delay);
+    };
+    const onCameraChanged = () => queuePrewarm(false);
+    const onCameraSettled = () => queuePrewarm(true);
+
+    queuePrewarm(true);
+    viewer.camera.changed.addEventListener(onCameraChanged);
+    viewer.camera.moveEnd.addEventListener(onCameraSettled);
+    return () => {
+      if (timer) clearTimeout(timer);
+      viewer.camera.changed.removeEventListener(onCameraChanged);
+      viewer.camera.moveEnd.removeEventListener(onCameraSettled);
+    };
+  }, [viewer, imageryPrewarm]);
 
   // Attribution must stay visible whenever a licensed online source is
   // actually being displayed (Google satellite imagery and/or the
