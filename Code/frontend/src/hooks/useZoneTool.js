@@ -1,0 +1,87 @@
+// hooks/useZoneTool.js
+// Yasak bölge çizim aracı: DRAW_ZONE modunun aç/kapa'sı, çizim bitince/iptal
+// olunca drawingStore'a kaydetme, ve panelden düzenlenen bölgenin (editingId)
+// kendi state'i. drawingStore'daki "zone" tipi kayıtların TEK sahibi bu hook.
+
+import { useCallback, useState } from "react";
+import { isFillableBoundary } from "../engine/geometry.js";
+import { ZONE_KIND, ZONE_KIND_DEFAULTS } from "../config/zoneKinds.js";
+import { useStableFilteredList } from "./useStableFilteredList.js";
+
+const isZone = (d) => d.type === "zone";
+
+export function useZoneTool({ drawingStore, interactionMode, setInteractionMode, notify = () => {} }) {
+  const [editingId, setEditingId] = useState(null);
+  // Which kind the NEXT drawn zone will be tagged as — set by toggleDraw's
+  // kind argument (see SidePanel.jsx's Draw flyout: "No-Fly Zone" vs
+  // "Staging Zone" sub-buttons both enter the same DRAW_ZONE
+  // interaction mode, distinguished only by this).
+  const [pendingKind, setPendingKind] = useState(ZONE_KIND.RESTRICTED);
+
+  // Stable across unrelated store mutations (a different zone/route/target/
+  // measurement being added, edited or dragged) — only produces a new array
+  // reference when a "zone" record was actually added/changed/removed. See
+  // useStableFilteredList.js's header for why a plain useMemo on the whole
+  // store array wasn't enough (that only fixed the telemetry-tick flicker,
+  // not same-session cross-type drag edits).
+  const items = useStableFilteredList(drawingStore.drawings, isZone);
+
+  // useCallback so ZoneDrawLayer.jsx (a React.memo'd, otherwise mostly-idle
+  // layer) can actually skip re-rendering on an unrelated telemetry tick —
+  // a plain inline function here would give it a fresh reference every
+  // MapWindow render, defeating the memo before it runs. Same fix already
+  // applied to useTargetTool.js/useGcsTool.js.
+  const onFinish = useCallback((points) => {
+    if (isFillableBoundary(points)) {
+      const defaults = ZONE_KIND_DEFAULTS[pendingKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED];
+      const groundStartDefaults = pendingKind === ZONE_KIND.GROUND_START ? {
+        minAircraftSeparationMeters: 25,
+        boundarySafetyMarginMeters: 10,
+        placementPattern: "GRID",
+        terrainStatus: "UNVERIFIED",
+      } : {};
+      const id = drawingStore.add("zone", points, {
+        ...defaults,
+        ...groundStartDefaults,
+        name: "",
+        zoneKind: pendingKind,
+      });
+      setEditingId(id);
+    } else {
+      notify("Zone not saved: the boundary does not enclose an area yet.");
+    }
+    setInteractionMode("NORMAL");
+  }, [pendingKind, drawingStore, notify, setInteractionMode]);
+
+  // Explicit set/toggle rather than the generic toggle(mode) helper: two
+  // different kinds share ONE interaction mode (DRAW_ZONE), so naively
+  // calling toggle("DRAW_ZONE") while already drawing a different kind would
+  // turn drawing OFF instead of switching kind (toggle() flips to NORMAL
+  // whenever the mode is already active).
+  const toggleDraw = useCallback((kind = ZONE_KIND.RESTRICTED) => {
+    if (interactionMode === "DRAW_ZONE" && pendingKind === kind) {
+      setInteractionMode("NORMAL");
+    } else {
+      setPendingKind(kind);
+      setInteractionMode("DRAW_ZONE");
+    }
+  }, [interactionMode, pendingKind, setInteractionMode]);
+
+  const onCancel = useCallback(() => setInteractionMode("NORMAL"), [setInteractionMode]);
+  const closeEditing = useCallback(() => setEditingId(null), []);
+  const save = useCallback((id, patch) => drawingStore.update(id, patch), [drawingStore]);
+
+  return {
+    items,
+    active: interactionMode === "DRAW_ZONE",
+    pendingKind,
+    toggleDraw,
+    onFinish,
+    onCancel,
+    editing: editingId ? items.find(d => d.id === editingId) ?? null : null,
+    edit: setEditingId,
+    save,
+    remove: drawingStore.remove,
+    closeEditing,
+  };
+}
