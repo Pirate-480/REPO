@@ -362,12 +362,20 @@ function MeasureLayer({
   // polygon tracks fillHoverPoint instead of the fast hoverPoint.
   const fillPoints = mode === "AREA" && fillHoverPoint && !nearClose ? [...points, fillHoverPoint] : points;
 
-  // Devam eden çizim önizlemesi — çizgi/çokgen son tıklanan noktadan İMLECE
-  // kadar uzatılır (rubber-band), sadece placed noktalar arasında değil.
+  // Devam eden çizim önizlemesi — çizgi son tıklanan noktadan İMLECE kadar
+  // uzatılır (rubber-band), sadece placed noktalar arasında değil.
   // Note: the AREA fill polygon is NOT built here — see the dedicated
   // fill-preview effect below, split out so it can update on its own
   // coarser cadence instead of tearing down/rebuilding (and re-running the
   // O(n²) self-intersection decomposition behind it) on every hover tick.
+  //
+  // Already-PLACED point markers are ALSO not built here for LINEAR/AREA —
+  // see the separate effect right below this one. This effect reruns every
+  // hover tick (~20Hz), so for those two modes it stays O(1) in point
+  // count: the rubber-band line(s) plus the one live hover marker, never
+  // per-placed-point work. CIRCLE never has more than one placed point
+  // during live drawing (a second click auto-finishes it — see finish()
+  // above), so it's cheap regardless and stays combined here.
   useEffect(() => {
     if (!viewer || !active || (points.length === 0 && !hoverPoint)) return;
     const entities = [];
@@ -395,24 +403,6 @@ function MeasureLayer({
           },
         }));
       }
-      points.forEach((p, i) => entities.push(viewer.entities.add({
-        position: latLngToCartesian(p),
-        point: drawingPointStyle({
-          color: MEASURE_COLOR,
-          fillColor: i === 0 && nearClose
-            ? Cesium.Color.WHITE.withAlpha(0.92)
-            : i === points.length - 1
-              ? Cesium.Color.WHITE.withAlpha(0.9)
-              : MEASURE_COLOR.withAlpha(0.84),
-          // Matches ZoneDrawLayer.jsx's identical "about to close" cue —
-          // same close-indicator color on the first point's outline, not
-          // just a plain fill-color change.
-          outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : MEASURE_COLOR,
-          outlineWidth: i === 0 && nearClose ? 3 : 2,
-          size: i === 0 ? (nearClose ? "close" : "endpoint") : i === points.length - 1 ? "active" : "vertex",
-          geometryMode,
-        }),
-      })));
       if (hoverPoint && points.length > 0 && !nearClose) {
         entities.push(measurementVertexEntity(viewer, hoverPoint, points.length, points.length + 1, true, undefined, geometryMode));
       }
@@ -444,6 +434,37 @@ function MeasureLayer({
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, mode, points, hoverPoint, nearClose, linePoints, geometryMode]);
 
+  // Already-placed LINEAR/AREA point markers — split out from the live
+  // preview above so they're rebuilt only when a point is actually added/
+  // removed/undone (points changes) or nearClose flips point[0]'s "about to
+  // merge" styling — NOT on every hover tick. Before this split, EVERY
+  // placed point's marker was torn down and recreated ~20 times a second
+  // purely so the ONE marker that's actually live (the hover point, handled
+  // above) could move — real, avoidable Cesium entity churn that scaled
+  // with point count on a large area/long line.
+  useEffect(() => {
+    if (!viewer || !active || mode === "CIRCLE" || points.length === 0) return;
+    const entities = points.map((p, i) => viewer.entities.add({
+      position: latLngToCartesian(p),
+      point: drawingPointStyle({
+        color: MEASURE_COLOR,
+        fillColor: i === 0 && nearClose
+          ? Cesium.Color.WHITE.withAlpha(0.92)
+          : i === points.length - 1
+            ? Cesium.Color.WHITE.withAlpha(0.9)
+            : MEASURE_COLOR.withAlpha(0.84),
+        // Matches ZoneDrawLayer.jsx's identical "about to close" cue —
+        // same close-indicator color on the first point's outline, not
+        // just a plain fill-color change.
+        outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : MEASURE_COLOR,
+        outlineWidth: i === 0 && nearClose ? 3 : 2,
+        size: i === 0 ? (nearClose ? "close" : "endpoint") : i === points.length - 1 ? "active" : "vertex",
+        geometryMode,
+      }),
+    }));
+    return () => removeCesiumEntities(viewer, entities);
+  }, [viewer, active, mode, points, nearClose, geometryMode]);
+
   // AREA's translucent fill preview — split out from the outline/points
   // effect above so it re-renders on fillHoverPoint's own coarser cadence
   // instead of the outline's full ~20Hz hover tick. drawingAreaFaces runs a
@@ -455,18 +476,33 @@ function MeasureLayer({
   // approach as before (see the effect above's original comment) — pooling
   // would make Cesium treat the polygon as continuously dynamic and
   // re-tessellate every RENDERED FRAME instead, which is worse.
+  //
+  // Placing a NEW point (a click) still reruns this effect immediately —
+  // points is a hard dependency, unlike hover's throttled fillHoverPoint,
+  // because a placed vertex must never wait behind a throttle. But that
+  // means every click on an already-large area paid the full recompute
+  // synchronously, on the SAME turn of the event loop that's supposed to
+  // paint the new point — deferred to the next frame via rAF so the cheap
+  // outline/point-marker effect above (which still runs synchronously) can
+  // paint the click's result immediately instead of waiting behind it.
   useEffect(() => {
     if (!viewer || !active || mode !== "AREA" || (points.length === 0 && !fillHoverPoint)) return;
-    const entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
-      polygon: {
-        hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
-        classificationType: Cesium.ClassificationType.BOTH,
-        arcType: Cesium.ArcType.GEODESIC,
-        material: MEASURE_COLOR.withAlpha(0.16),
-        outline: false,
-      },
-    }));
-    return () => removeCesiumEntities(viewer, entities);
+    let entities = [];
+    const frame = requestAnimationFrame(() => {
+      entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
+        polygon: {
+          hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+          classificationType: Cesium.ClassificationType.BOTH,
+          arcType: Cesium.ArcType.GEODESIC,
+          material: MEASURE_COLOR.withAlpha(0.16),
+          outline: false,
+        },
+      }));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, active, mode, points, fillHoverPoint, fillPoints, geometryMode, enforceBoundaryRules]);
 
   // The merge indicator is isolated from the ~20Hz hover preview so its

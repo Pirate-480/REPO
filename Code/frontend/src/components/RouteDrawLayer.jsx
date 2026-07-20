@@ -176,6 +176,10 @@ function RouteDrawLayer({
     }),
   });
 
+  // Live preview — rubber-band line(s) + the hover marker. Runs every hover
+  // tick (~20Hz), so kept O(1) in waypoint count — see the placed-waypoint-
+  // markers effect below for why the numbered markers are handled
+  // separately instead of being rebuilt here too.
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = [];
@@ -199,12 +203,24 @@ function RouteDrawLayer({
         },
       }));
     }
-    points.forEach((p, i) => entities.push(viewer.entities.add(
-      numberedPoint(latLngToCartesian(p), i, { activeVertex: i === points.length - 1 })
-    )));
     if (hoverPoint && points.length > 0) entities.push(viewer.entities.add(previewPoint(latLngToCartesian(hoverPoint))));
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points, hoverPoint]);
+
+  // Placed-waypoint markers — split out from the live preview above so
+  // they're rebuilt only when a waypoint is actually added/removed/undone,
+  // not on every hover tick (see ZoneDrawLayer.jsx's identical split for
+  // the full reasoning). Each marker here carries a text label (its order
+  // number) on top of the point itself, which made tearing all of them down
+  // and rebuilding them ~20 times a second purely to move the one live
+  // hover marker even more wasteful than a plain point would be.
+  useEffect(() => {
+    if (!viewer || !active || points.length === 0) return;
+    const entities = points.map((p, i) => viewer.entities.add(
+      numberedPoint(latLngToCartesian(p), i, { activeVertex: i === points.length - 1 })
+    ));
+    return () => removeCesiumEntities(viewer, entities);
+  }, [viewer, active, points]);
 
   // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.
   // clampToGround: true — bkz. ZoneDrawLayer.jsx'in CLAMP_TO_GROUND yorumu,

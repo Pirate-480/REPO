@@ -265,13 +265,19 @@ function ZoneDrawLayer({
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, zones, visible, geometryMode, enforceBoundaryRules]);
 
-  // Devam eden çizim önizlemesi — rubber-band çizgi + köşe noktaları.
+  // Devam eden çizim önizlemesi — rubber-band çizgi + canlı imleç noktası.
   // Kapatma mesafesindeyken çizgi hoverPoint'e değil doğrudan ilk noktaya
   // kapanır, kullanıcı TAM OLARAK nasıl kapanacağını tıklamadan önce görür.
   // Note: the fill polygon is NOT built here — see the dedicated fill-preview
   // effect below, split out so it can update on its own coarser cadence
   // instead of tearing down/rebuilding (and re-running the O(n²)
   // self-intersection decomposition behind it) on every hover tick.
+  //
+  // Already-PLACED corner markers are ALSO not built here — see the
+  // separate effect right below this one. This effect reruns every hover
+  // tick (~20Hz), so it must stay O(1) in point count: exactly the rubber-
+  // band line(s) plus the one live hover marker, never per-placed-corner
+  // work.
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = [];
@@ -297,17 +303,6 @@ function ZoneDrawLayer({
         },
       }));
     }
-    points.forEach((p, i) => entities.push(viewer.entities.add({
-      position: latLngToCartesian(p),
-      point: drawingPointStyle({
-        color: previewColor,
-        fillColor: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor.withAlpha(0.86),
-        outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : Cesium.Color.WHITE.withAlpha(0.88),
-        outlineWidth: i === 0 && nearClose ? 3 : 2,
-        size: i === 0 ? (nearClose ? "close" : "endpoint") : "vertex",
-        geometryMode,
-      }),
-    })));
     if (hoverPoint && points.length > 0 && !nearClose) {
       entities.push(viewer.entities.add({
         position: latLngToCartesian(hoverPoint),
@@ -324,6 +319,30 @@ function ZoneDrawLayer({
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points, hoverPoint, nearClose, geometryMode, previewColor]);
 
+  // Already-placed corner markers — split out from the live preview above
+  // so they're rebuilt only when a corner is actually added/removed/undone
+  // (points changes) or nearClose flips point[0]'s "about to merge" styling
+  // — NOT on every hover tick. Before this split, EVERY placed corner's
+  // marker was torn down and recreated ~20 times a second purely so the ONE
+  // marker that's actually live (the hover point, handled above) could
+  // move — real, avoidable Cesium entity churn that scaled with corner
+  // count on a large zone.
+  useEffect(() => {
+    if (!viewer || !active || points.length === 0) return;
+    const entities = points.map((p, i) => viewer.entities.add({
+      position: latLngToCartesian(p),
+      point: drawingPointStyle({
+        color: previewColor,
+        fillColor: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor.withAlpha(0.86),
+        outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : Cesium.Color.WHITE.withAlpha(0.88),
+        outlineWidth: i === 0 && nearClose ? 3 : 2,
+        size: i === 0 ? (nearClose ? "close" : "endpoint") : "vertex",
+        geometryMode,
+      }),
+    }));
+    return () => removeCesiumEntities(viewer, entities);
+  }, [viewer, active, points, nearClose, geometryMode, previewColor]);
+
   // The zone's translucent fill preview — split out from the outline/points
   // effect above so it re-renders on fillHoverPoint's own coarser cadence
   // instead of the outline's full ~20Hz hover tick. See the mousemove
@@ -334,19 +353,37 @@ function ZoneDrawLayer({
   // zone if paid on every hover tick. Same static create/discard approach
   // as before (pooling would make Cesium re-tessellate every RENDERED
   // FRAME instead, which is worse — see the original note this replaced).
+  //
+  // Placing a NEW point (a click) still reruns this effect immediately —
+  // points is a hard dependency, unlike hover's throttled fillHoverPoint,
+  // because a placed corner must never wait behind a throttle. But that
+  // means every click on an already-large zone paid the full recompute
+  // synchronously, on the SAME turn of the event loop that's supposed to
+  // paint the new point — the browser (and Cesium's own render loop, same
+  // JS thread) couldn't paint anything until it finished, which is exactly
+  // the "click-to-appear delay" this rAF defers past: the cheap outline/
+  // point-marker effect above still runs synchronously and paints on this
+  // frame, and the expensive fill catches up one frame later instead of
+  // blocking that paint.
   useEffect(() => {
     if (!viewer || !active || (points.length === 0 && !fillHoverPoint)) return;
-    const fillPoints = fillHoverPoint && !nearClose ? [...points, fillHoverPoint] : points;
-    const entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
-      polygon: {
-        hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
-        classificationType: Cesium.ClassificationType.BOTH,
-        arcType: Cesium.ArcType.GEODESIC,
-        material: previewColor.withAlpha(0.2),
-        outline: false,
-      },
-    }));
-    return () => removeCesiumEntities(viewer, entities);
+    let entities = [];
+    const frame = requestAnimationFrame(() => {
+      const fillPoints = fillHoverPoint && !nearClose ? [...points, fillHoverPoint] : points;
+      entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
+        polygon: {
+          hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+          classificationType: Cesium.ClassificationType.BOTH,
+          arcType: Cesium.ArcType.GEODESIC,
+          material: previewColor.withAlpha(0.2),
+          outline: false,
+        },
+      }));
+    });
+    return () => {
+      cancelAnimationFrame(frame);
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, active, points, fillHoverPoint, nearClose, geometryMode, enforceBoundaryRules, previewColor]);
 
   useEffect(() => {

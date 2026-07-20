@@ -32,6 +32,49 @@ export function createTerrainSampler(provider, options = {}) {
   const sample = options.sample ?? Cesium.sampleTerrain;
   const cache = new Map();
   const inFlight = new Map();
+  // The most recently resolved terrain tile — { level, x, y, rectangle,
+  // terrainData } | null. A cursor hovering/drawing rarely leaves the tile
+  // it was just in (the point-precision cache below only ever hits the
+  // EXACT same rounded position, which a moving cursor almost never
+  // repeats), so every hover tick was re-running the full sampleTerrain
+  // round trip — a fresh QuantizedMeshTerrainData construction plus a
+  // from-scratch triangle interpolation — even though the tile itself, and
+  // thus the answer, hadn't changed. fastPathHeight below answers directly
+  // from this retained tile whenever the new position still falls inside
+  // it, skipping that round trip entirely. Populated by retainTile, which
+  // DatumTerrainProvider.requestTileGeometry (see that file) already
+  // serves from its own per-tile calibration cache, so retaining it here
+  // costs no extra network/recompute beyond one cheap object handoff.
+  let retainedTile = null;
+
+  // Best-effort and deliberately NOT awaited by callers — its only job is
+  // populating retainedTile for the NEXT hover tick's fast path, so it must
+  // never add latency to the sample that's actually being awaited right now.
+  const retainTile = async (latitude, longitude, level) => {
+    try {
+      const position = Cesium.Cartographic.fromDegrees(longitude, latitude);
+      const xy = provider.tilingScheme.positionToTileXY(position, level);
+      if (!xy) return;
+      const terrainData = await provider.requestTileGeometry(xy.x, xy.y, level);
+      if (!terrainData) return;
+      retainedTile = { level, x: xy.x, y: xy.y, rectangle: provider.tilingScheme.tileXYToRectangle(xy.x, xy.y, level), terrainData };
+    } catch {
+      // Fast path stays disabled for this tile — the caller already has its
+      // height from the real (slow) sample, so this has no user-facing effect.
+    }
+  };
+
+  // Returns a height (meters) if `latitude,longitude` falls inside
+  // retainedTile, or null if there's no retained tile or it's a different
+  // one — the caller falls back to the full sample in that case.
+  const fastPathHeight = (latitude, longitude) => {
+    if (!retainedTile) return null;
+    const position = Cesium.Cartographic.fromDegrees(longitude, latitude);
+    const xy = provider.tilingScheme.positionToTileXY(position, retainedTile.level);
+    if (!xy || xy.x !== retainedTile.x || xy.y !== retainedTile.y) return null;
+    const height = retainedTile.terrainData.interpolateHeight(retainedTile.rectangle, position.longitude, position.latitude);
+    return Number.isFinite(height) ? height : null;
+  };
 
   const sampleAtAvailableLevel = async (latitude, longitude) => {
     const levels = Array.from(new Set([
@@ -44,6 +87,7 @@ export function createTerrainSampler(provider, options = {}) {
       try {
         const [cartographic] = await sample(provider, level, [position]);
         if (Number.isFinite(Number(cartographic?.height))) {
+          retainTile(latitude, longitude, level);
           return { cartographic, level };
         }
       } catch (error) {
@@ -96,6 +140,24 @@ export function createTerrainSampler(provider, options = {}) {
     if (cache.has(key)) return Promise.resolve(resultFromBase(cache.get(key)));
     if (inFlight.has(key)) return inFlight.get(key);
 
+    // The overwhelmingly common case while hovering/drawing: the cursor is
+    // still inside the same tile it was in a moment ago. No fetch, no
+    // datum-calibration lookup, not even a sampleTerrain round trip —
+    // just interpolate against the tile data already retained below.
+    const fastHeight = fastPathHeight(latitude, longitude);
+    if (fastHeight != null) {
+      const base = {
+        coordinate: [latitude, longitude],
+        sampleLevel: retainedTile.level,
+        ellipsoidHeightMeters: fastHeight,
+        ellipsoidDatum: HEIGHT_DATUM.WGS84_ELLIPSOID,
+        provenance,
+        sampledAt: Date.now(),
+      };
+      cache.set(key, base);
+      return Promise.resolve(resultFromBase(base));
+    }
+
     const request = sampleAtAvailableLevel(latitude, longitude)
       .then(({ cartographic, level }) => {
         const ellipsoidHeightMeters = Number(cartographic?.height);
@@ -134,7 +196,7 @@ export function createTerrainSampler(provider, options = {}) {
 
   return {
     sample: sampleCoordinate,
-    clear: () => cache.clear(),
+    clear: () => { cache.clear(); retainedTile = null; },
     cacheSize: () => cache.size,
   };
 }

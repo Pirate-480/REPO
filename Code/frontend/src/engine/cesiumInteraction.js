@@ -43,6 +43,22 @@ export function cartesianToGeodetic(cartesian, heightDatum = HEIGHT_DATUM.WGS84_
   return { latitude, longitude, height, heightDatum };
 }
 
+// scene.globe.pick is a CPU-side ray/triangle walk over every currently-
+// rendered terrain tile — not free. Every layer that needs a ground
+// position under the cursor (useMapInteractions.js's bottom-bar readout,
+// PLUS whichever draw/ruler tool is active, PLUS GcsLayer/TargetLayer/
+// PinpointCaptureLayer/DrawingEditHandlesLayer's own click handlers) calls
+// pickGroundLatLng independently, each on its OWN ScreenSpaceEventHandler —
+// on any raw mousemove event two or more of those can fire back to back for
+// the EXACT SAME screen position, each re-running this same ray-cast from
+// scratch. A very short (sub-frame) memo by exact screen position is enough
+// to collapse those into one real pick — long enough to catch a same-tick
+// call from a second consumer, short enough that it can never serve a
+// stale position once the cursor has actually moved (the fastest consumer's
+// own throttle is 50ms; this is well under that).
+const GROUND_PICK_CACHE_TTL_MS = 20;
+let lastGroundPick = null; // { viewer, x, y, at, result } | null
+
 // Ekran noktasının altındaki zemin ([lat,lng]) — ufuk/gökyüzüne bakarken
 // (ray hiçbir şeyi kesmiyorsa) null döner, çağıran taraf bunu görmezden gelmeli.
 //
@@ -60,10 +76,20 @@ export function cartesianToGeodetic(cartesian, heightDatum = HEIGHT_DATUM.WGS84_
 // SESSİZCE hiçbir şey yapmaması (bkz. "alan tanımlamayı bozmuşsun") böylece
 // önlenir, düz-zeminde zaten ikisi de aynı sonucu verir.
 export function pickGroundLatLng(viewer, screenPosition) {
+  const now = performance.now();
+  if (lastGroundPick
+    && lastGroundPick.viewer === viewer
+    && lastGroundPick.x === screenPosition.x
+    && lastGroundPick.y === screenPosition.y
+    && now - lastGroundPick.at < GROUND_PICK_CACHE_TTL_MS) {
+    return lastGroundPick.result;
+  }
   const ray = viewer.camera.getPickRay(screenPosition);
   const terrainHit = ray ? viewer.scene.globe.pick(ray, viewer.scene) : undefined;
   const cartesian = terrainHit ?? viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
-  return cartesian ? cartesianToLatLng(cartesian) : null;
+  const result = cartesian ? cartesianToLatLng(cartesian) : null;
+  lastGroundPick = { viewer, x: screenPosition.x, y: screenPosition.y, at: now, result };
+  return result;
 }
 
 // Alt bar CURSOR/ALT okuması için: pickGroundLatLng + groundElevationMeters'ı

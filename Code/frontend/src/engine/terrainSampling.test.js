@@ -40,6 +40,74 @@ describe("createTerrainSampler", () => {
     expect(await first).toEqual(await second);
   });
 
+  it("skips a fresh sample when the cursor moves within the same retained tile", async () => {
+    const sample = vi.fn(async (_provider, level, positions) => {
+      positions[0].height = 100;
+      return positions;
+    });
+    let requestTileGeometryCalls = 0;
+    const terrainData = { interpolateHeight: () => 100 };
+    // 1-degree cells — plenty of room for the two nearby points below to
+    // land in the same tile. Cesium.Cartographic stores radians, so this
+    // converts back to degrees the same way a real tilingScheme would key
+    // off of, just with trivial 1:1 tile math.
+    const provider = {
+      isRealTerrain: true,
+      terrainSource: { id: "real-global", realElevation: true },
+      tilingScheme: {
+        positionToTileXY: (position) => ({
+          x: Math.floor(position.longitude * (180 / Math.PI)),
+          y: Math.floor(position.latitude * (180 / Math.PI)),
+        }),
+        tileXYToRectangle: () => ({}),
+      },
+      requestTileGeometry: async () => { requestTileGeometryCalls += 1; return terrainData; },
+    };
+    const sampler = createTerrainSampler(provider, { sample, sampleLevel: 10 });
+
+    const first = await sampler.sample([40.1, 29.1]);
+    // retainTile is deliberately fire-and-forget from sampleAtAvailableLevel's
+    // point of view (see terrainSampling.js) — let its background
+    // requestTileGeometry call settle before the next sample checks it.
+    await new Promise(resolve => setTimeout(resolve, 0));
+
+    // A different point (different rounded cache key, so this isn't just
+    // the point-precision cache), but still inside the same 1° tile.
+    const second = await sampler.sample([40.2, 29.2]);
+
+    expect(first.ellipsoidHeightMeters).toBe(100);
+    expect(second.ellipsoidHeightMeters).toBe(100);
+    expect(sample).toHaveBeenCalledOnce(); // second point never re-entered the real sample path
+    expect(requestTileGeometryCalls).toBe(1); // retainTile's own tile handle was fetched only once
+  });
+
+  it("falls back to a fresh sample when the cursor leaves the retained tile", async () => {
+    const sample = vi.fn(async (_provider, level, positions) => {
+      positions[0].height = 100;
+      return positions;
+    });
+    const terrainData = { interpolateHeight: () => 100 };
+    const provider = {
+      isRealTerrain: true,
+      terrainSource: { id: "real-global", realElevation: true },
+      tilingScheme: {
+        positionToTileXY: (position) => ({
+          x: Math.floor(position.longitude * (180 / Math.PI)),
+          y: Math.floor(position.latitude * (180 / Math.PI)),
+        }),
+        tileXYToRectangle: () => ({}),
+      },
+      requestTileGeometry: async () => terrainData,
+    };
+    const sampler = createTerrainSampler(provider, { sample, sampleLevel: 10 });
+
+    await sampler.sample([40.1, 29.1]);
+    await new Promise(resolve => setTimeout(resolve, 0));
+    await sampler.sample([41.1, 30.1]); // a whole degree away — a different tile
+
+    expect(sample).toHaveBeenCalledTimes(2);
+  });
+
   it("falls back to the highest mirrored level when online detail is unavailable", async () => {
     const sample = vi.fn(async (_provider, level, positions) => {
       if (level === 10) throw new Error("offline");
