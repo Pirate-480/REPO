@@ -1,6 +1,15 @@
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
+
+// Code/proxy (sibling of this project, NOT under src/) is the self-contained
+// backend<->frontend bridge module — REST mission-planning client, MAVLink
+// decoding, telemetry reconciliation. It has its own package.json/node_modules
+// (mavlink-mappings/node-mavlink/vitest) so it can be tested standalone; the
+// alias below is just how THIS app's code reaches it, e.g.
+// `import { planMission } from "@proxy/backendMissionClient.js"`.
+const proxyDir = fileURLToPath(new URL('../proxy/backendAdapter', import.meta.url))
 
 const cesiumSource = 'node_modules/cesium/Build/Cesium'
 // vite-plugin-static-copy expands directory `src` into individual matched
@@ -25,7 +34,19 @@ export default defineConfig({
     }),
   ],
   resolve: {
-    extensions: ['.jsx', '.js', '.tsx', '.ts']
+    extensions: ['.jsx', '.js', '.tsx', '.ts'],
+    alias: {
+      '@proxy': proxyDir,
+    },
+  },
+  server: {
+    fs: {
+      // Vite's dev-server file serving otherwise refuses paths outside this
+      // project root (searchForWorkspaceRoot's default only reaches as far
+      // as the nearest package.json/.git, which — since Code/proxy has its
+      // OWN package.json — would NOT already include it).
+      allow: ['.', proxyDir],
+    },
   },
   test: {
     environment: 'jsdom',

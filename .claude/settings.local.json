@@ -15,7 +15,11 @@
       "Skill(run)",
       "Skill(run:*)",
       "PowerShell(npx vitest run src/engine/simulationEngine.test.js 2>&1)",
-      "PowerShell(Get-ChildItem -Path \"$env:USERPROFILE\\\\Downloads\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime; Write-Host \"---Desktop---\"; Get-ChildItem -Path \"$env:USERPROFILE\\\\Desktop\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime)"
+      "PowerShell(Get-ChildItem -Path \"$env:USERPROFILE\\\\Downloads\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime; Write-Host \"---Desktop---\"; Get-ChildItem -Path \"$env:USERPROFILE\\\\Desktop\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime)",
+      "Bash(powershell -NoProfile -Command \"Get-ChildItem -Recurse 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\middleware\\\\' | Select-Object FullName\")",
+      "Bash(powershell -NoProfile -Command \"Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\engine\\\\telemetryConstants.js'; Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\services\\\\TelemetryData.js'; Get-ChildItem 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\engine\\\\' | Select-Object Name\")",
+      "Bash(powershell -NoProfile -Command \"Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\engine\\\\telemetryConstants.js'; Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\services\\\\TelemetryData.js'; Get-ChildItem 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\' -Directory | Select-Object Name\")",
+      "Bash(powershell -NoProfile -Command \"Compare-Object \\(Get-Content 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\services\\\\TelemetryData.js'\\) \\(Get-Content 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\services\\\\TelemetryData.js'\\)\")"
     ]
   }
 }

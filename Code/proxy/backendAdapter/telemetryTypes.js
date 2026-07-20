@@ -77,5 +77,3 @@ export const STALE_TIMEOUT_MS = 5000;
  * @property {RawMavlinkMessage[]} raw - Tanınmayan ama CRC'si geçerli mesajlar.
  * @property {ParserError[]} errors - Bozuk/senkronizasyon hataları — `console.warn` YERİNE bu dizi doldurulur, çağıran taraf isterse loglar.
  */
-
-export {};

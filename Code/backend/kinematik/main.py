@@ -25,6 +25,17 @@ sys.path.append(str(PROJECT_ROOT / "kinematik"))
 # sys.path'e BİLEREK eklenmiyor (bkz. CHANGELOG.md "uav motoru entegrasyonu"
 # girdisi — aktif planlayıcı artık uav_adapter.py/uav_bridge.py).
 
+# Must run BEFORE `from routes import router` below: that import chain
+# (routes -> mission_tasks -> uav_bridge -> uav_adapter) reads UAV_STORE/
+# UAV_DEM_DIR/UAV_PROFILE from os.environ at MODULE IMPORT TIME (uav_adapter.py's
+# own top-level code, not inside a function), so .env values must already be
+# in os.environ before that chain is imported at all. Without this, UAV_STORE
+# silently falls back to uav_adapter.py's own default (<UAV_ROOT>/uav_turkey_lazy.db,
+# a path that doesn't exist) instead of the real, precomputed, validated store
+# at database/graph_db.db — which is exactly what happened once already.
+from dotenv import load_dotenv
+load_dotenv(PROJECT_ROOT / "kinematik" / ".env")
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 

@@ -480,24 +480,52 @@ function isSamePoint(a, b, eps = 1e-9) {
   return Math.abs(a[0] - b[0]) < eps && Math.abs(a[1] - b[1]) < eps;
 }
 
-// Çokgenin (marjinla dışa ofsetlenmiş) bounding box köşeleri — rankedDetourCandidates'ın
-// aday listesi için tek yerden üretilir.
-function boundingBoxCorners(polygon) {
-  const lats = polygon.map(p => p[0]), lngs = polygon.map(p => p[1]);
+// Padded lat/lng bounding box for an arbitrary list of points — shared by
+// boundingBoxCorners (a closed zone ring) and zonesNearRoute (an open route's
+// start/waypoints/goal) below. Small regions get a barely-visible percentage
+// margin, so an absolute floor (degrees) is enforced to keep the safety
+// margin meaningful regardless of how small the input span is.
+function pointsBoundingBox(points) {
+  const lats = points.map(p => p[0]), lngs = points.map(p => p[1]);
   const minLat = Math.min(...lats), maxLat = Math.max(...lats);
   const minLng = Math.min(...lngs), maxLng = Math.max(...lngs);
-  // Küçük bölgelerde yüzde payı görünmez kalacak kadar küçülebilir — mutlak
-  // bir alt sınır (derece) zorlanır, böylece güvenlik payı her zaman anlamlı kalır.
   const MIN_MARGIN = 0.0006;
   const marginLat = Math.max((maxLat - minLat) * 0.15, MIN_MARGIN);
   const marginLng = Math.max((maxLng - minLng) * 0.15, MIN_MARGIN);
+  return {
+    minLat: minLat - marginLat, maxLat: maxLat + marginLat,
+    minLng: minLng - marginLng, maxLng: maxLng + marginLng,
+  };
+}
 
+// Çokgenin (marjinla dışa ofsetlenmiş) bounding box köşeleri — rankedDetourCandidates'ın
+// aday listesi için tek yerden üretilir.
+function boundingBoxCorners(polygon) {
+  const box = pointsBoundingBox(polygon);
   return [
-    [minLat - marginLat, minLng - marginLng],
-    [minLat - marginLat, maxLng + marginLng],
-    [maxLat + marginLat, minLng - marginLng],
-    [maxLat + marginLat, maxLng + marginLng],
+    [box.minLat, box.minLng],
+    [box.minLat, box.maxLng],
+    [box.maxLat, box.minLng],
+    [box.maxLat, box.maxLng],
   ];
+}
+
+// Zones relevant to a route — sending every zone drawn anywhere on the map
+// to the backend planner as a restricted area is wasteful once there are
+// many of them, and most aren't anywhere near this particular route. A zone
+// is "relevant" if any of its own vertices fall inside the padded bounding
+// box covering the route's start/waypoints/goal (pointsBoundingBox above) —
+// a cheap point-in-box test. A zone that passes through the box without any
+// vertex landing inside it (e.g. one much larger than the route's own span)
+// is a rare enough edge case that a full polygon/rectangle intersection
+// isn't worth the added complexity here.
+export function zonesNearRoute(routePoints, zones) {
+  if (!Array.isArray(routePoints) || routePoints.length === 0 || !Array.isArray(zones)) return [];
+  const box = pointsBoundingBox(routePoints);
+  return zones.filter(zone =>
+    Array.isArray(zone?.coordinates) &&
+    zone.coordinates.some(([lat, lng]) =>
+      lat >= box.minLat && lat <= box.maxLat && lng >= box.minLng && lng <= box.maxLng));
 }
 
 // Çokgenin bounding box köşelerini, start/end açısından TERCİH SIRASINA göre

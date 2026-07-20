@@ -7,11 +7,73 @@
 import { useCallback, useState } from "react";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
-import { buildAvoidingRoute } from "../engine/geometry.js";
+import { buildAvoidingRoute, zonesNearRoute } from "../engine/geometry.js";
 import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
+import { planMission, waitForMissionReady, fetchMissionRoute } from "@proxy/backendMissionClient.js";
+import { toBackendFormationName } from "@proxy/backendFormationMap.js";
 
 const isRoute = (d) => d.type === "route";
+
+// A route-send that can't reach the backend planner (not running, network
+// error, planning failure) shouldn't hang the UI indefinitely — this bounds
+// how long planSafeRoute waits before giving up and falling back to the
+// client-side avoidance below.
+const BACKEND_PLAN_TIMEOUT_MS = 15_000;
+
+// Converts a drawn zone ([[lat,lng],...], see drawingStore.js's header
+// comment) into the GeoJSON Feature the backend expects — GeoJSON uses
+// [lng,lat] order (the REVERSE of this app's [lat,lng] convention) and
+// wants a closed ring (first point === last point).
+function zoneToRestrictedFeature(zone) {
+  const ring = zone.coordinates.map(([lat, lng]) => [lng, lat]);
+  const [firstLat, firstLng] = zone.coordinates[0];
+  const [lastLat, lastLng] = zone.coordinates[zone.coordinates.length - 1];
+  if (firstLat !== lastLat || firstLng !== lastLng) ring.push([firstLng, firstLat]);
+  return {
+    type: "Feature",
+    properties: { name: zone.properties?.name || "" },
+    geometry: { type: "Polygon", coordinates: [ring] },
+  };
+}
+
+// Asks the backend path planner for a route from waypoints[0] through the
+// remaining points, avoiding any No-Fly Zone near it. Only zones within the
+// route's own bounding box are sent (zonesNearRoute) — most drawn zones
+// aren't anywhere near a given route, and the backend shouldn't have to
+// consider all of them. Altitude is deliberately sent as 0 for every point
+// (not the route's own drawn altitudes) so the backend's own terrain-based
+// safe-altitude clamping always applies rather than trusting a frontend
+// value it can raise but not lower.
+// Returns [[lat,lng,alt],...] on success; throws on any failure (network,
+// rejection, timeout) — the caller falls back to client-side avoidance.
+async function planRouteWithBackend(waypoints, drawings, aircraftCount, formationMode) {
+  const restrictedZones = drawings.filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
+  const nearbyZones = zonesNearRoute(waypoints, restrictedZones);
+  const restrictedAreas = nearbyZones.length > 0 ? nearbyZones.map(zoneToRestrictedFeature) : null;
+
+  const start = waypoints[0];
+  const goal = waypoints[waypoints.length - 1];
+  const viaPoints = waypoints.slice(1, -1);
+
+  const abortController = new AbortController();
+  const timeout = setTimeout(() => abortController.abort(), BACKEND_PLAN_TIMEOUT_MS);
+  try {
+    const { missionId } = await planMission({
+      start: { lat: start[0], lon: start[1], alt: 0 },
+      goal: { lat: goal[0], lon: goal[1], alt: 0 },
+      waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, alt: 0 })) : null,
+      formation: toBackendFormationName(formationMode),
+      N: Math.max(1, aircraftCount),
+      restricted_areas: restrictedAreas,
+    });
+    await waitForMissionReady(missionId, undefined, { signal: abortController.signal });
+    const planned = await fetchMissionRoute(missionId);
+    return planned.map(([lat, lon]) => [lat, lon]);
+  } finally {
+    clearTimeout(timeout);
+  }
+}
 
 // Expands a route's own waypoints with detour points around any No-Fly Zone
 // a leg would otherwise cut through — the safe-area avoidance algorithm
@@ -33,6 +95,24 @@ function avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundary
   const avoided = buildAvoidingRoute(waypoints[0], waypoints.slice(1), restrictedZones, intersects);
   if (!avoided) return { waypoints: null, blocked: true };
   return { waypoints: [waypoints[0], ...avoided], blocked: false };
+}
+
+// Tries the backend path planner first (real terrain/energy-aware A*,
+// covers ANY zone near the route, not just RESTRICTED-kind ones the
+// client-side algorithm targets) and falls back to the client-side
+// avoidance above on any failure — the backend isn't guaranteed to be
+// running, so route sending must keep working without it.
+async function planSafeRoute(waypoints, drawings, geometryMode, enforceBoundaryRules, aircraftCount, formationMode) {
+  if (!Array.isArray(waypoints) || waypoints.length < 2) return { waypoints, blocked: false };
+  try {
+    const backendWaypoints = await planRouteWithBackend(waypoints, drawings, aircraftCount, formationMode);
+    if (Array.isArray(backendWaypoints) && backendWaypoints.length >= 2) {
+      return { waypoints: backendWaypoints, blocked: false };
+    }
+  } catch (error) {
+    console.warn("Backend route planning unavailable, falling back to local avoidance.", error);
+  }
+  return avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundaryRules);
 }
 
 export function useRouteTool({
@@ -61,7 +141,10 @@ export function useRouteTool({
     }
     setInteractionMode("NORMAL");
     if (selection.selectedRef.current.size > 0) {
-      const safe = avoidRestrictedZones(waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules);
+      const safe = await planSafeRoute(
+        waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
+        selection.selectedRef.current.size, formationRef.current,
+      );
       if (safe.blocked) {
         notify("Route saved but not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
         return;
@@ -83,7 +166,10 @@ export function useRouteTool({
   // hiçbir komut basmaz.
   const sendToSelection = useCallback(async (waypoints) => {
     if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 2) return;
-    const safe = avoidRestrictedZones(waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules);
+    const safe = await planSafeRoute(
+      waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
+      selection.selectedRef.current.size, formationRef.current,
+    );
     if (safe.blocked) {
       notify("Route not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
       return;

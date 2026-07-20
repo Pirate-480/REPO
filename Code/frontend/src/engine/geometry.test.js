@@ -3,7 +3,7 @@ import {
   haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2,
   centroid, destinationPoint, circlePolygon, pointInPolygon,
   segmentIntersectsPolygon, routeAroundZones, buildAvoidingRoute, isSimplePolygon,
-  canAppendPolygonVertex,
+  canAppendPolygonVertex, zonesNearRoute,
 } from "./geometry.js";
 
 const SQUARE = [[0, 0], [0, 1], [1, 1], [1, 0]]; // ~111km x 111km kaba kare
@@ -224,5 +224,38 @@ describe("routeAroundZones / buildAvoidingRoute", () => {
     const zones = [{ coordinates: SQUARE }];
     const route = buildAvoidingRoute([-0.05, -0.05], [[0.2, 0.2]], zones);
     expect(route).toBeNull();
+  });
+});
+
+describe("zonesNearRoute", () => {
+  it("keeps a zone with a vertex inside the route's padded bounding box", () => {
+    const route = [[0, 0], [1, 1]];
+    const zone = { id: "z1", coordinates: SQUARE }; // has a vertex at [0,0], well inside
+    expect(zonesNearRoute(route, [zone])).toEqual([zone]);
+  });
+
+  it("drops a zone far from the route", () => {
+    const route = [[0, 0], [1, 1]];
+    const farZone = { id: "z2", coordinates: [[50, 50], [50, 51], [51, 51], [51, 50]] };
+    expect(zonesNearRoute(route, [farZone])).toEqual([]);
+  });
+
+  it("keeps zones near either end of a multi-point route, not just its overall midpoint", () => {
+    const route = [[0, 0], [0.5, 0.5], [10, 10]];
+    const nearStart = { id: "start", coordinates: [[0, 0], [0.01, 0], [0.01, 0.01], [0, 0.01]] };
+    const nearEnd = { id: "end", coordinates: [[10, 10], [10.01, 10], [10.01, 10.01], [10, 10.01]] };
+    const result = zonesNearRoute(route, [nearStart, nearEnd]);
+    expect(result).toHaveLength(2);
+  });
+
+  it("returns [] for an empty/invalid route or zone list", () => {
+    expect(zonesNearRoute([], [{ coordinates: SQUARE }])).toEqual([]);
+    expect(zonesNearRoute([[0, 0], [1, 1]], [])).toEqual([]);
+    expect(zonesNearRoute(null, [{ coordinates: SQUARE }])).toEqual([]);
+  });
+
+  it("ignores a zone with malformed coordinates instead of throwing", () => {
+    const broken = { id: "broken", coordinates: null };
+    expect(zonesNearRoute([[0, 0], [1, 1]], [broken])).toEqual([]);
   });
 });
