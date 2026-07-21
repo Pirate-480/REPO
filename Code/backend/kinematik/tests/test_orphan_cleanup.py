@@ -76,3 +76,31 @@ def test_damgasiz_mission_asla_silinmez():
     _fake_mission("baglanti-kopmadi")  # orphaned_at YOK (istemcisi hiç kopmadı)
     assert simulation.cleanup_orphaned_missions(now=99999.0) == []
     assert "baglanti-kopmadi" in state.active_missions
+
+
+def test_oksuz_mission_dizini_silinir():
+    """mission_tasks.py'nin missions/{id}/ altinda yazdigi path.csv vb. -
+    eskiden in-memory temizlik disinda hic silinmiyordu (disk uzerinde kalici
+    olarak birikiyordu, bu checkout'ta 20+ eski mission klasoru bulundu)."""
+    now = 1000.0
+    mission_id = "dizin-testi"
+    mission_dir = state.PROJECT_ROOT / "kinematik" / "missions" / mission_id
+    mission_dir.mkdir(parents=True, exist_ok=True)
+    (mission_dir / "path.csv").write_text("x,y,z\n")
+    try:
+        _fake_mission(mission_id, orphaned_at=now - state.MISSION_ORPHAN_GRACE_S - 1)
+        removed = simulation.cleanup_orphaned_missions(now=now)
+        assert removed == [mission_id]
+        assert not mission_dir.exists()
+    finally:
+        import shutil
+        shutil.rmtree(mission_dir, ignore_errors=True)
+
+
+def test_dizin_yokken_temizlik_hata_vermez():
+    """Planlama basarisiz olup mission_dir hic olusturulmadiysa (ör. validation
+    hatasi) shutil.rmtree(ignore_errors=True) sessizce gecmeli, exception
+    atmamali."""
+    now = 1000.0
+    _fake_mission("dizin-yok", orphaned_at=now - state.MISSION_ORPHAN_GRACE_S - 1)
+    assert simulation.cleanup_orphaned_missions(now=now) == ["dizin-yok"]

@@ -45,6 +45,22 @@ mission_requests: dict = {}
 # hatalarında bu dict DOLMAZ (bilinen/kabul edilen kayıp, bkz. CHANGELOG.md).
 mission_failure_geometry: dict = {}
 
+# mission_statuses/mission_completed_at/mission_arrived_at icin: bu ucu
+# mission_requests'in kendi _record_mission_request'te (routes.py) zaten
+# yaptigi insertion-order tabanli LRU'nun AYNISI - cunku cleanup_orphaned_
+# missions'in docstring'i (simulation.py) bu ucunu "kucuk, ust sinirli"
+# (mission_requests ile AYNI sinif) varsayiyordu, ama gercekte SADECE
+# mission_requests'in kendi MISSION_REQUEST_LOG_MAX kontrolu vardi - digerleri
+# hicbir yerde sinirlanmiyordu (canli oturumda sinirsiz buyuyordu). Var olan
+# bir key'in degerini guncellemek (ör. READY sonrasi ARRIVED) boyutu
+# DEGISTIRMEZ, o yuzden sadece YENI key eklerken eviction kontrolu yapilir.
+def bounded_set(mapping: dict, key, value, max_size: int = MISSION_REQUEST_LOG_MAX) -> None:
+    if key not in mapping and len(mapping) >= max_size:
+        oldest_key = next(iter(mapping))
+        mapping.pop(oldest_key, None)
+    mapping[key] = value
+
+
 # Global CONFIG ve PRM yapısını ezerken race-condition olmaması için kilit
 planning_lock = threading.Lock()
 

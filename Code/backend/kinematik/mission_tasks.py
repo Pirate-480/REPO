@@ -20,7 +20,7 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
     with state.planning_lock:
         try:
             validate_mission_payload(payload)
-            state.mission_statuses[mission_id] = "BUILDING_ENVIRONMENT"
+            state.bounded_set(state.mission_statuses, mission_id, "BUILDING_ENVIRONMENT")
 
             # Göreve özel dosya yolları — hepsi missions/{id}/ altında toplanır.
             mission_dir = state.PROJECT_ROOT / "kinematik" / "missions" / mission_id
@@ -33,7 +33,7 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             # inflate) ekler (bkz. route_adapter.py#_zones_from_geojson).
             form_radius = formation_bounding_radius(payload.formation, payload.N, 15.0)
 
-            state.mission_statuses[mission_id] = "PLANNING_GLOBAL_PATH"
+            state.bounded_set(state.mission_statuses, mission_id, "PLANNING_GLOBAL_PATH")
             meta, route_packet = uav_bridge.plan(mission_id, payload, csv_path, form_radius)
             state.mission_route_packets[mission_id] = route_packet
             state.active_missions[mission_id] = SwarmEngine(
@@ -45,8 +45,8 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
                 orbit_loop_start_idx=meta.get("orbit_loop_start_idx"),
                 restricted_geometry=meta.get("restricted_geometry"),
             )
-            state.mission_statuses[mission_id] = "READY"
-            state.mission_completed_at[mission_id] = time.time()
+            state.bounded_set(state.mission_statuses, mission_id, "READY")
+            state.bounded_set(state.mission_completed_at, mission_id, time.time())
             # Öksüz saati READY anında başlar — istemci hiç bağlanmazsa
             # (örn. sekme planlama sırasında kapandıysa) mission grace süresi
             # sonunda temizlenir; normal akışta ilk WS bağlantısı bu damgayı
@@ -63,10 +63,10 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             # BURADA doldurulmaz (eski fast_create_path.NoSafeRawPathError
             # dalinin yaptigi gibi); /debug/missions'in hata-noktasi
             # gorsellestirmesi bu akista bos kalir, bilinen/kabul edilen kayip.
-            state.mission_statuses[mission_id] = f"FAILED: {e}"
-            state.mission_completed_at[mission_id] = time.time()
+            state.bounded_set(state.mission_statuses, mission_id, f"FAILED: {e}")
+            state.bounded_set(state.mission_completed_at, mission_id, time.time())
             print(f"[HATA] Gorev planlama basarisiz (uav): {e}")
         except Exception as e:
-            state.mission_statuses[mission_id] = f"FAILED: {str(e)}"
-            state.mission_completed_at[mission_id] = time.time()
+            state.bounded_set(state.mission_statuses, mission_id, f"FAILED: {str(e)}")
+            state.bounded_set(state.mission_completed_at, mission_id, time.time())
             print(f"[HATA] Görev planlama yarıda kaldı: {e}")

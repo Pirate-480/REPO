@@ -61,6 +61,33 @@ function pushRecordEvent(record, event) {
   }
 }
 
+// recordsRef itself (one entry per MISSION plus one per per-aircraft TRIP
+// episode, via tripCounterRef) was never pruned - only the top-100-by-
+// recency get sliced off for the IndexedDB write (missionHistoryStorage.js's
+// saveNow), but the in-memory Map kept every record for the whole session.
+// Bounded generously above the persisted 100 so live-session browsing in
+// MissionHistoryPanel isn't hurt, while still capping memory for arbitrarily
+// long sessions with heavy mission/trip churn (large swarms, many operators).
+const MAX_RECORDS = 500;
+
+function pruneRecords(recordsRef, runtimeRef) {
+  const overflow = recordsRef.current.size - MAX_RECORDS;
+  if (overflow <= 0) return;
+  // Prefer evicting terminal (non-ACTIVE/PAUSED) records first, oldest-first
+  // within each group, so a record still being live-tracked is only ever
+  // dropped if genuinely forced to by overflow.
+  const candidates = [...recordsRef.current.values()].sort((a, b) => {
+    const aLive = a.status === "ACTIVE" || a.status === "PAUSED" ? 1 : 0;
+    const bLive = b.status === "ACTIVE" || b.status === "PAUSED" ? 1 : 0;
+    if (aLive !== bLive) return aLive - bLive;
+    return a.startedAt - b.startedAt;
+  });
+  for (let i = 0; i < overflow; i += 1) {
+    recordsRef.current.delete(candidates[i].key);
+    runtimeRef.current.delete(candidates[i].key);
+  }
+}
+
 function distanceKm(a, b) {
   if (!Array.isArray(a) || !Array.isArray(b)) return 0;
   const lat1 = a[0] * Math.PI / 180;
@@ -166,6 +193,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         }
         recordsRef.current.set(record.key, record);
       }
+      pruneRecords(recordsRef, runtimeRef);
       if (records.length > 0) {
         scheduleMissionHistorySave([...recordsRef.current.values()]);
         setVersion(value => value + 1);
@@ -470,6 +498,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
     }
 
     if (changed) {
+      pruneRecords(recordsRef, runtimeRef);
       setVersion(value => value + 1);
       scheduleMissionHistorySave([...recordsRef.current.values()]);
     }

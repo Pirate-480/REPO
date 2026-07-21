@@ -67,4 +67,19 @@ describe("useTelemetrySocket", () => {
     expect(result.current.commandCapabilities.rtb).toBe(false);
     expect(result.current.alertLogRef.current.at(-1).msg).toContain("Return to base unavailable");
   });
+
+  it("caps blackboxRef.current.alerts instead of growing it unboundedly", async () => {
+    const { result } = renderHook(() => useTelemetrySocket(true));
+    // Seed the buffer right at its cap (BLACKBOX_ALERT_MAX = 5_000) with
+    // synthetic entries, then push one real alert through the public API.
+    result.current.blackboxRef.current.alerts = Array.from(
+      { length: 5000 },
+      (_, i) => ({ id: `seed:${i}` }),
+    );
+    await act(async () => { await result.current.sendRTB(new Set([1])); });
+    const alerts = result.current.blackboxRef.current.alerts;
+    expect(alerts).toHaveLength(5000);
+    expect(alerts[0].id).toBe("seed:1"); // oldest entry (seed:0) evicted
+    expect(alerts.at(-1).msg).toContain("Return to base unavailable"); // newest kept
+  });
 });

@@ -322,6 +322,27 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.alertLogRef.current.at(-1).msg).toContain("no assigned GCS");
   });
 
+  it("caps blackboxRef.current.alerts instead of growing it unboundedly", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8], assignedGcsId: null })]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    // Seed the buffer right at its cap (BLACKBOX_ALERT_MAX = 5_000) with
+    // synthetic entries, then push one real alert through the public API.
+    result.current.blackboxRef.current.alerts = Array.from(
+      { length: 5000 },
+      (_, i) => ({ id: `seed:${i}` }),
+    );
+    await act(async () => { await result.current.sendRTB(new Set([1])); });
+    const alerts = result.current.blackboxRef.current.alerts;
+    expect(alerts).toHaveLength(5000);
+    expect(alerts[0].id).toBe("seed:1"); // oldest entry (seed:0) evicted
+    expect(alerts.at(-1).msg).toContain("no assigned GCS"); // newest kept
+  });
+
   it("only sends zones within the route's bounding box as restricted_areas", async () => {
     const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
     const { fetchMock, plannedPayloads } = makeFetchMock();

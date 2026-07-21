@@ -106,11 +106,16 @@ const FEET_PER_METER = 3.280839895;
 // documented in useRouteTool.js's planRouteWithBackend).
 const MISSION_REQUEST_ALTITUDE = 0;
 const MISSION_SWARM_ID_BASE = 100_000;
-const MAX_BACKEND_N = 50;
+// Must move in lockstep with kinematik's own validation.py N cap - raised
+// from 50 as a modest first step (physics.py is still an unvectorized
+// per-aircraft Python loop, so this isn't the real large-swarm target yet,
+// just enough headroom to unblock nearer-term testing).
+const MAX_BACKEND_N = 200;
 const ALARM_POLL_INTERVAL_MS = 2000;
 const ALERT_LOG_MAX = 100;
 const MAX_SEEN_ALARM_KEYS = 5000;
 const BLACKBOX_RECORD_MAX = 20_000;
+const BLACKBOX_ALERT_MAX = 5_000;
 const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
 const STATUS_PRIORITY = [WS_STATUS.OPEN, WS_STATUS.CONNECTING, WS_STATUS.FAILED];
 const MAVLINK_SUPPORT = Object.freeze({ protocolVersions: [2], dialects: ["common"] });
@@ -234,7 +239,11 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
 
   const pushAlert = useCallback((msg, type = "warning") => {
     const entry = { msg, type, timestamp: Date.now(), time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
-    blackboxRef.current.alerts.push(entry);
+    const alerts = blackboxRef.current.alerts;
+    alerts.push(entry);
+    if (alerts.length > BLACKBOX_ALERT_MAX) {
+      alerts.splice(0, alerts.length - BLACKBOX_ALERT_MAX);
+    }
     alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
     notify({ type: "alert", alert: entry });
   }, [notify]);

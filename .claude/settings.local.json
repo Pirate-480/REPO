@@ -21,7 +21,8 @@
       "Bash(powershell -NoProfile -Command \"Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\engine\\\\telemetryConstants.js'; Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\services\\\\TelemetryData.js'; Get-ChildItem 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\' -Directory | Select-Object Name\")",
       "Bash(powershell -NoProfile -Command \"Compare-Object \\(Get-Content 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\services\\\\TelemetryData.js'\\) \\(Get-Content 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\services\\\\TelemetryData.js'\\)\")",
       "Bash(grep -iE \"^httpx$|^httpx-\")",
-      "Bash(./.venv/Scripts/python.exe -m pip show httpx httpx2)"
+      "Bash(./.venv/Scripts/python.exe -m pip show httpx httpx2)",
+      "Bash(xargs grep -ln \"health\")"
     ]
   }
 }

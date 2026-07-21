@@ -1,6 +1,7 @@
 # kinematik/simulation.py
 # Ana döngü (Tüm sürülere hayat verir) — main.py'den taşındı.
 import asyncio
+import shutil
 import time
 
 import state
@@ -13,8 +14,10 @@ def cleanup_orphaned_missions(now: float | None = None) -> list[str]:
     kinematik/tests/test_orphan_cleanup.py). Kaldırılan mission_id listesini
     döndürür.
 
-    mission_statuses/mission_requests/mission_completed_at BİLEREK korunur
-    (küçük, üst sınırlı — /debug/missions geçmişi); active_missions
+    mission_statuses/mission_requests/mission_completed_at/mission_arrived_at
+    BİLEREK korunur (küçük, üst sınırlı — /debug/missions geçmişi — hepsi artık
+    gerçekten state.bounded_set ile sınırlanıyor, sadece mission_requests'in
+    kendi MISSION_REQUEST_LOG_MAX kontrolü YOKTU eskiden); active_missions
     (SwarmEngine), mission_route_packets (GPLN baytları) ve
     mission_packet_log (Paket İzleyici tamponu) serbest bırakılır.
     """
@@ -32,6 +35,11 @@ def cleanup_orphaned_missions(now: float | None = None) -> list[str]:
         state.active_missions.pop(mission_id, None)
         state.mission_route_packets.pop(mission_id, None)
         state.mission_packet_log.pop(mission_id, None)
+        # mission_tasks.py'nin missions/{id}/ altinda yazdigi path.csv vb. -
+        # eskiden hic silinmiyordu (in-memory temizlik disinda), disk uzerinde
+        # kalici olarak birikiyordu. ignore_errors=True: dizin zaten yoksa
+        # (ör. planlama basarisiz olup hic olusturulmadiysa) sessizce gecilir.
+        shutil.rmtree(state.PROJECT_ROOT / "kinematik" / "missions" / mission_id, ignore_errors=True)
         removed.append(mission_id)
         print(f"[TEMIZLIK] Oksuz mission {mission_id} kaldirildi (istemcisiz {state.MISSION_ORPHAN_GRACE_S:.0f}s).")
     return removed
@@ -50,8 +58,8 @@ def _mark_arrived_missions() -> None:
         if mission_id in state.mission_arrived_at:
             continue  # zaten işaretlenmiş
         if swarm.is_finished:
-            state.mission_statuses[mission_id] = "ARRIVED"
-            state.mission_arrived_at[mission_id] = time.time()
+            state.bounded_set(state.mission_statuses, mission_id, "ARRIVED")
+            state.bounded_set(state.mission_arrived_at, mission_id, time.time())
 
 
 async def simulation_loop():

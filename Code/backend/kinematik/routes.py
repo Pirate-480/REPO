@@ -59,9 +59,9 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
     try:
         validate_mission_payload(payload)
     except ValueError as e:
-        state.mission_statuses[mission_id] = f"REJECTED: {e}"
+        state.bounded_set(state.mission_statuses, mission_id, f"REJECTED: {e}")
         raise HTTPException(status_code=400, detail=str(e))
-    state.mission_statuses[mission_id] = "ACCEPTED"
+    state.bounded_set(state.mission_statuses, mission_id, "ACCEPTED")
     bg_tasks.add_task(plan_mission_task, mission_id, payload)
     return {"mission_id": mission_id, "status": "ACCEPTED"}
 
