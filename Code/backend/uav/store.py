@@ -15,7 +15,10 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
-from compression import zstd
+try:
+    from compression import zstd  # stdlib (Python 3.14+)
+except ImportError:
+    import zstandard as zstd  # pip fallback (Python < 3.14); compress/decompress API-compatible
 
 from .config import PlannerConfig
 from .errors import UnvalidatedStoreError

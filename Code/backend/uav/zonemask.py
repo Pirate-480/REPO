@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import numpy as np
+import shapely
 
 from .config import PlannerConfig
 from .gridgraph import GridGraph
@@ -68,7 +69,9 @@ class ZoneMaskManager:
 
     def _edge_mask(self, infl: InflatedZone, nmask: np.ndarray) -> np.ndarray:
         """Zone'u kesen edge'ler: uc node'u maskeli olanlar + ince zone'u
-        uclari disarida kalarak kesenler (bbox on-filtre + shapely)."""
+        uclari disarida kalarak kesenler (bbox + irtifa on-filtre, sonra
+        GEOS'un vektorize `shapely.intersects` ufunc'i — edge basina Python
+        seviyesinde shapely cagrisi YASAK, buyuk koridorda baskin maliyetti)."""
         g = self.graph
         emask = nmask[self._src] | nmask[g.indices]
         if g.n_edges == 0:
@@ -76,14 +79,19 @@ class ZoneMaskManager:
         p0 = g.xyz[self._src]
         p1 = g.xyz[g.indices]
         minx, miny, maxx, maxy = infl.bounds
+        z_lo = np.minimum(p0[:, 2], p1[:, 2])
+        z_hi = np.maximum(p0[:, 2], p1[:, 2])
         cand = (
             ~emask
             & (np.maximum(p0[:, 0], p1[:, 0]) >= minx)
             & (np.minimum(p0[:, 0], p1[:, 0]) <= maxx)
             & (np.maximum(p0[:, 1], p1[:, 1]) >= miny)
             & (np.minimum(p0[:, 1], p1[:, 1]) <= maxy)
+            & (z_hi >= infl.zone.zmin) & (z_lo <= infl.zone.zmax)
         )
-        for i in np.nonzero(cand)[0]:
-            if infl.blocks_segment(p0[i], p1[i]):
-                emask[i] = True
+        idx = np.nonzero(cand)[0]
+        if len(idx):
+            coords = np.stack((p0[idx, :2], p1[idx, :2]), axis=1)
+            segs = shapely.linestrings(coords)
+            emask[idx[shapely.intersects(segs, infl.poly)]] = True
         return emask

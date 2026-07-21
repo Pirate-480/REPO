@@ -42,6 +42,36 @@ export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
   return { missionId: data.mission_id, status: data.status };
 }
 
+// NFZ çizimi biter bitmez backend'e best-effort ısıtma isteği gönderilir.
+// Bu bir planlama komutu değildir; hata/iptal uçuş akışını etkilemez —
+// backend zaten kendi kilidi meşgulse ya da bölge çok büyükse sessizce atlar
+// (bkz. kinematik/uav_adapter.py#prefetch_restricted_areas).
+export async function prefetchRestrictedAreas(restrictedAreas, apiBaseUrl = DEFAULT_API_BASE_URL, signal) {
+  const res = await fetch(`${apiBaseUrl}/plan/prefetch-zones`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ restricted_areas: restrictedAreas }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Could not prefetch restricted areas (HTTP ${res.status}).`);
+  return res.json();
+}
+
+// Bir rota çizilip bitirilince (henüz "Send Route" basılmadan) o rotanın
+// kapsadığı bölgeyi backend'e önceden ısıttırır — ateş-et-unut, gerçek
+// /plan isteğini hiçbir şekilde değiştirmez, sadece I/O'yu öne çeker.
+// points: [{lat, lon}, ...] (start/waypoint/goal sırasıyla, en az 2 nokta).
+export async function prefetchRouteCorridor(points, apiBaseUrl = DEFAULT_API_BASE_URL, signal) {
+  const res = await fetch(`${apiBaseUrl}/plan/prefetch-route`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ points }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Could not prefetch route corridor (HTTP ${res.status}).`);
+  return res.json();
+}
+
 export async function pollMissionStatus(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
   const res = await fetch(`${apiBaseUrl}/plan/status/${missionId}`);
   if (!res.ok) throw new Error(`Could not query mission status (HTTP ${res.status}).`);

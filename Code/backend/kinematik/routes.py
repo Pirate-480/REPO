@@ -4,6 +4,7 @@
 # nesnesine burada değil, main.py'de app.include_router(router) ile bağlanır.
 import asyncio
 import json
+import threading
 import time
 import uuid
 
@@ -81,6 +82,54 @@ async def api_health():
             "store_exists": uav_adapter.STORE_PATH.exists(),
         },
     }
+
+
+@router.post("/plan/prefetch")
+async def api_plan_prefetch(payload: dict):
+    """P5: UI niyet on-yuklemesi — frontend ucak secilince start cevresini
+    isitmak icin cagirir. Ates-et-unut; sozlesmeye EK, mevcut akislari degistirmez."""
+    try:
+        lat, lon = float(payload["lat"]), float(payload["lon"])
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="lat/lon gerekli")
+    threading.Thread(
+        target=uav_adapter.prefetch_point, args=(lat, lon, state.planning_lock),
+        name="uav-prefetch", daemon=True,
+    ).start()
+    return {"status": "ok"}
+
+
+@router.post("/plan/prefetch-zones")
+async def api_plan_prefetch_zones(payload: dict):
+    """Haritaya NFZ eklendiginde ilgili bolgeyi planlama oncesi isit."""
+    features = payload.get("restricted_areas") or []
+    if not isinstance(features, list):
+        raise HTTPException(status_code=400, detail="restricted_areas liste olmali")
+    threading.Thread(
+        target=uav_adapter.prefetch_restricted_areas, args=(features, state.planning_lock),
+        name="uav-zone-prefetch", daemon=True,
+    ).start()
+    return {"status": "ok", "zones": len(features)}
+
+
+@router.post("/plan/prefetch-route")
+async def api_plan_prefetch_route(payload: dict):
+    """Kullanici bir rota cizip bitirdiginde (Send Route'tan ONCE) o rotanin
+    kapsadigi bolgeyi planlama oncesi isitir. Ates-et-unut; sunulan rota
+    her zaman gercek /plan istegi icin yeniden hesaplanir, bu yalniz I/O'yu
+    one ceker."""
+    points = payload.get("points") or []
+    if not isinstance(points, list):
+        raise HTTPException(status_code=400, detail="points liste olmali")
+    try:
+        pts = [(float(p["lat"]), float(p["lon"])) for p in points]
+    except (KeyError, TypeError, ValueError):
+        raise HTTPException(status_code=400, detail="her nokta {lat, lon} icermeli")
+    threading.Thread(
+        target=uav_adapter.prefetch_route, args=(pts, state.planning_lock),
+        name="uav-route-prefetch", daemon=True,
+    ).start()
+    return {"status": "ok", "points": len(pts)}
 
 
 @router.get("/plan/status/{mission_id}")

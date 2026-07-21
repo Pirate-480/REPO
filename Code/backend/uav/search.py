@@ -75,6 +75,49 @@ def _heap_pop(hf, hg, hc, hv, size):
 
 
 @_njit(cache=True, inline="always")
+def _lazy_h_alt(H, v, n, xyz, goal_xyz, e_min, c_sh, W, eta,
+                use_alt, alt_table, alt_gids, alt_A, alt_sel, alt_scale):
+    """_lazy_h + disk-ALT landmark siniri (bkz. uav/alt_disk.py turetimi).
+    alt_table (K,N) float32 mmap; alt_gids graf dugumu -> ulke-global sutun;
+    alt_A sanal-goal aday-duzeltmeli A_L vektoru. Sanal dugumlerde (v >= n ya
+    da gid < 0) ALT atlanir — H'leri zaten onceden dolduruldu."""
+    h = H[v]
+    if not np.isnan(h):
+        return h
+    dx = goal_xyz[0] - xyz[v, 0]
+    dy = goal_xyz[1] - xyz[v, 1]
+    dz = goal_xyz[2] - xyz[v, 2]
+    d = np.sqrt(dx * dx + dy * dy + dz * dz)
+    pot = W * dz if dz > 0.0 else eta * W * dz
+    h = e_min * d + pot
+    if np.isfinite(c_sh):
+        h2 = c_sh * d + pot
+        if h2 > h:
+            h = h2
+    if use_alt and v < n:
+        gid = alt_gids[v]
+        if gid >= 0:
+            # alt_sel: sorgu basina SECILMIS landmark indeksleri (klasik ALT
+            # ayari — start'ta en guclu siniri veren 2-3 landmark; 8'ini birden
+            # okumak 1250 km'lik ucta kazanci yiyordu, olculdu).
+            for j in range(alt_sel.shape[0]):
+                k = alt_sel[j]
+                dlu = np.float64(alt_table[gid, k])  # dugum-major (N,K)
+                if alt_scale > 0.0:
+                    if dlu >= 65535.0:  # uint16 +inf sentinel
+                        continue
+                    dlu = dlu * alt_scale
+                if np.isfinite(dlu):
+                    hb = alt_A[j] - dlu
+                    if hb > h:
+                        h = hb
+    if h < 0.0:
+        h = 0.0
+    H[v] = h
+    return h
+
+
+@_njit(cache=True, inline="always")
 def _lazy_h(H, v, n, xyz, goal_xyz, e_min, c_sh, W, eta):
     """H[v] ilk dokunusta hesaplanir (sentinel: NaN). Vektorize on-hesap yuklu
     graf buyudukce O(N) vergiydi (80+ karolu isitilmis bolgede sorgu basina
@@ -102,7 +145,8 @@ def _lazy_h(H, v, n, xyz, goal_xyz, e_min, c_sh, W, eta):
 @_njit(cache=True)
 def _astar_kernel(indptr, indices, weights, ex_indptr, ex_idx, ex_w,
                   H, blocked, use_blocked, edge_blocked, use_eblocked,
-                  start, goal, n, xyz, goal_xyz, e_min, c_sh, W, eta):
+                  start, goal, n, xyz, goal_xyz, e_min, c_sh, W, eta,
+                  use_alt, alt_table, alt_gids, alt_A, alt_sel, alt_scale):
     ntot = H.shape[0]
     g = np.full(ntot, np.inf)
     parent = np.full(ntot, -1, np.int64)
@@ -117,7 +161,8 @@ def _astar_kernel(indptr, indices, weights, ex_indptr, ex_idx, ex_w,
     expanded = 0
     g[start] = 0.0
     size = _heap_push(hf, hg, hc, hv, size,
-                      _lazy_h(H, start, n, xyz, goal_xyz, e_min, c_sh, W, eta), 0.0, counter, start)
+                      _lazy_h_alt(H, start, n, xyz, goal_xyz, e_min, c_sh, W, eta,
+                                  use_alt, alt_table, alt_gids, alt_A, alt_sel, alt_scale), 0.0, counter, start)
     counter += 1
     while size > 0:
         u, size = _heap_pop(hf, hg, hc, hv, size)
@@ -152,7 +197,8 @@ def _astar_kernel(indptr, indices, weights, ex_indptr, ex_idx, ex_w,
                 if ng < g[v] - 1e-12:
                     g[v] = ng
                     parent[v] = u
-                    h_v = _lazy_h(H, v, n, xyz, goal_xyz, e_min, c_sh, W, eta)
+                    h_v = _lazy_h_alt(H, v, n, xyz, goal_xyz, e_min, c_sh, W, eta,
+                                      use_alt, alt_table, alt_gids, alt_A, alt_sel, alt_scale)
                     size = _heap_push(hf, hg, hc, hv, size, ng + h_v, -ng, counter, v)
                     counter += 1
         for k in range(ex_indptr[u], ex_indptr[u + 1]):
@@ -165,7 +211,8 @@ def _astar_kernel(indptr, indices, weights, ex_indptr, ex_idx, ex_w,
             if ng < g[v] - 1e-12:
                 g[v] = ng
                 parent[v] = u
-                h_v = _lazy_h(H, v, n, xyz, goal_xyz, e_min, c_sh, W, eta)
+                h_v = _lazy_h_alt(H, v, n, xyz, goal_xyz, e_min, c_sh, W, eta,
+                                  use_alt, alt_table, alt_gids, alt_A, alt_sel, alt_scale)
                 size = _heap_push(hf, hg, hc, hv, size, ng + h_v, -ng, counter, v)
                 counter += 1
     return parent, np.inf, expanded, 0
@@ -227,6 +274,7 @@ def astar(
     blocked_edges: set[tuple[int, int]] | None = None,
     xyz_override: dict[int, np.ndarray] | None = None,
     landmark_alt=None,
+    disk_alt: tuple[np.ndarray, ...] | None = None,
 ) -> tuple[list[int], float, int]:
     """CSR graph + opsiyonel dinamik edge'ler uzerinde A*.
 
@@ -306,6 +354,18 @@ def astar(
         eb = edge_blocked if edge_blocked is not None else np.zeros(0, np.bool_)
         from .energy import e_min_per_m
         xyz_arr = np.ascontiguousarray(graph.xyz, np.float64) if n else np.zeros((0, 3))
+        # disk-ALT (v4 Bolum 5): (tablo (K,N) f32 mmap, graf->ulke gid f64...int64,
+        # sanal-goal aday-duzeltmeli A_L). None ise kukla dizilerle kapali gecilir.
+        if disk_alt is not None:
+            alt_table, alt_gids, alt_A, alt_sel, alt_scale = disk_alt
+            use_alt = True
+        else:
+            alt_table = np.zeros((1, 1), np.float32)
+            alt_gids = np.full(1, -1, np.int64)
+            alt_A = np.zeros(1, np.float64)
+            alt_sel = np.zeros(0, np.int64)
+            alt_scale = 0.0
+            use_alt = False
         parent, goal_cost, expanded, found = _astar_kernel(
             np.ascontiguousarray(graph.indptr, np.int64),
             np.ascontiguousarray(graph.indices, np.int64),
@@ -318,6 +378,7 @@ def astar(
             xyz_arr, np.asarray(goal_xyz, np.float64),
             float(e_min_per_m(cfg)), float(c_sh),
             float(cfg.weight_n), float(cfg.descent_credit_eta),
+            use_alt, alt_table, alt_gids, alt_A, alt_sel, float(alt_scale),
         )
         if not found:
             raise NoPathError(f"A* hedefe ulasamadi (expanded={expanded})")

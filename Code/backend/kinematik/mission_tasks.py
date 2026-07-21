@@ -9,7 +9,7 @@ import time
 
 import uav_bridge
 import state
-from formation import formation_bounding_radius
+from formation import formation_envelope
 from models import MissionPayload
 from physics import SwarmEngine
 from uav_adapter import UAVError
@@ -27,14 +27,18 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             mission_dir.mkdir(parents=True, exist_ok=True)
             csv_path = str(mission_dir / "path.csv")
 
-            # form_radius YATAY bir mesafedir (formation.py'deki tüm
-            # offsetlerin z bileşeni hep 0.0) — route_adapter bunu DİKEY
-            # clearance_margin'e değil, yatay güvenlik tamponuna (zone
-            # inflate) ekler (bkz. route_adapter.py#_zones_from_geojson).
-            form_radius = formation_bounding_radius(payload.formation, payload.N, 15.0)
+            # envelope, formation.py'deki TÜM slot ofsetlerini (sadece
+            # bounding radius değil) taşır — uav_adapter artık her slotu
+            # (yalnız merkez rotayı değil) arazi/zone'a karşı ayrıca
+            # doğruluyor (bkz. uav_adapter.py#_validate_formation_sweep),
+            # bu da geniş formasyonların dar dönüşte dış kanadın araziye/
+            # zone'a girmesini merkez-rota-güvenli göründüğü halde
+            # yakalıyor. z bileşeni hep 0.0 — yatay güvenlik tamponu
+            # (zone inflate) DİKEY clearance_margin'e değil buraya eklenir.
+            envelope = formation_envelope(payload.formation, payload.N, 15.0)
 
             state.mission_statuses[mission_id] = "PLANNING_GLOBAL_PATH"
-            meta, route_packet = uav_bridge.plan(mission_id, payload, csv_path, form_radius)
+            meta, route_packet = uav_bridge.plan(mission_id, payload, csv_path, envelope)
             state.mission_route_packets[mission_id] = route_packet
             state.active_missions[mission_id] = SwarmEngine(
                 csv_path,

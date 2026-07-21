@@ -10,10 +10,18 @@ from mavlink_codec import encode_route_packet
 from models import MissionPayload
 
 
-def plan(mission_id: str, payload: MissionPayload, csv_path: str, formation_radius_m: float):
+def plan(mission_id: str, payload: MissionPayload, csv_path: str, formation_envelope: dict, **extra):
     """uav_adapter.plan_uav_mission'i cagirir, MAVLink rota paketini de
     hesaplayip birlikte dondurur. UAVError (ve alt sinifi NoPathError)
-    cagiranin except blogona aynen yukselir."""
+    cagiranin except blogona aynen yukselir.
+
+    formation_envelope: formation.formation_envelope()'in donusu — adapter
+    bunu formasyonun HER slotunu (sadece merkez rotayi degil) araziye/zone'a
+    karsi dogrulamak icin kullanir (bkz. uav_adapter.py#_validate_formation_sweep).
+    extra: hold_altitude_msl / initial_heading_deg / initial_speed_mps /
+    checkpoint_mode / checkpoint_capture_radius_m gibi istege bagli, canli
+    yeniden-yonlendirme alanlari — verilmezse adapter kendi guvenli
+    varsayilanlarina duser (bkz. uav_adapter.py#plan_uav_mission)."""
     request = {
         "start": payload.start.model_dump(),
         "goal": payload.goal.model_dump(),
@@ -21,7 +29,8 @@ def plan(mission_id: str, payload: MissionPayload, csv_path: str, formation_radi
         "restricted_features": payload.restricted_areas or [],
         "orbit_center": payload.orbit_center.model_dump() if payload.orbit_center is not None else None,
         "orbit_radius_m": payload.orbit_radius_m,
-        "formation_radius_m": formation_radius_m,
+        "formation_envelope": formation_envelope,
+        **{k: v for k, v in extra.items() if v is not None},
     }
     meta = plan_uav_mission(mission_id, request, csv_path)
     route_packet = encode_route_packet(meta["latlon_rows"])

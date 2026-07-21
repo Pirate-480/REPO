@@ -23,7 +23,7 @@ class PlannerConfig:
     # --- kinematik kisitlar ---
     max_gamma_deg: float = 20.0        # max tirmanis/inis acisi
     max_bank_deg: float = 30.0         # max yatis acisi
-    # Baykar UAV resmi teknik verisi: 10,000 ft servis tavani, 70 KTAS seyir.
+    # Hobi tipi sabit kanatli demo profili: 10,000 ft servis tavani, 70 KTAS seyir.
     ceiling_m: float = 3048.0          # 10,000 ft MSL servis tavani
     v_cruise_mps: float = 36.011       # 70 KTAS -> m/s
     # Resmi kaynakta stall/approach hizi yayinlanmadigi icin muhendislik varsayimi.
@@ -36,6 +36,11 @@ class PlannerConfig:
     zone_extra_safety_margin_m: float = 20.0
     formation_radius_m: float = 0.0
     vertical_clearance_m: float = 100.0  # terrain ustune eklenen dikey pay
+    # Runtime-only NFZ arama rehberi: yasak bolgenin disindaki bu halka,
+    # tile-native A* icin pahali gorunur. Zone'un ici yine kesin maske ile
+    # kapatilidir; bu degerler disk CSR agirliklarina yazilmaz.
+    nfz_soft_guard_m: float = 10_000.0
+    nfz_soft_cost_multiplier: float = 6.0
 
     # --- enerji modeli (sabit kanatli; ihaverse degerleri buraya plug'lanir) ---
     mass_kg: float = 800.0             # UAV azami kalkis agirligi; gorev kutlesiyle kalibre edilmeli
@@ -64,10 +69,41 @@ class PlannerConfig:
     # (bir kademe daha — 25km tabani 60km'den dar basladigi icin).
     corridor_half_width_m: float = 25_000.0
     corridor_max_expansions: int = 3   # W, 2W, 4W, 8W
-    tile_cache_budget_bytes: int = 2 * 1024**3
+    # 2 GB -> 8 GB (2026-07-21): kullanici raporu — aktif ucan bir gorevin
+    # yakinina yeni hedef gonderildiginde bu koridorun tile'lari, aradaki
+    # ILGISIZ (uzak bolgeli) planlama trafigi tarafindan 2 GB'lik LRU'dan
+    # tasinip atilabiliyordu; sonraki "yakin" istek boylece sicak degil,
+    # soguk basliyordu. Makine 32 GB RAM'e sahip; 8 GB cok daha fazla
+    # kosut/art arda koridorun ayni anda sicak kalmasina izin verir,
+    # herhangi bir mimari degisiklik gerektirmez (bkz. tileprovider.py#
+    # SQLiteTileProvider._cache, salt-LRU, "pin" mantigi yok).
+    tile_cache_budget_bytes: int = 8 * 1024**3
 
     # --- projeksiyon ---
     metric_crs: str = TURKEY_LCC
+
+    @staticmethod
+    def for_bbox_wgs84(west: float, south: float, east: float, north: float, **overrides) -> "PlannerConfig":
+        """Verilen WGS84 operasyon bolgesi (bbox) icin dusuk-distorsiyonlu bir
+        Lambert Conformal Conic projeksiyonu turetir — TURKEY_LCC'nin
+        Turkiye disindaki herhangi bir bolge icin genel karsiligi.
+
+        Standart paralleller Snyder kuralinca lat araliginin 1/6 ve 5/6
+        noktalarina konur (iki-paralelli LCC icin bolge genelinde olcek
+        distorsiyonunu minimize eden standart secim); merkez bbox ortasidir.
+        """
+        if not (west < east and south < north):
+            raise ValueError("gecersiz bbox: west<east ve south<north olmali")
+        lat_span = north - south
+        lat_1 = south + lat_span / 6.0
+        lat_2 = south + lat_span * 5.0 / 6.0
+        lat_0 = (south + north) / 2.0
+        lon_0 = (west + east) / 2.0
+        crs = (
+            f"+proj=lcc +lat_1={lat_1:.6f} +lat_2={lat_2:.6f} +lat_0={lat_0:.6f} "
+            f"+lon_0={lon_0:.6f} +x_0=0 +y_0=0 +datum=WGS84 +units=m +no_defs"
+        )
+        return PlannerConfig(metric_crs=crs, **overrides)
 
     @property
     def weight_n(self) -> float:

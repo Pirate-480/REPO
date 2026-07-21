@@ -7,6 +7,7 @@ veya tile yuklemesini degistirmez (invariant 5).
 from __future__ import annotations
 
 import numpy as np
+import shapely
 from shapely.geometry import Polygon, LineString, Point
 from shapely.prepared import prep
 
@@ -62,7 +63,11 @@ class InflatedZone:
         return self._prep.intersects(LineString([(p0[0], p0[1]), (p1[0], p1[1])]))
 
     def blocks_nodes(self, xyz: np.ndarray) -> np.ndarray:
-        """Vektorize node maskesi: (n,3) -> bool(n)."""
+        """Vektorize node maskesi: (n,3) -> bool(n).
+
+        GEOS'un C-seviyesi vektorize point-in-polygon testini kullanir
+        (shapely.vectorized.contains) — Python dongusunde node basina bir
+        shapely cagrisi YASAK (buyuk zone/graf'ta baskin maliyetti)."""
         minx, miny, maxx, maxy = self.bounds
         cand = (
             (xyz[:, 0] >= minx) & (xyz[:, 0] <= maxx)
@@ -71,6 +76,6 @@ class InflatedZone:
         )
         out = np.zeros(len(xyz), dtype=bool)
         idx = np.nonzero(cand)[0]
-        for i in idx:
-            out[i] = self._prep.intersects(Point(xyz[i, 0], xyz[i, 1]))
+        if len(idx):
+            out[idx] = shapely.contains_xy(self.poly, xyz[idx, 0], xyz[idx, 1])
         return out

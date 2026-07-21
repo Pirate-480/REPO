@@ -37,6 +37,13 @@ def _continuation_feasible(
     """Sanal edge ile en az bir statik devam kenarinin r_min donusu uyumlu mu?"""
     q = graph.xyz[candidate]
     nbrs, _ = graph.neighbors(candidate)
+    if len(nbrs) == 0:
+        # Kenarsiz hafif graf (S3-Lite dugum-grafi): devam kenari bilgisi yok —
+        # fizibilite BILINMIYOR sayilir ve eski (mesafe+dogrulama) davranisa
+        # birakilir. Merged grafta derece-0 dugum zaten erisilemez oldugundan
+        # bu kisa devre orada davranis degistirmez. Bu koruma olmadan tum
+        # adaylar elenip k-eskalasyon n'e tirmaniyordu (korpus askisi).
+        return True
     for nxt in nbrs:
         nxt = int(nxt)
         if blocked is not None and blocked[nxt]:
@@ -72,8 +79,17 @@ def attach_endpoints(
     goal: np.ndarray,
     zones: list[InflatedZone] | None = None,
     blocked: np.ndarray | None = None,
+    incoming_heading: np.ndarray | None = None,
 ) -> tuple[dict[int, list[tuple[int, float]]], dict[int, np.ndarray], int, int]:
     """Sanal start/goal node'lari icin dogrulanmis dinamik edge'ler uret.
+
+    incoming_heading: verilirse (cok-bacakli/waypoint gorevlerde onceki bacagin
+    gercek varis yonu; start ile ayni boyutta (3,) bir vektor — yalniz xy
+    bileseni kullanilir), start'in devam kenarlari SADECE bu yonle r_min-uyumlu
+    donus yapanlar arasindan secilir — bacak bacak planlanan rotalarin, bir
+    onceki bacaktan geldigi yona gore imkansiz bir donusle (ör. ~180 derece
+    geri donus) devam etmesini engeller. Hicbir aday uymazsa eski (sadece
+    mesafe) davranisina dusulur (baglanabilirlik bugunden kotuye gitmez).
 
     Donus: (extra_edges, xyz_override, start_id, goal_id).
     start_id = n, goal_id = n+1 (sanal).
@@ -122,6 +138,10 @@ def attach_endpoints(
                 q = graph.xyz[cand]
                 if not _continuation_feasible(graph, cand, p, outgoing, validator, cfg, zones, blocked):
                     continue
+                if outgoing and incoming_heading is not None:
+                    prev_virtual = p - incoming_heading
+                    if not _turn_fits(prev_virtual, p, q, cfg):
+                        continue  # onceki bacagin varis yonuyle uyumsuz donus
                 if outgoing:
                     extra[vid].append((cand, edge_cost(p, q, cfg)))
                 else:
@@ -152,8 +172,14 @@ def attach_endpoints(
     if ng == 0:
         raise NoPathError("goal hicbir node'a guvenli sekilde baglanamadi")
 
-    # dogrudan start->goal edge'i de dene (kisa gorevlerde en iyi cozum)
-    if validator.segment_ok(start, goal, zones):
+    # dogrudan start->goal edge'i de dene (kisa gorevlerde en iyi cozum).
+    # Yeniden yonlendirmede gelen bir bas vektoru varsa bu kestirme de ayni
+    # r_min kuralina uymali; aksi halde yon-uyumlu attach'i bypass edip ani
+    # bir U-donusu secebilirdi.
+    direct_ok = validator.segment_ok(start, goal, zones)
+    if direct_ok and incoming_heading is not None:
+        direct_ok = _turn_fits(start - incoming_heading, start, goal, cfg)
+    if direct_ok:
         extra[start_id].append((goal_id, edge_cost(start, goal, cfg)))
 
     xyz_override = {start_id: start, goal_id: goal}

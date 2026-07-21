@@ -58,6 +58,35 @@ def formation_bounding_radius(formation_name, N, d):
     offsets = FORMATIONS[formation_name](N, d)
     return max(math.hypot(x, y) for x, y, z in offsets)
 
+def formation_envelope(formation_name, N, d):
+    """Formasyonun rota-yonlu emniyet zarfini dondur.
+
+    ``x`` rota ekseninin sag/solu, ``y`` ise ileri/geri eksenidir. Ofsetler
+    once geometrik merkeze alinir. Dar koridor karari icin kritik olcu
+    ``lateral_radius_m``dir: LINE ayni N'de V veya WALL'in gecemedigi bir
+    koridordan gecebilir. ``turn_radius_m`` tum ofsetlerin merkezden en uzak
+    mesafesidir; donus zarfi icin saklanir.
+    """
+    offsets = FORMATIONS[formation_name](N, d)
+    if not offsets:
+        raise ValueError("Formasyon en az bir UAV icermeli.")
+    center_x = sum(x for x, _, _ in offsets) / len(offsets)
+    center_y = sum(y for _, y, _ in offsets) / len(offsets)
+    centered = [(x - center_x, y - center_y) for x, y, _ in offsets]
+    return {
+        "lateral_radius_m": max(abs(x) for x, _ in centered),
+        "longitudinal_radius_m": max(abs(y) for _, y in centered),
+        "turn_radius_m": max(math.hypot(x, y) for x, y in centered),
+        # Canli split mission'larda rota merkezi formasyon merkezi oldugunda
+        # kullanilir.
+        "centered_offsets_m": [(x, y, z) for (x, y), (_, _, z) in zip(centered, offsets)],
+        # Normal ilk mission'da rota lideri referans alir; bu alanlar o gercek
+        # slot konumlariyla sweep denetimi yapmak icindir.
+        "leader_lateral_radius_m": max(abs(x) for x, _, _ in offsets),
+        "leader_turn_radius_m": max(math.hypot(x, y) for x, y, _ in offsets),
+        "leader_offsets_m": offsets,
+    }
+
 def rotate_offset(offset, yaw):
     # offset formati: (x_local_sag, y_local_ileri, z_local_asagi)
     x_local, y_local, z_local = offset
