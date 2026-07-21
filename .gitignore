@@ -53,6 +53,9 @@ kinematik/restricted_*.geojson
 kinematik/missions/
 Code/backend/kinematik/.env
 Code/backend/kinematik/missions/
+Code/gateway/.env
+Code/gateway/.venv/
+Code/gateway/.pytest_cache/
 
 .claude
 .agents

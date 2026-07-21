@@ -1,0 +1,138 @@
+# vehicle.py — pairs one Transport with a supervised reconnect/backoff loop.
+#
+# Runs independently of whether any browser is attached, so telemetry is
+# never gated on a browser connection — a freshly (re)connected browser
+# gets live data immediately, and vehicle traffic keeps flowing (into the
+# hub, even with zero subscribers) the whole time the app is up.
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+
+from config import VehicleSpec
+from frame_scan import StreamFrameScanner, peek_datagram_sysid
+from hub import BrowserHub
+from transports import Transport, TransportClosed
+
+logger = logging.getLogger("gateway.vehicle")
+
+INITIAL_BACKOFF_S = 0.5
+MAX_BACKOFF_S = 10.0
+# Commands are low-frequency/bursty, unlike telemetry — a much smaller bound
+# than the hub's own per-browser queue is appropriate here.
+OUTBOUND_QUEUE_MAX_SIZE = 64
+
+
+class VehicleConnection:
+    def __init__(self, spec: VehicleSpec, transport: Transport, hub: BrowserHub) -> None:
+        self.spec = spec
+        self._transport = transport
+        self._hub = hub
+        self._scanner: StreamFrameScanner | None = None if transport.is_datagram else StreamFrameScanner()
+        self._outbound: asyncio.Queue[bytes] = asyncio.Queue(maxsize=OUTBOUND_QUEUE_MAX_SIZE)
+        self._tasks: list[asyncio.Task] = []
+
+        # Operational visibility for GET /health.
+        self.status: str = "connecting"  # "connecting" | "connected" | "reconnecting"
+        self.last_seen_sysids: set[int] = set()
+        self.last_rx_at: float | None = None
+        self.last_tx_at: float | None = None
+
+    def start(self) -> None:
+        self._tasks = [
+            asyncio.create_task(self._reader_loop(), name=f"vehicle-reader:{self.spec.label}"),
+            asyncio.create_task(self._writer_loop(), name=f"vehicle-writer:{self.spec.label}"),
+        ]
+
+    async def stop(self) -> None:
+        for task in self._tasks:
+            task.cancel()
+        await asyncio.gather(*self._tasks, return_exceptions=True)
+        await self._safe_close()
+
+    def enqueue_outbound(self, data: bytes) -> None:
+        try:
+            self._outbound.put_nowait(data)
+        except asyncio.QueueFull:
+            try:
+                self._outbound.get_nowait()
+            except asyncio.QueueEmpty:
+                pass
+            try:
+                self._outbound.put_nowait(data)
+            except asyncio.QueueFull:
+                logger.warning("Vehicle %s: outbound queue still full after eviction — dropped a command.", self.spec.label)
+
+    def health(self) -> dict:
+        return {
+            "label": self.spec.label,
+            "kind": self.spec.kind,
+            "status": self.status,
+            "last_seen_sysids": sorted(self.last_seen_sysids),
+            "last_rx_at": self.last_rx_at,
+            "last_tx_at": self.last_tx_at,
+        }
+
+    async def _reader_loop(self) -> None:
+        backoff = INITIAL_BACKOFF_S
+        first_attempt = True
+        while True:
+            try:
+                self.status = "connecting" if first_attempt else "reconnecting"
+                await self._transport.connect()
+                first_attempt = False
+                self.status = "connected"
+                backoff = INITIAL_BACKOFF_S
+                while True:
+                    chunk = await self._transport.read()
+                    self._handle_inbound_chunk(chunk)
+            except asyncio.CancelledError:
+                raise
+            except TransportClosed as exc:
+                logger.warning("Vehicle %s: transport closed (%s) — retrying in %.1fs", self.spec.label, exc, backoff)
+            except Exception:
+                logger.exception("Vehicle %s: reader loop error — retrying in %.1fs", self.spec.label, backoff)
+            self.status = "reconnecting"
+            await self._safe_close()
+            await asyncio.sleep(backoff)
+            backoff = min(MAX_BACKOFF_S, backoff * 2)
+
+    def _handle_inbound_chunk(self, chunk: bytes) -> None:
+        if not chunk:
+            return
+        if self._scanner is None:
+            # UDP: the OS already guarantees frame alignment — forward the
+            # whole datagram unvalidated, exactly as received.
+            sysid = peek_datagram_sysid(chunk)
+            if sysid is not None:
+                self.last_seen_sysids.add(sysid)
+            self.last_rx_at = time.monotonic()
+            self._hub.broadcast(chunk)
+            return
+        validated, sysids = self._scanner.feed(chunk)
+        if sysids:
+            self.last_seen_sysids.update(sysids)
+        if validated:
+            self.last_rx_at = time.monotonic()
+            self._hub.broadcast(validated)
+
+    async def _writer_loop(self) -> None:
+        while True:
+            data = await self._outbound.get()
+            try:
+                await self._transport.write(data)
+                self.last_tx_at = time.monotonic()
+            except TransportClosed as exc:
+                # The reader loop owns reconnecting; a write that arrives
+                # mid-reconnect is just dropped (matching the outbound
+                # queue's own drop-oldest policy under backpressure).
+                logger.warning("Vehicle %s: write failed, transport not ready (%s)", self.spec.label, exc)
+            except Exception:
+                logger.exception("Vehicle %s: write failed", self.spec.label)
+
+    async def _safe_close(self) -> None:
+        try:
+            await self._transport.close()
+        except Exception:
+            logger.exception("Vehicle %s: error closing transport", self.spec.label)

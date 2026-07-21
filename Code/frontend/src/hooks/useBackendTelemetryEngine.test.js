@@ -1,0 +1,396 @@
+import { act, renderHook } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MavLinkProtocolV2 } from "node-mavlink";
+import { common } from "mavlink-mappings";
+import { useBackendTelemetryEngine } from "./useBackendTelemetryEngine.js";
+
+const { GlobalPositionInt, WindCov } = common;
+
+// Real MAVLink v2 serialize path — exercises the actual parser/decoder chain
+// (MavlinkStreamParser -> DroneStateManager -> mergeFrame), not a mocked one,
+// matching the precedent already set in Code/proxy/backendAdapter's own tests.
+function encodeFrame(message, sysid, seq = 0) {
+  return Buffer.from(new MavLinkProtocolV2(sysid, 1).serialize(message, seq));
+}
+
+function makeGlobalPositionInt(overrides = {}) {
+  const msg = new GlobalPositionInt();
+  Object.assign(msg, {
+    timeBootMs: 0, lat: 409000000, lon: 288000000, alt: 500000, // 500m in mm
+    relativeAlt: 500000, vx: 0, vy: 0, vz: 0, hdg: 9000,
+    ...overrides,
+  });
+  return msg;
+}
+
+function makeWindCov(overrides = {}) {
+  const msg = new WindCov();
+  Object.assign(msg, {
+    timeUsec: 0n, windX: 0, windY: 0, windZ: 0,
+    varHoriz: 0, varVert: 0, windAlt: 0, horizAccuracy: 0, vertAccuracy: 0,
+    ...overrides,
+  });
+  return msg;
+}
+
+class FakeWebSocket {
+  constructor(url) {
+    this.url = url;
+    this.binaryType = null;
+    FakeWebSocket.instances.push(this);
+  }
+  close() { this.onclose?.(); }
+}
+FakeWebSocket.instances = [];
+
+function makeAircraftEntity(id, { systemId = null, position = [40.9, 28.8], assignedGcsId = null, enabled = true, name } = {}) {
+  return { id, type: "aircraft", updatedAt: 0, position, properties: { systemId, assignedGcsId, enabled, name: name ?? id } };
+}
+
+function makeGcsEntity(id, position) {
+  return { id, type: "gcs", updatedAt: 0, position, properties: {} };
+}
+
+function makeFleetStore(initialEntities = []) {
+  let entities = [...initialEntities];
+  const update = vi.fn((id, patch) => {
+    entities = entities.map(e => e.id === id
+      ? { ...e, ...patch, properties: { ...e.properties, ...patch.properties } }
+      : e);
+  });
+  return {
+    getByType: (type) => entities.filter(e => e.type === type),
+    getById: (id) => entities.find(e => e.id === id) ?? null,
+    update,
+  };
+}
+
+function jsonResponse(body, ok = true, status = ok ? 200 : 400) {
+  return Promise.resolve({ ok, status, json: async () => body, arrayBuffer: async () => new ArrayBuffer(0) });
+}
+
+// Minimal REST router covering exactly what the hook calls: POST /plan,
+// GET /plan/status/{id} (always resolves READY on first poll unless a
+// mission_id is listed in `failing`), GET /alarms/{id}, GET
+// /plan/telemetry-extra/{id}, GET /plan/path-bytes/{id} (fire-and-forget,
+// always 404 here — route polyline drawing isn't exercised by these tests).
+function makeFetchMock({ failing = new Set(), alarmsById = {}, telemetryExtraById = {} } = {}) {
+  const plannedPayloads = [];
+  let missionCounter = 0;
+  const fetchMock = vi.fn((url, options) => {
+    const method = options?.method ?? "GET";
+    if (url.endsWith("/plan") && method === "POST") {
+      const payload = JSON.parse(options.body);
+      plannedPayloads.push(payload);
+      missionCounter += 1;
+      const missionId = `mission-${missionCounter}`;
+      return jsonResponse({ mission_id: missionId, status: "ACCEPTED" });
+    }
+    const statusMatch = url.match(/\/plan\/status\/([^/]+)$/);
+    if (statusMatch) {
+      const missionId = statusMatch[1];
+      if (failing.has(missionId)) return jsonResponse({ mission_id: missionId, status: "FAILED: no route found" });
+      return jsonResponse({ mission_id: missionId, status: "READY" });
+    }
+    const alarmsMatch = url.match(/\/alarms\/([^/]+)$/);
+    if (alarmsMatch) return jsonResponse({ alarms: alarmsById[alarmsMatch[1]] ?? [] });
+    const extraMatch = url.match(/\/plan\/telemetry-extra\/([^/]+)$/);
+    if (extraMatch) return jsonResponse(telemetryExtraById[extraMatch[1]] ?? { aircraft: [], mission: {} });
+    if (url.match(/\/plan\/path-bytes\//)) return jsonResponse({}, false, 404);
+    return jsonResponse({}, false, 404);
+  });
+  return { fetchMock, plannedPayloads };
+}
+
+describe("useBackendTelemetryEngine", () => {
+  let originalFetch;
+  let originalWebSocket;
+
+  beforeEach(() => {
+    originalFetch = global.fetch;
+    originalWebSocket = global.WebSocket;
+    global.WebSocket = FakeWebSocket;
+    FakeWebSocket.instances = [];
+  });
+
+  afterEach(() => {
+    global.fetch = originalFetch;
+    global.WebSocket = originalWebSocket;
+    vi.restoreAllMocks();
+  });
+
+  it("auto-assigns and persists a systemId when dispatching an aircraft that has none yet", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: null, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendToTarget([41.0, 29.0], new Set(["aircraft-1"]), "NONE");
+    });
+
+    expect(response.ok).toBe(true);
+    expect(fleetStore.update).toHaveBeenCalledWith("aircraft-1", { properties: { systemId: 1 } });
+    expect(plannedPayloads[0].N).toBe(1);
+    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0 });
+
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409500000 }), 1) });
+    });
+
+    expect(result.current.acRef.current).toHaveLength(1);
+    expect(result.current.acRef.current[0].id).toBe(1); // the auto-assigned systemId, not the fleetStore string id
+  });
+
+  it("rejects dispatch for an aircraft with no configured position, without calling the backend", async () => {
+    const fleetStore = makeFleetStore([{ id: "aircraft-2", type: "aircraft", updatedAt: 0, position: null, properties: { systemId: null } }]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendToTarget([41.0, 29.0], new Set(["aircraft-2"]), "NONE");
+    });
+
+    expect(response.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.alertLogRef.current.some(a => a.msg.includes("no position configured"))).toBe(true);
+  });
+
+  it("live mid-flight redirect: B's mission is undisturbed when A alone is redirected", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    // Dispatch A+B together under one mission.
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "V");
+    });
+    const firstSocket = FakeWebSocket.instances.at(-1);
+    act(() => {
+      firstSocket.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 409100000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 409200000 }), 2),
+      ]) });
+    });
+    expect(result.current.acRef.current).toHaveLength(2);
+
+    // Redirect only A elsewhere — a second mission is planned.
+    await act(async () => {
+      await result.current.sendToTarget([42.0, 30.0], new Set([1]), "NONE");
+    });
+    const secondSocket = FakeWebSocket.instances.at(-1);
+    expect(secondSocket).not.toBe(firstSocket);
+
+    // Before the new mission's first frame arrives, A should still show its
+    // OLD position (no jump) — the old mission's frames for A still apply
+    // since ownership hasn't flipped yet.
+    act(() => {
+      firstSocket.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 409150000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 409250000 }), 2),
+      ]) });
+    });
+    const aBeforeHandoff = result.current.acRef.current.find(ac => ac.id === 1);
+    expect(aBeforeHandoff.currentCoords[0]).toBeCloseTo(40.915, 5);
+
+    // New mission's first frame arrives — ownership flips for A.
+    act(() => {
+      secondSocket.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 420000000 }), 1) });
+    });
+    const aAfterHandoff = result.current.acRef.current.find(ac => ac.id === 1);
+    expect(aAfterHandoff.currentCoords[0]).toBeCloseTo(42.0, 4);
+
+    // B is untouched by any of this — still tracking the FIRST mission.
+    act(() => {
+      firstSocket.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409300000 }), 2) });
+    });
+    const b = result.current.acRef.current.find(ac => ac.id === 2);
+    expect(b.currentCoords[0]).toBeCloseTo(40.93, 4);
+
+    // A's old-mission frames must now be ignored (ownership has moved on).
+    act(() => {
+      firstSocket.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 499999999 }), 1) });
+    });
+    const aStillNew = result.current.acRef.current.find(ac => ac.id === 1);
+    expect(aStillNew.currentCoords[0]).toBeCloseTo(42.0, 4);
+  });
+
+  it("rolls back cleanly on a /plan failure and pushes a danger alert", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    global.fetch = vi.fn(async (url, options) => {
+      if (url.endsWith("/plan") && options?.method === "POST") {
+        return jsonResponse({ detail: "No route found" }, false);
+      }
+      return jsonResponse({}, false, 404);
+    });
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+    });
+
+    expect(response.ok).toBe(false);
+    expect(response.error).toContain("No route found");
+    expect(result.current.alertLogRef.current.at(-1).type).toBe("danger");
+    // No lingering dispatch — the same aircraft can be dispatched again immediately.
+    expect(result.current.acRef.current).toHaveLength(0);
+  });
+
+  it("dedups repeated alarm polls — a newly-active alarm appears exactly once in alertLogRef", async () => {
+    vi.useFakeTimers();
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock({
+      alarmsById: {
+        "mission-1": [{ id: "alarm-1", code: "LOW_BATTERY", message: "Battery low", severity: "warning", timestamp: 0, active: true, aircraftId: 1 }],
+      },
+    });
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+    });
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000); });
+
+    const alarmEntries = result.current.alertLogRef.current.filter(a => a.msg === "Battery low");
+    expect(alarmEntries).toHaveLength(1);
+    vi.useRealTimers();
+  });
+
+  it("RTB with a selection spanning two different GCS assignments issues two separate /plan calls", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8], assignedGcsId: "gcs-north" }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9], assignedGcsId: "gcs-south" }),
+      makeGcsEntity("gcs-north", [41.5, 28.8]),
+      makeGcsEntity("gcs-south", [40.0, 28.8]),
+    ]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendRTB(new Set([1, 2]));
+    });
+
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads).toHaveLength(2);
+    const goals = plannedPayloads.map(p => [p.goal.lat, p.goal.lon]).sort((a, b) => a[0] - b[0]);
+    expect(goals[0]).toEqual([40.0, 28.8]);
+    expect(goals[1]).toEqual([41.5, 28.8]);
+  });
+
+  it("rejects RTB for an aircraft with no assigned GCS", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8], assignedGcsId: null })]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendRTB(new Set([1]));
+    });
+
+    expect(response.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(result.current.alertLogRef.current.at(-1).msg).toContain("no assigned GCS");
+  });
+
+  it("only sends zones within the route's bounding box as restricted_areas", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const nearbyZone = {
+      type: "zone", properties: { zoneKind: "RESTRICTED", name: "Nearby" },
+      coordinates: [[40.95, 28.85], [40.96, 28.85], [40.96, 28.86], [40.95, 28.86]],
+    };
+    const farZone = {
+      type: "zone", properties: { zoneKind: "RESTRICTED", name: "Far" },
+      coordinates: [[10, 10], [10, 11], [11, 11], [11, 10]],
+    };
+    const drawingsRef = { current: [nearbyZone, farZone] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+    });
+
+    const restrictedAreas = plannedPayloads[0].restricted_areas;
+    expect(restrictedAreas).toHaveLength(1);
+    expect(restrictedAreas[0].properties.name).toBe("Nearby");
+  });
+
+  it("converts altitude from meters (backend wire format) to feet for display", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+    });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      // alt is in millimeters over the wire (MAVLink GLOBAL_POSITION_INT) —
+      // DroneStateManager converts to meters (alt/1000); 600000mm = 600m.
+      ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ alt: 600000, relativeAlt: 600000 }), 1) });
+    });
+
+    const ac = result.current.acRef.current[0];
+    expect(ac.altitudeMslFt).toBeCloseTo(600 * 3.280839895, 3);
+    expect(ac.altitude).toBeCloseTo(600 * 3.280839895, 3);
+  });
+
+  it("extracts a mission-level WIND_COV frame (srcSystem=0) into weatherRef", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+    });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      ws.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt(), 1),
+        encodeFrame(makeWindCov({ windX: 5, windY: 0 }), 0),
+      ]) });
+    });
+
+    expect(result.current.weatherRef.current).not.toBeNull();
+    expect(result.current.weatherRef.current.dir).toBe("N");
+    expect(result.current.weatherRef.current.speed).toBeCloseTo(5 * 3.6, 3);
+  });
+});

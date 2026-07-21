@@ -1,0 +1,725 @@
+// hooks/useBackendTelemetryEngine.js
+// Backend-driven alternative to useTelemetrySocket.js: instead of a single
+// ambient MAVLink transport (ws://127.0.0.1:8765, currently unconnected to
+// any real server in this repo), this hook drives aircraft state from the
+// REAL kinematik backend's own simulated flight. A command (sendToTarget/
+// sendRoute/sendLoiter/sendRTB) always becomes a fresh POST /plan — kinematik
+// has no reroute-in-place or abort endpoint (confirmed: every mutating
+// endpoint is /plan, which always creates a brand-new mission_id/SwarmEngine;
+// see kinematik/physics.py's own comment on this) — then a live telemetry
+// WebSocket (@proxy/backendMissionClient.js#createMissionSocket) streams that
+// mission's simulated flight back as real MAVLink v2 frames.
+//
+// Adapted from suru_cc-proto-1.1.2's src/hooks/useHybridEngine.js (961 lines,
+// a proven, working integration against this exact backend), with these
+// deliberate differences from that reference:
+//
+//   - NO internal idle roster. Proto owns a static "parked" fleet
+//     (generateInitialAircraftData/resetFleet/adjustFleetSize); this project
+//     already has fleetStore as the roster/configuration source of truth,
+//     merged on top of whatever this hook's own acRef contains by
+//     hooks/useFleetAwareEngine.js's mergeFleetAircraft (unchanged, works
+//     identically for this hook as it already does for the mock engine).
+//     This hook's OWN acRef therefore holds ONLY currently-dispatched/live
+//     aircraft — idle aircraft are entirely useFleetAwareEngine's concern.
+//
+//   - systemId auto-assignment. engine/fleetReconciliation.js's
+//     mergeFleetAircraft matches a live aircraft to its fleetStore record
+//     ONLY by numeric properties.systemId (1-255) — so dispatching a fleet
+//     aircraft with no systemId yet assigns and PERSISTS the next free one
+//     before planning, or the aircraft's telemetry would show up as a
+//     duplicate "UNCONFIGURED" ghost instead of merging into its record.
+//
+//   - Altitude unit fix. @proxy/backendAdapter/DroneStateManager.js writes
+//     ac.altitude in METERS (message.alt / 1000); this app's own reconciler
+//     (services/telemetryReconciler.js) always leaves ac.altitude in FEET
+//     (UnitDetailsPanel.jsx/CameraFeed.jsx both assume this, no conversion of
+//     their own). Converted once, right after mergeFrame, for every touched
+//     aircraft.
+//
+//   - Zone filtering uses this project's own bounding-box convention
+//     (engine/geometry.js#zonesNearRoute, already used by useRouteTool.js),
+//     not proto's "send every drawn zone unfiltered."
+//
+//   - RTB groups the selection by each aircraft's assignedGcsId (a real
+//     fleetStore concept here) and dispatches one mission per distinct GCS to
+//     that GCS's position — proto's hardcoded ATATURK_COORDS/ADANA_COORDS
+//     binary (keyed off a static "origin" field) has no equivalent in this
+//     project. An aircraft with no assignedGcsId is rejected with an alert
+//     rather than falling back to an invented base.
+//
+//   - sendLoiter/stopLoiter names are kept (existing call sites depend on
+//     them) but reinterpreted for the backend's one-shared-goal-per-mission
+//     model — real, unavoidable behavioral deltas from the mock engine:
+//       * Circular loiter orbits the WHOLE selected group around one shared
+//         center (the group's own resolved start position), not N
+//         independent per-aircraft orbits like the mock's DO_ORBIT.
+//       * Freeform loiter is dispatched as a closed loop (waypoints + the
+//         first point appended) flown ONCE — the backend has no "loop
+//         forever" concept beyond a circular orbit.
+//       * stopLoiter redirects each currently-live selected aircraft to its
+//         own current position (one dispatch per aircraft, since each has a
+//         different goal) — there's no live "stop" command, only "redirect."
+//
+//   - formSwarm/disbandSwarm/swapSwarmMembership are NOT defined here at all.
+//     Every call site (components/MapWindow.jsx) is always satisfied by
+//     useFleetAwareEngine.js's own fleetStore-only overrides regardless of
+//     what the raw engine provides — true today even for the mock engine
+//     (useTelemetrySocket.js's own versions are dead stubs). The mid-flight
+//     "redirect part of an already-flying mission elsewhere" case is fully
+//     handled by dispatchToBackend's idle-vs-live selection split below.
+//
+//   - No MAVLink command uplink is used or needed: kinematik's WS never
+//     calls receive_*(), so there is no live command channel to it.
+//     services/mavlinkCommandClient.js stays unused here, reserved for a
+//     future real-hardware-gateway integration.
+//
+// Fields intentionally OMITTED relative to useTelemetrySocket.js's shape:
+// operationalEventsRef/operationalStateRef/linkStatsRef/clearTelemetryCache
+// — a client-side MAVLink heuristic layer not meaningful for the backend's
+// intentionally minimal simulated stream (confirmed dead outside
+// useTelemetrySocket.js itself; hooks/useMissionTimeline.js reads
+// operationalEventsRef/alertLogRef with a safe `?.current ?? []` fallback).
+// New additions: missionRoutesRef (the backend's planned start->goal
+// polyline per mission) and alarmsRef (server-authoritative alarms, also
+// surfaced into the existing alertLogRef so they need no new UI).
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { WS_STATUS } from "@proxy/wsStatus.js";
+import {
+  planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
+  fetchMissionAlarms, fetchMissionTelemetryExtra,
+  DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
+} from "@proxy/backendMissionClient.js";
+import { toBackendFormationName } from "@proxy/backendFormationMap.js";
+import { mergeFrame } from "@proxy/telemetryReconciler.js";
+import { DroneStateManager } from "@proxy/DroneStateManager.js";
+import { MAVLINK_MSG_ID } from "@proxy/telemetryTypes.js";
+import { degToCompass, riskLevelFromScore } from "../services/TelemetryData.js";
+import { zonesNearRoute } from "../engine/geometry.js";
+import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
+
+const FEET_PER_METER = 3.280839895;
+// Deliberately low (not the route's own drawn/dispatch altitude) so the
+// backend's own terrain-based safe-altitude clamp always applies — it raises
+// an unsafe altitude but never lowers a safe one (same rationale already
+// documented in useRouteTool.js's planRouteWithBackend).
+const MISSION_REQUEST_ALTITUDE = 0;
+const MISSION_SWARM_ID_BASE = 100_000;
+const MAX_BACKEND_N = 50;
+const ALARM_POLL_INTERVAL_MS = 2000;
+const ALERT_LOG_MAX = 100;
+const MAX_SEEN_ALARM_KEYS = 5000;
+const BLACKBOX_RECORD_MAX = 20_000;
+const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
+const STATUS_PRIORITY = [WS_STATUS.OPEN, WS_STATUS.CONNECTING, WS_STATUS.FAILED];
+const MAVLINK_SUPPORT = Object.freeze({ protocolVersions: [2], dialects: ["common"] });
+
+function makeBlackbox() {
+  return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
+}
+
+// Converts a drawn zone ([[lat,lng],...], see store/drawingStore.js's header
+// comment) into the GeoJSON Feature the backend expects — GeoJSON uses
+// [lng,lat] order (the reverse of this app's [lat,lng] convention) and wants
+// a closed ring. Duplicated from useRouteTool.js's identical private copy
+// (format-only, not policy) rather than shared, matching that file's own
+// precedent of not exporting it.
+function zoneToRestrictedFeature(zone) {
+  const ring = zone.coordinates.map(([lat, lng]) => [lng, lat]);
+  const [firstLat, firstLng] = zone.coordinates[0];
+  const [lastLat, lastLng] = zone.coordinates[zone.coordinates.length - 1];
+  if (firstLat !== lastLat || firstLng !== lastLng) ring.push([firstLng, firstLat]);
+  return {
+    type: "Feature",
+    properties: { name: zone.properties?.name || "" },
+    geometry: { type: "Polygon", coordinates: [ring] },
+  };
+}
+
+function findFreeSystemId(fleetStore) {
+  const used = new Set(
+    fleetStore.getByType("aircraft")
+      .map(e => e.properties?.systemId)
+      .filter(Number.isFinite),
+  );
+  for (let id = 1; id <= 255; id++) if (!used.has(id)) return id;
+  return null;
+}
+
+// Same resolution rule already used at components/MapWindow.jsx's
+// openEditAircraftConfig: a merged aircraft's id is either the fleetStore
+// string id (configured-only, no systemId yet) or the numeric systemId.
+function resolveConfiguredAircraft(rawId, fleetStore) {
+  if (typeof rawId === "string" && rawId.startsWith("aircraft-")) return fleetStore.getById(rawId);
+  const numericId = Number(rawId);
+  return fleetStore.getByType("aircraft").find(e => e.properties?.systemId === numericId) ?? null;
+}
+
+function recordBlackboxSamples(blackboxRef, lastSampleAtRef, missionByIdRef, droneStates) {
+  const records = blackboxRef.current.records;
+  const now = Date.now();
+  for (const drone of droneStates) {
+    const id = drone.aircraftId;
+    const lastSampleAt = lastSampleAtRef.current.get(id) ?? 0;
+    if (now - lastSampleAt < BLACKBOX_SAMPLE_INTERVAL_MS) continue;
+    lastSampleAtRef.current.set(id, now);
+    const ac = missionByIdRef.current.get(id);
+    records.push({
+      t: now, id,
+      lat: ac?.currentCoords?.[0] ?? null,
+      lng: ac?.currentCoords?.[1] ?? null,
+      spd: ac?.speed ?? null,
+      altMslFt: ac?.altitudeMslFt ?? null,
+      battery: ac?.battery ?? null,
+      heading: ac?.heading ?? null,
+    });
+  }
+  if (records.length > BLACKBOX_RECORD_MAX) {
+    records.splice(0, records.length - BLACKBOX_RECORD_MAX);
+  }
+}
+
+export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
+  const acRef = useRef([]); // LIVE/dispatched aircraft only — idle aircraft come from fleetStore via useFleetAwareEngine
+  const blackboxRef = useRef(makeBlackbox());
+  const alertLogRef = useRef([]);
+  const derivedMissionsRef = useRef([]); // exposed publicly AS `missionsRef`
+  const missionByIdRef = useRef(new Map()); // aircraftId -> wide UI aircraft object (mergeFrame's output)
+  const droneStateManagerRef = useRef(new DroneStateManager());
+  const missionsRef = useRef(new Map()); // INTERNAL: localKey -> meta, never exposed under this name
+  const missionOwnerRef = useRef(new Map()); // aircraftId -> localKey (live-redirect ownership arbitration)
+  const missionKeyCounterRef = useRef(0);
+  const missionSwarmCounterRef = useRef(0);
+  const seenAlarmKeysRef = useRef(new Set());
+  const lastBlackboxSampleAtRef = useRef(new Map());
+  const listenersRef = useRef(new Set());
+  const notifyRafRef = useRef(null);
+  const weatherRef = useRef(null);
+  const centerOfMassRef = useRef(null); // always null, same as the mock engine's own placeholder
+  const missionRoutesRef = useRef([]);
+  const alarmsRef = useRef([]);
+  const fleetStoreRef = useRef(fleetStore);
+  fleetStoreRef.current = fleetStore;
+  // drawingsRef is already a stable ref (from hooks/useDrawingStore.js) whose
+  // .current always reflects the latest drawings — no extra wrapper needed,
+  // unlike fleetStore above (a fresh object identity on most renders).
+  const [wsStatus, setWsStatus] = useState(WS_STATUS.IDLE);
+  const [fleetVersion, setFleetVersion] = useState(0);
+  const fleetIdsRef = useRef("");
+
+  // rAF-coalesced notify — multiple missions can each publish telemetry at a
+  // real tick rate; consumers only need "latest state", not every intermediate
+  // tick (same rationale as the proto reference this hook is adapted from).
+  const notify = useCallback((event) => {
+    if (event !== undefined) {
+      listenersRef.current.forEach(fn => fn(event));
+      return;
+    }
+    if (notifyRafRef.current !== null) return;
+    notifyRafRef.current = requestAnimationFrame(() => {
+      notifyRafRef.current = null;
+      listenersRef.current.forEach(fn => fn());
+    });
+  }, []);
+
+  useEffect(() => () => {
+    if (notifyRafRef.current !== null) cancelAnimationFrame(notifyRafRef.current);
+  }, []);
+
+  const subscribe = useCallback((fn) => {
+    listenersRef.current.add(fn);
+    return () => listenersRef.current.delete(fn);
+  }, []);
+
+  const pushAlert = useCallback((msg, type = "warning") => {
+    const entry = { msg, type, timestamp: Date.now(), time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
+    blackboxRef.current.alerts.push(entry);
+    alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
+    notify({ type: "alert", alert: entry });
+  }, [notify]);
+
+  const recomputeWsStatus = useCallback(() => {
+    const statuses = new Set(Array.from(missionsRef.current.values(), m => m.status));
+    const best = STATUS_PRIORITY.find(s => statuses.has(s));
+    setWsStatus(best ?? WS_STATUS.IDLE);
+  }, []);
+
+  const allPendingIds = useCallback(() => {
+    const set = new Set();
+    for (const meta of missionsRef.current.values()) {
+      for (const id of meta.dispatchedIdSet) set.add(id);
+    }
+    return set;
+  }, []);
+
+  const recombine = useCallback(() => {
+    const nextAircraft = Array.from(missionByIdRef.current.values());
+    acRef.current = nextAircraft;
+    missionRoutesRef.current = Array.from(missionsRef.current.values())
+      .filter(m => m.routeWaypoints)
+      .map(m => ({ key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints }));
+    const ids = nextAircraft.map(ac => ac.id).sort((a, b) => String(a).localeCompare(String(b))).join(",");
+    if (ids !== fleetIdsRef.current) {
+      fleetIdsRef.current = ids;
+      setFleetVersion(v => v + 1);
+    }
+    notify();
+  }, [notify]);
+
+  // Cleans up bookkeeping for a mission whose socket closed (naturally
+  // finished, or disconnected) WITHOUT touching missionByIdRef — the
+  // aircraft stays visible at its last known real position rather than
+  // vanishing. Ids already redirected away to a different mission are left
+  // alone (that mission now owns their cleanup).
+  const handleMissionSocketClosed = useCallback((localKey) => {
+    const meta = missionsRef.current.get(localKey);
+    if (!meta) return;
+    meta.dispatchedIdSet.forEach(id => {
+      if (missionOwnerRef.current.get(id) === localKey) missionOwnerRef.current.delete(id);
+    });
+    missionsRef.current.delete(localKey);
+    recomputeWsStatus();
+    recombine();
+  }, [recomputeWsStatus, recombine]);
+
+  // localKey: which mission this batch of decoded frames belongs to — no
+  // need to search for it, each mission's onMessages closure already knows.
+  const handleMavlinkMessages = useCallback((localKey, messages) => {
+    const meta = missionsRef.current.get(localKey);
+    if (!meta) return; // mission was torn down in the meantime
+
+    if (!meta.handedOff) {
+      meta.handedOff = true;
+      meta.dispatchedIdSet.forEach(id => missionOwnerRef.current.set(id, localKey));
+    }
+
+    // Backend assigns sysid = i+1 (fixed index into swarm.uavs) — stable for
+    // this mission's whole lifetime, matching originalAircraft's own fixed
+    // dispatch-time order. Built once, lazily.
+    if (!meta.sysidToAircraftId) {
+      meta.sysidToAircraftId = new Map(meta.originalAircraft.map((ac, idx) => [idx + 1, ac.id]));
+    }
+    const sysidToAircraftId = meta.sysidToAircraftId;
+
+    // WIND_COV is mission-level (srcSystem=0), not tied to any one aircraft —
+    // extracted separately; DroneStateManager#ingest already ignores unknown
+    // sysids so it's silently skipped there.
+    const windMsg = messages.find(m => m.msgid === MAVLINK_MSG_ID.WIND_COV);
+    if (windMsg) {
+      const north = Number(windMsg.message.windX);
+      const east = Number(windMsg.message.windY);
+      if (Number.isFinite(north) && Number.isFinite(east)) {
+        const direction = (Math.atan2(east, north) * 180 / Math.PI + 360) % 360;
+        weatherRef.current = {
+          dir: degToCompass(direction),
+          degree: direction,
+          speed: Math.hypot(north, east) * 3.6, // m/s -> km/h
+          verticalSpeedMps: Number.isFinite(Number(windMsg.message.windZ)) ? Number(windMsg.message.windZ) : null,
+          source: "Backend simulation WIND_COV",
+        };
+      }
+    }
+
+    // Ids already redirected to a DIFFERENT mission are filtered out — the
+    // old mission's backend keeps broadcasting for them (no per-aircraft
+    // removal API exists), but ownership already flipped, so their frames
+    // here must not overwrite the new mission's data.
+    const touchedDroneStates = droneStateManagerRef.current
+      .ingest(messages, { sysidToAircraftId, swarmId: meta.swarmId, now: Date.now() })
+      .filter(drone => missionOwnerRef.current.get(drone.aircraftId) === localKey);
+
+    mergeFrame(missionByIdRef.current, touchedDroneStates);
+
+    meta.originalAircraft.forEach(orig => {
+      if (missionOwnerRef.current.get(orig.id) !== localKey) return;
+      const ac = missionByIdRef.current.get(orig.id);
+      if (!ac) return;
+      ac.name = orig.name;
+      ac.tailNumber = orig.tailNumber;
+      // mergeFrame (see @proxy/backendAdapter/DroneStateManager.js) writes
+      // ac.altitude in METERS; this app's own reconciler always leaves it in
+      // FEET (UnitDetailsPanel.jsx/CameraFeed.jsx assume this, no conversion
+      // of their own) — convert once here.
+      if (Number.isFinite(ac.altitude)) {
+        const altitudeFt = ac.altitude * FEET_PER_METER;
+        ac.altitude = altitudeFt;
+        ac.altitudeMslFt = altitudeFt;
+      }
+      // mergeFrame seeds a proto-specific placeholder ("ATATÜRK") for a
+      // field this project has no equivalent concept for — clear it rather
+      // than show a wrong/confusing value in UnitDetailsPanel's Origin metric.
+      ac.origin = null;
+      ac.assignedGcsId = orig.assignedGcsId ?? null;
+      ac.homeCoords = orig.assignedGcsId
+        ? fleetStoreRef.current.getById(orig.assignedGcsId)?.position ?? null
+        : null;
+      ac.moving = true;
+      ac.rtb = false;
+      ac.currentTask = "EN_ROUTE";
+    });
+
+    recordBlackboxSamples(blackboxRef, lastBlackboxSampleAtRef, missionByIdRef, touchedDroneStates);
+
+    recombine();
+  }, [recombine]);
+
+  useEffect(() => () => {
+    for (const meta of missionsRef.current.values()) {
+      meta.abortController.abort();
+      meta.socket?.close();
+    }
+  }, []);
+
+  // Alarm generation and risk/battery/fuel ETA + mission progress/ETA are
+  // entirely backend-computed (kinematik/alarms package, physics.py's
+  // get_derived_metrics) — polled periodically per active mission, never
+  // recomputed client-side. Newly-active alarms are also pushed into the
+  // existing alertLogRef so they surface in the current Alert Log/Timeline
+  // UI without any new UI work.
+  useEffect(() => {
+    if (!active) return undefined;
+    let cancelled = false;
+    const poll = async () => {
+      // status === OPEN (not just missionId != null) — a mission id exists as
+      // soon as POST /plan resolves, but /alarms and /plan/telemetry-extra
+      // 404 until the backend actually reaches READY and the mission WS is
+      // open (confirmed live: polling on missionId alone produced several
+      // harmless-but-wasted 404s during the READY-polling window).
+      const metasWithMission = Array.from(missionsRef.current.values()).filter(m => m.missionId != null && m.status === WS_STATUS.OPEN);
+      if (metasWithMission.length === 0) {
+        let changed = false;
+        if (alarmsRef.current.length > 0) { alarmsRef.current = []; changed = true; }
+        if (derivedMissionsRef.current.length > 0) { derivedMissionsRef.current = []; changed = true; }
+        if (changed) notify();
+        return;
+      }
+
+      const alarmResults = await Promise.all(metasWithMission.map(async (meta) => {
+        try {
+          const alarms = await fetchMissionAlarms(meta.missionId, DEFAULT_API_BASE_URL);
+          return alarms.map(a => ({
+            ...a,
+            aircraftId: meta.originalAircraft[a.aircraftId - 1]?.id ?? a.aircraftId,
+          }));
+        } catch {
+          return []; // mission may have been torn down in the meantime — skip silently
+        }
+      }));
+
+      const missionSummaries = await Promise.all(metasWithMission.map(async (meta) => {
+        try {
+          const extra = await fetchMissionTelemetryExtra(meta.missionId, DEFAULT_API_BASE_URL);
+          for (const a of extra.aircraft ?? []) {
+            const realId = meta.originalAircraft[a.aircraftId - 1]?.id;
+            const ac = realId != null ? missionByIdRef.current.get(realId) : null;
+            if (!ac) continue;
+            ac.riskScore = a.riskScore;
+            ac.riskLevel = riskLevelFromScore(a.riskScore);
+            ac.batteryMinutesRemaining = a.batteryMinutesRemaining;
+            ac.fuelRangeKm = a.fuelRangeKm;
+          }
+          return {
+            id: meta.localKey,
+            target: meta.goal,
+            aircraftIds: [...meta.dispatchedIdSet],
+            aircraftCount: meta.dispatchedIdSet.size,
+            progress: extra.mission?.progress ?? 0,
+            etaSeconds: extra.mission?.etaSeconds ?? null,
+            status: extra.mission?.status ?? "ACTIVE",
+            commandStatus: null,
+          };
+        } catch {
+          return null;
+        }
+      }));
+
+      if (cancelled) return;
+      const flatAlarms = alarmResults.flat();
+      alarmsRef.current = flatAlarms;
+      for (const alarm of flatAlarms) {
+        if (alarm.active !== true) continue;
+        const key = alarm.id ?? `${alarm.code}:${alarm.aircraftId}`;
+        if (seenAlarmKeysRef.current.has(key)) continue;
+        seenAlarmKeysRef.current.add(key);
+        if (seenAlarmKeysRef.current.size > MAX_SEEN_ALARM_KEYS) {
+          const [first] = seenAlarmKeysRef.current;
+          seenAlarmKeysRef.current.delete(first);
+        }
+        pushAlert(alarm.message ?? `Alarm: ${alarm.code}`, alarm.severity === "critical" ? "danger" : "warning");
+      }
+      derivedMissionsRef.current = missionSummaries.filter(Boolean);
+      notify();
+    };
+
+    poll();
+    const timer = setInterval(poll, ALARM_POLL_INTERVAL_MS);
+    return () => { cancelled = true; clearInterval(timer); };
+  }, [active, notify, pushAlert]);
+
+  // Single choke point every command dispatches through. points: array of
+  // [lat,lon] (or [lat,lon,alt], alt ignored — see MISSION_REQUEST_ALTITUDE)
+  // waypoints, goal = last point, via-points = the rest; null when
+  // orbitRadiusMeters is set (circular loiter has no drawn path). Returns
+  // {ok, acknowledged, error?} so callers (useRouteTool.js's existing
+  // `if (result?.ok === false) notify(result.error)` pattern) keep working.
+  const dispatchToBackend = useCallback(async (points, selectedIds, formationMode, orbitRadiusMeters = null) => {
+    const pendingIds = allPendingIds();
+    const liveRedirectSources = new Map(); // aircraftId -> ownerMeta
+    const idleSelected = [];
+    const liveSelected = [];
+
+    for (const rawId of selectedIds ?? []) {
+      const numericId = Number(rawId);
+      if (Number.isFinite(numericId) && pendingIds.has(numericId)) {
+        const ownerKey = missionOwnerRef.current.get(numericId);
+        const ownerMeta = ownerKey != null ? missionsRef.current.get(ownerKey) : null;
+        const liveAc = missionByIdRef.current.get(numericId);
+        if (!ownerMeta || !liveAc) continue; // owning mission hasn't handed off yet — neither idle nor redirectable
+        liveSelected.push({
+          id: numericId, name: liveAc.name, tailNumber: liveAc.tailNumber,
+          assignedGcsId: liveAc.assignedGcsId ?? null, startPosition: liveAc.currentCoords,
+        });
+        liveRedirectSources.set(numericId, ownerMeta);
+        continue;
+      }
+
+      const configured = resolveConfiguredAircraft(rawId, fleetStoreRef.current);
+      if (!configured) { pushAlert(`Aircraft ${rawId} is not configured in the Fleet.`, "warning"); continue; }
+      if (configured.properties?.enabled === false) {
+        pushAlert(`${configured.properties?.name || rawId} is disabled.`, "warning");
+        continue;
+      }
+      if (!Array.isArray(configured.position) || !Number.isFinite(configured.position[0]) || !Number.isFinite(configured.position[1])) {
+        pushAlert(`${configured.properties?.name || rawId} has no position configured — set one before dispatch.`, "warning");
+        continue;
+      }
+      let systemId = Number.isFinite(configured.properties?.systemId) ? configured.properties.systemId : null;
+      if (systemId == null) {
+        systemId = findFreeSystemId(fleetStoreRef.current);
+        if (systemId == null) { pushAlert("No free MAVLink system id (1-255) available to assign.", "danger"); continue; }
+        fleetStoreRef.current.update(configured.id, { properties: { systemId } });
+      }
+      idleSelected.push({
+        id: systemId,
+        name: configured.properties?.name || configured.id,
+        tailNumber: configured.properties?.callsign || configured.id,
+        assignedGcsId: configured.properties?.assignedGcsId ?? null,
+        startPosition: configured.position,
+      });
+    }
+
+    const selected = [...idleSelected, ...liveSelected];
+    if (selected.length === 0) {
+      if (selectedIds?.size > 0) {
+        pushAlert("Selected aircraft are unavailable for dispatch (unconfigured, missing a position, or already mid-planning).", "warning");
+      }
+      return { ok: false, acknowledged: false, error: "No dispatchable aircraft in selection." };
+    }
+    if (selected.length > MAX_BACKEND_N) {
+      const error = `Backend supports at most ${MAX_BACKEND_N} UAVs per mission — select a smaller group.`;
+      pushAlert(error, "warning");
+      return { ok: false, acknowledged: false, error };
+    }
+
+    const leader = selected[0];
+    let goal, viaPoints, orbitCenter = null;
+    if (orbitRadiusMeters != null) {
+      orbitCenter = leader.startPosition;
+      // Edge point due north of the shared center — the group flies there
+      // together, then orbits the shared center (see header comment on this
+      // being a real behavioral delta from the mock engine's per-aircraft
+      // DO_ORBIT).
+      const deltaLat = orbitRadiusMeters / 111_320; // ~meters per degree latitude
+      goal = [orbitCenter[0] + deltaLat, orbitCenter[1]];
+      viaPoints = [];
+    } else {
+      goal = points[points.length - 1];
+      viaPoints = points.slice(0, -1);
+    }
+
+    const backendFormation = toBackendFormationName(formationMode);
+    const restrictedZones = (drawingsRef?.current ?? []).filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
+    const routePointsForZoneCheck = [leader.startPosition, ...viaPoints, goal];
+    const nearbyZones = zonesNearRoute(routePointsForZoneCheck, restrictedZones);
+    const restrictedAreas = nearbyZones.length > 0 ? nearbyZones.map(zoneToRestrictedFeature) : null;
+
+    const missionSwarmId = MISSION_SWARM_ID_BASE + (++missionSwarmCounterRef.current);
+    const dispatchedIdSet = new Set(selected.map(ac => ac.id));
+
+    // Redirected aircraft are pulled out of their OLD mission's
+    // dispatchedIdSet now — that mission's remaining aircraft are unaffected.
+    // Ownership itself (missionOwnerRef) only flips on the NEW mission's
+    // first real telemetry frame (handleMavlinkMessages), so the aircraft
+    // visually keeps flying its old path until then — no position jump.
+    liveRedirectSources.forEach((ownerMeta, id) => ownerMeta.dispatchedIdSet.delete(id));
+
+    const localKey = ++missionKeyCounterRef.current;
+    const abortController = new AbortController();
+    const meta = {
+      localKey, missionId: null, originalAircraft: selected, dispatchedIdSet, swarmId: missionSwarmId,
+      socket: null, abortController, handedOff: false, status: WS_STATUS.CONNECTING,
+      goal, formationMode,
+    };
+    missionsRef.current.set(localKey, meta);
+    recomputeWsStatus();
+    recombine();
+
+    try {
+      const { missionId } = await planMission({
+        start: { lat: leader.startPosition[0], lon: leader.startPosition[1], alt: MISSION_REQUEST_ALTITUDE },
+        goal: { lat: goal[0], lon: goal[1], alt: MISSION_REQUEST_ALTITUDE },
+        waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, alt: MISSION_REQUEST_ALTITUDE })) : null,
+        formation: backendFormation,
+        N: selected.length,
+        restricted_areas: restrictedAreas,
+        orbit_center: orbitCenter ? { lat: orbitCenter[0], lon: orbitCenter[1], alt: MISSION_REQUEST_ALTITUDE } : null,
+        orbit_radius_m: orbitCenter ? orbitRadiusMeters : null,
+      }, DEFAULT_API_BASE_URL);
+
+      if (!missionsRef.current.has(localKey)) return { ok: false, acknowledged: false, error: "Dispatch canceled." };
+      meta.missionId = missionId;
+
+      await waitForMissionReady(missionId, DEFAULT_API_BASE_URL, { signal: abortController.signal });
+      if (!missionsRef.current.has(localKey)) return { ok: false, acknowledged: false, error: "Dispatch canceled." };
+
+      const socket = createMissionSocket(missionId, DEFAULT_WS_BASE_URL, {
+        onMessages: (messages) => handleMavlinkMessages(localKey, messages),
+        onClose: () => handleMissionSocketClosed(localKey),
+      });
+      if (!missionsRef.current.has(localKey)) { socket.close(); return { ok: false, acknowledged: false, error: "Dispatch canceled." }; }
+      meta.socket = socket;
+      meta.status = WS_STATUS.OPEN;
+      recomputeWsStatus();
+
+      // Fire-and-forget: a slow/failed route fetch must never block live
+      // telemetry, since it's only used to draw the planned polyline.
+      fetchMissionRoute(missionId, DEFAULT_API_BASE_URL)
+        .then(waypoints => {
+          if (!missionsRef.current.has(localKey)) return;
+          meta.routeWaypoints = waypoints;
+          recombine();
+        })
+        .catch(() => {});
+
+      return { ok: true, acknowledged: true, missionId };
+    } catch (err) {
+      if (missionsRef.current.get(localKey) === meta) {
+        // Give redirected-away aircraft back to their original mission —
+        // this dispatch never handed off, so ownership never transferred.
+        liveRedirectSources.forEach((ownerMeta, id) => {
+          if (missionsRef.current.get(ownerMeta.localKey) === ownerMeta) ownerMeta.dispatchedIdSet.add(id);
+        });
+        missionsRef.current.delete(localKey);
+        recomputeWsStatus();
+        recombine();
+      }
+      const error = `Mission planning failed: ${err.message}`;
+      pushAlert(error, "danger");
+      return { ok: false, acknowledged: false, error };
+    }
+  }, [allPendingIds, pushAlert, recomputeWsStatus, recombine, handleMavlinkMessages, handleMissionSocketClosed]);
+
+  const sendToTarget = useCallback((coordinate, selectedIds, formationMode) => {
+    const lat = Number(coordinate?.[0]);
+    const lon = Number(coordinate?.[1]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Go to target requires a valid coordinate." });
+    }
+    return dispatchToBackend([[lat, lon]], selectedIds, formationMode);
+  }, [dispatchToBackend]);
+
+  const sendRoute = useCallback((waypoints, selectedIds, formationMode) => {
+    if (!Array.isArray(waypoints) || waypoints.length === 0) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Route assignment requires at least one waypoint." });
+    }
+    return dispatchToBackend(waypoints, selectedIds, formationMode);
+  }, [dispatchToBackend]);
+
+  const sendLoiter = useCallback((options, selectedIds, formationMode) => {
+    if (options?.mode === "FREEFORM") {
+      const waypoints = options.waypoints;
+      if (!Array.isArray(waypoints) || waypoints.length < 2) {
+        return Promise.resolve({ ok: false, acknowledged: false, error: "Freeform loiter requires at least two waypoints." });
+      }
+      // No "loop forever" concept on the backend beyond a circular orbit —
+      // flies the closed loop once (see header comment).
+      return dispatchToBackend([...waypoints, waypoints[0]], selectedIds, formationMode);
+    }
+    const radiusMeters = Number(options?.radiusMeters);
+    if (!Number.isFinite(radiusMeters) || radiusMeters <= 0) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Circular loiter requires a positive radius." });
+    }
+    return dispatchToBackend(null, selectedIds, formationMode, radiusMeters);
+  }, [dispatchToBackend]);
+
+  const stopLoiter = useCallback((selectedIds) => {
+    const liveIds = [...(selectedIds ?? [])].map(Number).filter(id => missionByIdRef.current.has(id));
+    if (liveIds.length === 0) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "No currently-flying aircraft in selection to redirect." });
+    }
+    // Each aircraft has a different "current position" goal — cannot be
+    // batched into a single shared-goal mission.
+    return Promise.all(liveIds.map(id => {
+      const ac = missionByIdRef.current.get(id);
+      return dispatchToBackend([ac.currentCoords], new Set([id]), "NONE");
+    })).then(results => {
+      const failed = results.filter(r => r?.ok === false);
+      if (failed.length > 0) return { ok: false, acknowledged: true, error: failed.map(f => f.error).join("; ") };
+      return { ok: true, acknowledged: true };
+    });
+  }, [dispatchToBackend]);
+
+  const sendRTB = useCallback((selectedIds) => {
+    const groups = new Map(); // assignedGcsId -> Set(rawId)
+    let rejectedCount = 0;
+    for (const rawId of selectedIds ?? []) {
+      const numericId = Number(rawId);
+      const isLive = Number.isFinite(numericId) && missionByIdRef.current.has(numericId);
+      const assignedGcsId = isLive
+        ? missionByIdRef.current.get(numericId)?.assignedGcsId
+        : resolveConfiguredAircraft(rawId, fleetStoreRef.current)?.properties?.assignedGcsId;
+      if (!assignedGcsId) { rejectedCount += 1; continue; }
+      if (!groups.has(assignedGcsId)) groups.set(assignedGcsId, new Set());
+      groups.get(assignedGcsId).add(rawId);
+    }
+    if (rejectedCount > 0) {
+      pushAlert(`RTB: ${rejectedCount} aircraft have no assigned GCS — assign one before RTB.`, "warning");
+    }
+    if (groups.size === 0) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "No selected aircraft have an assigned GCS." });
+    }
+    return Promise.all([...groups].map(([gcsId, ids]) => {
+      const gcs = fleetStoreRef.current.getById(gcsId);
+      if (!Array.isArray(gcs?.position)) {
+        pushAlert(`RTB: GCS ${gcsId} has no position configured.`, "warning");
+        return Promise.resolve({ ok: false, acknowledged: false, error: `GCS ${gcsId} has no position.` });
+      }
+      return dispatchToBackend([gcs.position], ids, "NONE");
+    })).then(results => {
+      const failed = results.filter(r => r?.ok === false);
+      if (failed.length > 0) return { ok: false, acknowledged: true, error: failed.map(f => f.error).join("; ") };
+      return { ok: true, acknowledged: true };
+    });
+  }, [dispatchToBackend, pushAlert]);
+
+  // Backend command/route-planning access never needs authorization or an
+  // open transport to be "available" the way the mock engine's real MAVLink
+  // command channel does — POST /plan and the mission WS are always directly
+  // reachable, so this object exists purely to satisfy the common interface
+  // components like FormationBar.jsx/TargetGoToButton.jsx expect.
+  const commandCapabilities = useMemo(() => Object.freeze({
+    target: true, route: true, rtb: true, loiter: true, swarmManagement: false, reason: "",
+  }), []);
+
+  return useMemo(() => ({
+    acRef, subscribe, blackboxRef, alertLogRef,
+    missionsRef: derivedMissionsRef,
+    weatherRef, centerOfMassRef, missionRoutesRef, alarmsRef,
+    sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB,
+    fleetVersion, wsStatus,
+    telemetryUrl: DEFAULT_WS_BASE_URL,
+    commandCapabilities,
+    mavlinkSupport: MAVLINK_SUPPORT,
+  }), [subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, fleetVersion, wsStatus, commandCapabilities]);
+}

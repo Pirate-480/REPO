@@ -323,9 +323,9 @@ function HudOverlay({ ac, isFullscreen }) {
     <>
       {/* Sol üst — telemetri */}
       <div style={{ ...s, top: isFullscreen?40:30, left:8 }}>
-        <div>ALT: {ac.altitude.toLocaleString()} FT</div>
-        <div>SPD: {ac.speed} KM/H</div>
-        <div>POS: {ac.currentCoords[0].toFixed(4)}, {ac.currentCoords[1].toFixed(4)}</div>
+        <div>ALT: {Number.isFinite(ac.altitude) ? ac.altitude.toLocaleString() : "—"} FT</div>
+        <div>SPD: {Number.isFinite(ac.speed) ? ac.speed : "—"} KM/H</div>
+        <div>POS: {Number.isFinite(ac.currentCoords?.[0]) ? ac.currentCoords[0].toFixed(4) : "—"}, {Number.isFinite(ac.currentCoords?.[1]) ? ac.currentCoords[1].toFixed(4) : "—"}</div>
       </div>
       {/* Bottom right — clock */}
       <div style={{ ...s, bottom: isFullscreen?24:20, right:8, textAlign:"right" }}>

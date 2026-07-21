@@ -13,6 +13,7 @@ import { latLngToCartesian, groundRenderHeightMeters } from "../engine/cesiumInt
 import Icon from "./icons/Icon.jsx";
 
 import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
+import { useBackendTelemetryEngine } from "../hooks/useBackendTelemetryEngine.js";
 import { useFleetAwareEngine, parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
@@ -127,6 +128,16 @@ function toggleInspectionPin(popups, subjectId) {
   ];
 }
 
+// Which telemetry engine to use is decided once at module-load time (a
+// build-time env var, never toggled at runtime) — bound to a variable here
+// so the component always makes exactly one unconditional hook call below,
+// satisfying React's Rules of Hooks regardless of which implementation it
+// resolves to. See hooks/useBackendTelemetryEngine.js's header comment for
+// what backend mode does/doesn't support relative to the mock engine.
+const useActiveTelemetryEngine = import.meta.env.VITE_TELEMETRY_ENGINE === "backend"
+  ? useBackendTelemetryEngine
+  : useTelemetrySocket;
+
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
   const fleetStore = useFleetStore();
@@ -139,7 +150,7 @@ export default function MapWindow() {
     () => [...fleetStore.history, ...drawingStore.history].sort((a, b) => a.timestamp - b.timestamp),
     [fleetStore.history, drawingStore.history],
   );
-  const rawEngine = useTelemetrySocket(true);
+  const rawEngine = useActiveTelemetryEngine(true, fleetStore, drawingStore.drawingsRef);
   // Wraps the raw telemetry engine with the Fleet-configured-aircraft merge
   // (see hooks/useFleetAwareEngine.js) and real local swarm operations —
   // every existing consumer below keeps reading `engine.acRef`/`engine.subscribe`

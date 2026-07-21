@@ -1,0 +1,8 @@
+# Production/runtime deps only — the relay path never imports pymavlink
+# (see frame_scan.py's header comment on why: the gateway is a byte relay,
+# not a MAVLink parser, and reuses the frontend's own trusted CRC table
+# instead of pymavlink's).
+fastapi
+uvicorn[standard]
+python-dotenv
+pyserial
