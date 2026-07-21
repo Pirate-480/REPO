@@ -27,6 +27,7 @@ const ROOT_TILE = { level: 1, x: 0, y: 0 }; // below the safety floor — also g
 const RECTANGLES = {
   "5/1/1": [30, 38, 31, 39],
   "5/2/2": [-60, -10, -59, -9],
+  "3/3/3": [-90, -45, -67.5, -22.5],
   "1/0/0": [-60, -10, -59, -9],
 };
 
@@ -61,6 +62,13 @@ describe("RegionFilteredTerrainProvider", () => {
     expect(provider.getTileDataAvailable(TURKEY_TILE.x, TURKEY_TILE.y, TURKEY_TILE.level)).toBe("REAL_AVAILABILITY");
   });
 
+  it("does not apply selected-region bounding boxes to terrain tiles that are too coarse for the selection", () => {
+    const source = { tilingScheme: fakeTilingScheme(RECTANGLES), getTileDataAvailable: () => "COARSE_AVAILABILITY" };
+    const provider = new RegionFilteredTerrainProvider(source, () => ({ filterConfig: TURKEY_FILTER, customAreasById: new Map() }));
+
+    expect(provider.getTileDataAvailable(3, 3, 3)).toBe("COARSE_AVAILABILITY");
+  });
+
   it("never blocks tiles below the root-tile safety floor, even when they're outside every filtered region", () => {
     let sourceCalled = false;
     const source = {
@@ -75,11 +83,27 @@ describe("RegionFilteredTerrainProvider", () => {
     expect(sourceCalled).toBe(true);
   });
 
-  it("requestTileGeometry always delegates directly to the source (blocking happens only via getTileDataAvailable)", async () => {
-    const source = { requestTileGeometry: () => Promise.resolve("TILE_DATA") };
+  it("requestTileGeometry rejects a blocked tile without calling the source", async () => {
+    let sourceCalled = false;
+    const source = {
+      tilingScheme: fakeTilingScheme(RECTANGLES),
+      requestTileGeometry: () => { sourceCalled = true; return Promise.resolve("TILE_DATA"); },
+    };
     const provider = new RegionFilteredTerrainProvider(source, () => ({ filterConfig: TURKEY_FILTER, customAreasById: new Map() }));
 
-    await expect(provider.requestTileGeometry(OUTSIDE_TILE.x, OUTSIDE_TILE.y, OUTSIDE_TILE.level)).resolves.toBe("TILE_DATA");
+    await expect(provider.requestTileGeometry(OUTSIDE_TILE.x, OUTSIDE_TILE.y, OUTSIDE_TILE.level))
+      .rejects.toThrow("TERRAIN_TILE_BLOCKED_BY_FETCH_FILTER");
+    expect(sourceCalled).toBe(false);
+  });
+
+  it("requestTileGeometry delegates an allowed tile to the source", async () => {
+    const source = {
+      tilingScheme: fakeTilingScheme(RECTANGLES),
+      requestTileGeometry: () => Promise.resolve("TILE_DATA"),
+    };
+    const provider = new RegionFilteredTerrainProvider(source, () => ({ filterConfig: TURKEY_FILTER, customAreasById: new Map() }));
+
+    await expect(provider.requestTileGeometry(TURKEY_TILE.x, TURKEY_TILE.y, TURKEY_TILE.level)).resolves.toBe("TILE_DATA");
   });
 
   it("hasRealElevationAt returns false for a point outside the filter without calling the source", () => {
@@ -137,6 +161,21 @@ describe("RegionFilteredTerrainProvider", () => {
     expect(provider.getTileDataAvailable(9, 9, 5)).toBe("REAL_AVAILABILITY");
   });
 
+  it("requestTileGeometry rejects tiles above the zoom ceiling without calling the source", async () => {
+    let sourceCalled = false;
+    const source = {
+      tilingScheme: fakeTilingScheme(RECTANGLES),
+      requestTileGeometry: () => { sourceCalled = true; return Promise.resolve("TILE_DATA"); },
+    };
+    const provider = new RegionFilteredTerrainProvider(source, () => ({
+      filterConfig: DISABLED_FILTER, zoomCeiling: { enabled: true, maxLevel: 5 },
+    }));
+
+    await expect(provider.requestTileGeometry(OUTSIDE_TILE.x, OUTSIDE_TILE.y, 10))
+      .rejects.toThrow("TERRAIN_TILE_BLOCKED_BY_FETCH_FILTER");
+    expect(sourceCalled).toBe(false);
+  });
+
   it("the zoom ceiling still respects the root-tile safety floor", () => {
     let sourceCalled = false;
     const source = {
@@ -163,7 +202,7 @@ describe("RegionFilteredImageryProvider", () => {
     await expect(provider.requestImage(OUTSIDE_TILE.x, OUTSIDE_TILE.y, OUTSIDE_TILE.level)).resolves.toBe("REAL_IMAGE");
   });
 
-  it("resolves a blank tile for a blocked tile without calling the source, even at level 0", async () => {
+  it("resolves a blank tile for a fine blocked tile without calling the source", async () => {
     let sourceCalled = false;
     const source = {
       tilingScheme: fakeTilingScheme(RECTANGLES),
@@ -171,10 +210,17 @@ describe("RegionFilteredImageryProvider", () => {
     };
     const provider = new RegionFilteredImageryProvider(source, () => ({ filterConfig: TURKEY_FILTER, customAreasById: new Map() }));
 
-    const image = await provider.requestImage(ROOT_TILE.x, ROOT_TILE.y, ROOT_TILE.level);
+    const image = await provider.requestImage(OUTSIDE_TILE.x, OUTSIDE_TILE.y, OUTSIDE_TILE.level);
 
     expect(image).not.toBe("REAL_IMAGE");
     expect(sourceCalled).toBe(false);
+  });
+
+  it("does not apply selected-region bounding boxes to imagery tiles that are too coarse for the selection", async () => {
+    const source = { tilingScheme: fakeTilingScheme(RECTANGLES), requestImage: () => Promise.resolve("COARSE_IMAGE") };
+    const provider = new RegionFilteredImageryProvider(source, () => ({ filterConfig: TURKEY_FILTER, customAreasById: new Map() }));
+
+    await expect(provider.requestImage(3, 3, 3)).resolves.toBe("COARSE_IMAGE");
   });
 
   it("delegates an allowed tile to the source", async () => {

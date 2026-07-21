@@ -19,6 +19,24 @@ export function isRegionFilterEnabled(filterConfig) {
   return Boolean(filterConfig?.enabled);
 }
 
+function longitudeSpanDegrees(west, east) {
+  return west <= east ? east - west : (180 - west) + (east + 180);
+}
+
+function rectangleShortSpanDegrees(rectangle) {
+  const longitudeSpan = longitudeSpanDegrees(rectangle.west, rectangle.east);
+  const latitudeSpan = Math.abs(rectangle.north - rectangle.south);
+  if (!Number.isFinite(longitudeSpan) || !Number.isFinite(latitudeSpan)) return null;
+  return Math.max(0, Math.min(longitudeSpan, latitudeSpan));
+}
+
+export function rectangleLongSpanDegrees(rectangle) {
+  const longitudeSpan = longitudeSpanDegrees(rectangle.west, rectangle.east);
+  const latitudeSpan = Math.abs(rectangle.north - rectangle.south);
+  if (!Number.isFinite(longitudeSpan) || !Number.isFinite(latitudeSpan)) return Number.POSITIVE_INFINITY;
+  return Math.max(longitudeSpan, latitudeSpan);
+}
+
 export function polygonBounds(coordinates) {
   if (!Array.isArray(coordinates) || coordinates.length === 0) return null;
   let west = Infinity, east = -Infinity, south = Infinity, north = -Infinity;
@@ -59,6 +77,32 @@ export function rectangleAllowedByFilter(rectangle, filterConfig, { customAreasB
   }
 
   return false;
+}
+
+// Returns the largest "short side" of the selected filter areas. Terrain and
+// imagery tiles coarser than this are too large for the selected bounding boxes
+// to be a meaningful fetch boundary, so provider wrappers can defer region
+// gating until the tile footprint is relevant to the selected areas.
+export function regionFilterResolutionSpanDegrees(filterConfig, { customAreasById } = {}) {
+  if (!isRegionFilterEnabled(filterConfig)) return null;
+
+  let span = 0;
+  for (const id of filterConfig.presetIds ?? []) {
+    const region = regionById(id);
+    const regionSpan = region && rectangleShortSpanDegrees(region.bounds);
+    if (regionSpan != null) span = Math.max(span, regionSpan);
+  }
+
+  if (customAreasById) {
+    for (const areaId of filterConfig.customAreaIds ?? []) {
+      const area = customAreasById.get(areaId);
+      const bounds = area && polygonBounds(area.coordinates);
+      const areaSpan = bounds && rectangleShortSpanDegrees(bounds);
+      if (areaSpan != null) span = Math.max(span, areaSpan);
+    }
+  }
+
+  return span > 0 ? span : null;
 }
 
 export function pointAllowedByFilter([lat, lng], filterConfig, options) {

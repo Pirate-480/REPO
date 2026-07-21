@@ -426,7 +426,7 @@ export default function SidePanel({
   };
   const toggleLayerOptionPin = () => setLayerOptionPopup(prev => prev ? { ...prev, pinned: !prev.pinned } : prev);
 
-  // Region fetch-filter popup ({kind: "terrain" | "airports", pinned} |
+  // Region fetch-filter popup ({id, kind: "terrain" | "airport", pinned} |
   // null) — deliberately separate state/routing from layerOptionPopup above
   // rather than folding into LAYER_ROW_DEFS/LayerOptionDetail: those are
   // built around a single boolean visibility toggle, this is a whole nested
@@ -437,8 +437,10 @@ export default function SidePanel({
   // separate portal, so without pinning Layers, clicking inside the filter
   // popup reads as an "outside click" on Layers and closes it out from under
   // the filter popup instead of the other way around.
+  const regionFilterPopupIdRef = useRef(0);
   const [regionFilterPopup, setRegionFilterPopup] = useState(null);
   const openRegionFilter = (kind) => {
+    const normalizedKind = kind === "airports" ? "airport" : kind;
     setOpenPopups(prev => {
       const layersEntry = prev.find(p => p.id === "LAYERS");
       if (layersEntry && !layersEntry.pinned) {
@@ -447,7 +449,11 @@ export default function SidePanel({
       }
       return prev;
     });
-    setRegionFilterPopup(prev => (prev && prev.kind === kind ? prev : { kind, pinned: false }));
+    setRegionFilterPopup(prev => {
+      if (prev && prev.kind === normalizedKind) return prev;
+      regionFilterPopupIdRef.current += 1;
+      return { id: regionFilterPopupIdRef.current, kind: normalizedKind, pinned: false };
+    });
   };
   const closeRegionFilter = () => {
     setRegionFilterPopup(null);
@@ -724,6 +730,7 @@ export default function SidePanel({
             onSnapToGeometryChange={onSnapToGeometryChange}
             counts={layerCounts}
             activeDetailKey={layerOptionPopup?.key ?? null}
+            activeRegionFilterKind={regionFilterPopup?.kind ?? null}
             onOpenDetail={openLayerOptionDetail}
             onOpenRegionFilter={openRegionFilter}
             terrainFilterEnabled={hudConfig.terrainRegionFilter?.enabled ?? false}
@@ -1113,6 +1120,7 @@ export default function SidePanel({
 
         return (
           <SidebarPopup
+            key={regionFilterPopup.id}
             sidebarWidth={dockedSidebarWidth}
             stackIndex={0}
             title={regionFilterPopup.kind === "terrain" ? "Terrain Filtering" : "Airport Filtering"}
@@ -1698,7 +1706,7 @@ const LAYER_ITEM_ADAPTERS = {
 // Simple clickable row for the "Data Fetch Filtering" section below — not
 // LayerRow (that one's built around a visibility toggle switch; opening the
 // region-filter picker isn't a toggle, it's a whole nested config).
-function RegionFilterRow({ label, hint, enabled, count = 0, onClick }) {
+function RegionFilterRow({ label, hint, enabled, count = 0, active = false, onClick }) {
   // "N SELECTED" tells the operator the filter's actual effect without
   // opening the picker; "EMPTY" flags the hard-deny-everything state
   // (enabled with nothing picked) with the same warning tone the picker
@@ -1706,7 +1714,12 @@ function RegionFilterRow({ label, hint, enabled, count = 0, onClick }) {
   const statusText = !enabled ? "OFF" : count > 0 ? `${count} SELECTED` : "EMPTY";
   const statusClass = !enabled ? "" : count > 0 ? "is-on" : "is-empty";
   return (
-    <button type="button" className="hud-toggle-row hud-toggle-row--clickable region-filter-row" onClick={onClick}>
+    <button
+      type="button"
+      className={`hud-toggle-row hud-toggle-row--clickable region-filter-row ${active ? "is-active" : ""}`}
+      onClick={onClick}
+      aria-expanded={active}
+    >
       <div className="hud-toggle-row__text">
         <div className="hud-toggle-row__label">{label}</div>
         <div className="hud-toggle-row__hint">{hint}</div>
@@ -1764,6 +1777,7 @@ function LayerManager({
   onSnapToGeometryChange,
   counts = {},
   activeDetailKey = null,
+  activeRegionFilterKind = null,
   onOpenDetail = () => {},
   onOpenRegionFilter = () => {},
   terrainFilterEnabled = false,
@@ -1814,6 +1828,7 @@ function LayerManager({
           hint="Restrict real terrain/imagery fetching to selected regions"
           enabled={terrainFilterEnabled}
           count={terrainFilterCount}
+          active={activeRegionFilterKind === "terrain"}
           onClick={() => onOpenRegionFilter("terrain")}
         />
         <RegionFilterRow
@@ -1821,7 +1836,8 @@ function LayerManager({
           hint="Restrict airport data fetching to selected regions"
           enabled={airportFilterEnabled}
           count={airportFilterCount}
-          onClick={() => onOpenRegionFilter("airports")}
+          active={activeRegionFilterKind === "airport"}
+          onClick={() => onOpenRegionFilter("airport")}
         />
       </DisclosureSection>
 

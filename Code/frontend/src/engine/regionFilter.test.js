@@ -1,5 +1,12 @@
 import { describe, it, expect } from "vitest";
-import { isRegionFilterEnabled, polygonBounds, rectangleAllowedByFilter, pointAllowedByFilter } from "./regionFilter.js";
+import {
+  isRegionFilterEnabled,
+  polygonBounds,
+  rectangleAllowedByFilter,
+  pointAllowedByFilter,
+  rectangleLongSpanDegrees,
+  regionFilterResolutionSpanDegrees,
+} from "./regionFilter.js";
 
 const turkeyRect = { west: 30, south: 39, east: 31, north: 40 }; // well inside country-tr
 const franceRect = { west: 2, south: 47, east: 3, north: 48 }; // well inside country-fr
@@ -72,6 +79,31 @@ describe("pointAllowedByFilter", () => {
 
   it("rejects a non-finite point rather than throwing", () => {
     expect(pointAllowedByFilter([NaN, 32.8], { enabled: true, presetIds: ["country-tr"] })).toBe(false);
+  });
+});
+
+describe("region filter tile-resolution helpers", () => {
+  it("returns null when the filter is disabled", () => {
+    expect(regionFilterResolutionSpanDegrees({ enabled: false, presetIds: ["country-tr"] })).toBeNull();
+  });
+
+  it("uses the selected region's short side as its meaningful tile span", () => {
+    expect(regionFilterResolutionSpanDegrees({ enabled: true, presetIds: ["country-tr"], customAreaIds: [] }))
+      .toBeCloseTo(6.3, 5);
+  });
+
+  it("returns the largest selected short-side span across preset and custom areas", () => {
+    const customAreasById = new Map([
+      ["zone-1", { coordinates: [[0, 0], [0, 2], [10, 2], [10, 0]] }],
+    ]);
+    expect(regionFilterResolutionSpanDegrees(
+      { enabled: true, presetIds: ["country-cy"], customAreaIds: ["zone-1"] },
+      { customAreasById },
+    )).toBeCloseTo(2, 5);
+  });
+
+  it("measures antimeridian-crossing rectangles by their wrapped longitude span", () => {
+    expect(rectangleLongSpanDegrees({ west: 170, south: -5, east: -170, north: 5 })).toBe(20);
   });
 });
 

@@ -1,17 +1,25 @@
 // engine/regionFilteredProviders.js
 // Decorates a composed terrain/imagery provider chain (DatumTerrainProvider,
-// FallbackTerrainProvider, UrlTemplateImageryProvider, ...) so tiles outside
+// FallbackTerrainProvider, UrlTemplateImageryProvider, ...) so detail tiles outside
 // an operator-configured region filter (config/regionBounds.js +
 // engine/regionFilter.js) and/or above an operator-configured zoom ceiling
 // are never fetched from the real source at all — "no fetching of data
 // unless configured and filtered."
+// Region bounding boxes are applied only when the requested tile footprint is
+// fine enough for that bounding box to be meaningful; very coarse overview
+// tiles are allowed.
 //
 // `getFilter` is a () => { filterConfig, customAreasById, zoomCeiling }
 // callback rather than a snapshot, so the SAME provider instance can react
 // live to HUD CFG changes (see hooks/useCesiumViewer.js) without recreating
 // the provider chain or re-running its local/online/offline probe sequence.
 
-import { isRegionFilterEnabled, rectangleAllowedByFilter } from "./regionFilter.js";
+import {
+  isRegionFilterEnabled,
+  rectangleAllowedByFilter,
+  rectangleLongSpanDegrees,
+  regionFilterResolutionSpanDegrees,
+} from "./regionFilter.js";
 
 const RADIANS_TO_DEGREES = 180 / Math.PI;
 
@@ -37,8 +45,13 @@ function tileAllowed(tilingScheme, x, y, level, getFilter) {
   const { filterConfig, customAreasById, zoomCeiling } = getFilter();
   if (!zoomCeilingAllows(level, zoomCeiling)) return false;
   if (!isRegionFilterEnabled(filterConfig)) return true;
+  const tileRectangle = tileRectangleDegrees(tilingScheme, x, y, level);
+  const filterResolutionSpan = regionFilterResolutionSpanDegrees(filterConfig, { customAreasById });
+  if (filterResolutionSpan != null && rectangleLongSpanDegrees(tileRectangle) > filterResolutionSpan) {
+    return true;
+  }
   return rectangleAllowedByFilter(
-    tileRectangleDegrees(tilingScheme, x, y, level),
+    tileRectangle,
     filterConfig,
     { customAreasById },
   );
@@ -55,6 +68,7 @@ function tileAllowed(tilingScheme, x, y, level, getFilter) {
 // guaranteeing every blocked tile always has a loaded ancestor to upsample
 // from.
 const MIN_FILTERABLE_TERRAIN_LEVEL = 2;
+const TERRAIN_TILE_BLOCKED_ERROR = "TERRAIN_TILE_BLOCKED_BY_FETCH_FILTER";
 
 // Wraps any TerrainProvider so tiles outside the filter, or above the zoom
 // ceiling, are reported as unavailable — the same public
@@ -64,9 +78,8 @@ const MIN_FILTERABLE_TERRAIN_LEVEL = 2;
 // level floor needed there: they only affect the engine/terrainSampling.js
 // height-clamping utility, which already degrades to its existing
 // TERRAIN_SAMPLE_STATUS.UNAVAILABLE path, not the rendered globe mesh) —
-// the zoom ceiling still applies to sampling too, just one layer down,
-// because sampleTerrain() itself calls getTileDataAvailable at its sample
-// level before returning a height.
+// requestTileGeometry repeats the same gate because Cesium.sampleTerrain()
+// and this app's retained-tile sampler call requestTileGeometry() directly.
 export class RegionFilteredTerrainProvider {
   constructor(source, getFilter) {
     this.source = source;
@@ -126,6 +139,9 @@ export class RegionFilteredTerrainProvider {
   }
 
   requestTileGeometry(x, y, level, request) {
+    if (level >= MIN_FILTERABLE_TERRAIN_LEVEL && !tileAllowed(this.tilingScheme, x, y, level, this.getFilter)) {
+      return Promise.reject(new Error(TERRAIN_TILE_BLOCKED_ERROR));
+    }
     return this.source.requestTileGeometry(x, y, level, request);
   }
 }

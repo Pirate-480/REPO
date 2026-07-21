@@ -9,6 +9,7 @@
 # (aşağıdaki tüm local import'lardan ÖNCE çalışmalı), FastAPI app'i kurmak,
 # CORS'u eklemek, router'ı bağlamak ve sim döngüsünü başlatmaktan ibaret.
 import asyncio
+import os
 import sys
 from pathlib import Path
 
@@ -35,6 +36,7 @@ sys.path.append(str(PROJECT_ROOT / "kinematik"))
 # at database/graph_db.db — which is exactly what happened once already.
 from dotenv import load_dotenv
 load_dotenv(PROJECT_ROOT / "kinematik" / ".env")
+os.environ.setdefault("UAV_STORE", str(PROJECT_ROOT / "database" / "graph_db.db"))
 
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
