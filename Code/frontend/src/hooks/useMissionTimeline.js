@@ -5,6 +5,24 @@ const SAMPLE_INTERVAL_MS = 1000;
 const MAX_SNAPSHOTS_PER_MISSION = 1800;
 const MAX_AIRCRAFT_SAMPLES_PER_RECORD = 180_000;
 const MAX_EVENTS = 5000;
+// MissionHistoryPanel only ever renders the newest 80 events per record
+// (visibleEvents.slice(0, 80)) - unlike record.snapshots (bounded by
+// trimSnapshots below), record.events had no cap and grew for the entire
+// lifetime of a still-ACTIVE record, eventually large enough to blow the
+// IndexedDB put()'s structured-clone limit (DataCloneError: ...out of memory).
+// Scaled by aircraft count (same reasoning as snapshotLimit below) - a bulk
+// dispatch to an N-aircraft swarm can burst ~4 events/aircraft (issued,
+// acknowledged, up to two status flips), so a flat cap would let one or two
+// bulk reroutes on a large swarm evict almost an entire mission's history.
+// Event objects have no embedded arrays (unlike snapshots), so even the
+// upper bound here is only a couple MB per record.
+const BASE_EVENTS_PER_RECORD = 500;
+const EVENTS_PER_AIRCRAFT = 50;
+const MAX_EVENTS_PER_RECORD = 20_000;
+
+function eventLimit(aircraftCount) {
+  return Math.min(MAX_EVENTS_PER_RECORD, BASE_EVENTS_PER_RECORD + EVENTS_PER_AIRCRAFT * Math.max(1, aircraftCount));
+}
 // seenAlertsRef/seenOperationalEventsRef dedup keys otherwise grow for the
 // entire lifetime of a session with no eviction — unlike every other cache
 // in this codebase (engine/swarmColors.js, AircraftLayer.jsx's swarm-color
@@ -33,6 +51,14 @@ function snapshotLimit(aircraftCount) {
 function trimSnapshots(record, aircraftCount) {
   const limit = snapshotLimit(aircraftCount);
   if (record.snapshots.length > limit) record.snapshots.splice(0, record.snapshots.length - limit);
+}
+
+function pushRecordEvent(record, event) {
+  record.events.push(event);
+  const limit = eventLimit(record.aircraftIds.length);
+  if (record.events.length > limit) {
+    record.events.splice(0, record.events.length - limit);
+  }
 }
 
 function distanceKm(a, b) {
@@ -132,7 +158,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         if (record.status === "ACTIVE" || record.status === "PAUSED") {
           record.status = "INTERRUPTED";
           record.completedAt = recoveredAt;
-          record.events.push({
+          pushRecordEvent(record, {
             type: "SESSION_INTERRUPTED",
             timestamp: recoveredAt,
             message: `${record.recordType}-${record.missionId} was interrupted by a console restart`,
@@ -194,7 +220,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         recordsRef.current.set(key, record);
         runtimeRef.current.set(key, runtime);
         const event = { type: "MISSION_STARTED", missionKey: key, missionId: mission.id, message: `MISSION-${mission.id} started` };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       }
 
@@ -243,7 +269,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
             progress: snapshot.missionProgress,
             message: `MISSION-${mission.id} reached ${Math.round(snapshot.missionProgress * 100)}%`,
           };
-          record.events.push({ ...event, timestamp: now });
+          pushRecordEvent(record, { ...event, timestamp: now });
           pushEvent(event);
         }
       }
@@ -258,7 +284,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
           missionId: mission.id,
           message: mission.status === "DONE" ? `MISSION-${mission.id} completed` : `MISSION-${mission.id}: ${mission.status}`,
         };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       }
     }
@@ -268,13 +294,13 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
       if (record.source !== source) {
         record.status = "PAUSED";
         const event = { type: "MISSION_PAUSED", missionKey: record.key, missionId: record.missionId, message: `MISSION-${record.missionId} recording paused` };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       } else if (!seenMissionKeys.has(record.key)) {
         record.status = "INTERRUPTED";
         record.completedAt = now;
         const event = { type: "MISSION_INTERRUPTED", missionKey: record.key, missionId: record.missionId, message: `MISSION-${record.missionId} recording interrupted` };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       }
     }
@@ -314,14 +340,14 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         runtimeRef.current.set(key, runtime);
         tripByAircraftRef.current.set(ownerKey, key);
         const event = { type: "TRIP_STARTED", missionKey: key, aircraftId: member.id, message: `${member.name} trip started` };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       }
 
       if (shouldRecordTrip && record?.status === "PAUSED") {
         record.status = "ACTIVE";
         const event = { type: "TRIP_RESUMED", missionKey: key, aircraftId: member.id, message: `${member.name} trip recording resumed` };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       }
 
@@ -365,7 +391,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
           finalSnapshot.aircraft.forEach(snapshot => { snapshot.progress = 1; });
         }
         const event = { type: "TRIP_COMPLETED", missionKey: key, aircraftId: member.id, message: `${member.name} trip completed` };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
         tripByAircraftRef.current.delete(ownerKey);
       }
@@ -378,14 +404,14 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
       if (ownerSource !== source) {
         record.status = "PAUSED";
         const event = { type: "TRIP_PAUSED", missionKey: key, aircraftId: Number(aircraftId), message: `${record.recordType}-${record.missionId} recording paused` };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       } else if (!aircraftById.has(Number(aircraftId))) {
         record.status = "INTERRUPTED";
         record.completedAt = now;
         tripByAircraftRef.current.delete(ownerKey);
         const event = { type: "TRIP_INTERRUPTED", missionKey: key, aircraftId: Number(aircraftId), message: `TRIP-${record.missionId} recording interrupted` };
-        record.events.push({ ...event, timestamp: now });
+        pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       }
     }
@@ -402,7 +428,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         };
         for (const record of recordsRef.current.values()) {
           if (record.status === "ACTIVE" && record.aircraftIds.includes(member.id)) {
-            record.events.push({ ...event, timestamp: now });
+            pushRecordEvent(record, { ...event, timestamp: now });
           }
         }
         pushEvent(event);
@@ -427,7 +453,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         (operationalEvent.missionId != null && record.missionId === operationalEvent.missionId)
         || (operationalEvent.aircraftId != null && record.aircraftIds.includes(operationalEvent.aircraftId) && record.status === "ACTIVE"));
       for (const record of matchingRecords) {
-        if (!record.events.some(event => event.id === eventId)) record.events.push(normalizedEvent);
+        if (!record.events.some(event => event.id === eventId)) pushRecordEvent(record, normalizedEvent);
       }
       pushEvent(normalizedEvent);
     }
