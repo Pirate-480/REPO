@@ -5,15 +5,41 @@
 # route_core tabanlı planlayıcı (route_adapter.py/route_core_bridge.py)
 # eski_yol/ altında arşivlendi, artık BURADAN import EDİLMİYOR (bkz.
 # CHANGELOG.md "uav motoru entegrasyonu" girdisi).
+import threading
 import time
+
+from pyproj import Transformer
 
 import uav_bridge
 import state
 from formation import formation_envelope
+from mavlink_codec import encode_route_packet, make_display_route_rows
 from models import MissionPayload
-from physics import SwarmEngine
+from physics import CoordinatedUAVEngine, SwarmEngine
 from uav_adapter import UAVError
 from validation import validate_mission_payload
+
+
+def _build_followed_route_packet_async(mission_id: str, csv_path: str, crs,
+                                        orbit_loop_start_idx: int | None,
+                                        initial_yaw: float, initial_speed_mps: float) -> None:
+    """Ates-et-unut: A*'nin duz-cizgi/yay smoothed rotasindan FARKLI olarak,
+    gercek takipci fizigiyle (ivme/donus-yaricapi kisitlari) ucagin GERCEKTE
+    nasil ucacagini onceden gosteren bir "takip izi" uretir — kendi ATILABILIR
+    CoordinatedUAVEngine kopyasi uzerinde calisir, canli mission'a DOKUNMAZ
+    (bkz. physics.py#predicted_followed_route_rows). Hata mission akisini
+    ASLA etkilemez, sadece /plan/followed-path-bytes bos kalir."""
+    try:
+        preview_uav = CoordinatedUAVEngine(csv_path, orbit_loop_start_idx=orbit_loop_start_idx)
+        preview_uav.yaw = initial_yaw
+        preview_uav.speed = initial_speed_mps
+        transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
+        followed_rows = preview_uav.predicted_followed_route_rows(transformer)
+        if followed_rows:
+            display_rows, _ = make_display_route_rows(followed_rows)
+            state.mission_followed_route_packets[mission_id] = encode_route_packet(display_rows)
+    except Exception as e:  # best-effort onizleme: hata mission akisini etkilemez
+        print(f"[UYARI] Takip-izi onizlemesi uretilmedi ({mission_id}): {e}")
 
 
 def plan_mission_task(mission_id: str, payload: MissionPayload):
@@ -56,6 +82,14 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             # sonunda temizlenir; normal akışta ilk WS bağlantısı bu damgayı
             # hemen siler (bkz. routes.py#_ws_client_attached).
             state.mission_orphaned_at[mission_id] = time.time()
+            leader = state.active_missions[mission_id].center_uav
+            threading.Thread(
+                target=_build_followed_route_packet_async,
+                args=(mission_id, csv_path, meta["dst_crs"], meta.get("orbit_loop_start_idx"),
+                      leader.yaw, leader.speed),
+                name=f"followed-route-{mission_id}",
+                daemon=True,
+            ).start()
             print(
                 f"[BASARILI] Gorev {mission_id} planlandi: "
                 f"{meta.get('waypoints')} waypoint, packet={len(route_packet)} byte."

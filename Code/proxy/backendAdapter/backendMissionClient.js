@@ -42,6 +42,27 @@ export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
   return { missionId: data.mission_id, status: data.status };
 }
 
+// Kaynak mission'dan bir alt grup ayrıldığında kalan UAV'ları yeni, daha
+// küçük formasyona alır. aircraftIds backend'in mission-içi 1-tabanlı sysid
+// değerleridir; telemetri kimlikleri değişmez (bkz. kinematik/physics.py#
+// SwarmEngine.reform_remaining, routes.py#api_reform_remaining).
+export async function reformMission(missionId, payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/reform/${missionId}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `Mission reform request rejected (HTTP ${res.status}).`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = body.detail;
+    } catch { /* genel HTTP mesajı kullanılır */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
 // NFZ çizimi biter bitmez backend'e best-effort ısıtma isteği gönderilir.
 // Bu bir planlama komutu değildir; hata/iptal uçuş akışını etkilemez —
 // backend zaten kendi kilidi meşgulse ya da bölge çok büyükse sessizce atlar
@@ -158,6 +179,19 @@ export function decodeRoutePacket(arrayBuffer) {
 export async function fetchMissionRoute(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
   const res = await fetch(`${apiBaseUrl}/plan/path-bytes/${missionId}`);
   if (!res.ok) throw new Error(`Could not fetch mission route (HTTP ${res.status}).`);
+  return decodeRoutePacket(await res.arrayBuffer());
+}
+
+// Follower-model prediction; NOT an observed telemetry trail — gerçek takipçi
+// fiziğiyle (ivme/dönüş-yarıçapı kısıtları) uçağın GERÇEKTE nasıl uçacağını
+// gösteren, arka planda best-effort üretilmiş bir önizleme (bkz.
+// kinematik/mission_tasks.py#_build_followed_route_packet_async). Mission
+// READY olduktan hemen sonra henüz hazır olmayabilir (404) — çağıran taraf
+// bunu "önizleme yok, mission yine de çalışmaya devam eder" şeklinde
+// sessizce yutabilir, tıpkı fetchMissionRoute gibi.
+export async function fetchMissionFollowedRoute(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/followed-path-bytes/${missionId}`);
+  if (!res.ok) throw new Error(`Could not fetch followed mission route (HTTP ${res.status}).`);
   return decodeRoutePacket(await res.arrayBuffer());
 }
 

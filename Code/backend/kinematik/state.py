@@ -15,6 +15,13 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 active_missions: dict = {}
 mission_statuses: dict = {}
 mission_route_packets: dict = {}
+# Takip-izi onizleme paketi (bkz. physics.py#CoordinatedUAVEngine.
+# predicted_followed_route_rows, routes.py#api_followed_path_bytes) — bir
+# arka plan thread'i tarafından best-effort doldurulur, mission_route_
+# packets ile AYNI orphan-temizlik dongusunde serbest birakilir (bkz.
+# simulation.py#cleanup_orphaned_missions) — capsiz birakilirsa unbounded
+# growth olurdu.
+mission_followed_route_packets: dict = {}
 # plan_mission_task'in mission_id'yi terminal bir duruma (READY/FAILED/
 # REJECTED) getirdiği ANI (time.time()) saklar — SADECE /debug/missions
 # görünümünde "planlama şu kadar sürdü" (mission_requests'teki received_at'a

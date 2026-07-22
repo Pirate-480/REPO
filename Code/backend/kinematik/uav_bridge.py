@@ -6,7 +6,7 @@
 # yuzden repoya ozgu adaptasyon burada tutulur — route_core_bridge.py'nin
 # (eski_yol/, artik kullanilmiyor) BIREBIR ayni desenidir.
 from uav_adapter import plan_uav_mission, UAVError, NoPathError  # noqa: F401
-from mavlink_codec import encode_route_packet
+from mavlink_codec import encode_route_packet, make_display_route_rows
 from models import MissionPayload
 
 
@@ -33,5 +33,13 @@ def plan(mission_id: str, payload: MissionPayload, csv_path: str, formation_enve
         **{k: v for k, v in extra.items() if v is not None},
     }
     meta = plan_uav_mission(mission_id, request, csv_path)
-    route_packet = encode_route_packet(meta["latlon_rows"])
+    # GPLN paketi SADECE harita cizimi icindir (Cesium) — SwarmEngine'in
+    # okudugu CSV ve meta TAM rota noktalariyla kalir; uzun ulke-capli
+    # rotalarda encode_route_packet'in 65535 satir sinirini asmamak icin
+    # esit mesafeli bir alt ornek gonderilir (bkz. mavlink_codec.py#
+    # make_display_route_rows).
+    display_rows, display_stride = make_display_route_rows(meta["latlon_rows"])
+    meta["display_waypoints"] = len(display_rows)
+    meta["display_decimation_stride"] = display_stride
+    route_packet = encode_route_packet(display_rows)
     return meta, route_packet

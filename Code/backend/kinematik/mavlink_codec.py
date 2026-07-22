@@ -10,6 +10,27 @@ from pymavlink.dialects.v20 import common as mavlink2
 
 import state
 
+ROUTE_PACKET_DISPLAY_MAX_POINTS = 60_000
+
+
+def make_display_route_rows(latlon_rows, max_points: int = ROUTE_PACKET_DISPLAY_MAX_POINTS):
+    """Harita icin rota kopyasini paket sinirinin altina indir.
+
+    Kinematik motoru, rota koridoruna kilitli kalmak icin ~20 m aralikli TAM
+    latlon_rows dizisini kullanmaya devam eder (CSV degismez). GPLN v1 paketi
+    ise sadece Cesium'da cizim icindir; uzun ulke-capli rotalarda encode_
+    route_packet'in 65535 satir sinirini asmamasi icin esit mesafeli bir alt
+    ornek gonderilir. Ilk/son nokta her zaman korunur ve cizim paketinin
+    sadelemesi ucus davranisini etkilemez."""
+    rows = list(latlon_rows)
+    if len(rows) <= max_points:
+        return rows, 1
+    stride = math.ceil((len(rows) - 1) / (max_points - 1))
+    display = rows[::stride]
+    if display[-1] is not rows[-1]:
+        display.append(rows[-1])
+    return display, stride
+
 
 def encode_route_packet(latlon_rows):
     """MAVLink-benzeri kompakt rota paketi: GPLN v1 + int32 lat/lon + float alt."""

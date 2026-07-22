@@ -165,6 +165,61 @@ class CoordinatedUAVEngine:
 
         self.pitch = actual_gamma
 
+    def predicted_followed_route_rows(self, geo_transformer, step_seconds: float = 0.5,
+                                       sample_spacing_m: float = 10.0):
+        """Bu tam takipci kanunuyla rotayi ONCEDEN taniyarak tahmini "takip
+        izini" uretir — canli bir UAV'i BOZMADAN (bkz. asagidaki save/restore).
+        A*'nin duz-cizgi/yay smoothed ciktisindan FARKLI olarak, gercek
+        ivme/donus-yaricapi kisitlarina gore ucagin GERCEKTE nasil ucacagini
+        gosterir (bkz. routes.py#api_followed_path_bytes)."""
+        if self.total_points == 0:
+            return []
+
+        saved = {
+            name: getattr(self, name)
+            for name in (
+                "x", "y", "z", "roll", "pitch", "yaw", "yaw_rate", "current_idx",
+                "status", "battery", "fuel", "speed", "orbit_loop_start_idx", "last_ok_update_ts",
+            )
+        }
+
+        def as_row():
+            lon, lat = geo_transformer.transform(float(self.x), float(self.y))
+            return {"latitude": float(lat), "longitude": float(lon), "altitude_msl": float(self.z)}
+
+        rows = []
+        try:
+            # Onizleme rotanin FIZIKSEL SONUNA kadar ilerlesin diye orbit
+            # kuyrugu gecici olarak kapatilir — aksi halde sonsuz doner.
+            self.orbit_loop_start_idx = None
+            self.status = "FLYING"
+            rows.append(as_row())
+            last_sample_x, last_sample_y, last_sample_z = self.x, self.y, self.z
+            xs = self.df_utm['x'].to_numpy()
+            ys = self.df_utm['y'].to_numpy()
+            horizontal_length = float(np.sum(np.hypot(np.diff(xs), np.diff(ys)))) if self.total_points > 1 else 0.0
+            max_steps = max(3_000, int(horizontal_length / max(self.V_max * step_seconds, 0.1) * 3.0) + 3_000)
+            for _ in range(max_steps):
+                self.update(step_seconds)
+                if math.dist((self.x, self.y, self.z), (last_sample_x, last_sample_y, last_sample_z)) >= sample_spacing_m:
+                    rows.append(as_row())
+                    last_sample_x, last_sample_y, last_sample_z = self.x, self.y, self.z
+                if self.current_idx >= self.total_points:
+                    break
+            else:
+                return []
+
+            final_row = as_row()
+            if not rows or math.dist(
+                (float(rows[-1]["longitude"]), float(rows[-1]["latitude"]), float(rows[-1]["altitude_msl"])),
+                (float(final_row["longitude"]), float(final_row["latitude"]), float(final_row["altitude_msl"])),
+            ) > 1e-7:
+                rows.append(final_row)
+            return rows
+        finally:
+            for name, value in saved.items():
+                setattr(self, name, value)
+
 
 class SwarmEngine:
     def __init__(
@@ -215,16 +270,47 @@ class SwarmEngine:
         self.center_uav.yaw_rate = 0.0
         self.set_formation(formation_name)
 
-    def set_formation(self, formation_name: str):
-        self.formation_name = formation_name
-        self.offsets = FORMATIONS[formation_name](self.N, self.d)
-        self.max_offset = formation_bounding_radius(formation_name, self.N, self.d)
+    def set_formation(self, formation_name: str, aircraft_indices: list[int] | None = None,
+                      reposition: bool = True):
+        """Verilen fiziksel UAV alt-kumesi icin formasyon hedeflerini kur.
 
-        for i in range(self.N):
-            x_rot, y_rot, z_rot = rotate_offset(self.offsets[i], self.center_uav.yaw)
-            self.uavs[i].x = self.center_uav.x + x_rot
-            self.uavs[i].y = self.center_uav.y + y_rot
-            self.uavs[i].z = self.center_uav.z + z_rot
+        ``aircraft_indices`` None ise (normal, split-oncesi durum) TUM
+        filo (0..N-1) kullanilir. ``reposition=False`` ayrilma sonrasi
+        kullanilir (bkz. reform_remaining): kalan araclar aniden yeni
+        slotlara isinlanmaz, normal takip denetleyicisiyle (update()'in
+        active_uav_indices dongusu) yeni formasyona yumusakca toplanir.
+        """
+        indices = list(range(self.N)) if aircraft_indices is None else list(aircraft_indices)
+        if not indices:
+            raise ValueError("Formasyon en az bir UAV icermeli.")
+        if len(set(indices)) != len(indices) or any(i < 0 or i >= self.N for i in indices):
+            raise ValueError("Formasyon UAV indeksleri gecersiz.")
+        self.formation_name = formation_name
+        self.active_uav_indices = indices
+        self.offsets = FORMATIONS[formation_name](len(indices), self.d)
+        self.max_offset = formation_bounding_radius(formation_name, len(indices), self.d)
+
+        if reposition:
+            for slot, uav_index in enumerate(indices):
+                x_rot, y_rot, z_rot = rotate_offset(self.offsets[slot], self.center_uav.yaw)
+                self.uavs[uav_index].x = self.center_uav.x + x_rot
+                self.uavs[uav_index].y = self.center_uav.y + y_rot
+                self.uavs[uav_index].z = self.center_uav.z + z_rot
+
+    def reform_remaining(self, aircraft_ids: list[int], formation_name: str):
+        """Bir split sonrasi kaynak mission'in KALANLARINI mevcut rota
+        uzerinde yeni, daha kucuk formasyona toplar. aircraft_ids mission-ici
+        1-tabanli sysid'lerdir (telemetry_rows ile AYNI numaralandirma).
+        Listede OLMAYAN uçaklar update()'in active_uav_indices dongusunden
+        cikar — donmus (son bilinen konum/hiz) kalirlar; bu uçaklarin baska
+        bir mission'a (split sonrasi yeni grup) tasinmasi cagiranin
+        sorumlulugundadir, bu metod SADECE bu SwarmEngine'in kendi
+        formasyon hedeflerini gunceller."""
+        if formation_name not in FORMATIONS:
+            allowed = ", ".join(sorted(FORMATIONS))
+            raise ValueError(f"Gecersiz formasyon: {formation_name}. Izin verilenler: {allowed}")
+        indices = [int(aircraft_id) - 1 for aircraft_id in aircraft_ids]
+        self.set_formation(formation_name, indices, reposition=False)
 
     def start_flight(self):
         self.center_uav.status = "FLYING"
@@ -293,8 +379,8 @@ class SwarmEngine:
         # ayrı eklenir (offset büyüklüğüne göre otomatik ölçeklenir).
         omega = self.center_uav.yaw_rate
 
-        for i in range(self.N):
-            target_offset = rotate_offset(self.offsets[i], self.center_uav.yaw)
+        for slot, i in enumerate(self.active_uav_indices):
+            target_offset = rotate_offset(self.offsets[slot], self.center_uav.yaw)
             target_x = self.center_uav.x + target_offset[0]
             target_y = self.center_uav.y + target_offset[1]
             target_z = self.center_uav.z + target_offset[2]

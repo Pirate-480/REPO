@@ -17,7 +17,7 @@ import state
 from debug_dashboard import DEBUG_DASHBOARD_HTML
 from mavlink_codec import capture_swarm_packet_snapshot, encode_swarm_mavlink_batch
 from mission_tasks import plan_mission_task
-from models import MissionPayload
+from models import MissionPayload, ReformPayload
 import uav_adapter
 from validation import validate_mission_payload
 
@@ -81,6 +81,29 @@ async def api_health():
             "store": str(uav_adapter.STORE_PATH),
             "store_exists": uav_adapter.STORE_PATH.exists(),
         },
+    }
+
+
+@router.post("/plan/reform/{mission_id}")
+async def api_reform_remaining(mission_id: str, payload: ReformPayload):
+    """Bir split sonrasi kaynak mission'in kalanlarini yeniden diz.
+
+    ``aircraft_ids`` mission-ici 1-tabanli sysid'lerdir. Telemetri sysid
+    eslemesi degismez; sadece bu id'lerin formasyon slot hedefleri degisir.
+    Boylece frontend'in mevcut originalAircraft eslemesi bozulmadan kalan
+    grup kendi rotasinda yeni, daha kucuk formasyona yumusakca toplanir.
+    """
+    swarm = state.active_missions.get(mission_id)
+    if swarm is None:
+        raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    try:
+        swarm.reform_remaining(payload.aircraft_ids, payload.formation)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "mission_id": mission_id,
+        "formation": swarm.formation_name,
+        "aircraft_ids": [i + 1 for i in swarm.active_uav_indices],
     }
 
 
@@ -241,6 +264,19 @@ async def api_path_bytes(mission_id: str):
     packet = state.mission_route_packets.get(mission_id)
     if packet is None:
         raise HTTPException(status_code=404, detail="Rota paketi bulunamadi veya gorev henuz hazir degil.")
+    return Response(content=packet, media_type="application/octet-stream")
+
+
+# Follower-model prediction; not an observed telemetry trail (bkz.
+# mission_tasks.py#_build_followed_route_packet_async, physics.py#
+# CoordinatedUAVEngine.predicted_followed_route_rows). Ates-et-unut bir arka
+# plan thread'i tarafindan doldurulur — mission READY olduktan hemen sonra
+# hazir olabilir ama garanti degildir (bkz. 404 durumu).
+@router.get("/plan/followed-path-bytes/{mission_id}")
+async def api_followed_path_bytes(mission_id: str):
+    packet = state.mission_followed_route_packets.get(mission_id)
+    if packet is None:
+        raise HTTPException(status_code=404, detail="Takip izi henuz hazir degil.")
     return Response(content=packet, media_type="application/octet-stream")
 
 

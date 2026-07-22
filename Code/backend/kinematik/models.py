@@ -27,3 +27,10 @@ class MissionPayload(BaseModel):
     # CoordinatedUAVEngine.orbit_loop_start_idx).
     orbit_center: Optional[GeoPoint] = None
     orbit_radius_m: Optional[float] = None
+
+
+class ReformPayload(BaseModel):
+    """Bir mission'da kalan 1-tabanli UAV numaralarini yeniden formasyona al
+    (bkz. routes.py#api_reform_remaining, physics.py#SwarmEngine.reform_remaining)."""
+    aircraft_ids: List[int]
+    formation: str

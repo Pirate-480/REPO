@@ -15,8 +15,9 @@ def cleanup_orphaned_missions(now: float | None = None) -> list[str]:
 
     mission_statuses/mission_requests/mission_completed_at BİLEREK korunur
     (küçük, üst sınırlı — /debug/missions geçmişi); active_missions
-    (SwarmEngine), mission_route_packets (GPLN baytları) ve
-    mission_packet_log (Paket İzleyici tamponu) serbest bırakılır.
+    (SwarmEngine), mission_route_packets/mission_followed_route_packets
+    (GPLN baytları) ve mission_packet_log (Paket İzleyici tamponu) serbest
+    bırakılır.
     """
     now = time.time() if now is None else now
     removed = []
@@ -31,6 +32,7 @@ def cleanup_orphaned_missions(now: float | None = None) -> list[str]:
         state.mission_orphaned_at.pop(mission_id, None)
         state.active_missions.pop(mission_id, None)
         state.mission_route_packets.pop(mission_id, None)
+        state.mission_followed_route_packets.pop(mission_id, None)
         state.mission_packet_log.pop(mission_id, None)
         removed.append(mission_id)
         print(f"[TEMIZLIK] Oksuz mission {mission_id} kaldirildi (istemcisiz {state.MISSION_ORPHAN_GRACE_S:.0f}s).")
