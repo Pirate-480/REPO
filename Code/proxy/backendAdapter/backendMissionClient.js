@@ -63,6 +63,21 @@ export async function reformMission(missionId, payload, apiBaseUrl = DEFAULT_API
   return res.json();
 }
 
+// UI niyet ön-yüklemesi: kullanıcı bir uçak seçtiğinde start çevresini backend'e
+// önceden ısıttırır — ateş-et-unut, gerçek /plan isteğini hiçbir şekilde
+// değiştirmez, sadece o bölgenin tile/terrain'ini önceden yükler (bkz.
+// kinematik/uav_adapter.py#prefetch_point, routes.py#api_plan_prefetch).
+export async function prefetchPoint(lat, lon, apiBaseUrl = DEFAULT_API_BASE_URL, signal) {
+  const res = await fetch(`${apiBaseUrl}/plan/prefetch`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ lat, lon }),
+    signal,
+  });
+  if (!res.ok) throw new Error(`Could not prefetch point (HTTP ${res.status}).`);
+  return res.json();
+}
+
 // NFZ çizimi biter bitmez backend'e best-effort ısıtma isteği gönderilir.
 // Bu bir planlama komutu değildir; hata/iptal uçuş akışını etkilemez —
 // backend zaten kendi kilidi meşgulse ya da bölge çok büyükse sessizce atlar

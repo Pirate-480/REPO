@@ -17,17 +17,21 @@ const STEP_TITLES = {
   SHAPE: "Zone Shape",
   CIRCLE: "Circular Zone",
   RECT: "Rectangular Zone",
+  LOITER: "Loiter Here",
 };
 
 export default function ContextActionMenu({
   x, y, hasSelection,
-  onGoToPoint, onCreateTarget, onCreateMarker, onCreateZone, onDrawPolygonZone, onClose,
+  onGoToPoint, onCreateTarget, onCreateMarker, onCreateZone, onDrawPolygonZone, onCreateLoiter, onClose,
 }) {
-  const [step, setStep] = useState("MENU"); // MENU | MARKER | SHAPE | CIRCLE | RECT
+  const [step, setStep] = useState("MENU"); // MENU | MARKER | SHAPE | CIRCLE | RECT | LOITER
   const [markerLabel, setMarkerLabel] = useState("");
   const [zoneRadius, setZoneRadius] = useState("250");
   const [rectHalfW, setRectHalfW] = useState("200");
   const [rectHalfH, setRectHalfH] = useState("150");
+  const [loiterRadius, setLoiterRadius] = useState("250");
+  const [loiterAltitude, setLoiterAltitude] = useState("300");
+  const [loiterAltitudeRef, setLoiterAltitudeRef] = useState("AGL");
   const rootRef = useRef(null);
   const inputRef = useRef(null);
 
@@ -66,6 +70,14 @@ export default function ContextActionMenu({
     onDrawPolygonZone();
     onClose();
   };
+  const submitLoiter = () => {
+    const radiusMeters = parseFloat(loiterRadius);
+    const altitude = parseFloat(loiterAltitude);
+    if (radiusMeters > 0 && Number.isFinite(altitude)) {
+      onCreateLoiter({ radiusMeters, altitude, altitudeReference: loiterAltitudeRef });
+    }
+    onClose();
+  };
 
   return (
     <div
@@ -99,10 +111,63 @@ export default function ContextActionMenu({
           <button className="context-menu__item" onClick={() => setStep("SHAPE")}>
             <Icon name="poly-shape" size={14}/> Define Zone
           </button>
+          <button
+            className="context-menu__item"
+            disabled={!hasSelection}
+            title={hasSelection ? "" : "Select an aircraft/swarm first"}
+            onClick={() => setStep("LOITER")}
+          >
+            <Icon name="circle-shape" size={14}/> Loiter Here
+          </button>
           <button className="context-menu__item context-menu__item--cancel" onClick={onClose}>
             <Icon name="close" size={14}/> Cancel
           </button>
         </>
+      )}
+
+      {step === "LOITER" && (
+        <div className="context-menu__form">
+          <input
+            ref={inputRef}
+            className="context-menu__input"
+            type="number" min="1" step="10"
+            placeholder="Radius (m)"
+            value={loiterRadius}
+            onChange={e => setLoiterRadius(e.target.value)}
+          />
+          <input
+            className="context-menu__input"
+            type="number" step="10"
+            placeholder="Altitude"
+            value={loiterAltitude}
+            onChange={e => setLoiterAltitude(e.target.value)}
+            onKeyDown={e => { if (e.key === "Enter") submitLoiter(); }}
+          />
+          <div className="context-menu__form-actions" role="radiogroup" aria-label="Altitude reference">
+            <button
+              type="button"
+              className={`btn${loiterAltitudeRef === "AGL" ? " active" : ""}`}
+              aria-pressed={loiterAltitudeRef === "AGL"}
+              onClick={() => setLoiterAltitudeRef("AGL")}
+              title="Above Ground Level — relative to the terrain right here"
+            >
+              AGL
+            </button>
+            <button
+              type="button"
+              className={`btn${loiterAltitudeRef === "MSL" ? " active" : ""}`}
+              aria-pressed={loiterAltitudeRef === "MSL"}
+              onClick={() => setLoiterAltitudeRef("MSL")}
+              title="Mean Sea Level (EGM96) — an absolute altitude"
+            >
+              MSL
+            </button>
+          </div>
+          <div className="context-menu__form-actions">
+            <button className="btn" onClick={submitLoiter}>Loiter</button>
+            <button className="btn danger" onClick={onClose}>Cancel</button>
+          </div>
+        </div>
       )}
 
       {step === "MARKER" && (

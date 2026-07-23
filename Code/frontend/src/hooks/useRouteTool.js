@@ -10,7 +10,7 @@ import { useStableFilteredList } from "./useStableFilteredList.js";
 import { buildAvoidingRoute, zonesNearRoute } from "../engine/geometry.js";
 import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
-import { planMission, waitForMissionReady, fetchMissionRoute } from "@proxy/backendMissionClient.js";
+import { planMission, waitForMissionReady, fetchMissionRoute, prefetchRouteCorridor } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
 
 const isRoute = (d) => d.type === "route";
@@ -20,6 +20,31 @@ const isRoute = (d) => d.type === "route";
 // how long planSafeRoute waits before giving up and falling back to the
 // client-side avoidance below.
 const BACKEND_PLAN_TIMEOUT_MS = 15_000;
+
+// planRouteWithBackend's result gets fed back into a SECOND, full mission
+// dispatch as "waypoints" (see dispatchToBackend in useBackendTelemetryEngine.js)
+// — the backend plans one leg PER CONSECUTIVE PAIR of those points. The
+// backend's own route polyline is now densely resampled every ~20m (see
+// kinematik/uav_adapter.py#_route_to_polyline — a deliberate fix for the
+// flight simulator's line-following, not meant for re-planning), so a 20km
+// route comes back as ~600 points. Feeding all of them back in here would
+// force ~600 individual leg-plans, and with via-points that close together
+// there isn't room for even a minimum turn-radius fillet between them —
+// confirmed live: this makes the second /plan call fail outright with
+// "checkpoint N fiziksel donuse uygun degil: ... yaklasma mesafesi yok".
+// Downsample back down to a small via-point count before returning — same
+// stride-decimation pattern already used backend-side for the same reason
+// (see mavlink_codec.py#make_display_route_rows), always keeping the first
+// and last point so start/goal never shift.
+const MAX_BACKEND_ROUTE_WAYPOINTS = 24;
+
+function decimateRoutePoints(points, maxPoints = MAX_BACKEND_ROUTE_WAYPOINTS) {
+  if (points.length <= maxPoints) return points;
+  const stride = Math.ceil((points.length - 1) / (maxPoints - 1));
+  const decimated = points.filter((_, i) => i % stride === 0);
+  if (decimated[decimated.length - 1] !== points[points.length - 1]) decimated.push(points[points.length - 1]);
+  return decimated;
+}
 
 // Converts a drawn zone ([[lat,lng],...], see drawingStore.js's header
 // comment) into the GeoJSON Feature the backend expects — GeoJSON uses
@@ -69,7 +94,7 @@ async function planRouteWithBackend(waypoints, drawings, aircraftCount, formatio
     });
     await waitForMissionReady(missionId, undefined, { signal: abortController.signal });
     const planned = await fetchMissionRoute(missionId);
-    return planned.map(([lat, lon]) => [lat, lon]);
+    return decimateRoutePoints(planned.map(([lat, lon]) => [lat, lon]));
   } finally {
     clearTimeout(timeout);
   }
@@ -138,6 +163,11 @@ export function useRouteTool({
         altitudesM: waypoints.map(() => 0),
         altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
       });
+      // Fire-and-forget the instant the route is drawn (before "Send Route"
+      // is even pressed) — warms the backend's tile/terrain cache for this
+      // corridor so the real /plan call below (or a later manual send) isn't
+      // starting cold. Never affects the actual planned route in any way.
+      prefetchRouteCorridor(waypoints.map(([lat, lon]) => ({ lat, lon }))).catch(() => {});
     }
     setInteractionMode("NORMAL");
     if (selection.selectedRef.current.size > 0) {

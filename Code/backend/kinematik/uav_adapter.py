@@ -581,10 +581,18 @@ def _to_metric_point(p: dict) -> tuple[float, float, float]:
 
 
 def _clamp_alt(svc: PlannerService, x: float, y: float, requested: float, label: str,
-               is_via: bool = False) -> float:
+               is_via: bool = False, alt_reference: str = "MSL") -> float:
+    """alt_reference "AGL" ise `requested` bu noktanin zemininden itibaren bir
+    yukseklik sayilir (backend'in KENDI terrain modeliyle cozulur — frontend'in
+    ayri Cesium terrain kaynagiyla olasi datum uyusmazligini onler); "MSL"
+    (varsayilan, geriye donuk uyumlu) ise `requested` dogrudan mutlak MSL
+    deger sayilir. Her iki durumda da ayni guvenlik clamp'i (zemin+clearance
+    altina asla inme) sonradan uygulanir — AGL bir istek bile zemine cok
+    yakinsa hala yukari kirpilir."""
     ground = float(svc.terrain.sample(np.array([x]), np.array([y]))[0])
     if not math.isfinite(ground):
         raise ValueError(f"{label}: zemin yuksekligi okunamadi (DEM kapsami disi?)")
+    requested = ground + float(requested) if alt_reference == "AGL" else float(requested)
     min_alt = ground + CFG.vertical_clearance_m + 5.0
     alt = max(float(requested), min_alt)
     if is_via:
@@ -951,8 +959,28 @@ def _soften_waypoint_junctions(
             continue
 
         corner = out[i]
-        u = corner[:2] - out[i - 1, :2]
-        w = out[i + 1, :2] - corner[:2]
+        # ONEMLI (BUG FIX): u/w'yi HEMEN komsu ornekten (out[i-1]/out[i+1])
+        # DEGIL, en az ucagin kendi minimum donus yaricapi kadar (r_min_m,
+        # tipik olarak ~200 m) uzaktaki bir noktadan olcuyoruz. Duz bacaklar
+        # artik ~20 m araliklarla yogun ornekleniyor (bkz. _route_to_polyline)
+        # — bu yuzden HEMEN komsu ornek, ucagin gercekte onemsemedigi bir
+        # olcekte (attach/A*'nin waypoint'e tam oturmak icin yaptigi bir
+        # piksel-duzeyi kivrilma gibi) kucuk bir yerel gurultuyu, gercekte
+        # var olmayan neredeyse tam bir U-donusu (straight_angle ~170°) gibi
+        # OLCUYORDU — canli testte dogrulandi: gercekte duz olan 3+ ara
+        # noktali rotalar bu yuzden "checkpoint fiziksel donuse uygun degil"
+        # ile HAKSIZ YERE reddediliyordu. _walk_route_distance ile asagidaki
+        # fillet tanjant hesabinin KENDISI de ayni mesafe olcegini kullanir;
+        # burada da ayni olcek kullanilarak tutarlilik saglanir.
+        angle_sample_m = max(100.0, float(svc.cfg.r_min_m))
+        prev_idx = _walk_route_distance(out, i, -1, angle_sample_m, lower)
+        next_idx = _walk_route_distance(out, i, +1, angle_sample_m, upper)
+        if prev_idx is None:
+            prev_idx = lower
+        if next_idx is None:
+            next_idx = upper
+        u = corner[:2] - out[prev_idx, :2]
+        w = out[next_idx, :2] - corner[:2]
         nu, nw = np.linalg.norm(u), np.linalg.norm(w)
         if nu < 1e-6 or nw < 1e-6:
             detail["reason"] = "sifir uzunluklu rota parcasi"
@@ -1138,7 +1166,7 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         last_i = len(leg_points) - 1
         for i, (p, (x, y, alt_req)) in enumerate(zip(leg_points, metric_pts[: len(leg_points)])):
             alt = _clamp_alt(svc, x, y, alt_req, f"({p['lat']:.4f},{p['lon']:.4f})",
-                             is_via=(0 < i < last_i))
+                             is_via=(0 < i < last_i), alt_reference=p.get("alt_reference") or "MSL")
             coords.append((x, y, alt))
 
         # "Cember At": cemberin ALTINDAKI araziye gore guvenli orbit irtifasini
@@ -1205,15 +1233,27 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         smoothed_arr, checkpoint_junctions = _soften_waypoint_junctions(
             np.asarray(smoothed, np.float64), junction_indices, svc, checkpoint_capture_radius_m
         )
+        # ONEMLI (BUG FIX): SKIPPED bir checkpoint burada goreve TUM olarak
+        # reddetmek yerine sadece LOGLANIR — _soften_waypoint_junctions zaten
+        # fillet uygulanamayan bir kosede orijinal SERT koseyi (out'u
+        # degistirmeden) birakip devam eder (eski, swap-oncesi davranisla
+        # AYNI). Canli testte dogrulandi: ardisik bacaklarin BAGIMSIZ A*
+        # aramalari (her biri sadece kendi start/goal'una gore en ucuz yolu
+        # bulur, komsu bacagin gidis yonunu bilmez) ayni geometrik olarak
+        # duz gorunen rotalarda bile varis/kalkis yonlerinde gercek bir
+        # uyusmazlik uretebiliyor (bkz. CHANGELOG — 3+ ara noktali rotalarin
+        # "checkpoint fiziksel donuse uygun degil" ile HER ZAMAN reddedildigi
+        # bulundu). Sert bir kose gercek bir guvenlik sorunu DEGIL — SwarmEngine
+        # zaten kendi donus hizi/hiz limitleriyle yumusatir (bkz. physics.py#
+        # _fly_towards) — ama gorevi TAMAMEN reddetmek (ucak hic hareket
+        # etmez) bundan CIDDI olarak daha kotu.
         rejected = [j for j in checkpoint_junctions if j["status"] == "SKIPPED"]
         if rejected:
-            first = rejected[0]
-            required = first.get("required_capture_m")
-            required_text = f"; gereken capture yaricapi >= {required:.1f} m" if required is not None else ""
-            raise NoPathError(
-                f"checkpoint {first['checkpoint']} fiziksel donuse uygun degil: "
-                f"{first.get('reason', 'bilinmeyen neden')}{required_text}"
+            summary = "; ".join(
+                f"checkpoint {j['checkpoint']} ({j.get('reason', 'bilinmeyen neden')})" for j in rejected
             )
+            print(f"[UAV] {mission_id}: {len(rejected)} checkpoint fillet'lenemedi, sert kose "
+                  f"korunarak devam ediliyor: {summary}", flush=True)
         smoothed = list(smoothed_arr)
 
         # Canli yeniden hedeflemede once mevcut MSL irtifasini korumayi dene.
@@ -1285,6 +1325,17 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                 raise NoPathError(f"cember bu yaricap/irtifada guvenli degil: {why}")
             orbit_loop_start_idx = len(smoothed)
             smoothed.extend(np.asarray(circle, np.float64))
+            # ONEMLI (BUG FIX): phase_offsets yukarida (formation_altitude_
+            # raise blogundan once/sonra) hep cemberin EKLENMESINDEN ONCEKI
+            # smoothed uzunluguna gore hesaplanmisti. Cember buraya eklendikten
+            # sonra smoothed uzadigi icin, phase_offsets'i yeniden hesaplamadan
+            # asagidaki sweep dogrulamasina gecmek "formasyon slotlari Nx3 ...
+            # olmali" hatasiyla PATLAR (offsets.shape[0] artik len(path)'e
+            # esit degil) — canli testte dogrulandi: N>1 + enine acilimi olan
+            # HERHANGI bir formasyonla YAPILAN HER cember gorevi (orbit_center
+            # verilen HER istek) bu yuzden reddediliyordu.
+            if has_lateral_formation_extent:
+                phase_offsets = _formation_phase_offsets(smoothed, formation_offsets, line_offsets)
 
         # Tek UAV ve LINE icin rota merkezi, ucaklarin paylastigi koridordur:
         # LINE'daki takipciler bu hatti zaman kaymali izler. Boyuna mesafeyi

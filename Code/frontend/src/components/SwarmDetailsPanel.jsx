@@ -189,17 +189,15 @@ function SwarmAircraftCard({
         </span>
       </button>
       {(onSetLeader || onRemove) && (
-        <div style={{ display: "flex", gap: 4, marginTop: 4 }}>
+        <div className="swarm-popup__aircraft-actions">
           {onSetLeader && (
-            <button type="button" className="cmd-btn ghost" style={{ flex: 1, fontSize: 9 }}
-              disabled={isLeader} onClick={onSetLeader} title="Set as leader">Leader</button>
+            <button type="button" className="cmd-btn ghost" disabled={isLeader} onClick={onSetLeader} title="Set as leader">Leader</button>
           )}
           {onSetBackupLeader && (
-            <button type="button" className="cmd-btn ghost" style={{ flex: 1, fontSize: 9 }}
-              disabled={isBackupLeader} onClick={onSetBackupLeader} title="Set as backup leader">Backup</button>
+            <button type="button" className="cmd-btn ghost" disabled={isBackupLeader} onClick={onSetBackupLeader} title="Set as backup leader">Backup</button>
           )}
           {onRemove && (
-            <button type="button" className="cmd-btn ghost" style={{ flex: 1, fontSize: 9 }} onClick={onRemove} title="Remove from swarm">
+            <button type="button" className="cmd-btn ghost swarm-popup__aircraft-remove" onClick={onRemove} title="Remove from swarm">
               <Icon name="close" size={9}/>
             </button>
           )}

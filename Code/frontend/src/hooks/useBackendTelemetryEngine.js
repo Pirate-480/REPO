@@ -88,7 +88,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WS_STATUS } from "@proxy/wsStatus.js";
 import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
-  fetchMissionAlarms, fetchMissionTelemetryExtra,
+  fetchMissionFollowedRoute, fetchMissionAlarms, fetchMissionTelemetryExtra, reformMission,
   DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
 } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
@@ -100,6 +100,7 @@ import { zonesNearRoute } from "../engine/geometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 
 const FEET_PER_METER = 3.280839895;
+const KMH_PER_MPS = 3.6; // DroneStateManager.js writes ac.speed in km/h (cm/s -> km/h)
 // Deliberately low (not the route's own drawn/dispatch altitude) so the
 // backend's own terrain-based safe-altitude clamp always applies — it raises
 // an unsafe altitude but never lowers a safe one (same rationale already
@@ -107,6 +108,10 @@ const FEET_PER_METER = 3.280839895;
 const MISSION_REQUEST_ALTITUDE = 0;
 const MISSION_SWARM_ID_BASE = 100_000;
 const MAX_BACKEND_N = 50;
+// "Hold Position" loiter radius — fixed-wing aircraft can't hover, so
+// canceling the remaining route means a small circle at the current spot
+// instead (see sendHold).
+const HOLD_RADIUS_M = 150;
 const ALARM_POLL_INTERVAL_MS = 2000;
 const ALERT_LOG_MAX = 100;
 const MAX_SEEN_ALARM_KEYS = 5000;
@@ -258,7 +263,19 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     acRef.current = nextAircraft;
     missionRoutesRef.current = Array.from(missionsRef.current.values())
       .filter(m => m.routeWaypoints)
-      .map(m => ({ key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints }));
+      .map(m => ({
+        key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints,
+        // Follower-model prediction (see the fetchMissionFollowedRoute fire-
+        // and-forget above) — absent until the backend's background thread
+        // finishes building it, sometimes never (best-effort).
+        followedWaypoints: m.followedRouteWaypoints ?? null,
+        // Only set for a circular loiter — the shared orbit center and the
+        // point ON the circle nearest the leader's start (the actual
+        // computed entrance, not a fixed edge convention; see
+        // dispatchToBackend). Rendered with a distinct marker/color.
+        orbitCenter: m.orbitCenter ?? null,
+        entrancePoint: m.entrancePoint ?? null,
+      }));
     const ids = nextAircraft.map(ac => ac.id).sort((a, b) => String(a).localeCompare(String(b))).join(",");
     if (ids !== fleetIdsRef.current) {
       fleetIdsRef.current = ids;
@@ -463,7 +480,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   // orbitRadiusMeters is set (circular loiter has no drawn path). Returns
   // {ok, acknowledged, error?} so callers (useRouteTool.js's existing
   // `if (result?.ok === false) notify(result.error)` pattern) keep working.
-  const dispatchToBackend = useCallback(async (points, selectedIds, formationMode, orbitRadiusMeters = null) => {
+  const dispatchToBackend = useCallback(async (points, selectedIds, formationMode, orbitOptions = null) => {
     const pendingIds = allPendingIds();
     const liveRedirectSources = new Map(); // aircraftId -> ownerMeta
     const idleSelected = [];
@@ -479,6 +496,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         liveSelected.push({
           id: numericId, name: liveAc.name, tailNumber: liveAc.tailNumber,
           assignedGcsId: liveAc.assignedGcsId ?? null, startPosition: liveAc.currentCoords,
+          heading: liveAc.heading, speed: liveAc.speed, altitudeMslFt: liveAc.altitudeMslFt,
         });
         liveRedirectSources.set(numericId, ownerMeta);
         continue;
@@ -523,15 +541,54 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     }
 
     const leader = selected[0];
-    let goal, viaPoints, orbitCenter = null;
-    if (orbitRadiusMeters != null) {
-      orbitCenter = leader.startPosition;
-      // Edge point due north of the shared center — the group flies there
-      // together, then orbits the shared center (see header comment on this
-      // being a real behavioral delta from the mock engine's per-aircraft
-      // DO_ORBIT).
-      const deltaLat = orbitRadiusMeters / 111_320; // ~meters per degree latitude
-      goal = [orbitCenter[0] + deltaLat, orbitCenter[1]];
+    // Only meaningful when the mission's LEADER is itself an already-flying
+    // aircraft being redirected (not a fresh idle dispatch, which has no
+    // "current" heading/speed to report) — lets uav_adapter.py's first leg
+    // start with an r_min-compatible turn instead of one with no knowledge
+    // of which way the aircraft is actually already moving (see
+    // models.py#initial_heading_deg's own comment).
+    const leaderLiveState = liveRedirectSources.has(leader.id) ? leader : null;
+    const liveKinematics = leaderLiveState && Number.isFinite(leaderLiveState.heading) && Number.isFinite(leaderLiveState.speed)
+      ? {
+          initial_heading_deg: leaderLiveState.heading,
+          initial_speed_mps: leaderLiveState.speed / KMH_PER_MPS,
+          hold_altitude_msl: Number.isFinite(leaderLiveState.altitudeMslFt)
+            ? leaderLiveState.altitudeMslFt / FEET_PER_METER
+            : null,
+          center_formation_on_route: true,
+        }
+      : {};
+    // Every point defaults to "AGL 0" (right at the ground here, let the
+    // backend's own terrain-based safe-altitude clamp pick something safe) —
+    // formalizes what sending alt=0 already implicitly meant (see
+    // models.py#GeoPoint.alt_reference). Overridden below only for an
+    // explicit-altitude loiter.
+    const defaultAltSpec = { alt: MISSION_REQUEST_ALTITUDE, alt_reference: "AGL" };
+    let goal, viaPoints, orbitCenter = null, entrancePoint = null, orbitAltSpec = defaultAltSpec;
+    const radiusMeters = orbitOptions?.radiusMeters ?? null;
+    if (radiusMeters != null) {
+      orbitCenter = orbitOptions.center ?? leader.startPosition;
+      if (orbitOptions?.altitude != null) {
+        orbitAltSpec = { alt: orbitOptions.altitude, alt_reference: orbitOptions.altitudeReference ?? "AGL" };
+      }
+      // Entrance point: the point ON THE CIRCLE nearest the leader's actual
+      // start position — shortest path IN, not an arbitrary fixed edge (a
+      // fixed north-edge convention could force flying most of the way
+      // around the circle after arrival if approaching from the south).
+      // Falls back to due north only when the leader is already essentially
+      // AT the center (no meaningful approach direction to compute from —
+      // e.g. loitering in place right where it already sits).
+      const cosLat = Math.cos((orbitCenter[0] * Math.PI) / 180);
+      const metersPerDegLat = 111_320;
+      const dLat = leader.startPosition[0] - orbitCenter[0];
+      const dLon = (leader.startPosition[1] - orbitCenter[1]) * cosLat;
+      const approachLen = Math.hypot(dLat, dLon);
+      const [unitLat, unitLon] = approachLen > 1e-6 ? [dLat / approachLen, dLon / approachLen] : [1, 0];
+      entrancePoint = [
+        orbitCenter[0] + (radiusMeters / metersPerDegLat) * unitLat,
+        orbitCenter[1] + (radiusMeters / (metersPerDegLat * cosLat)) * unitLon,
+      ];
+      goal = entrancePoint;
       viaPoints = [];
     } else {
       goal = points[points.length - 1];
@@ -559,7 +616,12 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     const meta = {
       localKey, missionId: null, originalAircraft: selected, dispatchedIdSet, swarmId: missionSwarmId,
       socket: null, abortController, handedOff: false, status: WS_STATUS.CONNECTING,
-      goal, formationMode,
+      // viaPoints: the SPARSE points this mission was actually dispatched
+      // with (as opposed to routeWaypoints below — the backend's dense,
+      // terrain-resampled polyline, render-only). Kept so "Edit Route" has
+      // something meaningful to show/mutate instead of hundreds of
+      // resampled points (see resolveSelectionMission/getMissionRouteForEdit).
+      goal, viaPoints, formationMode, orbitCenter, entrancePoint,
     };
     missionsRef.current.set(localKey, meta);
     recomputeWsStatus();
@@ -567,14 +629,15 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
 
     try {
       const { missionId } = await planMission({
-        start: { lat: leader.startPosition[0], lon: leader.startPosition[1], alt: MISSION_REQUEST_ALTITUDE },
-        goal: { lat: goal[0], lon: goal[1], alt: MISSION_REQUEST_ALTITUDE },
-        waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, alt: MISSION_REQUEST_ALTITUDE })) : null,
+        start: { lat: leader.startPosition[0], lon: leader.startPosition[1], ...defaultAltSpec },
+        goal: { lat: goal[0], lon: goal[1], ...orbitAltSpec },
+        waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, ...defaultAltSpec })) : null,
         formation: backendFormation,
         N: selected.length,
         restricted_areas: restrictedAreas,
-        orbit_center: orbitCenter ? { lat: orbitCenter[0], lon: orbitCenter[1], alt: MISSION_REQUEST_ALTITUDE } : null,
-        orbit_radius_m: orbitCenter ? orbitRadiusMeters : null,
+        orbit_center: orbitCenter ? { lat: orbitCenter[0], lon: orbitCenter[1], ...orbitAltSpec } : null,
+        orbit_radius_m: orbitCenter ? radiusMeters : null,
+        ...liveKinematics,
       }, DEFAULT_API_BASE_URL);
 
       if (!missionsRef.current.has(localKey)) return { ok: false, acknowledged: false, error: "Dispatch canceled." };
@@ -601,6 +664,41 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
           recombine();
         })
         .catch(() => {});
+
+      // Follower-model prediction, NOT observed telemetry — how the aircraft
+      // will ACTUALLY fly given real accel/turn-radius limits, distinct from
+      // the smoothed planned polyline above (see backendMissionClient.js's
+      // own header comment on fetchMissionFollowedRoute). Best-effort and
+      // typically not ready the instant the mission reaches READY (built in
+      // a background thread server-side) — silently absent until it is.
+      fetchMissionFollowedRoute(missionId, DEFAULT_API_BASE_URL)
+        .then(waypoints => {
+          if (!missionsRef.current.has(localKey)) return;
+          meta.followedRouteWaypoints = waypoints;
+          recombine();
+        })
+        .catch(() => {});
+
+      // Tell each OLD mission's backend SwarmEngine to reform around just the
+      // aircraft that stayed — otherwise its active_uav_indices still
+      // includes the ones we just redirected away, and it keeps trying to
+      // fly the ORIGINAL (now too-big) formation shape with gaps where the
+      // redirected aircraft used to be. Fire-and-forget: this is a
+      // formation-consistency touch-up for the OLD mission, not part of the
+      // (already-succeeded) new dispatch — a failure here must never surface
+      // as a redirect failure.
+      for (const ownerMeta of new Set(liveRedirectSources.values())) {
+        if (!ownerMeta.missionId || missionsRef.current.get(ownerMeta.localKey) !== ownerMeta) continue;
+        const remainingSysids = ownerMeta.originalAircraft
+          .map((ac, idx) => ({ id: ac.id, sysid: idx + 1 }))
+          .filter(({ id }) => ownerMeta.dispatchedIdSet.has(id))
+          .map(({ sysid }) => sysid);
+        if (remainingSysids.length === 0) continue;
+        reformMission(ownerMeta.missionId, {
+          aircraft_ids: remainingSysids,
+          formation: toBackendFormationName(ownerMeta.formationMode),
+        }, DEFAULT_API_BASE_URL).catch(() => {});
+      }
 
       return { ok: true, acknowledged: true, missionId };
     } catch (err) {
@@ -650,7 +748,16 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     if (!Number.isFinite(radiusMeters) || radiusMeters <= 0) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "Circular loiter requires a positive radius." });
     }
-    return dispatchToBackend(null, selectedIds, formationMode, radiusMeters);
+    // center/altitude/altitudeReference are optional — set anywhere on the
+    // map (e.g. the double-click "Loiter Here" menu), not just around the
+    // selected aircraft's own current position. See dispatchToBackend's own
+    // comment on how the entrance point is derived from these.
+    return dispatchToBackend(null, selectedIds, formationMode, {
+      radiusMeters,
+      center: Array.isArray(options?.center) ? options.center : null,
+      altitude: Number.isFinite(options?.altitude) ? options.altitude : null,
+      altitudeReference: options?.altitudeReference ?? "AGL",
+    });
   }, [dispatchToBackend]);
 
   const stopLoiter = useCallback((selectedIds) => {
@@ -703,23 +810,99 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     });
   }, [dispatchToBackend, pushAlert]);
 
+  // Resolves the single live mission that fully owns every aircraft in
+  // selectedIds — "Edit Route"/"Hold Position" apply to a mission's whole
+  // current membership (a route is a mission-level concept), not just
+  // whichever subset the operator happens to have selected. Returns null
+  // (rather than throwing) when the selection is empty, contains any idle
+  // aircraft, or spans more than one mission — callers decide how to surface
+  // that, same as sendRTB's own reject-with-alert pattern below.
+  const resolveSelectionMission = useCallback((selectedIds) => {
+    const ids = [...(selectedIds ?? [])].map(Number).filter(Number.isFinite);
+    if (ids.length === 0) return null;
+    let localKey = null;
+    for (const id of ids) {
+      const owner = missionOwnerRef.current.get(id);
+      if (owner == null) return null;
+      if (localKey == null) localKey = owner;
+      else if (localKey !== owner) return null;
+    }
+    const meta = missionsRef.current.get(localKey);
+    if (!meta) return null;
+    return { localKey, meta, aircraftIds: new Set(meta.dispatchedIdSet) };
+  }, []);
+
+  // Used by the "Edit Route" panel to seed itself: the mission's current
+  // sparse waypoints (not the dense rendered polyline) plus who it belongs
+  // to. Orbit/loiter missions are out of scope here (see meta.orbitCenter —
+  // their shape is a circle entrance point, not a linear waypoint list);
+  // operators can already redirect or stopLoiter those via existing commands.
+  const getMissionRouteForEdit = useCallback((selectedIds) => {
+    const resolved = resolveSelectionMission(selectedIds);
+    if (!resolved) {
+      pushAlert("Select one or more aircraft from a single active mission to edit its route.", "warning");
+      return null;
+    }
+    if (resolved.meta.orbitCenter) {
+      pushAlert("Loiter missions can't be edited as a waypoint route — redirect or stop the loiter instead.", "warning");
+      return null;
+    }
+    if (!resolved.meta.goal) return null;
+    return {
+      localKey: resolved.localKey,
+      aircraftIds: resolved.aircraftIds,
+      formationMode: resolved.meta.formationMode,
+      points: [...(resolved.meta.viaPoints ?? []), resolved.meta.goal],
+    };
+  }, [resolveSelectionMission, pushAlert]);
+
+  // "Cancel/abort the remaining route" — fixed-wing aircraft in this
+  // simulation can't hover, so the only real way to "stop and wait" is a
+  // small loiter centered on wherever the mission's aircraft already are,
+  // reusing the exact same orbit dispatch sendLoiter already uses (see its
+  // own comment) rather than a clicked map point.
+  const sendHold = useCallback((selectedIds, formationMode) => {
+    const resolved = resolveSelectionMission(selectedIds);
+    if (!resolved) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Select one or more currently-flying aircraft to hold." });
+    }
+    const leaderId = [...resolved.aircraftIds][0];
+    const leaderAc = leaderId != null ? missionByIdRef.current.get(leaderId) : null;
+    if (!leaderAc || !Array.isArray(leaderAc.currentCoords)) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Could not resolve the mission's current position." });
+    }
+    const altitude = Number.isFinite(leaderAc.altitudeMslFt) ? leaderAc.altitudeMslFt / FEET_PER_METER : null;
+    return dispatchToBackend(null, resolved.aircraftIds, formationMode ?? resolved.meta.formationMode, {
+      radiusMeters: HOLD_RADIUS_M,
+      center: leaderAc.currentCoords,
+      altitude,
+      altitudeReference: "MSL",
+    });
+  }, [dispatchToBackend, resolveSelectionMission]);
+
   // Backend command/route-planning access never needs authorization or an
   // open transport to be "available" the way the mock engine's real MAVLink
   // command channel does — POST /plan and the mission WS are always directly
   // reachable, so this object exists purely to satisfy the common interface
-  // components like FormationBar.jsx/TargetGoToButton.jsx expect.
+  // components like FormationBar.jsx/TargetGoToButton.jsx expect. Per-
+  // selection validity (e.g. does this selection actually belong to one
+  // editable mission) is checked at click-time inside the handler itself
+  // (resolveSelectionMission/getMissionRouteForEdit), same as rtb/loiter
+  // already do — these flags just mean "the command exists on this engine".
   const commandCapabilities = useMemo(() => Object.freeze({
-    target: true, route: true, rtb: true, loiter: true, swarmManagement: false, reason: "",
+    target: true, route: true, rtb: true, loiter: true, editRoute: true, hold: true,
+    swarmManagement: false, reason: "",
   }), []);
 
   return useMemo(() => ({
     acRef, subscribe, blackboxRef, alertLogRef,
     missionsRef: derivedMissionsRef,
     weatherRef, centerOfMassRef, missionRoutesRef, alarmsRef,
-    sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB,
+    sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold,
+    getMissionRouteForEdit,
     fleetVersion, wsStatus,
     telemetryUrl: DEFAULT_WS_BASE_URL,
     commandCapabilities,
     mavlinkSupport: MAVLINK_SUPPORT,
-  }), [subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, fleetVersion, wsStatus, commandCapabilities]);
+  }), [subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities]);
 }

@@ -7,8 +7,23 @@ import { useCallback, useState } from "react";
 import { isFillableBoundary } from "../engine/geometry.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS } from "../config/zoneKinds.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
+import { prefetchRestrictedAreas } from "@proxy/backendMissionClient.js";
 
 const isZone = (d) => d.type === "zone";
+
+// Converts a drawn zone's raw [[lat,lng],...] points into the GeoJSON Feature
+// the backend expects — GeoJSON uses [lng,lat] order (the reverse of this
+// app's [lat,lng] convention) and wants a closed ring. Duplicated from
+// useRouteTool.js's/useBackendTelemetryEngine.js's identical private copy
+// (format-only, not policy) rather than shared, matching those files' own
+// precedent of not exporting it.
+function zoneToRestrictedFeature(points, name) {
+  const ring = points.map(([lat, lng]) => [lng, lat]);
+  const [firstLat, firstLng] = points[0];
+  const [lastLat, lastLng] = points[points.length - 1];
+  if (firstLat !== lastLat || firstLng !== lastLng) ring.push([firstLng, firstLat]);
+  return { type: "Feature", properties: { name: name || "" }, geometry: { type: "Polygon", coordinates: [ring] } };
+}
 
 export function useZoneTool({ drawingStore, interactionMode, setInteractionMode, notify = () => {} }) {
   const [editingId, setEditingId] = useState(null);
@@ -47,6 +62,14 @@ export function useZoneTool({ drawingStore, interactionMode, setInteractionMode,
         zoneKind: pendingKind,
       });
       setEditingId(id);
+      // Fire-and-forget the instant a No-Fly Zone is drawn — warms the
+      // backend's tile/terrain and node-mask context for this area before
+      // any real /plan request considers it (see kinematik/uav_adapter.py#
+      // prefetch_restricted_areas). Only meaningful for RESTRICTED zones,
+      // the only kind the backend's own planner ever avoids.
+      if (pendingKind === ZONE_KIND.RESTRICTED) {
+        prefetchRestrictedAreas([zoneToRestrictedFeature(points, "")]).catch(() => {});
+      }
     } else {
       notify("Zone not saved: the boundary does not enclose an area yet.");
     }

@@ -174,6 +174,12 @@ export const ICON_PATHS = {
     { t: "line", x1: 12, y1: 5, x2: 12, y2: 19 },
     { t: "line", x1: 5, y1: 12, x2: 19, y2: 12 },
   ]},
+  "chevron-up": { shapes: [
+    { t: "polyline", points: "6.6,15 12,9.6 17.4,15" },
+  ]},
+  "chevron-down": { shapes: [
+    { t: "polyline", points: "6.6,9 12,14.4 17.4,9" },
+  ]},
   "hexagon-outline": { shapes: [
     { t: "path", d: "M12 3 L20 7.5 L20 16.5 L12 21 L4 16.5 L4 7.5 Z" },
   ]},

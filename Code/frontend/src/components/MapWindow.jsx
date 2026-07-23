@@ -16,6 +16,7 @@ import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
 import { useBackendTelemetryEngine } from "../hooks/useBackendTelemetryEngine.js";
 import { useFleetAwareEngine, parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
+import { prefetchPoint } from "@proxy/backendMissionClient.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
 import { useFleetStore } from "../hooks/useFleetStore.js";
@@ -61,6 +62,7 @@ import AircraftLayer  from "./AircraftLayer.jsx";
 import MapLasso       from "./MapLasso.jsx";
 import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
+import MissionRouteLayer from "./MissionRouteLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
 import FleetConflictLayer from "./FleetConflictLayer.jsx";
@@ -68,6 +70,7 @@ import GcsDetailsPanel from "./GcsDetailsPanel.jsx";
 import AircraftConfigPanel from "./AircraftConfigPanel.jsx";
 import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
 import RouteDetailsPanel from "./RouteDetailsPanel.jsx";
+import MissionRouteEditPanel from "./MissionRouteEditPanel.jsx";
 import ZoneDetailsPanel from "./ZoneDetailsPanel.jsx";
 import MeasurementDetailsPanel from "./MeasurementDetailsPanel.jsx";
 import MeasureLayer   from "./MeasureLayer.jsx";
@@ -134,9 +137,8 @@ function toggleInspectionPin(popups, subjectId) {
 // satisfying React's Rules of Hooks regardless of which implementation it
 // resolves to. See hooks/useBackendTelemetryEngine.js's header comment for
 // what backend mode does/doesn't support relative to the mock engine.
-const useActiveTelemetryEngine = import.meta.env.VITE_TELEMETRY_ENGINE === "backend"
-  ? useBackendTelemetryEngine
-  : useTelemetrySocket;
+const BACKEND_ENGINE_ACTIVE = import.meta.env.VITE_TELEMETRY_ENGINE === "backend";
+const useActiveTelemetryEngine = BACKEND_ENGINE_ACTIVE ? useBackendTelemetryEngine : useTelemetrySocket;
 
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
@@ -158,6 +160,25 @@ export default function MapWindow() {
   // aircraft appear alongside live telemetry, reconciled by system id).
   const engine = useFleetAwareEngine(rawEngine, fleetStore);
   const selection = useSelection(engine.acRef);
+
+  // UI-intent prefetch: warms the backend's tile/terrain cache around a
+  // newly-selected aircraft's position before any real command is issued —
+  // fire-and-forget, purely a latency win for the /plan call that may follow
+  // (see kinematik/uav_adapter.py#prefetch_point's own header comment).
+  // Backend-only; the mock engine has no planner to warm.
+  useEffect(() => {
+    if (!BACKEND_ENGINE_ACTIVE) return;
+    const firstId = [...selection.selectedIds][0];
+    if (firstId == null) return;
+    const live = engine.acRef.current.find(ac => String(ac.id) === String(firstId));
+    const position = live?.currentCoords
+      ?? fleetStore.getById(String(firstId))?.position
+      ?? fleetStore.getByType("aircraft").find(e => e.properties?.systemId === Number(firstId))?.position;
+    if (Array.isArray(position) && Number.isFinite(position[0]) && Number.isFinite(position[1])) {
+      prefetchPoint(position[0], position[1]).catch(() => {});
+    }
+  }, [selection.selectedIds, engine, fleetStore]);
+
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
   const timeline = useMissionTimeline({
     aircraft: acs,
@@ -191,6 +212,11 @@ export default function MapWindow() {
   // seçim zaten FormationBar'da tutuluyor, burada sadece modalın açık/kapalı
   // durumu tutulur.
   const [swarmCreateOpen, setSwarmCreateOpen] = useState(false);
+  // Mid-mission route CRUD (insert/delete/reorder/edit waypoints on an
+  // already-dispatched mission) — set from handleOpenEditRoute below, holds
+  // the shape engine.getMissionRouteForEdit() returns:
+  // { localKey, aircraftIds, formationMode, points }.
+  const [editingMissionRoute, setEditingMissionRoute] = useState(null);
   // swarmId -> operator-given name, derived from the real persisted swarm
   // entity (store/fleetStore.js "swarm" records, see hooks/useFleetAwareEngine.js)
   // rather than the ephemeral local-state map this used to be — the name now
@@ -687,6 +713,45 @@ export default function MapWindow() {
     selection.clearSelection();
   };
 
+  // Opens MissionRouteEditPanel, resolved to the selection's WHOLE owning
+  // mission (not just whichever aircraft happen to be selected — a route is
+  // a mission-level concept). getMissionRouteForEdit pushes its own alert
+  // and returns null when the selection is empty, spans multiple missions,
+  // includes an idle aircraft, or belongs to an orbit/loiter mission (out of
+  // scope for a linear waypoint editor — see its own comment).
+  const handleOpenEditRoute = () => {
+    if (selection.selectedRef.current.size === 0) return;
+    const resolved = engine.getMissionRouteForEdit(selection.selectedRef.current);
+    if (!resolved) return;
+    setEditingMissionRoute(resolved);
+  };
+
+  const handleApplyMissionRoute = async (points) => {
+    if (!editingMissionRoute) return { ok: false };
+    const result = await engine.sendRoute(points, editingMissionRoute.aircraftIds, editingMissionRoute.formationMode);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return result;
+    }
+    selection.clearSelection();
+    mapNotice.show("Mission route updated");
+    return result;
+  };
+
+  // "Cancel/abort the remaining route" — no hover primitive in this
+  // simulation, so holding is a small loiter at wherever the mission's
+  // aircraft already are (see sendHold's own comment).
+  const handleHold = async () => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendHold(selection.selectedRef.current, formationRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    selection.clearSelection();
+    mapNotice.show("Holding at current position");
+  };
+
   const handleDisbandSwarm = () => {
     if (selection.selectedRef.current.size === 0) return;
     const result = engine.disbandSwarm(selection.selectedRef.current);
@@ -717,6 +782,30 @@ export default function MapWindow() {
       return;
     }
     mapNotice.show(`Circular loiter updated · ${Math.round(radiusMeters)} m radius`);
+  };
+
+  // From the double-click "Loiter Here" menu — an explicit center anywhere
+  // on the map (not the selected aircraft's own current position) plus a
+  // user-set altitude/reference, unlike the sidebar Loiter tool's
+  // handleCircularLoiter above. The backend plans the shortest path to
+  // whichever point on the circle is nearest the aircraft's actual start
+  // (see dispatchToBackend's entrance-point comment), rendered on the map
+  // in its own color by MissionRouteLayer.jsx.
+  const handleLoiterAt = async (center, { radiusMeters, altitude, altitudeReference }) => {
+    if (selection.selectedRef.current.size === 0) {
+      mapNotice.show("Loiter not sent: no aircraft selected.");
+      return;
+    }
+    const result = await engine.sendLoiter(
+      { mode: "CIRCULAR", radiusMeters, center, altitude, altitudeReference },
+      selection.selectedRef.current, formationRef.current,
+    );
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    selection.clearSelection();
+    mapNotice.show(`Loiter set · ${Math.round(radiusMeters)} m radius at ${altitude} ${altitudeReference}`);
   };
 
   const handleFreeformLoiter = async (waypoints) => {
@@ -903,6 +992,8 @@ export default function MapWindow() {
         activeFormation={formation}
         onFormationChange={handleFormationChange}
         onRTB={handleRTB}
+        onEditRoute={handleOpenEditRoute}
+        onHold={handleHold}
         onClear={selection.clearSelection}
         onDisbandSwarm={handleDisbandSwarm}
         onOpenSwarmCreate={() => setSwarmCreateOpen(true)}
@@ -1197,6 +1288,11 @@ export default function MapWindow() {
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
             />
+            <MissionRouteLayer
+              viewer={viewer}
+              engine={engine}
+              visible={layerVisibility.routes}
+            />
             <TargetLayer
               viewer={viewer}
               targets={targetTool.items}
@@ -1335,6 +1431,7 @@ export default function MapWindow() {
             zoneTool.toggleDraw();
             mapNotice.show("No-fly zone drawing active - add corners, then click the first point or Close Zone.");
           }}
+          onCreateLoiter={handleLoiterAt}
         />
 
         {hudConfig.showSwarmSummary && <SwarmSummary acs={acs} swarmNames={swarmNames}/>}
@@ -1525,6 +1622,15 @@ export default function MapWindow() {
           pinpointCameraMode={hudConfig.pinpointCameraMode}
           viewer={viewer}
           showElevation={hudConfig.showPointElevation}
+        />
+      )}
+
+      {editingMissionRoute && (
+        <MissionRouteEditPanel
+          mission={editingMissionRoute}
+          onApply={handleApplyMissionRoute}
+          onClose={() => setEditingMissionRoute(null)}
+          sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
         />
       )}
 

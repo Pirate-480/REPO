@@ -16,6 +16,8 @@ export default function FormationBar({
   activeFormation,  // string
   onFormationChange,// (mode) => void
   onRTB,            // () => void
+  onEditRoute,      // () => void — opens MissionRouteEditPanel for the selection's mission
+  onHold,           // () => void — loiter in place at the selection's current position
   onClear,          // () => void
   onDisbandSwarm,   // () => void
   onOpenSwarmCreate,// () => void — opens SwarmCreateModal.jsx
@@ -82,6 +84,8 @@ export default function FormationBar({
         >
           <Icon name="dive" size={11}/><span className="cmd-btn__label">Dive Prediction</span>
         </button>
+        <button className="cmd-btn ghost" onClick={onEditRoute} disabled={!commandCapabilities.editRoute} title={commandCapabilities.editRoute ? "Insert, delete, reorder, or move waypoints on the selection's active mission" : commandCapabilities.reason}><Icon name="route" size={11}/><span className="cmd-btn__label">Edit Route</span></button>
+        <button className="cmd-btn ghost" onClick={onHold} disabled={!commandCapabilities.hold} title={commandCapabilities.hold ? "Cancel the remaining route and loiter at the current position" : commandCapabilities.reason}><Icon name="orbit" size={11}/><span className="cmd-btn__label">Hold Position</span></button>
         <button className="cmd-btn warn" onClick={onRTB} disabled={!commandCapabilities.rtb} title={commandCapabilities.rtb ? "Return selected aircraft to base" : commandCapabilities.reason}><Icon name="rtb" size={11}/><span className="cmd-btn__label">RTB</span></button>
         <button className="cmd-btn ghost" onClick={onClear}><Icon name="close" size={11}/><span className="cmd-btn__label">Clear</span></button>
       </div>

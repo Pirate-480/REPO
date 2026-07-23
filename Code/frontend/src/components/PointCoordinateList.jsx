@@ -22,6 +22,9 @@ export default function PointCoordinateList({
   onCommitPoint,
   onRequestPinpoint = null,
   onGoToPoint = null,
+  onInsertPoint = null,
+  onDeletePoint = null,
+  onMovePoint = null,
   showAltitude = true,
   maxHeight = 260,
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
@@ -32,10 +35,16 @@ export default function PointCoordinateList({
   const commitPoint = useLatestCallback(onCommitPoint);
   const requestPinpoint = useLatestCallback(onRequestPinpoint);
   const goToPoint = useLatestCallback(onGoToPoint);
+  const insertPoint = useLatestCallback(onInsertPoint);
+  const deletePoint = useLatestCallback(onDeletePoint);
+  const movePoint = useLatestCallback(onMovePoint);
   const elevations = usePointElevations(viewer, safePoints, showElevation);
   const hasCommit = typeof onCommitPoint === "function";
   const hasPinpoint = typeof onRequestPinpoint === "function";
   const hasGoTo = typeof onGoToPoint === "function";
+  const hasInsert = typeof onInsertPoint === "function";
+  const hasDelete = typeof onDeletePoint === "function";
+  const hasMove = typeof onMovePoint === "function";
   const listStyle = useMemo(() => ({
     "--point-coordinate-list-max-height": typeof maxHeight === "number" ? `${maxHeight}px` : maxHeight,
   }), [maxHeight]);
@@ -51,8 +60,15 @@ export default function PointCoordinateList({
       <div className="point-coordinate-list" style={listStyle}>
         {safePoints.map((point, index) => (
           <MemoPointRow
-            key={index}
+            // Stable identity across insert/delete/reorder, when the caller
+            // supplies one (see PointRow's own comment on why array index
+            // alone isn't safe once the list can be structurally mutated) —
+            // falls back to index for callers (e.g. RouteDetailsPanel) that
+            // never mutate list structure, where index is a safe, stable key.
+            key={point?.id ?? index}
             index={index}
+            isFirst={index === 0}
+            isLast={index === safePoints.length - 1}
             label={safePoints.length > 1 ? `${labelPrefix} ${index + 1}` : labelPrefix}
             lat={point?.lat}
             lng={point?.lng}
@@ -61,9 +77,15 @@ export default function PointCoordinateList({
             hasCommit={hasCommit}
             hasPinpoint={hasPinpoint}
             hasGoTo={hasGoTo}
+            hasInsert={hasInsert}
+            hasDelete={hasDelete}
+            hasMove={hasMove}
             onCommit={commitPoint}
             onPinpoint={requestPinpoint}
             onGoTo={goToPoint}
+            onInsert={insertPoint}
+            onDelete={deletePoint}
+            onMove={movePoint}
             showAltitude={showAltitude}
             datumMode={datumMode}
             showElevation={showElevation}
@@ -75,8 +97,21 @@ export default function PointCoordinateList({
   );
 }
 
+// Each row keeps local uncommitted draft state (usePointDraft's useState)
+// tied to its component instance, which React identifies by the `key` prop
+// set in the .map() above. When a caller only ever appends/edits in place
+// (RouteDetailsPanel today), index is a perfectly stable key. But once a
+// caller can insert/delete/reorder (MissionRouteEditPanel), every row after
+// the mutation point shifts to a new index while keeping the SAME logical
+// point identity — if index were still the key, React would reuse an
+// existing row's component instance (and any in-progress unsaved edit in
+// it) for what is now a *different* point. That's why insert/delete/reorder
+// callers must supply a stable `point.id` (see the `key` above); this
+// component itself doesn't need to know about ids beyond that.
 function PointRow({
   index,
+  isFirst,
+  isLast,
   label,
   lat,
   lng,
@@ -85,9 +120,15 @@ function PointRow({
   hasCommit,
   hasPinpoint,
   hasGoTo,
+  hasInsert,
+  hasDelete,
+  hasMove,
   onCommit,
   onPinpoint,
   onGoTo,
+  onInsert,
+  onDelete,
+  onMove,
   showAltitude,
   datumMode,
   showElevation,
@@ -169,6 +210,52 @@ function PointRow({
               aria-label={`Pin ${label.toLowerCase()} on map`}
             >
               <Icon name="target" size={12}/>
+            </button>
+          )}
+          {hasMove && (
+            <>
+              <button
+                type="button"
+                className="point-coordinate-row__icon-btn"
+                onClick={() => onMove(index, -1)}
+                disabled={isFirst}
+                title={`Move ${label.toLowerCase()} up`}
+                aria-label={`Move ${label.toLowerCase()} up`}
+              >
+                <Icon name="chevron-up" size={12}/>
+              </button>
+              <button
+                type="button"
+                className="point-coordinate-row__icon-btn"
+                onClick={() => onMove(index, 1)}
+                disabled={isLast}
+                title={`Move ${label.toLowerCase()} down`}
+                aria-label={`Move ${label.toLowerCase()} down`}
+              >
+                <Icon name="chevron-down" size={12}/>
+              </button>
+            </>
+          )}
+          {hasInsert && (
+            <button
+              type="button"
+              className="point-coordinate-row__icon-btn"
+              onClick={() => onInsert(index)}
+              title={`Insert a waypoint after ${label.toLowerCase()}`}
+              aria-label={`Insert a waypoint after ${label.toLowerCase()}`}
+            >
+              <Icon name="plus" size={12}/>
+            </button>
+          )}
+          {hasDelete && (
+            <button
+              type="button"
+              className="point-coordinate-row__icon-btn point-coordinate-row__icon-btn--danger"
+              onClick={() => onDelete(index)}
+              title={`Delete ${label.toLowerCase()}`}
+              aria-label={`Delete ${label.toLowerCase()}`}
+            >
+              <Icon name="close" size={12}/>
             </button>
           )}
         </div>
@@ -255,6 +342,8 @@ function PointRow({
 
 const MemoPointRow = memo(PointRow, (previous, next) => (
   previous.index === next.index
+  && previous.isFirst === next.isFirst
+  && previous.isLast === next.isLast
   && previous.label === next.label
   && Object.is(previous.lat, next.lat)
   && Object.is(previous.lng, next.lng)
@@ -263,6 +352,9 @@ const MemoPointRow = memo(PointRow, (previous, next) => (
   && previous.hasCommit === next.hasCommit
   && previous.hasPinpoint === next.hasPinpoint
   && previous.hasGoTo === next.hasGoTo
+  && previous.hasInsert === next.hasInsert
+  && previous.hasDelete === next.hasDelete
+  && previous.hasMove === next.hasMove
   && previous.showAltitude === next.showAltitude
   && previous.datumMode === next.datumMode
   && previous.showElevation === next.showElevation

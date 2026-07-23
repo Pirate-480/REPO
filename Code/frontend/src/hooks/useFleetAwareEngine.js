@@ -9,7 +9,7 @@
 // useTelemetrySocket.js:425-428) with real local Fleet-state operations, and
 // adds GCS/start-zone assignment helpers used by the Fleet hub and details
 // popups.
-import { useCallback, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mergeFleetAircraft } from "../engine/fleetReconciliation.js";
 
 const VALID_SYSTEM_ID = (n) => Number.isInteger(n) && n > 0 && n < 256;
@@ -57,10 +57,30 @@ export function useFleetAwareEngine(engine, fleetStore) {
 
   // Fleet-store mutations don't go through engine.subscribe (they're plain
   // React state in useFleetStore, not the telemetry socket) — recompute
-  // eagerly whenever this hook re-renders with a new `fleetStore.entities`
-  // reference so a just-created/edited aircraft shows up immediately instead
-  // of waiting for the next telemetry tick.
-  useMemo(() => { recompute(); }, [fleetStore.entities, recompute]);
+  // whenever this hook re-renders with a new `fleetStore.entities` reference
+  // so a just-created/edited aircraft (or a swarm rename — see
+  // buildSwarmGroups' label lookup) shows up immediately instead of waiting
+  // for the next telemetry tick.
+  //
+  // BUG FIX: this used to be a useMemo that only called recompute() — it
+  // updated mergedAcRef.current correctly, but never told this hook's OWN
+  // subscribe() listeners (see below) that anything changed, despite the
+  // comment above (unchanged) always having claimed it would. Consumers
+  // that rebuild their own state ONLY in response to subscribe() firing —
+  // hooks/useThrottledSnapshot.js, which is what SidePanel/FormationBar/
+  // SwarmRosterPanel/the swarm popup all read `acs` from — never learned a
+  // pure Fleet write happened at all. The stale acs would only catch up
+  // once some UNRELATED telemetry tick or the 2s alarm poll incidentally
+  // fired engine.subscribe next, which is exactly why renaming a swarm (or
+  // any Fleet-only edit) looked like it "reverted" for a couple of seconds
+  // before snapping to the correct value — it hadn't reverted, the UI
+  // simply hadn't been told the write happened yet. useEffect (not useMemo,
+  // which React only guarantees for pure value computation, not side
+  // effects) is the correct tool for a side effect like notifying listeners.
+  useEffect(() => {
+    recompute();
+    listenersRef.current.forEach(fn => fn());
+  }, [fleetStore.entities, recompute]);
 
   const ensureConfiguredAircraft = useCallback((aircraftId) => {
     const store = fleetStoreRef.current;

@@ -135,7 +135,7 @@ describe("useBackendTelemetryEngine", () => {
     expect(response.ok).toBe(true);
     expect(fleetStore.update).toHaveBeenCalledWith("aircraft-1", { properties: { systemId: 1 } });
     expect(plannedPayloads[0].N).toBe(1);
-    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0 });
+    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" });
 
     const ws = FakeWebSocket.instances.at(-1);
     act(() => {
@@ -392,5 +392,99 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.weatherRef.current).not.toBeNull();
     expect(result.current.weatherRef.current.dir).toBe("N");
     expect(result.current.weatherRef.current.speed).toBeCloseTo(5 * 3.6, 3);
+  });
+
+  it("getMissionRouteForEdit resolves the mission's current sparse waypoints, expanding to the whole mission", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendRoute([[41.0, 29.0], [41.2, 29.3]], new Set([1, 2]), "V");
+    });
+    // missionOwnerRef (which resolveSelectionMission reads) only flips to the
+    // new mission once its first real telemetry frame arrives — see
+    // dispatchToBackend's own comment on why (keeps the aircraft showing its
+    // OLD position until the new mission actually has something to show).
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      ws.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 2),
+      ]) });
+    });
+
+    // Selecting only ONE of the mission's two aircraft must still resolve
+    // the WHOLE mission (a route is a mission-level concept, not per-aircraft).
+    let edit;
+    act(() => {
+      edit = result.current.getMissionRouteForEdit(new Set([1]));
+    });
+
+    expect(edit).not.toBeNull();
+    expect(edit.formationMode).toBe("V");
+    expect([...edit.aircraftIds].sort()).toEqual([1, 2]);
+    expect(edit.points).toEqual([[41.0, 29.0], [41.2, 29.3]]);
+  });
+
+  it("getMissionRouteForEdit returns null and alerts when the selection spans two different missions", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE"); });
+    const wsA = FakeWebSocket.instances.at(-1);
+    act(() => { wsA.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1) }); });
+
+    await act(async () => { await result.current.sendToTarget([42.0, 30.0], new Set([2]), "NONE"); });
+    const wsB = FakeWebSocket.instances.at(-1);
+    act(() => { wsB.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 420000000 }), 2) }); });
+
+    let edit;
+    act(() => {
+      edit = result.current.getMissionRouteForEdit(new Set([1, 2]));
+    });
+
+    expect(edit).toBeNull();
+    expect(result.current.alertLogRef.current.at(-1).msg).toContain("single active mission");
+  });
+
+  it("sendHold dispatches a small MSL loiter centered on the mission's current live position", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE"); });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409500000, lon: 289500000, alt: 600000, relativeAlt: 600000 }), 1) });
+    });
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendHold(new Set([1]), "NONE");
+    });
+
+    expect(response.ok).toBe(true);
+    const holdPayload = plannedPayloads.at(-1);
+    expect(holdPayload.orbit_radius_m).toBe(150);
+    expect(holdPayload.orbit_center.alt_reference).toBe("MSL");
+    expect(holdPayload.orbit_center.lat).toBeCloseTo(40.95, 5);
+    expect(holdPayload.orbit_center.lon).toBeCloseTo(28.95, 5);
   });
 });

@@ -64,7 +64,20 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
             envelope = formation_envelope(payload.formation, payload.N, 15.0)
 
             state.mission_statuses[mission_id] = "PLANNING_GLOBAL_PATH"
-            meta, route_packet = uav_bridge.plan(mission_id, payload, csv_path, envelope)
+            # initial_heading_deg/initial_speed_mps/hold_altitude_msl SADECE
+            # canli yeniden yonlendirmede (frontend zaten ucan bir aracin
+            # rotasini degistiriyorsa) doldurulur — bkz. models.py'nin bu
+            # alanlardaki yorumu. uav_bridge.plan **extra ile None olanlari
+            # otomatik eler, bu yuzden burada kosulsuz gecirilebilir.
+            meta, route_packet = uav_bridge.plan(
+                mission_id, payload, csv_path, envelope,
+                initial_heading_deg=payload.initial_heading_deg,
+                initial_speed_mps=payload.initial_speed_mps,
+                hold_altitude_msl=payload.hold_altitude_msl,
+                checkpoint_mode=payload.checkpoint_mode,
+                checkpoint_capture_radius_m=payload.checkpoint_capture_radius_m,
+                center_formation_on_route=payload.center_formation_on_route,
+            )
             state.mission_route_packets[mission_id] = route_packet
             state.active_missions[mission_id] = SwarmEngine(
                 csv_path,
@@ -74,6 +87,9 @@ def plan_mission_task(mission_id: str, payload: MissionPayload):
                 crs=meta["dst_crs"],
                 orbit_loop_start_idx=meta.get("orbit_loop_start_idx"),
                 restricted_geometry=meta.get("restricted_geometry"),
+                initial_heading_deg=payload.initial_heading_deg,
+                initial_speed_mps=payload.initial_speed_mps,
+                center_formation_on_route=payload.center_formation_on_route,
             )
             state.mission_statuses[mission_id] = "READY"
             state.mission_completed_at[mission_id] = time.time()

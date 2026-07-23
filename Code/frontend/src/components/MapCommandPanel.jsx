@@ -12,11 +12,15 @@ import MeasurementDeleteMenu from "./MeasurementDeleteMenu.jsx";
 export default function MapCommandPanel({
   contextMenu, onCloseContextMenu, onGoToPoint,
   measureContextMenu, onCloseMeasureContextMenu, onDeleteMeasurement,
-  hasSelection, drawingStore, onEditTarget, onDrawPolygonZone,
+  hasSelection, drawingStore, onEditTarget, onDrawPolygonZone, onCreateLoiter,
 }) {
   const handleGoToPoint = () => {
     if (!contextMenu) return;
     onGoToPoint(contextMenu.latlng);
+  };
+  const handleCreateLoiter = (options) => {
+    if (!contextMenu) return;
+    onCreateLoiter(contextMenu.latlng, options);
   };
   const handleCreateTarget = () => {
     if (!contextMenu) return;
@@ -54,6 +58,7 @@ export default function MapCommandPanel({
           onCreateMarker={handleCreateMarker}
           onCreateZone={handleCreateZone}
           onDrawPolygonZone={onDrawPolygonZone}
+          onCreateLoiter={handleCreateLoiter}
           onClose={onCloseContextMenu}
         />
       )}

@@ -232,6 +232,7 @@ button, input, select, textarea { font-family: var(--font-ui); }
 .context-menu__input:focus-visible { outline: 2px solid var(--c-accent); outline-offset: 1px; }
 .context-menu__form-actions { display: flex; gap: 6px; }
 .context-menu__form-actions .btn { flex: 1; }
+.context-menu__form-actions .btn.active { color: var(--c-accent); border-color: var(--c-accent); background: color-mix(in srgb, var(--c-accent) 14%, transparent); }
 
 /* Sidebar flyout menu rows shared by the Actions popup and asset panels. */
 .sidebar-popup__item {
@@ -2332,6 +2333,18 @@ div.hud-cfg-rules-info__note {
   background:color-mix(in srgb, var(--c-accent) 11%, transparent);
   color:var(--c-text);
 }
+.point-coordinate-row__icon-btn:disabled {
+  opacity:.35;
+  cursor:default;
+  border-color:color-mix(in srgb, var(--c-border) 82%, transparent);
+  background:rgba(0,0,0,.12);
+  color:var(--c-muted);
+}
+.point-coordinate-row__icon-btn--danger:hover {
+  border-color:var(--c-danger);
+  background:rgba(255,59,48,.12);
+  color:var(--c-danger);
+}
 .point-coordinate-cell--metric {
   min-height:30px;
 }
@@ -2852,7 +2865,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .swarm-popup__section-title > span:first-child { color:#aebbc2; }
 .swarm-popup__aircraft-grid {
   display:grid;
-  grid-template-columns:repeat(auto-fit, minmax(118px, 1fr));
+  grid-template-columns:repeat(auto-fit, minmax(148px, 1fr));
   gap:5px;
   max-height:274px;
   overflow-y:auto;
@@ -2865,11 +2878,12 @@ button { -webkit-tap-highlight-color: transparent; }
 .swarm-popup__aircraft {
   position:relative;
   min-width:0;
-  min-height:58px;
+  min-height:84px;
   display:grid;
   grid-template-columns:7px minmax(0, 1fr);
-  grid-template-rows:auto auto 1fr;
+  grid-template-rows:auto auto 1fr auto;
   column-gap:6px;
+  row-gap:2px;
   padding:7px;
   border:1px solid var(--c-border-strong);
   border-left:2px solid transparent;
@@ -2881,12 +2895,22 @@ button { -webkit-tap-highlight-color: transparent; }
 .swarm-popup__aircraft:hover { border-color:#52616b; background:#0c141a; }
 .swarm-popup__aircraft.is-selected { border-left-color:var(--c-warning); }
 .swarm-popup__aircraft.is-inspected { border-color:var(--swarm-color); box-shadow:inset 0 0 0 1px color-mix(in srgb, var(--swarm-color) 24%, transparent); }
+/* The clickzone button's children below (status/name/tail/metrics) only
+   respect these grid-row/grid-column placements because of the `display:
+   contents` rule on .swarm-popup__aircraft-clickzone further down — without
+   it they're just ordinary button content, laid out with no relation to
+   each other's rows and free to overlap (this was the actual cause of the
+   cramped/garbled card look, not the grid sizing itself). */
+.swarm-popup__aircraft-clickzone { display:contents; }
 .swarm-popup__aircraft-status { width:6px; height:6px; margin-top:2px; grid-row:1 / span 2; background:#64b5ff; }
 .swarm-popup__aircraft-status.moving { background:var(--c-success); }
 .swarm-popup__aircraft-status.rtb { background:var(--c-warning); }
 .swarm-popup__aircraft-name { overflow:hidden; color:#dce4e8; font:800 8.5px var(--font-mono); text-overflow:ellipsis; white-space:nowrap; }
 .swarm-popup__aircraft-tail { overflow:hidden; color:#71808a; font:7px var(--font-mono); text-overflow:ellipsis; white-space:nowrap; }
 .swarm-popup__aircraft-metrics { grid-column:1 / -1; align-self:end; display:flex; justify-content:space-between; gap:5px; padding-top:5px; color:#91a0aa; font:7px var(--font-mono); }
+.swarm-popup__aircraft-actions { grid-column:1 / -1; display:flex; gap:4px; margin-top:4px; }
+.swarm-popup__aircraft-actions .cmd-btn { flex:1; min-width:0; padding:3px 4px; font-size:8.5px; }
+.swarm-popup__aircraft-actions .swarm-popup__aircraft-remove { flex:0 0 auto; padding:3px 6px; }
 .telemetry-panel { padding:9px 10px 10px; background:#080d11; }
 .telemetry-tabs {
   display:grid;

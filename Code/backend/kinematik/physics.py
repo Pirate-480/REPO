@@ -225,9 +225,16 @@ class SwarmEngine:
     def __init__(
         self, utm_csv_path: str, N: int, formation_name: str, d: float, crs,
         orbit_loop_start_idx: int | None = None, restricted_geometry=None,
+        initial_heading_deg: float | None = None, initial_speed_mps: float | None = None,
+        center_formation_on_route: bool = False,
     ):
         self.N = N
         self.d = d
+        # V/echelon gibi "lideri referans alan" standart formasyonlar, aksi
+        # halde tum grubun geometrik merkezini rota ekseninin bir tarafina
+        # tasir — canli split/redirect'te cizilen rota grubun ORTASINDAN
+        # gecmeli (bkz. set_formation).
+        self.center_formation_on_route = center_formation_on_route
         # Kullanıcının bu mission için çizdiği yasak bölge(ler) — terrain'in
         # dst_crs'ine (yani self.uavs[i].x/y ile AYNI UTM izdüşümüne) zaten
         # reprojekte edilmiş bir shapely geometrisi (bkz.
@@ -267,6 +274,22 @@ class SwarmEngine:
         self.wind_direction_deg = random.uniform(0.0, 360.0)  # rüzgarın ESTİĞİ yön (meteorolojik "from" konvansiyonu)
         self.wind_speed_ms = random.uniform(0.0, 12.0)  # hafif-orta rüzgar aralığı
 
+        # Canli yeniden yonlendirme (zaten ucan bir aracin rotasi degistirildi):
+        # planlanan rota zaten AYNI bas acisiyla uav_adapter.py'ye verildi
+        # (initial_heading_deg, r_min-uyumlu ilk donus icin); burada da
+        # kinematik durumu ayni vektorle tohumlayarak ilk telemetri karesindeki
+        # yapay "dur-kalk" ve ani yon atlamasini onluyoruz — set_formation'dan
+        # ONCE yapilir ki takipciler de dogru baslangic yonune gore konumlansin.
+        if initial_heading_deg is not None:
+            yaw = math.radians(90.0 - initial_heading_deg)
+            self.center_uav.yaw = yaw
+            for uav in self.uavs:
+                uav.yaw = yaw
+        if initial_speed_mps is not None:
+            self.center_uav.speed = min(self.center_uav.V_max, initial_speed_mps)
+            for uav in self.uavs:
+                uav.speed = min(uav.V_max, initial_speed_mps)
+
         self.center_uav.yaw_rate = 0.0
         self.set_formation(formation_name)
 
@@ -287,7 +310,13 @@ class SwarmEngine:
             raise ValueError("Formasyon UAV indeksleri gecersiz.")
         self.formation_name = formation_name
         self.active_uav_indices = indices
-        self.offsets = FORMATIONS[formation_name](len(indices), self.d)
+        offsets = FORMATIONS[formation_name](len(indices), self.d)
+        if self.center_formation_on_route:
+            mean_x = sum(o[0] for o in offsets) / len(offsets)
+            mean_y = sum(o[1] for o in offsets) / len(offsets)
+            mean_z = sum(o[2] for o in offsets) / len(offsets)
+            offsets = [(x - mean_x, y - mean_y, z - mean_z) for x, y, z in offsets]
+        self.offsets = offsets
         self.max_offset = formation_bounding_radius(formation_name, len(indices), self.d)
 
         if reposition:
