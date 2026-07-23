@@ -101,4 +101,18 @@ mission_packet_log: dict = {}
 # mission_packet_log boş kalır; /debug/missions/{id}/packets bunu zaten
 # "packets: []" olarak ele alıyor (routes.py#api_debug_mission_packets),
 # yeni bir hata durumu YARATMAZ.
+# /health ile çalışan sürecin hangi kodu yüklediğini ayırt etmek için sabit
+# sürüm işareti — planlayıcı kodu değiştiğinde eski uvicorn sürecinin bellekte
+# kalması, UI'da eski hata davranışının görünmesine yol açabiliyordu.
+BACKEND_BUILD = "kinematik-large-scale-cache-2026-07-23-r1"
+
 DEBUG_PACKET_CAPTURE_ENABLED = os.environ.get("DEBUG_PACKET_CAPTURE", "1") != "0"
+
+# ── Simülasyon saati (bkz. routes.py#/sim/time, simulation.py#simulation_loop) ──
+# scale: sim-zamanı/gerçek-zaman çarpanı (1.0 = gerçek zamanlı). Sunumda uzun
+# görevleri hızlı izlemek (20x) veya bir anı yavaşlatıp incelemek (0.5x) için.
+# paused: True iken sim zamanı akmaz ama WS telemetri akışı sürer (uçaklar
+# havada asılı görünür) — bağlantı kopmuş gibi olmaz.
+SIM_TIME_SCALE_MIN = 0.1
+SIM_TIME_SCALE_MAX = 50.0
+sim_clock: dict = {"scale": 1.0, "paused": False}

@@ -150,9 +150,12 @@ function buildTerrainData(calibration) {
 // than it: this is the "second-level" cache behind that one, holding
 // calibration results for tiles Cesium itself has since evicted — useful
 // when the operator pans across a wide area and circles back later in the
-// same session. ~8000 entries is on the order of a few hundred MB, a small
-// slice of 16GB shared with the rest of the app/tab/OS.
-export const MAX_CALIBRATED_TILE_CACHE = 8000;
+// same session. Unlike tileCacheSize (VRAM-bound, a real ceiling), this is
+// plain CPU heap with a lot of slack on a 16GB machine — pushed further on
+// operator request: 60000 entries is still ~2.4GB at the documented
+// 20-50KB/entry ceiling, leaving well over half the machine's RAM for the
+// rest of the tab/backend/OS.
+export const MAX_CALIBRATED_TILE_CACHE = 60000;
 
 export class DatumTerrainProvider {
   constructor(source, options = {}) {

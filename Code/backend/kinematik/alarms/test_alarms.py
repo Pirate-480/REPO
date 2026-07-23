@@ -133,6 +133,30 @@ class AlarmManagerTests(unittest.TestCase):
         codes = {a.code for a in active}
         self.assertIn(AlarmCode.GEOFENCE_BREACH, codes)
 
+    def test_separation_breach(self):
+        active = self.manager.evaluate(make_snapshot(separation_min_m=3.0))
+        codes = {a.code for a in active}
+        self.assertIn(AlarmCode.SEPARATION_BREACH, codes)
+
+    def test_separation_breach_not_raised_when_unknown(self):
+        # separation_min_m=None (default in make_snapshot) means "no data" —
+        # must never be treated as "zero distance = breach".
+        active = self.manager.evaluate(make_snapshot())
+        codes = {a.code for a in active}
+        self.assertNotIn(AlarmCode.SEPARATION_BREACH, codes)
+
+    def test_separation_breach_not_raised_when_not_flying(self):
+        # Parked aircraft sitting close together (e.g. on the ground before
+        # takeoff) must not trip this — it's a mid-air proximity alarm.
+        active = self.manager.evaluate(make_snapshot(is_flying=False, separation_min_m=1.0))
+        codes = {a.code for a in active}
+        self.assertNotIn(AlarmCode.SEPARATION_BREACH, codes)
+
+    def test_separation_ok_above_threshold(self):
+        active = self.manager.evaluate(make_snapshot(separation_min_m=50.0))
+        codes = {a.code for a in active}
+        self.assertNotIn(AlarmCode.SEPARATION_BREACH, codes)
+
     def test_alarm_serializes_to_expected_dict_shape(self):
         active = self.manager.evaluate(make_snapshot(gps_fix=False))
         payload = active[0].to_dict()

@@ -2,10 +2,13 @@
 # /debug/missions'ın döndürdüğü gömülü HTML/JS paneli — main.py'nin
 # eskiden içinde barındırdığı 220 satırlık string literal, saf mantık
 # içermediği için buraya taşındı. routes.py bunu olduğu gibi döndürür.
+#
+# UI dili: İngilizce (operatör talebi üzerine) — kod içi yorumlar Türkçe
+# kalmaya devam ediyor (bunlar UI değil, bu dosyanın kendi bakım notları).
 
 DEBUG_DASHBOARD_HTML = """<!doctype html>
-<html lang="tr"><head><meta charset="utf-8">
-<title>Mission Paket İzleyici</title>
+<html lang="en"><head><meta charset="utf-8">
+<title>Mission Packet Inspector</title>
 <style>
   body { font-family: ui-monospace, monospace; background:#0b0e14; color:#d7dde5; margin:0; padding:16px; }
   h1 { font-size:15px; color:#8ab4f8; margin:0 0 12px; }
@@ -58,40 +61,69 @@ DEBUG_DASHBOARD_HTML = """<!doctype html>
   .am-metrics-table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
   .am-metrics-table th, .am-metrics-table td { text-align:left; padding:3px 8px; border-bottom:1px solid #232838; }
   .am-metrics-table th { color:#8a94a6; font-weight:600; }
+  .pv-controls label.livetail { font-size:12px; color:#8a94a6; display:flex; align-items:center; gap:4px; cursor:pointer; }
+  .inject { border:1px solid #2a3040; border-radius:6px; margin-bottom:16px; padding:10px 14px; background:#12151d; }
+  .inject h2 { font-size:13px; color:#8ab4f8; margin:0 0 10px; }
+  .inject-grid { display:flex; gap:8px; align-items:flex-end; flex-wrap:wrap; }
+  .inject-grid label { display:flex; flex-direction:column; gap:2px; font-size:11px; color:#8a94a6; }
+  .inject-grid input, .inject-grid select { background:#1a1f2b; color:#d7dde5; border:1px solid #2a3040; border-radius:4px; padding:4px 8px; font-family:inherit; font-size:12px; width:90px; }
+  .inject-grid button { background:#1a1f2b; color:#d7dde5; border:1px solid #2a3040; border-radius:4px; padding:5px 12px; font-family:inherit; font-size:12px; cursor:pointer; }
+  .inject-result { font-size:12px; margin-top:8px; color:#8a94a6; }
+  .inject-result.ok { color:#4ade80; }
+  .inject-result.err { color:#f87171; }
+  .latency-sparkline { display:block; margin-top:8px; }
 </style></head>
 <body>
 <div class="topbar">
-  <h1>/plan paket izleyici — frontend'den gelen ham istekler (en yeni üstte, otomatik yenilenir)</h1>
-  <span class="capture-badge" id="capture-badge">Paket yakalama: …</span>
+  <h1>/plan packet inspector — raw requests from the frontend (newest on top, auto-refreshing)</h1>
+  <span class="capture-badge" id="capture-badge">Packet capture: …</span>
+</div>
+<div class="inject">
+  <h2>Send Test Mission — direct POST to /plan (no manual curl needed)</h2>
+  <div class="inject-grid">
+    <label>Start lat<input type="text" id="inj-start-lat" value="40.98"></label>
+    <label>Start lon<input type="text" id="inj-start-lon" value="29.02"></label>
+    <label>Goal lat<input type="text" id="inj-goal-lat" value="41.02"></label>
+    <label>Goal lon<input type="text" id="inj-goal-lon" value="29.15"></label>
+    <label>N<input type="number" id="inj-n" value="3" min="1" max="50"></label>
+    <label>Formation
+      <select id="inj-formation"><option>V</option><option>LINE</option><option>WALL</option><option>ECHELON</option></select>
+    </label>
+    <button id="inj-send">Send</button>
+  </div>
+  <div class="inject-result" id="inj-result"></div>
 </div>
 <div class="pv">
-  <h2>Paket İzleyici — WS ile gönderilen ham MAVLink alanları ve işlenmiş wire row</h2>
+  <h2>Packet Inspector — raw MAVLink fields and processed wire row sent over WS</h2>
   <div class="pv-controls">
-    <select id="pv-mission"><option value="">Mission seç…</option></select>
-    <button id="pv-load">Yükle</button>
-    <button id="pv-prev" disabled>&larr; Geri</button>
+    <select id="pv-mission"><option value="">Select mission…</option></select>
+    <button id="pv-load">Load</button>
+    <button id="pv-prev" disabled>&larr; Back</button>
     <span class="pv-counter" id="pv-counter">—</span>
-    <button id="pv-next" disabled>İleri &rarr;</button>
-    <input type="text" id="pv-ac-filter" placeholder="İHA id filtrele (ör. 3)" style="background:#1a1f2b;color:#d7dde5;border:1px solid #2a3040;border-radius:4px;padding:4px 10px;font-family:inherit;font-size:12px;width:150px;">
+    <button id="pv-next" disabled>Next &rarr;</button>
+    <input type="text" id="pv-ac-filter" placeholder="Filter by UAV id (e.g. 3)" style="background:#1a1f2b;color:#d7dde5;border:1px solid #2a3040;border-radius:4px;padding:4px 10px;font-family:inherit;font-size:12px;width:150px;">
+    <label class="livetail"><input type="checkbox" id="pv-livetail"> Live tail</label>
+    <button id="pv-export" disabled title="Download the loaded packet log as JSON">Download (JSON)</button>
   </div>
-  <div id="pv-body"><div id="empty">Henüz paket yüklenmedi…</div></div>
+  <div id="pv-body"><div id="empty">No packet loaded yet…</div></div>
+  <svg class="latency-sparkline" id="pv-latency" width="100%" height="40" viewBox="0 0 420 40" style="display:none"></svg>
 </div>
 <div class="pv">
-  <h2>Alarmlar &amp; Türetilmiş Metrikler — İHA başına risk skoru, pil/yakıt ve aktif alarmlar</h2>
+  <h2>Alarms &amp; Derived Metrics — per-aircraft risk score, battery/fuel and active alarms</h2>
   <div class="pv-controls">
-    <select id="am-mission"><option value="">Mission seç…</option></select>
-    <button id="am-load">Yükle</button>
+    <select id="am-mission"><option value="">Select mission…</option></select>
+    <button id="am-load">Load</button>
   </div>
-  <div id="am-body"><div id="empty">Henüz yüklenmedi…</div></div>
+  <div id="am-body"><div id="empty">Not loaded yet…</div></div>
 </div>
 <div class="filters">
-  <input type="text" id="f-search" placeholder="Mission id ara…">
-  <select id="f-status"><option value="">Tüm durumlar</option></select>
-  <select id="f-formation"><option value="">Tüm formasyonlar</option></select>
-  <label><input type="checkbox" id="f-alarms-only"> Sadece alarmlı</label>
+  <input type="text" id="f-search" placeholder="Search mission id…">
+  <select id="f-status"><option value="">All statuses</option></select>
+  <select id="f-formation"><option value="">All formations</option></select>
+  <label><input type="checkbox" id="f-alarms-only"> Alarms only</label>
   <span class="filter-count" id="f-count"></span>
 </div>
-<div id="list"><div id="empty">Henüz mission yok…</div></div>
+<div id="list"><div id="empty">No missions yet…</div></div>
 <script>
 function statusClass(s) {
   if (!s) return "st-other";
@@ -100,15 +132,15 @@ function statusClass(s) {
   return "st-other";
 }
 
-// Basit ekvidistant (enlem/boylam düz) projeksiyon — gerçek bir harita altlığı
-// YOK (bu araç tamamen offline/bağımlılıksız), sadece göreli geometriyi
-// (başlangıç/hedef/yasak bölge/hata noktaları) doğru ORANLARLA göstermek için
-// yeterli — küçük alanlarda (birkaç km) bozulma ihmal edilebilir.
+// Simple equirectangular (flat lat/lon) projection — there is no real map
+// basemap here (this tool is fully offline/dependency-free), it's only meant
+// to show the relative geometry (start/goal/restricted zone/failure points)
+// at correct PROPORTIONS — distortion over small areas (a few km) is negligible.
 function renderMapSVG(m) {
   const pts = []; // {lat, lon, kind, label}
-  if (m.start) pts.push({ lat: m.start.lat, lon: m.start.lon, kind: "start", label: "Başlangıç" });
-  if (m.goal) pts.push({ lat: m.goal.lat, lon: m.goal.lon, kind: "goal", label: "Hedef" });
-  (m.waypoints || []).forEach((wp, i) => pts.push({ lat: wp.lat, lon: wp.lon, kind: "wp", label: `Ara nokta ${i + 1}` }));
+  if (m.start) pts.push({ lat: m.start.lat, lon: m.start.lon, kind: "start", label: "Start" });
+  if (m.goal) pts.push({ lat: m.goal.lat, lon: m.goal.lon, kind: "goal", label: "Goal" });
+  (m.waypoints || []).forEach((wp, i) => pts.push({ lat: wp.lat, lon: wp.lon, kind: "wp", label: `Waypoint ${i + 1}` }));
   const zoneRings = (m.restricted_areas || []).map(z => z.points_lonlat.map(([lon, lat]) => ({ lat, lon })));
   zoneRings.forEach(ring => ring.forEach(p => pts.push({ ...p, kind: "zone" })));
   const failSegments = []; // [{a:{lat,lon}, b:{lat,lon}|null, kind, label}]
@@ -128,13 +160,13 @@ function renderMapSVG(m) {
   const padLat = Math.max((latMax - latMin) * 0.15, 0.0005);
   const padLon = Math.max((lonMax - lonMin) * 0.15, 0.0005);
   const W = 420, H = 300;
-  const cosLat = Math.cos((latMin + latMax) / 2 * Math.PI / 180); // boylam sıkışmasını kabaca telafi eder
+  const cosLat = Math.cos((latMin + latMax) / 2 * Math.PI / 180); // roughly compensates for longitude compression
   const lonSpan = (lonMax - lonMin + 2 * padLon) * cosLat || 1;
   const latSpan = (latMax - latMin + 2 * padLat) || 1;
   const scale = Math.min(W / lonSpan, H / latSpan);
   const ox = (W - lonSpan * scale) / 2, oy = (H - latSpan * scale) / 2;
   const px = lon => ox + ((lon - (lonMin - padLon)) * cosLat) * scale;
-  const py = lat => H - (oy + (lat - (latMin - padLat)) * scale); // lat yukarı = ekranda yukarı
+  const py = lat => H - (oy + (lat - (latMin - padLat)) * scale); // lat up = up on screen
 
   let svg = `<svg viewBox="0 0 ${W} ${H}" width="100%" style="max-width:520px;display:block">`;
   svg += `<rect x="0" y="0" width="${W}" height="${H}" fill="#0b0e14"/>`;
@@ -166,10 +198,10 @@ function renderMapSVG(m) {
   svg += "</svg>";
   return `<div class="mapwrap">${svg}
     <div class="maplegend">
-      <span><i class="dot" style="background:#4ade80"></i>Başlangıç</span>
-      <span><i class="dot" style="background:#f87171"></i>Hedef</span>
-      ${zoneRings.length ? '<span><i class="dot" style="background:#ff3b55"></i>Yasak bölge</span>' : ""}
-      ${failSegments.length ? '<span><i class="dot" style="background:#f59e0b"></i>Hata noktası (tırmanma/çarpışma)</span>' : ""}
+      <span><i class="dot" style="background:#4ade80"></i>Start</span>
+      <span><i class="dot" style="background:#f87171"></i>Goal</span>
+      ${zoneRings.length ? '<span><i class="dot" style="background:#ff3b55"></i>Restricted zone</span>' : ""}
+      ${failSegments.length ? '<span><i class="dot" style="background:#f59e0b"></i>Failure point (climb/collision)</span>' : ""}
     </div>
   </div>`;
 }
@@ -184,27 +216,27 @@ function alarmBadgeHtml(count, maxSeverity) {
   return `<span class="alarm-badge alarm-${maxSeverity || "INFO"}">⚠ ${count}</span>`;
 }
 
-// --- Paket yakalama durumu (state.py#DEBUG_PACKET_CAPTURE_ENABLED, /health
-// üzerinden) — sadece görüntüleme, buradan değiştirilemez (env var ile
-// kontrol edilir, backend yeniden başlatılmadan değişmez).
+// --- Packet capture status (state.py#DEBUG_PACKET_CAPTURE_ENABLED, via
+// /health) — display only, cannot be toggled from here (controlled by an
+// env var, doesn't change without a backend restart).
 async function refreshCaptureBadge() {
   try {
     const res = await fetch("/health");
     const data = await res.json();
     const badge = document.getElementById("capture-badge");
     const on = !!data.debug_packet_capture_enabled;
-    badge.textContent = `Paket yakalama: ${on ? "AÇIK" : "KAPALI"}`;
+    badge.textContent = `Packet capture: ${on ? "ON" : "OFF"}`;
     badge.className = `capture-badge ${on ? "capture-on" : "capture-off"}`;
   } catch (e) {
-    // sessizce yut — health bir anlığına erişilemez olabilir, badge eski
-    // değerinde kalır, sonraki refresh döngüsü düzeltir.
+    // swallow silently — /health may be briefly unreachable, badge keeps its
+    // last value, the next refresh cycle corrects it.
   }
 }
 
-// --- Paket İzleyici: seçilen mission'ın WS ile GERÇEKTEN gönderilen son N
-// paketini (ham İHA alanları + işlenmiş wire row) Prev/Next ile adım adım
-// gezmek için. /debug/missions/{mission_id}/packets'ten çeker, mevcut
-// refresh() döngüsüne dokunmaz (bağımsız, kendi state'i var).
+// --- Packet Inspector: step through the last N packets a mission's WS
+// ACTUALLY sent (raw UAV fields + processed wire row) with Prev/Next.
+// Fetches from /debug/missions/{mission_id}/packets, independent of the
+// main refresh() loop (its own state).
 let pvPackets = [];
 let pvIndex = 0;
 
@@ -214,7 +246,7 @@ function pvRenderCurrent() {
   const prevBtn = document.getElementById("pv-prev");
   const nextBtn = document.getElementById("pv-next");
   if (!pvPackets.length) {
-    body.innerHTML = '<div id="empty">Bu mission için henüz yakalanmış paket yok…</div>';
+    body.innerHTML = '<div id="empty">No packets captured yet for this mission…</div>';
     counter.textContent = "—";
     prevBtn.disabled = true; nextBtn.disabled = true;
     return;
@@ -222,28 +254,48 @@ function pvRenderCurrent() {
   prevBtn.disabled = pvIndex <= 0;
   nextBtn.disabled = pvIndex >= pvPackets.length - 1;
   const pkt = pvPackets[pvIndex];
-  const t = new Date(pkt.t * 1000).toLocaleTimeString("tr-TR", { hour12: false });
+  const t = new Date(pkt.t * 1000).toLocaleTimeString("en-GB", { hour12: false });
   const sizeLabel = formatBytes(pkt.bytes);
-  counter.textContent = `Paket ${pvIndex + 1} / ${pvPackets.length} — ${t}${sizeLabel ? " · " + sizeLabel : ""}`;
-  // İHA id filtresi — boşsa tüm uçaklar gösterilir, doluysa sadece o id'yle
-  // eşleşen kart görünür kalır (kartlar hâlâ DOM'da, sadece gizli — Prev/
-  // Next arasında filtre input'unu her seferinde yeniden okumaya gerek yok).
+  counter.textContent = `Packet ${pvIndex + 1} / ${pvPackets.length} — ${t}${sizeLabel ? " · " + sizeLabel : ""}`;
+  // UAV id filter — empty shows every aircraft, otherwise only the matching
+  // card stays visible (cards stay in the DOM, just hidden — no need to
+  // re-read the filter input on every Prev/Next).
   const acFilter = document.getElementById("pv-ac-filter").value.trim();
   body.innerHTML = pkt.aircraft.map(ac => `
     <div class="pv-ac${acFilter && String(ac.aircraftId) !== acFilter ? " pv-ac-hidden" : ""}">
-      <div class="pv-ac-title">İHA #${ac.aircraftId}</div>
+      <div class="pv-ac-title">UAV #${ac.aircraftId}</div>
       <div class="pv-cols">
         <div>
-          <h3>Ham MAVLink alanları</h3>
+          <h3>Full simulated state (raw)</h3>
           <pre>${JSON.stringify(ac.raw, null, 2)}</pre>
         </div>
         <div>
-          <h3>Wire row (işlenmiş)</h3>
+          <h3>Wire row (processed)</h3>
           <pre>${JSON.stringify(ac.wireRow, null, 2)}</pre>
         </div>
       </div>
-      <div class="pv-ac-bytes">Bu uçağın 3 frame'i (GLOBAL_POSITION_INT+SYS_STATUS+BATTERY_STATUS): ${ac.bytes == null ? "—" : formatBytes(ac.bytes) + ` (${ac.bytes} bayt)`}</div>
+      <div class="pv-ac-bytes">This aircraft's 3 frames (GLOBAL_POSITION_INT+SYS_STATUS+BATTERY_STATUS): ${ac.bytes == null ? "—" : formatBytes(ac.bytes) + ` (${ac.bytes} bytes)`}</div>
     </div>`).join("");
+  document.getElementById("pv-export").disabled = false;
+  pvRenderLatencySparkline();
+}
+
+// Draws the REAL wall-clock gap between consecutive packets (pkt.t, seconds)
+// — makes it visually obvious whether the tick cadence (expected
+// ~TELEMETRY_TICK_S) stays constant or whether the WS backed up/spiked.
+// DISPLAY ONLY — computes no threshold/alarm.
+function pvRenderLatencySparkline() {
+  const svg = document.getElementById("pv-latency");
+  if (pvPackets.length < 3) { svg.style.display = "none"; return; }
+  const deltasMs = [];
+  for (let i = 1; i < pvPackets.length; i++) deltasMs.push((pvPackets[i].t - pvPackets[i - 1].t) * 1000);
+  const maxMs = Math.max(...deltasMs, 1);
+  const W = 420, H = 40, stepX = W / (deltasMs.length - 1 || 1);
+  const points = deltasMs.map((d, i) => `${(i * stepX).toFixed(1)},${(H - (d / maxMs) * (H - 4) - 2).toFixed(1)}`).join(" ");
+  svg.style.display = "block";
+  svg.innerHTML = `
+    <polyline points="${points}" fill="none" stroke="#8ab4f8" stroke-width="1.5"/>
+    <text x="2" y="10" fill="#8a94a6" font-size="9">tick interval (ms) · max ${maxMs.toFixed(0)}ms</text>`;
 }
 
 async function pvLoad() {
@@ -252,7 +304,7 @@ async function pvLoad() {
   const res = await fetch(`/debug/missions/${missionId}/packets`);
   const data = await res.json();
   pvPackets = data.packets || [];
-  pvIndex = pvPackets.length ? pvPackets.length - 1 : 0; // en yeni paketten başla
+  pvIndex = pvPackets.length ? pvPackets.length - 1 : 0; // start from the newest packet
   pvRenderCurrent();
 }
 
@@ -261,33 +313,86 @@ document.getElementById("pv-prev").addEventListener("click", () => { if (pvIndex
 document.getElementById("pv-next").addEventListener("click", () => { if (pvIndex < pvPackets.length - 1) { pvIndex++; pvRenderCurrent(); } });
 document.getElementById("pv-ac-filter").addEventListener("input", () => { if (pvPackets.length) pvRenderCurrent(); });
 
+// Live tail — while checked, reloads the selected mission roughly every 1s
+// and auto-jumps to the newest packet (no need to keep clicking Load).
+// Doesn't touch the existing Prev/Next/filter logic, just layers on top.
+let pvLiveTailTimer = null;
+document.getElementById("pv-livetail").addEventListener("change", (e) => {
+  if (pvLiveTailTimer) { clearInterval(pvLiveTailTimer); pvLiveTailTimer = null; }
+  if (e.target.checked) pvLiveTailTimer = setInterval(pvLoad, 1000);
+});
+
+document.getElementById("pv-export").addEventListener("click", () => {
+  if (!pvPackets.length) return;
+  const missionId = document.getElementById("pv-mission").value || "mission";
+  const blob = new Blob([JSON.stringify(pvPackets, null, 2)], { type: "application/json" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = `${missionId}-packets.json`;
+  a.click();
+  URL.revokeObjectURL(url);
+});
+
+// Send Test Mission — POSTs directly to /plan, for a quick mission dispatch
+// without curl. Calls the EXACT SAME endpoint as the real flight command
+// flow (the frontend's dispatchToBackend) — just a convenient trigger from
+// this page, not a separate path/logic.
+document.getElementById("inj-send").addEventListener("click", async () => {
+  const result = document.getElementById("inj-result");
+  const num = id => Number(document.getElementById(id).value);
+  const payload = {
+    start: { lat: num("inj-start-lat"), lon: num("inj-start-lon"), alt: 300 },
+    goal: { lat: num("inj-goal-lat"), lon: num("inj-goal-lon"), alt: 300 },
+    N: Math.max(1, Math.min(50, Math.round(num("inj-n")) || 1)),
+    formation: document.getElementById("inj-formation").value,
+  };
+  result.textContent = "Sending…";
+  result.className = "inject-result";
+  try {
+    const res = await fetch("/plan", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+    result.textContent = `Mission ${data.mission_id} — ${data.status}`;
+    result.className = "inject-result ok";
+    refresh();
+  } catch (err) {
+    result.textContent = `Error: ${err.message}`;
+    result.className = "inject-result err";
+  }
+});
+
 function missionSelectOptions(sel, missions) {
   const current = sel.value;
   const ids = missions.map(m => m.mission_id);
-  sel.innerHTML = '<option value="">Mission seç…</option>' + ids.map(id => `<option value="${id}">${id}</option>`).join("");
+  sel.innerHTML = '<option value="">Select mission…</option>' + ids.map(id => `<option value="${id}">${id}</option>`).join("");
   if (ids.includes(current)) sel.value = current;
 }
 function pvSyncMissionOptions(missions) { missionSelectOptions(document.getElementById("pv-mission"), missions); }
 function amSyncMissionOptions(missions) { missionSelectOptions(document.getElementById("am-mission"), missions); }
 
-// --- Alarmlar & Türetilmiş Metrikler: seçilen mission için mevcut
-// GET /alarms/{id} (aktif alarmlar, aircraftId etiketli) ve
-// GET /plan/telemetry-extra/{id} (riskScore/batteryMinutesRemaining/
-// fuelRangeKm, İHA başına) uç noktalarını birlikte çeker. Paket
-// İzleyici'yle AYNI desen (elle Yükle, kendi bağımsız state'i) —
-// refresh()'in 1.5sn'lik list.innerHTML değişimi bu bölüme dokunmaz.
+// --- Alarms & Derived Metrics: fetches GET /alarms/{id} (active alarms,
+// tagged by aircraftId) and GET /plan/telemetry-extra/{id}
+// (riskScore/batteryMinutesRemaining/fuelRangeKm, per aircraft) together for
+// the selected mission. SAME pattern as the Packet Inspector (manual Load,
+// its own independent state) — refresh()'s 1.5s list.innerHTML replace
+// never touches this section.
 async function amLoad() {
   const missionId = document.getElementById("am-mission").value;
   const body = document.getElementById("am-body");
   if (!missionId) return;
-  body.innerHTML = "Yükleniyor…";
+  body.innerHTML = "Loading…";
   try {
     const [alarmsRes, metricsRes] = await Promise.all([
       fetch(`/alarms/${missionId}`),
       fetch(`/plan/telemetry-extra/${missionId}`),
     ]);
     if (!alarmsRes.ok || !metricsRes.ok) {
-      body.innerHTML = '<div id="empty">Mission bulunamadı veya henüz hazır değil.</div>';
+      body.innerHTML = '<div id="empty">Mission not found or not ready yet.</div>';
       return;
     }
     const alarmsData = await alarmsRes.json();
@@ -303,30 +408,31 @@ async function amLoad() {
           <span>${a.code}</span>
           <span style="color:#8a94a6">${a.message}</span>
         </div>`).join("")
-      : '<div style="color:#8a94a6;font-size:12px;">Aktif alarm yok.</div>';
+      : '<div style="color:#8a94a6;font-size:12px;">No active alarms.</div>';
 
     const metricsRows = aircraft.map(ac => `
       <tr>
         <td>#${ac.aircraftId}</td>
         <td>${ac.riskScore}</td>
-        <td>${ac.batteryMinutesRemaining} dk</td>
+        <td>${ac.batteryMinutesRemaining} min</td>
         <td>${ac.fuelRangeKm} km</td>
       </tr>`).join("");
     const metricsHtml = aircraft.length
-      ? `<table class="am-metrics-table"><thead><tr><th>İHA</th><th>Risk skoru</th><th>Pil (RTB'ye kalan)</th><th>Yakıt menzili</th></tr></thead><tbody>${metricsRows}</tbody></table>`
-      : '<div style="color:#8a94a6;font-size:12px;">Metrik yok.</div>';
+      ? `<table class="am-metrics-table"><thead><tr><th>UAV</th><th>Risk score</th><th>Battery (until RTB)</th><th>Fuel range</th></tr></thead><tbody>${metricsRows}</tbody></table>`
+      : '<div style="color:#8a94a6;font-size:12px;">No metrics.</div>';
 
-    body.innerHTML = `<h3 style="font-size:11px;color:#8a94a6;margin:4px 0;">Aktif alarmlar</h3>${alarmsHtml}<h3 style="font-size:11px;color:#8a94a6;margin:10px 0 4px;">Türetilmiş metrikler</h3>${metricsHtml}`;
+    body.innerHTML = `<h3 style="font-size:11px;color:#8a94a6;margin:4px 0;">Active alarms</h3>${alarmsHtml}<h3 style="font-size:11px;color:#8a94a6;margin:10px 0 4px;">Derived metrics</h3>${metricsHtml}`;
   } catch (e) {
-    body.innerHTML = '<div id="empty">Yüklenemedi.</div>';
+    body.innerHTML = '<div id="empty">Failed to load.</div>';
   }
 }
 document.getElementById("am-load").addEventListener("click", amLoad);
 
-// Durum/formasyon <select> seçeneklerini GÖRÜLEN TÜM mission'lardan (filtre
-// UYGULANMADAN önce) üretir — aksi halde bir filtre uygulandığı an diğer
-// filtrelerin seçenekleri daralır/kaybolur (kötü UX: "neden READY seçeneği
-// artık yok?"). Sadece değer değiştiyse DOM'a dokunur (seçili değeri korur).
+// Populates the status/formation <select> options from EVERY mission SEEN
+// (before any filter is applied) — otherwise, the moment one filter is
+// applied, the other filters' own options shrink/disappear (bad UX: "why is
+// READY not an option anymore?"). Only touches the DOM if the value set
+// actually changed (keeps the selected value).
 function syncFilterOptions(missions) {
   const statusSel = document.getElementById("f-status");
   const formationSel = document.getElementById("f-formation");
@@ -366,27 +472,29 @@ async function refresh() {
   syncFilterOptions(data.missions);
   const list = document.getElementById("list");
   const filtered = applyFilters(data.missions);
-  document.getElementById("f-count").textContent = `${filtered.length} / ${data.missions.length} mission gösteriliyor`;
-  if (!data.missions.length) { list.innerHTML = '<div id="empty">Henüz mission yok…</div>'; return; }
-  if (!filtered.length) { list.innerHTML = '<div id="empty">Filtreyle eşleşen mission yok…</div>'; return; }
+  document.getElementById("f-count").textContent = `${filtered.length} / ${data.missions.length} missions shown`;
+  if (!data.missions.length) { list.innerHTML = '<div id="empty">No missions yet…</div>'; return; }
+  if (!filtered.length) { list.innerHTML = '<div id="empty">No missions match the filter…</div>'; return; }
   const openIds = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.id));
   list.innerHTML = filtered.map(m => {
-    const t = new Date(m.received_at * 1000).toLocaleTimeString("tr-TR", { hour12: false });
+    const t = new Date(m.received_at * 1000).toLocaleTimeString("en-GB", { hour12: false });
     const openAttr = openIds.has(m.mission_id) ? "open" : "";
     const reqSize = formatBytes(m.request_bytes);
     const routeSize = formatBytes(m.route_packet_bytes);
-    // "yolu kaç saniyede bulup gönderdi" — POST /plan alınma anıyla mission'ın
-    // READY/FAILED'e ulaştığı an arasındaki fark (bkz. routes.py#api_debug_missions_data).
-    // Mission hâlâ planlanıyorsa (henüz terminal duruma ulaşmadıysa) "…" gösterilir.
+    // "how many seconds did it take to find and send the route" — the gap
+    // between the moment POST /plan was received and the moment the mission
+    // reached READY/FAILED (see routes.py#api_debug_missions_data). Shows
+    // "…" while the mission is still planning (hasn't reached a terminal
+    // state yet).
     const durationLabel = m.planning_duration_seconds == null
-      ? (m.status === "ACCEPTED" || m.status === "BUILDING_ENVIRONMENT" || m.status === "PLANNING_GLOBAL_PATH" ? "planlanıyor…" : null)
+      ? (m.status === "ACCEPTED" || m.status === "BUILDING_ENVIRONMENT" || m.status === "PLANNING_GLOBAL_PATH" ? "planning…" : null)
       : `${m.planning_duration_seconds.toFixed(2)}s`;
     return `<details class="mission" data-id="${m.mission_id}" ${openAttr}>
       <summary>
         <span class="id">${m.mission_id}</span>
         <span class="status ${statusClass(m.status)}">${m.status}</span>
         ${alarmBadgeHtml(m.alarm_count, m.alarm_max_severity)}
-        <span class="meta">${t} · N=${m.N} · ${m.formation} · wp=${m.waypoints.length}${m.restricted_areas ? " · yasak bölge=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ÇEMBER r=" + m.orbit_radius_m + "m" : ""} · istek=${reqSize}${routeSize ? " · rota paketi=" + routeSize : ""}${durationLabel ? " · planlama süresi=" + durationLabel : ""}</span>
+        <span class="meta">${t} · N=${m.N} · ${m.formation} · wp=${m.waypoints.length}${m.restricted_areas ? " · restricted zones=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ORBIT r=" + m.orbit_radius_m + "m" : ""} · request=${reqSize}${routeSize ? " · route packet=" + routeSize : ""}${durationLabel ? " · planning time=" + durationLabel : ""}</span>
       </summary>
       ${renderMapSVG(m)}
       <pre>${JSON.stringify(m, null, 2).replace(/</g, "&lt;")}</pre>

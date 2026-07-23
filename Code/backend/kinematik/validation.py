@@ -26,3 +26,6 @@ def validate_mission_payload(payload: MissionPayload):
             raise ValueError(f"{label} koordinati gecersiz lat/lon araliginda.")
         if not math.isfinite(point.alt):
             raise ValueError(f"{label} irtifasi sonlu bir sayi olmali.")
+    if payload.mission_ceiling_msl is not None:
+        if not math.isfinite(payload.mission_ceiling_msl) or payload.mission_ceiling_msl <= 0:
+            raise ValueError("Gorev irtifa tavani (mission_ceiling_msl) pozitif ve sonlu bir sayi olmali.")

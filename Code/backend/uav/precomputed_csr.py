@@ -170,7 +170,7 @@ class PrecomputedCSRCatalog:
     3.0 spike'inin test ettigi maliyet kazaniminin korunmasi icindir.
     """
 
-    def __init__(self, directory: str | Path, max_open_artifacts: int = 2):
+    def __init__(self, directory: str | Path, max_open_artifacts: int = 4):
         self.directory = Path(directory)
         if max_open_artifacts <= 0:
             raise ValueError("max_open_artifacts pozitif olmali")

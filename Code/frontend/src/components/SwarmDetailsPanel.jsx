@@ -166,11 +166,31 @@ export default function SwarmDetailsPanel({
   );
 }
 
+// Same crit/warn threshold convention as UnitDetailsPanel.jsx's batClass/
+// sigClass — kept local rather than shared since the two components render
+// wildly different layouts (a compact grid card vs. a full telemetry panel)
+// and coupling them for two three-line functions isn't worth the indirection.
+function levelClass(value, warnBelow, critBelow) {
+  return Number.isFinite(value) ? (value < critBelow ? "crit" : value < warnBelow ? "warn" : "") : "";
+}
+
 function SwarmAircraftCard({
   unit, selected, inspected, onInspect, isLeader, isBackupLeader, onSetLeader, onSetBackupLeader, onRemove,
 }) {
+  const battery = Number(unit.battery);
+  const signal = Number(unit.signalStrength);
+  const batClass = levelClass(battery, 40, 20);
+  const sigClass = levelClass(signal, 50, 30);
+  const cardClass = [
+    "swarm-popup__aircraft",
+    selected && "is-selected",
+    inspected && "is-inspected",
+    isLeader && "is-leader",
+    isBackupLeader && "is-backup-leader",
+  ].filter(Boolean).join(" ");
+
   return (
-    <div className={`swarm-popup__aircraft ${selected ? "is-selected" : ""} ${inspected ? "is-inspected" : ""}`}>
+    <div className={cardClass}>
       <button
         type="button"
         className="swarm-popup__aircraft-clickzone"
@@ -179,22 +199,27 @@ function SwarmAircraftCard({
         title={`Open ${unit.name} telemetry`}
       >
         <span className={`swarm-popup__aircraft-status ${unit.moving ? "moving" : "idle"} ${unit.rtb ? "rtb" : ""}`}/>
-        <span className="swarm-popup__aircraft-name">
-          {isLeader && <Icon name="check" size={10} title="Leader"/>} {unit.name}
+        <span className="swarm-popup__aircraft-identity">
+          <span className="swarm-popup__aircraft-name">{unit.name}</span>
+          {isLeader && <span className="swarm-popup__aircraft-rank swarm-popup__aircraft-rank--leader" title="Leader"><Icon name="check" size={8}/>LEAD</span>}
+          {isBackupLeader && <span className="swarm-popup__aircraft-rank swarm-popup__aircraft-rank--backup" title="Backup leader">BKP</span>}
         </span>
-        <span className="swarm-popup__aircraft-tail">{unit.tailNumber}{isBackupLeader ? " · backup leader" : ""}</span>
+        <span className="swarm-popup__aircraft-tail">{unit.tailNumber}</span>
         <span className="swarm-popup__aircraft-metrics">
-          <span>{Math.round(unit.battery)}%</span>
-          <span>RSSI {unit.signalStrength}</span>
+          <span className={`swarm-popup__aircraft-metric ${batClass}`}>
+            <span className="swarm-popup__aircraft-meter"><i style={{ width: `${Math.max(0, Math.min(100, battery || 0))}%` }}/></span>
+            {Number.isFinite(battery) ? `${Math.round(battery)}%` : "—"}
+          </span>
+          <span className={`swarm-popup__aircraft-metric ${sigClass}`}>RSSI {Number.isFinite(signal) ? Math.round(signal) : "—"}</span>
         </span>
       </button>
-      {(onSetLeader || onRemove) && (
+      {(onSetLeader || onSetBackupLeader || onRemove) && (
         <div className="swarm-popup__aircraft-actions">
-          {onSetLeader && (
-            <button type="button" className="cmd-btn ghost" disabled={isLeader} onClick={onSetLeader} title="Set as leader">Leader</button>
+          {onSetLeader && !isLeader && (
+            <button type="button" className="cmd-btn ghost" onClick={onSetLeader} title="Set as leader">Leader</button>
           )}
-          {onSetBackupLeader && (
-            <button type="button" className="cmd-btn ghost" disabled={isBackupLeader} onClick={onSetBackupLeader} title="Set as backup leader">Backup</button>
+          {onSetBackupLeader && !isBackupLeader && (
+            <button type="button" className="cmd-btn ghost" onClick={onSetBackupLeader} title="Set as backup leader">Backup</button>
           )}
           {onRemove && (
             <button type="button" className="cmd-btn ghost swarm-popup__aircraft-remove" onClick={onRemove} title="Remove from swarm">

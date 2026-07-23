@@ -83,7 +83,7 @@ export default function SwarmSwapModal({ sourceAc, candidates, onPreviewChange, 
           )}
         </div>
         <div className="modal-footer">
-          <button className="btn" onClick={handleClose}>Cancel</button>
+          <button className="btn subtle" onClick={handleClose}>Cancel</button>
           <button className="btn danger" disabled={!candidateId || !confirmed} onClick={handleConfirm}>
             Swap
           </button>

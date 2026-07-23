@@ -20,6 +20,12 @@
              MAVLink v2 UDP peer standing in for hardware/SITL, for testing
              the gateway without either.
 
+    Before each service starts, this script force-stops whatever process is
+    already bound to that service's port (backend 8000, frontend 5173,
+    gateway 8765/TCP + 14550/UDP) - a crashed window or a leftover process
+    from a previous run otherwise fails the new one with a socket-in-use
+    error (WinError 10013/10048) that gives no hint why.
+
 .PARAMETER Gateway
     Also start the MAVLink gateway (ws://127.0.0.1:8765).
 
@@ -62,6 +68,43 @@ function Start-DevWindow {
     Start-Process -FilePath "powershell.exe" -ArgumentList @("-NoExit", "-Command", $inner) | Out-Null
 }
 
+# Kills whatever is already LISTENING on $Port before we start a service on
+# it - a leftover process from a previous run (crashed window, a manual
+# uvicorn/vite invocation, a debug session) otherwise fails the new one with
+# a socket-in-use error (WinError 10013/10048) that gives no hint why.
+function Stop-ProcessOnPort {
+    param([int]$Port)
+    $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
+    foreach ($ownerPid in ($conns | Select-Object -ExpandProperty OwningProcess -Unique)) {
+        if ($ownerPid -eq $PID) { continue }
+        try {
+            $proc = Get-Process -Id $ownerPid -ErrorAction Stop
+            Write-Host "  Port $Port is in use by $($proc.ProcessName) (PID $ownerPid) - stopping it."
+            Stop-Process -Id $ownerPid -Force -Confirm:$false -ErrorAction Stop
+        } catch {
+            Write-Host "  Port $Port is in use by PID $ownerPid but it could not be stopped: $($_.Exception.Message)"
+        }
+    }
+}
+
+# UDP counterpart - the gateway's default GATEWAY_VEHICLES=udpin:127.0.0.1:14550
+# binds a UDP socket, which a leftover gateway process (or a stray
+# fake_vehicle.py test run) can hold onto the same way a TCP listener can.
+function Stop-ProcessOnUdpPort {
+    param([int]$Port)
+    $conns = Get-NetUDPEndpoint -LocalPort $Port -ErrorAction SilentlyContinue
+    foreach ($ownerPid in ($conns | Select-Object -ExpandProperty OwningProcess -Unique)) {
+        if ($ownerPid -eq $PID) { continue }
+        try {
+            $proc = Get-Process -Id $ownerPid -ErrorAction Stop
+            Write-Host "  UDP port $Port is in use by $($proc.ProcessName) (PID $ownerPid) - stopping it."
+            Stop-Process -Id $ownerPid -Force -Confirm:$false -ErrorAction Stop
+        } catch {
+            Write-Host "  UDP port $Port is in use by PID $ownerPid but it could not be stopped: $($_.Exception.Message)"
+        }
+    }
+}
+
 # Preflight: fail fast with a clear fix rather than a confusing error in a
 # spawned window the user has to go find.
 $backendVenvPython = Join-Path $root "Code\backend\.venv\Scripts\python.exe"
@@ -87,15 +130,19 @@ if ($Gateway) {
 }
 
 Write-Host "Starting kinematik backend on http://127.0.0.1:8000 ..."
+Stop-ProcessOnPort -Port 8000
 Start-DevWindow -Title "kinematik backend" -WorkingDirectory (Join-Path $root "Code\backend\kinematik") `
     -Command "..\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000"
 
 Write-Host "Starting frontend dev server ..."
+Stop-ProcessOnPort -Port 5173
 Start-DevWindow -Title "frontend" -WorkingDirectory (Join-Path $root "Code\frontend") `
     -Command "npm run dev"
 
 if ($Gateway) {
     Write-Host "Starting MAVLink gateway on ws://127.0.0.1:8765 ..."
+    Stop-ProcessOnPort -Port 8765
+    Stop-ProcessOnUdpPort -Port 14550
     Start-DevWindow -Title "mavlink gateway" -WorkingDirectory (Join-Path $root "Code\gateway") `
         -Command ".venv\Scripts\python.exe main.py"
 }

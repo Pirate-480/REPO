@@ -3,9 +3,16 @@ import * as Cesium from "cesium";
 const WEB_MERCATOR_MAX_LATITUDE = 85.05112878;
 const TILE_SIZE_PX = 256;
 const DEFAULT_MARGIN_TILES = 1;
-const DEFAULT_MAX_TILES_PER_LEVEL = 80;
-const DEFAULT_MAX_TOTAL_TILES = 160;
-const MAX_REMEMBERED_PREWARM_URLS = 2400;
+// Prefetch is plain CPU-heap bookkeeping (a Set of already-requested URLs
+// plus in-flight Image() decode requests) — not VRAM-bound like Cesium's own
+// tileCacheSize, so there's real room to prefetch more aggressively for
+// smoother panning before these tiles are actually needed on-screen. Pushed
+// further on operator request — a remembered URL is a short string (tens of
+// bytes), so even 9600 of them is a rounding error in RAM terms; the actual
+// limiting factor at this level is prefetch request concurrency, not memory.
+const DEFAULT_MAX_TILES_PER_LEVEL = 320;
+const DEFAULT_MAX_TOTAL_TILES = 640;
+const MAX_REMEMBERED_PREWARM_URLS = 9600;
 const CAMERA_WIDTH_FALLBACK = 1024;
 
 const prewarmedUrls = new Map();

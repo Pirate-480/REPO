@@ -4,6 +4,7 @@
 # nesnesine burada değil, main.py'de app.include_router(router) ile bağlanır.
 import asyncio
 import json
+import math
 import threading
 import time
 import uuid
@@ -18,6 +19,7 @@ from debug_dashboard import DEBUG_DASHBOARD_HTML
 from mavlink_codec import capture_swarm_packet_snapshot, encode_swarm_mavlink_batch
 from mission_tasks import plan_mission_task
 from models import MissionPayload, ReformPayload
+from physics import propulsion_power_w
 import uav_adapter
 from validation import validate_mission_payload
 
@@ -71,6 +73,7 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
 async def api_health():
     return {
         "status": "ok",
+        "build": state.BACKEND_BUILD,
         "active_missions": len(state.active_missions),
         "route_packets": len(state.mission_route_packets),
         "debug_packet_capture_enabled": state.DEBUG_PACKET_CAPTURE_ENABLED,
@@ -81,6 +84,57 @@ async def api_health():
             "store": str(uav_adapter.STORE_PATH),
             "store_exists": uav_adapter.STORE_PATH.exists(),
         },
+    }
+
+
+@router.get("/sim/time")
+async def api_sim_time_get():
+    return dict(state.sim_clock)
+
+
+@router.post("/sim/time")
+async def api_sim_time_set(payload: dict):
+    """Sim hız çarpanı (0.1x-50x) ve pause kontrolü — bkz. simulation.py#
+    simulation_loop. Örn: {"scale": 20} veya {"paused": true}. Tüm
+    mission'ları etkiler."""
+    scale = payload.get("scale")
+    paused = payload.get("paused")
+    if scale is not None:
+        try:
+            scale = float(scale)
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="scale sonlu bir sayi olmali.")
+        if not math.isfinite(scale) or scale <= 0:
+            raise HTTPException(status_code=400, detail="scale pozitif sonlu bir sayi olmali.")
+        state.sim_clock["scale"] = min(max(scale, state.SIM_TIME_SCALE_MIN), state.SIM_TIME_SCALE_MAX)
+    if paused is not None:
+        state.sim_clock["paused"] = bool(paused)
+    return dict(state.sim_clock)
+
+
+@router.post("/debug/inject/{mission_id}")
+async def api_debug_inject(mission_id: str, payload: dict):
+    """Demo arıza enjeksiyonu — bkz. SwarmEngine.inject_fault. Body:
+    {"aircraft_id": 2, "failure": "MOTOR_FAILURE" | "GPS_LOSS" |
+     "BATTERY_DROP" | "CLEAR", "value": 12.0 (ops., BATTERY_DROP yüzdesi)}.
+    Alarm sistemi (alarms/) enjekte edilen arızayı GERÇEK telemetri
+    sinyalleri üzerinden kendisi tespit eder — alarm burada elle üretilmez."""
+    swarm = state.active_missions.get(mission_id)
+    if swarm is None:
+        raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    try:
+        swarm.inject_fault(
+            int(payload.get("aircraft_id", 0)),
+            str(payload.get("failure", "")),
+            payload.get("value"),
+        )
+    except (TypeError, ValueError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    return {
+        "mission_id": mission_id,
+        "aircraft_id": int(payload.get("aircraft_id", 0)),
+        "failure": payload.get("failure"),
+        "status": "injected",
     }
 
 
@@ -192,6 +246,51 @@ async def api_debug_mission_packets(mission_id: str):
     if not log:
         return {"mission_id": mission_id, "packets": []}
     return {"mission_id": mission_id, "packets": list(log)}
+
+
+def _physics_snapshot(uav) -> dict:
+    """MAVLink telemetrisinin (ve /debug/missions/{id}/packets'in) hiç
+    göstermediği ARA fizik durumu — roll/pitch/gamma/alpha ayrı ayrı
+    görülebildiği için pitch'in gamma ile AYNI ŞEY olmadığı (bkz.
+    angle_of_attack_rad) burada doğrudan doğrulanabilir."""
+    return {
+        "speed_mps": round(float(uav.speed), 3),
+        "altitude_m": round(float(uav.z), 2),
+        "vz_mps": round(float(uav.vz_mps), 3),
+        "roll_deg": round(math.degrees(uav.roll), 3),
+        "pitch_deg": round(math.degrees(uav.pitch), 3),
+        "flight_path_angle_deg": round(math.degrees(uav.flight_path_angle), 3),
+        "angle_of_attack_deg": round(math.degrees(uav.angle_of_attack), 3),
+        "yaw_deg": round(math.degrees(uav.yaw), 3),
+        "yaw_rate_deg_s": round(math.degrees(uav.yaw_rate), 3),
+        "path_curvature_ahead_rad_m": round(float(uav.path_curvature_ahead), 6),
+        "propulsion_power_w": round(propulsion_power_w(uav.speed, uav.vz_mps, uav.roll), 1),
+        "fuel_rate_pct_s": round(float(uav.fuel_rate_pct_s), 5),
+        "motor_rpm": round(float(uav.motor_rpm), 0),
+        "battery_pct": round(float(uav.battery), 2),
+        "fuel_pct": round(float(uav.fuel), 2),
+        "separation_min_m": round(float(uav.separation_min_m), 1) if uav.separation_min_m is not None else None,
+        "status": uav.status,
+    }
+
+
+@router.get("/debug/missions/{mission_id}/physics")
+async def api_debug_mission_physics(mission_id: str):
+    """O anki lider + tüm İHA'ların ara kinematik/enerji durumu — SADECE
+    teşhis amaçlı, hiçbir uçuş/planlama mantığını etkilemez (bkz.
+    _physics_snapshot). Aktif olmayan mission_id için 404 döner."""
+    swarm = state.active_missions.get(mission_id)
+    if swarm is None:
+        raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    return {
+        "mission_id": mission_id,
+        "t": time.time(),
+        "leader": _physics_snapshot(swarm.center_uav),
+        "aircraft": [
+            {"aircraftId": i + 1, **_physics_snapshot(uav)}
+            for i, uav in enumerate(swarm.uavs)
+        ],
+    }
 
 
 # ==============================================================================

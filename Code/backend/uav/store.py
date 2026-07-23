@@ -280,7 +280,7 @@ class CSRStore:
             order = np.argsort(packed)
             cached = (packed[order], order.astype(np.int32))
             key_cache[key] = cached
-            if len(key_cache) > 16:
+            if len(key_cache) > 64:
                 key_cache.popitem(last=False)
             return cached
 

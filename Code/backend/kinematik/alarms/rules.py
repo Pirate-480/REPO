@@ -126,6 +126,26 @@ class GeofenceBreachRule(AlarmRule):
         return "Aircraft has left the permitted operating area"
 
 
+class SeparationBreachRule(AlarmRule):
+    code = AlarmCode.SEPARATION_BREACH
+    severity = AlarmSeverity.CRITICAL
+
+    def __init__(self, min_separation_m: float = cfg.SEPARATION_MIN_M):
+        self.min_separation_m = min_separation_m
+
+    def check(self, telemetry: TelemetrySnapshot) -> bool:
+        # separation_min_m None ise ("veri yok" — tek ucak, ya da henuz
+        # ucmuyor) kural atlar; sadece is_flying'de anlamli bir sinyaldir.
+        return (
+            telemetry.is_flying
+            and telemetry.separation_min_m is not None
+            and telemetry.separation_min_m < self.min_separation_m
+        )
+
+    def message(self, telemetry: TelemetrySnapshot) -> str:
+        return f"Aircraft within {self.min_separation_m:.0f}m of another aircraft"
+
+
 # Yeni bir alarm eklerken: yeni AlarmRule alt sinifini yaz, asagidaki listeye
 # ekle — AlarmManager'in veya diger kurallarin degismesi GEREKMEZ.
 DEFAULT_RULES: list[AlarmRule] = [
@@ -137,4 +157,5 @@ DEFAULT_RULES: list[AlarmRule] = [
     OverSpeedRule(),
     MotorFailureRule(),
     GeofenceBreachRule(),
+    SeparationBreachRule(),
 ]

@@ -156,10 +156,15 @@ LOAD_STATS = {
 # chunk uzun koridorda ayni kaynak GeoTIFF'leri cok fazla tekrar aciyordu;
 # bu boyut kaynak/projeksiyon sayisini azaltirken tek chunk'i ~4 MiB tutar.
 _TERRAIN_CHUNK_CELLS = 1024
-_TERRAIN_CHUNK_CACHE_MAX = 64  # yaklasik 256 MiB terrain dizisi tavani
+# Buyuk-olcek calisma icin genisletildi (bkz. proje hafizasi "Large-scale
+# roadmap" — binlerce ucak/cok sayida eszamanli mission hedefi): daha fazla
+# eszamanli planlama, ayni chunk'lari tekrar tekrar diskten/GeoTIFF'ten
+# okumak yerine sicak tutar. 64 -> 256 (yaklasik 256 MiB -> ~1024 MiB tavan,
+# 16 GB sistem RAM'inde rahat pay birakir).
+_TERRAIN_CHUNK_CACHE_MAX = 256  # yaklasik 1024 MiB terrain dizisi tavani
 _terrain_chunk_cache: OrderedDict[tuple, TerrainGrid] = OrderedDict()
 _terrain_cache_lock = threading.RLock()
-_DEM_SOURCE_CACHE_MAX = 32
+_DEM_SOURCE_CACHE_MAX = 96  # 32 -> 96, ayni buyuk-olcek gerekcesiyle
 _dem_source_cache: OrderedDict[str, object] = OrderedDict()
 
 

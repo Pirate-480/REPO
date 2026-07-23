@@ -62,7 +62,11 @@ class ResidentTileProvider:
         # src_local, degrees) icin LRU — mmap goruntulerinin aksine bunlar
         # GERCEK RAM tuketir (~9-10 MB/karo), o yuzden sinirli tutulur.
         self._derived_cache: OrderedDict[tuple[int, int], dict[str, np.ndarray]] = OrderedDict()
-        self.derived_cache_tiles: int = 96  # ~1 GB tavan
+        # 96 -> 288 (~1 GB -> ~3 GB tavan): buyuk-olcek calismada (bkz. proje
+        # hafizasi "Large-scale roadmap") daha fazla eszamanli mission farkli
+        # karo bolgelerine yayilir; kucuk bir LRU sik sik tahliye edip ayni
+        # ~9-10 MB/karo turetilmis diziyi tekrar tekrar hesaplatiyordu.
+        self.derived_cache_tiles: int = 288  # ~3 GB tavan
         self.c_shaped_cost_per_m: float | None = None
         if lower_bound is not None:
             sidecar = json.loads(Path(lower_bound).read_text(encoding="utf-8"))
@@ -662,7 +666,7 @@ class TileEndpointIndex:
     ve sinirli LRU'da tutulur; 31M-node tek bir KDTree olusturulmaz.
     """
 
-    def __init__(self, provider: ResidentTileProvider, cfg=None, max_cached_tiles: int = 16):
+    def __init__(self, provider: ResidentTileProvider, cfg=None, max_cached_tiles: int = 64):
         if max_cached_tiles <= 0:
             raise ValueError("max_cached_tiles pozitif olmali")
         self.provider = provider

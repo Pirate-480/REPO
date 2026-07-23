@@ -24,7 +24,12 @@ const AIRPORT_TILE_ROOT = import.meta.env?.VITE_AIRPORT_TILE_URL?.trim() || "ass
 // layer at once — the cache never evicts, which is the actual ceiling of
 // usefulness here, not just a bigger round number. Cost stays trivial
 // either way (small JSON record arrays, not GPU/texture memory).
-const MAX_TILE_CACHE = 700;
+// 700 -> 1400 -> 2800 -> 6000: tiles are a few KB each and the WHOLE bundled
+// airport dataset (public/assets/airports-tiles/) is ~16MB total across every
+// zoom level — this cap now exceeds the actual tile count that could ever
+// exist, so in practice the cache never evicts anything for the life of the
+// session (equivalent to "hold the entire dataset resident").
+const MAX_TILE_CACHE = 6000;
 
 const COLUMNS = [
   "id", "ident", "type", "name", "latitude_deg", "longitude_deg", "elevation_ft",
@@ -255,7 +260,20 @@ export async function loadAirportsForView(bounds, cameraHeightMeters, regionFilt
       return rectangleAllowedByFilter(airportTileBounds(x, y, z), regionFilter, { customAreasById });
     });
   }
-  return (await Promise.all(keys.map(loadAirportTile))).flat();
+  const airports = (await Promise.all(keys.map(loadAirportTile))).flat();
+  // The tile-level check above is a fetch-avoidance optimization only — at
+  // zoom 1 each tile spans up to 90x90 degrees, so "this tile overlaps the
+  // selected region" does NOT mean every airport inside that huge tile is
+  // actually inside the (usually much smaller) selected region. Without this
+  // per-airport pass, a small selected region (e.g. one country) rendered
+  // every airport across up to a quarter of the globe whenever the camera
+  // was zoomed out — matching the non-tiled fallback path a few lines above,
+  // which already filters per-airport for exactly this reason.
+  if (!isRegionFilterEnabled(regionFilter)) return airports;
+  return airports.filter(airport => {
+    const [latitude, longitude] = airport.coordinates;
+    return rectangleAllowedByFilter({ west: longitude, south: latitude, east: longitude, north: latitude }, regionFilter, { customAreasById });
+  });
 }
 
 function parseAirportsOffThread(text) {

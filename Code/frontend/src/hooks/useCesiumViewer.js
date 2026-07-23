@@ -67,12 +67,18 @@ export function useCesiumViewer(
     // dominate per-tile VRAM here (terrain geometry stays lean — vertex
     // normals and the water mask are both disabled in cesiumProviders.js);
     // a 256x256 tile decoded to RGBA plus mipmaps runs roughly 300-400KB
-    // resident. ~3000 tiles is ~1.1-1.2GB, about a quarter of the 4GB
-    // budget — leaves headroom for the OS compositor, the WebGL context's
-    // own baseline allocations, and not destabilizing the rest of the tab.
-    // Verify against real GPU memory usage (chrome://gpu, Task Manager) on
-    // the actual target hardware rather than trusting this arithmetic alone.
-    v.scene.globe.tileCacheSize = Math.max(v.scene.globe.tileCacheSize ?? 100, 3000);
+    // resident. This is the ONE cache in the app that's genuinely VRAM- (not
+    // RAM-) bound, unlike every CPU-heap cache below — pushed to 6000 tiles
+    // (~2.2-2.4GB) on operator request, deliberately as far as this specific
+    // 4GB card should go: that leaves ~1.6GB for the OS compositor + WebGL
+    // context baseline, already a thinner margin than typical. Going further
+    // risks texture-eviction thrashing or a GPU context loss (TDR) under load
+    // — the actual FAILURE MODE past this point is worse than a cache miss
+    // (a dropped/reset WebGL context, not just a slower fetch), so this is
+    // the ceiling, not a number to keep raising. If stutter or a context-loss
+    // ever shows up, dial THIS ONE back first — check chrome://gpu and Task
+    // Manager's dedicated-GPU-memory column against the real budget.
+    v.scene.globe.tileCacheSize = Math.max(v.scene.globe.tileCacheSize ?? 100, 6000);
     v.scene.globe.preloadAncestors = true;
     v.scene.globe.preloadSiblings = true;
     v.scene.skyAtmosphere.show = false;

@@ -49,8 +49,12 @@ export default function SwarmCreateModal({ selectedAircraft, onConfirm, onClose 
             <div className="report-section__title">Members</div>
             <div style={{ maxHeight: 140, overflowY: "auto", border: "1px solid var(--c-border)", padding: "4px 8px" }}>
               {selectedAircraft.map(ac => (
-                <div key={ac.id} style={{ fontSize: 11.5, fontFamily: "var(--font-mono)", color: "var(--c-text)", padding: "3px 0" }}>
-                  {ac.name}
+                <div key={ac.id} className="swarm-create__member-row">
+                  <span className={`swarm-create__member-status ${ac.moving ? "moving" : "idle"}`}/>
+                  <span className="swarm-create__member-name">{ac.name}</span>
+                  {Number.isFinite(Number(ac.battery)) && (
+                    <span className="swarm-create__member-battery">{Math.round(ac.battery)}%</span>
+                  )}
                 </div>
               ))}
             </div>
@@ -73,7 +77,7 @@ export default function SwarmCreateModal({ selectedAircraft, onConfirm, onClose 
           </div>
         </div>
         <div className="modal-footer">
-          <button className="btn" onClick={onClose}>Cancel</button>
+          <button className="btn subtle" onClick={onClose}>Cancel</button>
           <button className="btn" onClick={handleConfirm}>
             <Icon name="check" size={13}/> Create Swarm
           </button>

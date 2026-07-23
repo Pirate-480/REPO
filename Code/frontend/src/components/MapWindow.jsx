@@ -849,12 +849,36 @@ export default function MapWindow() {
   // detection'ın lookAt sonucunu ezmesi önlenir (henüz o karonun arazi verisi
   // yüklenmemişse groundElevationMeters null döner, o durumda eski davranışa —
   // 0 — düşülür).
-  const focusCameraOnPoint = (coords) => {
+  const CENTER_PITCH_RAD = Cesium.Math.toRadians(-45);
+  const DEFAULT_CENTER_RANGE_M = 6000;
+  const MIN_CENTER_RANGE_M = 300;
+  const MAX_CENTER_RANGE_M = 400000;
+
+  // Zoom-adaptive Center/Follow: this used to hardcode range=6000 on every
+  // call, so both "Center" and "Follow" (which re-invokes this every engine
+  // tick, ~30Hz — see the effect below) snapped the view back to the same
+  // fixed zoom level regardless of whatever the operator had manually set,
+  // and Follow made it impossible to zoom in/out while tracking an aircraft.
+  // Fix: read the camera's CURRENT height above the ellipsoid and convert it
+  // back to an equivalent range at this function's fixed pitch (height =
+  // range * sin(|pitch|) for a camera placed via lookAt/HeadingPitchRange —
+  // see Cesium's HeadingPitchRange docs) — NOT height used directly as range,
+  // which would compound a ~0.71x shrink on every single Follow tick and
+  // zoom the camera in to nothing within a fraction of a second.
+  const focusCameraOnPoint = (coords, options = {}) => {
     if (!viewer) return;
     const groundHeight = groundRenderHeightMeters(viewer, coords) ?? 0;
+    let range = options.range;
+    if (!Number.isFinite(range)) {
+      const currentHeight = viewer.camera.positionCartographic?.height;
+      range = Number.isFinite(currentHeight)
+        ? (currentHeight - groundHeight) / Math.sin(Math.abs(CENTER_PITCH_RAD))
+        : DEFAULT_CENTER_RANGE_M;
+      range = Math.min(MAX_CENTER_RANGE_M, Math.max(MIN_CENTER_RANGE_M, range));
+    }
     viewer.camera.lookAt(
       latLngToCartesian(coords, groundHeight),
-      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-45), 6000)
+      new Cesium.HeadingPitchRange(0, CENTER_PITCH_RAD, range)
     );
     viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
   };

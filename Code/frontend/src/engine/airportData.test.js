@@ -110,4 +110,31 @@ describe("loadAirportsForView — region filter (mocked fetch, proves tiles outs
       expect(url).toMatch(/\/4\/\d+\/\d+\.json$/);
     }
   });
+
+  // REGRESYON: at zoom 1 a single tile spans up to 90x90 degrees — easily
+  // covering several countries at once — so "the tile overlaps the selected
+  // region" is nowhere near "every airport in the tile is inside the
+  // selected region". Without a per-airport pass after the fetch, a small
+  // selected region (here: Turkey only) returned every airport in whichever
+  // giant tile(s) happened to overlap it, including ones (here: Madrid,
+  // Spain) far outside the actual selected region.
+  it("filters out individual airports outside the selected region even when their tile (coarsely) overlaps it", async () => {
+    const ankara = [1, "LTAC", "large_airport", "Ankara", 39.9, 32.8, 3000, "TR", "TR-06", "Ankara", 1, "LTAC", "ESB"];
+    const madrid = [2, "LEMD", "large_airport", "Madrid-Barajas", 40.4, -3.7, 2000, "ES", "ES-M", "Madrid", 1, "LEMD", "MAD"];
+    vi.stubGlobal("fetch", vi.fn((url) => {
+      if (url.endsWith("manifest.json")) {
+        return Promise.resolve({ ok: true, json: () => Promise.resolve(manifestResponse) });
+      }
+      return Promise.resolve({ ok: true, json: () => Promise.resolve([ankara, madrid]) });
+    }));
+
+    // Wide bounds + a height coarse enough to select zoom 1 (giant tiles) —
+    // both Ankara and Madrid land in the same tile at this zoom.
+    const bounds = { west: -10, south: 35, east: 45, north: 43 };
+    const filter = { enabled: true, presetIds: ["country-tr"], customAreaIds: [] };
+    const airports = await loadAirportsForView(bounds, 6_000_000, filter);
+
+    expect(airports.some(a => a.ident === "LTAC")).toBe(true);
+    expect(airports.some(a => a.ident === "LEMD")).toBe(false);
+  });
 });

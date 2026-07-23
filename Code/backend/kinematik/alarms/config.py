@@ -21,3 +21,11 @@ CONNECTION_LOST_TIMEOUT_S = 3.0
 # BELIRGIN sekilde uzerinde tutulur.
 DEFAULT_MAX_ALTITUDE_M = 3000.0
 DEFAULT_MAX_SPEED_MPS = 45.0
+
+# En yakin iki UAV arasi 3B mesafe (metre) bu esigin ALTINA duserse
+# SEPARATION_BREACH. Normal formasyon ucusunda slot araligi SwarmEngine'e
+# d=15.0m ile kuruluyor (bkz. mission_tasks.py#plan_mission_task) — esik bunun
+# BELIRGIN altinda tutulur, aksi halde normal/beklenen formasyon gecisleri
+# "cok yakin" diye YANLIS alarm uretir (bkz. DEFAULT_MAX_SPEED_MPS'in AYNI
+# ruhtaki yorumu).
+SEPARATION_MIN_M = 8.0

@@ -1,6 +1,7 @@
 # kinematik/simulation.py
 # Ana döngü (Tüm sürülere hayat verir) — main.py'den taşındı.
 import asyncio
+import math
 import time
 
 import state
@@ -56,9 +57,40 @@ def _mark_arrived_missions() -> None:
             state.mission_arrived_at[mission_id] = time.time()
 
 
+SIM_TICK_S = 0.02          # döngü uyanma periyodu (50 Hz)
+SIM_MAX_SUBSTEP_S = 0.05   # kontrolcü kararlılığı için tek entegrasyon adımı üst sınırı
+
+
 async def simulation_loop():
-    dt = 0.02  # 50Hz
+    # Sabit asyncio.sleep(dt) gerçek zamanla DRIFT eder (uyku + iş süresi >
+    # dt). Artık her uyanışta GERÇEKTEN geçen duvar-saati süresi ölçülür ve
+    # sim saat çarpanıyla (state.sim_clock["scale"]) sim-zamanına çevrilir;
+    # 1x'te sim duvar saatini birebir izler (dt=0.02 ile ÖNCEKİ davranışla
+    # AYNI). Büyük dt'ler (yük/hızlandırma) kontrolcü kararlılığı için
+    # SIM_MAX_SUBSTEP_S'lik alt adımlara bölünerek entegre edilir — 20x hızda
+    # bile fizik 50 ms'lik adımlarla çözülür (bkz. routes.py#/sim/time).
+    last = time.perf_counter()
     while True:
+        await asyncio.sleep(SIM_TICK_S)
+        now = time.perf_counter()
+        # GC/duraksama/uyandırma gecikmesi tek adımda dev bir zaman sıçraması
+        # yaratmasın — 0.25 sn üstü gerçek boşluklar kırpılır.
+        elapsed = min(now - last, 0.25)
+        last = now
+        if state.sim_clock["paused"] or elapsed <= 0.0:
+            # Duraklatma "telemetri kesintisi" DEĞİLDİR — last_ok_update_ts
+            # tazelenmezse ConnectionLostRule 3 sn'lik pause'u bağlantı kaybı
+            # sanıp devam edişte sahte CONNECTION_LOST alarmı üretir.
+            if state.sim_clock["paused"]:
+                now_mono = time.monotonic()
+                for swarm in list(state.active_missions.values()):
+                    swarm.center_uav.last_ok_update_ts = now_mono
+                    for uav in swarm.uavs:
+                        uav.last_ok_update_ts = now_mono
+            continue
+        dt_sim = elapsed * state.sim_clock["scale"]
+        steps = max(1, math.ceil(dt_sim / SIM_MAX_SUBSTEP_S))
+        h = dt_sim / steps
         # Aktif olan tüm sürüler için zamanı akıt. SwarmEngine.update() artık
         # kendi içinde uçak-uçak izole (bkz. o metodun try/except'leri) — bu
         # dıştaki try/except, teorik olarak bambaşka bir mission'ın TAMAMEN
@@ -67,7 +99,8 @@ async def simulation_loop():
         # dolayısıyla TÜM diğer mission'ların telemetrisini) durdurmasın.
         for mission_id, swarm in list(state.active_missions.items()):
             try:
-                swarm.update(dt)
+                for _ in range(steps):
+                    swarm.update(h)
             except Exception as e:
                 print(f"[HATA] Mission {mission_id} güncellemesi başarısız — SADECE bu mission durduruldu: {e}")
         try:
@@ -80,4 +113,3 @@ async def simulation_loop():
             # Temizlik asla ana simülasyonu düşürmesin — bir sonraki tick'te
             # yeniden denenir.
             print(f"[HATA] Oksuz mission temizligi basarisiz (atlandi): {e}")
-        await asyncio.sleep(dt)

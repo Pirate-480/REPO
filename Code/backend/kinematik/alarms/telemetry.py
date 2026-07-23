@@ -24,3 +24,7 @@ class TelemetrySnapshot:
     is_flying: bool
     seconds_since_last_update: float
     inside_geofence: bool
+    # En yakın DİĞER uçağa 3B mesafe (metre) — SwarmEngine._update_separation
+    # doldurur. Tek uçak/veri yoksa None (SeparationBreachRule bu durumda
+    # atlar — "veri yok" ile "mesafe çok yakın" birbirine karıştırılmaz).
+    separation_min_m: float | None = None

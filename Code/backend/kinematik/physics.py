@@ -12,7 +12,7 @@ import shapely
 from pyproj import Transformer
 
 from formation import FORMATIONS, rotate_offset, formation_bounding_radius
-from alarms import AlarmManager, TelemetrySnapshot
+from alarms import AlarmManager, AltitudeLimitRule, DEFAULT_RULES, TelemetrySnapshot
 
 # Pil/yakıt azalma hızı — CoordinatedUAVEngine.update()/_fly_towards() HER
 # çağrıldığında `- BATTERY_DRAIN_PER_SECOND * dt` uygulanır. dt'ler üzerinden
@@ -30,6 +30,84 @@ RTB_BATTERY_THRESHOLD_PCT = 15.0
 # AYNI eşikler/formül — bkz. SwarmEngine.get_derived_metrics).
 LOW_FUEL_THRESHOLD_PCT = 20.0
 LOW_BATTERY_RISK_THRESHOLD_PCT = 20.0
+
+# ------------------------------------------------------------------------------
+# FİZİKSEL YAKIT/GÜÇ MODELİ — yakıt tüketimi artık sabit oran DEĞİL, uçuş
+# rejiminden (hız, tırmanış, yatış) hesaplanan itki gücüne bağlı:
+#
+#   P_itki(V, vz, φ) = [ D(V, φ) · V + W · max(vz, 0) ] / η_pervane
+#   D(V, φ) = q·S·CD0 + k·(n·W)² / (q·S),   q = ½ρV²,  n = 1/cos(φ) (yük faktörü)
+#
+# İlk terim parazit sürükleme (hızla ARTAR), ikinci terim endüktif sürükleme
+# (hızla AZALIR, yatışta n² ile artar), üçüncü terim tırmanış gücü (potansiyel
+# enerji). Parametreler 25 m/s sınıfı sabit-kanat taktik İHA içindir (V_max=25
+# zarfıyla tutarlı). En iyi süzülme hızı ~21 m/s → seyir (25) ön taraftadır:
+# hızlanmak ve tırmanmak yakıtı gözle görülür şekilde daha hızlı eritir.
+# KALİBRASYON: düz seyirde (V=25, vz=0, φ=0) yakıt tüketimi eski sabit oranla
+# (%0.01/sn) BİREBİR aynı — mevcut menzil/ETA beklentileri korunur, diğer tüm
+# rejimler bu referansa oranlanır.
+SIM_MASS_KG = 45.0
+SIM_WING_AREA_M2 = 2.2
+SIM_CD0 = 0.035
+SIM_INDUCED_K = 0.05
+SIM_AIR_RHO = 1.112          # ~1000 m MSL standart atmosfer
+SIM_PROP_EFFICIENCY = 0.72
+SIM_CRUISE_SPEED_MPS = 25.0  # CoordinatedUAVEngine.V_max ile aynı referans
+FUEL_CRUISE_PCT_PER_S = 0.01
+# İnce-kanat teorisinin sonlu-kanat (AR~6-8 sabit-kanat İHA) için tipik
+# derate edilmiş eğimi. CL = CL_ALPHA * alpha (CL0=0 varsayımı).
+SIM_CL_ALPHA = 5.5            # 1/rad
+SIM_ALPHA_MAX = math.radians(14.0)  # stall-öncesi güvenlik kırpma sınırı
+# Motor arızası enjekte edildiğinde itkisiz süzülüş parametreleri (bkz.
+# CoordinatedUAVEngine.glide_without_thrust).
+SIM_GLIDE_SPEED_MPS = 18.0
+SIM_GLIDE_ANGLE_DEG = 5.0
+# motor_rpm modeli — alarms/rules.py#MotorFailureRule'un "is_flying && rpm==0"
+# koşulunu GERÇEK bir sinyalle besler: rpm itki gücüyle orantılı, arızada 0.
+SIM_MOTOR_RPM_IDLE = 1800.0
+SIM_MOTOR_RPM_MAX = 6500.0
+
+
+def propulsion_power_w(speed_mps: float, vz_mps: float, roll_rad: float = 0.0) -> float:
+    """Yukarıdaki drag-polar modelinden anlık itki gücü (Watt)."""
+    if speed_mps < 1.0:
+        return 0.0  # yerde/duruşta pervane yük çekmiyor
+    # Stall altı hızlarda endüktif terim 1/V² ile patlar — model geçerlilik
+    # tabanı olarak süzülme hızını kullan.
+    v = max(speed_mps, 12.0)
+    q_s = 0.5 * SIM_AIR_RHO * v * v * SIM_WING_AREA_M2
+    weight_n = SIM_MASS_KG * 9.81
+    load_factor = 1.0 / max(0.5, math.cos(roll_rad))
+    drag_n = q_s * SIM_CD0 + SIM_INDUCED_K * (load_factor * weight_n) ** 2 / q_s
+    power_w = drag_n * v + weight_n * max(vz_mps, 0.0)
+    return power_w / SIM_PROP_EFFICIENCY
+
+
+def angle_of_attack_rad(speed_mps: float, roll_rad: float = 0.0) -> float:
+    """Yarı-durağan (quasi-steady) hücum açısı α.
+
+    Denge kaldırma katsayısı CL = (n·W)/(q·S) — propulsion_power_w'deki AYNI
+    q_s/load_factor terimleriyle hesaplanır; ince-kanat teorisiyle (CL =
+    CL_ALPHA·α, CL0=0) α'ya çözülür. Gerçek pitch açısı theta = gamma (uçuş
+    yolu açısı) + bu α'dır (bkz. CoordinatedUAVEngine.update()).
+    """
+    if speed_mps < 1.0:
+        return 0.0
+    v = max(speed_mps, 12.0)
+    q_s = 0.5 * SIM_AIR_RHO * v * v * SIM_WING_AREA_M2
+    weight_n = SIM_MASS_KG * 9.81
+    load_factor = 1.0 / max(0.5, math.cos(roll_rad))
+    cl = (load_factor * weight_n) / q_s
+    alpha = cl / SIM_CL_ALPHA
+    return max(-SIM_ALPHA_MAX, min(SIM_ALPHA_MAX, alpha))
+
+
+_P_CRUISE_W = propulsion_power_w(SIM_CRUISE_SPEED_MPS, 0.0)
+
+
+def fuel_burn_pct_per_s(speed_mps: float, vz_mps: float, roll_rad: float = 0.0) -> float:
+    """Anlık yakıt tüketimi (%/sn) — seyir gücüne oranlanmış kalibrasyon."""
+    return FUEL_CRUISE_PCT_PER_S * propulsion_power_w(speed_mps, vz_mps, roll_rad) / _P_CRUISE_W
 
 
 def compute_risk_score(battery_pct: float, fuel_pct: float) -> float:
@@ -57,10 +135,27 @@ class CoordinatedUAVEngine:
         self.df_utm = pd.read_csv(utm_csv_path)
         self.total_points = len(self.df_utm)
         self.orbit_loop_start_idx = orbit_loop_start_idx
+        # Rota takip döngüsü her telemetri karesinde çalışır; pandas satır
+        # erişimini bu sıcak yoldan çıkarıp metrik koordinatları tek seferde
+        # diziye alıyoruz (bkz. _route_lookahead_target).
+        self.route_xyz = self.df_utm[['x', 'y', 'z']].to_numpy(dtype=float)
+        # Terminal formasyon/hız kararında her tick'te tüm rotayı yeniden
+        # toplamamak için, her index'ten sona kalan yatay mesafeyi bir kez
+        # suffix dizisi olarak hesapla (bkz. _route_lookahead_target,
+        # update()'in terminal stop-distance zarfı).
+        self.remaining_xy_m = np.zeros(self.total_points, dtype=float)
+        if self.total_points > 1:
+            leg_xy = np.diff(self.route_xyz[:, :2], axis=0)
+            leg_lengths = np.hypot(leg_xy[:, 0], leg_xy[:, 1])
+            self.remaining_xy_m[:-1] = np.cumsum(leg_lengths[::-1])[::-1]
+        self.route_remaining_m = float(self.remaining_xy_m[0]) if self.total_points else 0.0
+        # Rotanın bakış (lookahead) mesafesi boyunca biriken mutlak yön
+        # değişimi / kat edilen mesafe (rad/m) — SADECE rota geometrisine
+        # bakar, aracın o anki başına BAĞLI DEĞİLDİR. update()'in koordineli
+        # dönüş hız sınırı bunu kullanır (bkz. _route_lookahead_target).
+        self.path_curvature_ahead = 0.0
 
-        self.x = self.df_utm.iloc[0]['x']
-        self.y = self.df_utm.iloc[0]['y']
-        self.z = self.df_utm.iloc[0]['z']
+        self.x, self.y, self.z = self.route_xyz[0]
 
         self.roll, self.pitch, self.yaw = 0.0, 0.0, 0.0
         self.yaw_rate = 0.0
@@ -80,6 +175,33 @@ class CoordinatedUAVEngine:
         self.roll_max = math.radians(30)
         self.g = 9.81
         self.look_ahead_distance = 12.0
+        # Türetilmiş anlık dikey hız — /debug/missions/{id}/physics ve enerji
+        # modeli (bkz. apply_energy_model) için, update()'in HER tick'inde
+        # gerçek değerle güncellenir.
+        self.vz_mps = 0.0
+        # pitch = flight_path_angle (gamma, hıza göre iz açısı) + angle_of_attack
+        # (alpha, kaldırma dengesinin gerektirdiği hücum açısı) — bkz.
+        # angle_of_attack_rad() ve update()'in bunları topladığı yer. İkisi ayrı
+        # ayrı da saklanır (debug/telemetri için); self.pitch = toplamlarıdır.
+        self.flight_path_angle = 0.0
+        self.angle_of_attack = 0.0
+
+        # --- Sensör/arıza simülasyon durumu (bkz. SwarmEngine.inject_fault) ---
+        # fault_motor: itki kaybı — rota/slot takibi bırakılır, uçak
+        # glide_without_thrust ile süzülerek alçalır, motor_rpm=0 olur
+        # (MotorFailureRule'u gerçek sinyalle tetikler).
+        self.fault_motor = False
+        # fault_gps: telemetriye SON SAĞLIKLI konum gönderilmeye devam eder
+        # (gerçek GCS'in GPS kaybında gördüğü "donmuş fix" davranışı), uçuş
+        # fiziği etkilenmez; GpsLostRule alarmı tetiklenir.
+        self.fault_gps = False
+        self.last_gps_fix: tuple[float, float] | None = None  # (lon, lat)
+        # Türetilmiş anlık sinyaller — her tick enerji modeliyle güncellenir.
+        self.motor_rpm = 0.0
+        self.fuel_rate_pct_s = 0.0
+        # En yakın diğer İHA'ya 3B mesafe — SwarmEngine._update_separation
+        # doldurur; tek uçak/veri yoksa None kalır (alarm kuralı atlar).
+        self.separation_min_m: float | None = None
 
         # Bu uçağın en son BAŞARIYLA güncellendiği an (time.monotonic()) —
         # alarms/rules.py#ConnectionLostRule'un CONNECTION_LOST alarmı için
@@ -87,10 +209,141 @@ class CoordinatedUAVEngine:
         # (bkz. SwarmEngine.update()/_fly_towards()'daki güncelleme).
         self.last_ok_update_ts = time.monotonic()
 
+    def apply_energy_model(self, dt: float):
+        """Yakıt/batarya/motor-rpm güncellemesinin TEK noktası (lider VE
+        takipçi her tick burayı çağırır). Yakıt anlık itki gücüyle, batarya
+        sabit aviyonik yüküyle erir; motor_rpm güç oranından türetilir."""
+        power_w = propulsion_power_w(self.speed, self.vz_mps, self.roll)
+        self.fuel_rate_pct_s = FUEL_CRUISE_PCT_PER_S * power_w / _P_CRUISE_W
+        self.fuel = max(0.0, self.fuel - self.fuel_rate_pct_s * dt)
+        self.battery = max(0.0, self.battery - BATTERY_DRAIN_PER_SECOND * dt)
+        if self.fault_motor or self.status != "FLYING":
+            self.motor_rpm = 0.0
+        else:
+            self.motor_rpm = SIM_MOTOR_RPM_IDLE + (SIM_MOTOR_RPM_MAX - SIM_MOTOR_RPM_IDLE) * min(
+                1.0, power_w / (1.8 * _P_CRUISE_W)
+            )
+
+    def glide_without_thrust(self, dt: float):
+        """İtkisiz süzülüş — motor arızası enjekte edildiğinde rota/slot
+        takibi bırakılır: hız en iyi süzülme hızına yaklaşır, sabit süzülme
+        açısıyla alçalır, baş yönü korunur. Yakıt akışı durur (motor yok),
+        aviyonik (batarya) yükü sürer; motor_rpm=0 MotorFailureRule'u besler."""
+        self.last_ok_update_ts = time.monotonic()
+        dv = SIM_GLIDE_SPEED_MPS - self.speed
+        step = 1.5 * dt
+        self.speed += math.copysign(min(abs(dv), step), dv) if abs(dv) > 1e-9 else 0.0
+        gamma = -math.radians(SIM_GLIDE_ANGLE_DEG)
+        v_xy = self.speed * math.cos(gamma)
+        vz = self.speed * math.sin(gamma)
+        self.x += v_xy * math.cos(self.yaw) * dt
+        self.y += v_xy * math.sin(self.yaw) * dt
+        self.z += vz * dt
+        self.vz_mps = vz
+        self.flight_path_angle = gamma
+        self.angle_of_attack = angle_of_attack_rad(self.speed, 0.0)
+        self.pitch = gamma + self.angle_of_attack
+        self.roll = 0.0
+        self.yaw_rate = 0.0
+        self.motor_rpm = 0.0
+        self.fuel_rate_pct_s = 0.0
+        self.battery = max(0.0, self.battery - BATTERY_DRAIN_PER_SECOND * dt)
+
+    def _route_lookahead_target(self):
+        """En yakin planli kesitten ileride, rota uzerinde bir hedef dondur.
+
+        Sadece sonraki waypoint'e bakmak, uzun duz bir bacagi iki nokta olarak
+        alan rota paketlerinde ucagin hedefe paralel ucmasina yol aciyordu.
+        Bu rehber rota kesitine projekte edilir; donus yaricapi nedeniyle
+        tasan liderin hedefi rota uzerinde kaldigi icin tekrar koridora girer.
+
+        DUZELTME (kok neden bulundu): eskiden burada bir ONCEKI tick'in ZATEN
+        hiz-kirpili self.yaw_rate'i turn-speed limitine girdi olarak
+        kullaniliyordu — max_yaw_rate her tick CARI hiza gore (g*tan(phi)/hiz)
+        hesaplandigindan, "o hizdan uretilen yaw_rate"i tekrar v_safe'e sokmak
+        matematiksel olarak neredeyse AYNI hizi geri veriyordu (kendi kendini
+        dogrulayan bir dongu) — rota ne kadar keskin donerse donsun gercek bir
+        yavaslama hic uretilmiyordu. path_curvature_ahead SADECE rota
+        geometrisine bakar, aracin kendi (zaten kirpilmis) donusunden degil —
+        artik keskin bir viraj gercekten ONCEDEN yavaslamayi tetikliyor.
+        """
+        if self.total_points < 2:
+            self.path_curvature_ahead = 0.0
+            return tuple(self.route_xyz[0])
+
+        # Biraz geriye bakmak keskin donuslerde waypoint atlamayi, sadece
+        # ileri bakmak ise paralel/yakin bacakli rotada geri sarilmayi onler.
+        first = max(0, self.current_idx - 2)
+        last = min(self.total_points - 2, self.current_idx + 160)
+        best = None
+        for i in range(first, last + 1):
+            ax, ay, _ = self.route_xyz[i]
+            bx, by, _ = self.route_xyz[i + 1]
+            sx, sy = bx - ax, by - ay
+            seg_sq = sx * sx + sy * sy
+            if seg_sq < 1e-9:
+                t, px, py = 0.0, ax, ay
+            else:
+                t = max(0.0, min(1.0, ((self.x - ax) * sx + (self.y - ay) * sy) / seg_sq))
+                px, py = ax + t * sx, ay + t * sy
+            d_sq = (self.x - px) ** 2 + (self.y - py) ** 2
+            if best is None or d_sq < best[0]:
+                best = (d_sq, i, t)
+
+        _, segment_idx, segment_t = best
+        self.current_idx = max(self.current_idx, segment_idx)
+        ax, ay, _ = self.route_xyz[segment_idx]
+        bx, by, _ = self.route_xyz[segment_idx + 1]
+        segment_length = math.hypot(bx - ax, by - ay)
+        self.route_remaining_m = max(
+            0.0,
+            (1.0 - segment_t) * segment_length + float(self.remaining_xy_m[segment_idx + 1]),
+        )
+
+        # Hizla orantili bakis mesafesi, hem yumusak donus hem de yanal hata
+        # kapatmasi verir. Ust sinir, uzaktaki hedefe bakip yine paralel bir
+        # iz yakalamayi engeller.
+        remaining = max(self.look_ahead_distance, min(70.0, 12.0 + self.speed * 1.5))
+        i, t = segment_idx, segment_t
+        prev_heading = None
+        turn_accum_rad = 0.0
+        dist_walked_m = 0.0
+        while i < self.total_points - 1:
+            ax, ay, az = self.route_xyz[i]
+            bx, by, bz = self.route_xyz[i + 1]
+            seg_len = math.hypot(bx - ax, by - ay)
+            if seg_len < 1e-9:
+                i, t = i + 1, 0.0
+                continue
+            heading = math.atan2(by - ay, bx - ax)
+            if prev_heading is not None:
+                turn_accum_rad += abs(math.atan2(math.sin(heading - prev_heading), math.cos(heading - prev_heading)))
+            prev_heading = heading
+            available = (1.0 - t) * seg_len
+            if remaining <= available:
+                q = t + remaining / seg_len
+                dist_walked_m += remaining
+                self.path_curvature_ahead = (turn_accum_rad / dist_walked_m) if dist_walked_m > 1e-6 else 0.0
+                return ax + (bx - ax) * q, ay + (by - ay) * q, az + (bz - az) * q
+            dist_walked_m += available
+            remaining -= available
+            i, t = i + 1, 0.0
+
+        self.path_curvature_ahead = (turn_accum_rad / dist_walked_m) if dist_walked_m > 1e-6 else 0.0
+        ex, ey, ez = self.route_xyz[-1]
+        if math.sqrt((self.x - ex) ** 2 + (self.y - ey) ** 2 + (self.z - ez) ** 2) < self.look_ahead_distance:
+            self.current_idx = self.total_points
+        return ex, ey, ez
+
     def update(self, dt: float):
         self.last_ok_update_ts = time.monotonic()
         if self.status != "FLYING":
             self.speed = 0.0
+            self.vz_mps = 0.0
+            self.motor_rpm = 0.0
+            return
+        if self.fault_motor:
+            self.glide_without_thrust(dt)
             return
         if self.current_idx >= self.total_points:
             if self.orbit_loop_start_idx is not None:
@@ -105,29 +358,32 @@ class CoordinatedUAVEngine:
                 self.speed = 0.0
                 return
 
-        target_x = self.df_utm.iloc[self.current_idx]['x']
-        target_y = self.df_utm.iloc[self.current_idx]['y']
-        target_z = self.df_utm.iloc[self.current_idx]['z']
+        target_x, target_y, target_z = self._route_lookahead_target()
 
         dx = target_x - self.x
         dy = target_y - self.y
         dz = target_z - self.z
         distance = math.sqrt(dx**2 + dy**2 + dz**2)
 
-        if distance < self.look_ahead_distance:
-            self.current_idx += 1
-            return
-
-        # 1. Coordinated Turn Speed Limit based on turn rate
-        # V_safe = g * tan(roll_max) / |yaw_rate|
-        if abs(self.yaw_rate) > 0.01:
-            v_safe = (self.g * math.tan(self.roll_max)) / abs(self.yaw_rate)
+        # 1. Coordinated Turn Speed Limit — ROTANIN ONUMUZDEKI geometrik
+        # egriligine (path_curvature_ahead, bkz. _route_lookahead_target'in
+        # DUZELTME yorumu) gore hesaplanir. R = V^2/(g*tan(phi))
+        # => V = sqrt(g*tan(phi)*R) = sqrt(g*tan(phi) / kappa).
+        kappa = self.path_curvature_ahead
+        if kappa > 1e-6:
+            v_safe = math.sqrt((self.g * math.tan(self.roll_max)) / kappa)
             V_target = min(self.V_max, max(5.0, v_safe))
         else:
             V_target = self.V_max
 
         # 2. Smooth Acceleration/Deceleration (max_accel = 4.0 m/s^2)
         max_accel = 4.0
+        if self.orbit_loop_start_idx is None:
+            # Stop-distance envelope for ordinary missions — olmadan lider
+            # rota sonuna seyir hizinda ulasir; bank-limitli yolu 12m yakalama
+            # kuresini iskalarsa hedef etrafinda sonsuza dek doner.
+            terminal_speed = math.sqrt(max(0.0, 2.0 * max_accel * self.route_remaining_m))
+            V_target = min(V_target, terminal_speed)
         dv = V_target - self.speed
         accel_step = max_accel * dt
         if abs(dv) > accel_step:
@@ -135,35 +391,45 @@ class CoordinatedUAVEngine:
         else:
             self.speed = V_target
 
-        vx = (dx / distance) * self.speed
-        vy = (dy / distance) * self.speed
-        vz = (dz / distance) * self.speed
+        # Ucak, waypoint'e aninda "bakip" o yone ziplayamaz — istek basiyla
+        # mevcut bas arasindaki fark, yatis limitinden turetilen azami yaw
+        # hizi ile kapatilir. Bu ozellikle havada yeniden hedeflemede ilk
+        # telemetri karesindeki gercekci olmayan yon kirilmasini engeller.
+        desired_yaw = math.atan2(dy, dx)
+        yaw_error = math.atan2(math.sin(desired_yaw - self.yaw), math.cos(desired_yaw - self.yaw))
+        turn_speed = max(self.speed, 5.0)
+        max_yaw_rate = (self.g * math.tan(self.roll_max)) / turn_speed
+        self.yaw_rate = max(-max_yaw_rate, min(max_yaw_rate, yaw_error / dt))
+        self.yaw += self.yaw_rate * dt
+        self.yaw = math.atan2(math.sin(self.yaw), math.cos(self.yaw))
 
-        actual_gamma = math.asin(vz / self.speed) if self.speed > 0 else 0.0
+        horizontal_distance = math.hypot(dx, dy)
+        actual_gamma = math.atan2(dz, horizontal_distance) if self.speed > 0 else 0.0
         if abs(actual_gamma) > self.gamma_max:
             actual_gamma = math.copysign(self.gamma_max, actual_gamma)
-            vz = self.speed * math.sin(actual_gamma)
-            v_xy_mag = self.speed * math.cos(actual_gamma)
-            old_v_xy_mag = math.sqrt(vx**2 + vy**2)
-            if old_v_xy_mag > 0:
-                vx = (vx / old_v_xy_mag) * v_xy_mag
-                vy = (vy / old_v_xy_mag) * v_xy_mag
+        v_xy_mag = self.speed * math.cos(actual_gamma)
+        vx = v_xy_mag * math.cos(self.yaw)
+        vy = v_xy_mag * math.sin(self.yaw)
+        vz = self.speed * math.sin(actual_gamma)
 
         self.x += vx * dt
         self.y += vy * dt
         self.z += vz * dt
-        self.battery = max(0.0, self.battery - BATTERY_DRAIN_PER_SECOND * dt)
-        self.fuel = max(0.0, self.fuel - BATTERY_DRAIN_PER_SECOND * dt)
+        self.vz_mps = vz
 
         if math.fabs(vx) > 0.01 or math.fabs(vy) > 0.01:
-            old_yaw = self.yaw
-            self.yaw = math.atan2(vy, vx)
-            self.yaw_rate = (self.yaw - old_yaw) / dt
-
             calculated_roll = math.atan2(self.yaw_rate * self.speed, self.g)
             self.roll = max(-self.roll_max, min(self.roll_max, calculated_roll))
-
-        self.pitch = actual_gamma
+        # pitch (dikilme açısı) uçuş yolu açısıyla (gamma, yukarıda) AYNI ŞEY
+        # DEĞİLDİR: gerçek gövde açısı, hıza göre iz açısına ek olarak o anki
+        # yatış/hızın gerektirdiği kaldırma dengesi için hücum açısını (alpha)
+        # da içerir — bkz. angle_of_attack_rad(). theta = gamma + alpha.
+        self.flight_path_angle = actual_gamma
+        self.angle_of_attack = angle_of_attack_rad(self.speed, self.roll)
+        self.pitch = actual_gamma + self.angle_of_attack
+        # Enerji, GÜNCEL hız/tırmanış/yatıştan sonra hesaplanır — dönüşte
+        # (n² endüktif terim) ve tırmanışta yakıt gerçekten daha hızlı erir.
+        self.apply_energy_model(dt)
 
     def predicted_followed_route_rows(self, geo_transformer, step_seconds: float = 0.5,
                                        sample_spacing_m: float = 10.0):
@@ -226,7 +492,7 @@ class SwarmEngine:
         self, utm_csv_path: str, N: int, formation_name: str, d: float, crs,
         orbit_loop_start_idx: int | None = None, restricted_geometry=None,
         initial_heading_deg: float | None = None, initial_speed_mps: float | None = None,
-        center_formation_on_route: bool = False,
+        center_formation_on_route: bool = False, max_altitude_m: float | None = None,
     ):
         self.N = N
         self.d = d
@@ -243,7 +509,18 @@ class SwarmEngine:
         self.restricted_geometry = restricted_geometry
         # Her uçak için AYRI bir AlarmManager — alarm durumu (aktif/pasif,
         # id, timestamp) uçaklar arasında KARIŞMAZ (bkz. alarms/manager.py).
-        self.alarm_managers = [AlarmManager() for _ in range(N)]
+        # max_altitude_m verilirse (payload.mission_ceiling_msl, bkz. api_plan)
+        # DEFAULT_RULES'daki AltitudeLimitRule bu mission'a özel eşikle
+        # DEĞİŞTİRİLİR — diğer tüm kurallar (battery/gps/separation/...)
+        # varsayılan haliyle korunur, sadece bu bir kural override edilir.
+        if max_altitude_m is not None:
+            mission_rules = [
+                AltitudeLimitRule(max_altitude_m=max_altitude_m) if isinstance(rule, AltitudeLimitRule) else rule
+                for rule in DEFAULT_RULES
+            ]
+            self.alarm_managers = [AlarmManager(rules=mission_rules) for _ in range(N)]
+        else:
+            self.alarm_managers = [AlarmManager() for _ in range(N)]
         # SADECE lider (center_uav) döngüyü bilir — takipçiler kendi
         # .update()'lerini hiç çağırmaz (bkz. CoordinatedUAVEngine'in dosya
         # başı yorumu), o yüzden onlara orbit_loop_start_idx VERİLMEZ.
@@ -421,7 +698,13 @@ class SwarmEngine:
             # (bu tick'te "donmasına") yol açardı. Artık sadece o TEK uçak
             # etkileniyor, aynı sürüdeki diğerleri (lider dahil) sorunsuz devam ediyor.
             try:
-                self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt, ff_vx, ff_vy)
+                # Motor arızası enjekte edilmiş takipçi slot takibini bırakır,
+                # itkisiz süzülüşe geçer (bkz. glide_without_thrust) — sürünün
+                # geri kalanı formasyonda devam eder.
+                if self.uavs[i].fault_motor:
+                    self.uavs[i].glide_without_thrust(dt)
+                else:
+                    self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt, ff_vx, ff_vy)
             except Exception as e:
                 print(f"[HATA] Takipçi UAV #{i} güncellemesi başarısız — SADECE bu uçak durduruldu: {e}")
                 # status="ERROR" — alarms/rules.py#MotorFailureRule'un GERÇEK
@@ -429,9 +712,67 @@ class SwarmEngine:
                 # görebilmesi için (bkz. _evaluate_alarms/telemetry adapter).
                 self.uavs[i].status = "ERROR"
 
-        # Bu tick'te güncellenmiş TÜM uçakların telemetrisi üzerinden alarm
-        # kurallarını değerlendir — bkz. dosya başı "alarms" paket yorumu.
+        # Bu tick'te güncellenmiş TÜM uçakların telemetrisi üzerinden önce
+        # uçaklar arası ayrışma mesafelerini, sonra alarm kurallarını
+        # değerlendir — bkz. dosya başı "alarms" paket yorumu.
+        self._update_separation()
         self._evaluate_alarms()
+
+    def _update_separation(self):
+        """Her aktif uçak için en yakın DİĞER uçağa 3B mesafeyi hesapla —
+        SeparationBreachRule'un girdisi. Tek uçak/uçmayan uçak için None
+        bırakılır (kural atlar); N≤50 için O(N²) kaba kuvvet 50 Hz'de ucuz."""
+        for uav in self.uavs:
+            uav.separation_min_m = None
+        flying = [i for i in self.active_uav_indices if self.uavs[i].status == "FLYING"]
+        if len(flying) < 2:
+            return
+        pts = np.array([[self.uavs[i].x, self.uavs[i].y, self.uavs[i].z] for i in flying])
+        diff = pts[:, None, :] - pts[None, :, :]
+        dist = np.sqrt((diff * diff).sum(axis=2))
+        np.fill_diagonal(dist, np.inf)
+        mins = dist.min(axis=1)
+        for row, i in enumerate(flying):
+            self.uavs[i].separation_min_m = float(mins[row])
+
+    def inject_fault(self, aircraft_id: int, failure: str, value: float | None = None):
+        """Demo/test arıza enjeksiyonu — /debug/inject/{mission_id} endpoint'i
+        çağırır. aircraft_id 1-tabanlıdır (telemetry_rows/alarms ile aynı kural).
+        MOTOR_FAILURE: itki kaybı — süzülerek alçalma + MOTOR_FAILURE alarmı.
+        GPS_LOSS: telemetri son sağlıklı konumda donar + GPS_LOST alarmı.
+        BATTERY_DROP: bataryayı verilen yüzdeye düşürür (vars. %12 — LOW_BATTERY).
+        CLEAR: motor/GPS arızalarını kaldırır (batarya geri DOLDURULMAZ)."""
+        idx = int(aircraft_id) - 1
+        if idx < 0 or idx >= self.N:
+            raise ValueError(f"aircraft_id 1..{self.N} araliginda olmali.")
+        uav = self.uavs[idx]
+        if failure == "MOTOR_FAILURE":
+            uav.fault_motor = True
+        elif failure == "GPS_LOSS":
+            uav.fault_gps = True
+        elif failure == "BATTERY_DROP":
+            level = 12.0 if value is None else float(value)
+            if not math.isfinite(level) or not (0.0 <= level <= 100.0):
+                raise ValueError("BATTERY_DROP degeri 0-100 araliginda olmali.")
+            uav.battery = min(uav.battery, level)
+        elif failure == "CLEAR":
+            uav.fault_motor = False
+            uav.fault_gps = False
+        else:
+            raise ValueError(
+                "Gecersiz ariza tipi. Izin verilenler: MOTOR_FAILURE, GPS_LOSS, BATTERY_DROP, CLEAR."
+            )
+
+    def reported_latlon(self, uav) -> tuple[float, float]:
+        """Telemetriye YAZILAN (lon, lat) — GPS arızasında gerçek konum yerine
+        son sağlıklı fix döner (gerçek bir GCS'in GPS kaybında gördüğü donmuş
+        konum davranışı). Uçuş fiziği ve geofence denetimi GERÇEK konumla
+        çalışmaya devam eder; sadece raporlama katmanı etkilenir."""
+        lon, lat = self.geo_transformer.transform(float(uav.x), float(uav.y))
+        if uav.fault_gps and uav.last_gps_fix is not None:
+            return uav.last_gps_fix
+        uav.last_gps_fix = (lon, lat)
+        return lon, lat
 
     def _build_telemetry_snapshot(self, uav, inside_geofence: bool) -> TelemetrySnapshot:
         """Bir CoordinatedUAVEngine'in o anki durumunu, alarms paketinin
@@ -441,11 +782,12 @@ class SwarmEngine:
         burada (veya onun için yazılacak eşdeğer bir adapter'da) değişiklik
         gerekir, alarms/rules.py ve alarms/manager.py'ye DOKUNULMAZ.
 
-        gps_fix ve motor_rpm için bu simülasyonda GERÇEK bir sinyal
-        modellenmiyor — sahte alarm üretmemek için hep "sağlıklı" (gps_fix=
-        True, motor_rpm=None → MotorFailureRule bu alanı atlar) varsayılır;
-        gerçek telemetri bu alanları doldurduğunda ilgili kurallar kendiliğinden
-        devreye girer.
+        gps_fix, motor_rpm ve separation_min_m artık GERÇEK simülasyon
+        sinyalleridir: gps_fix arıza enjeksiyonuyla düşer (inject_fault),
+        motor_rpm her tick itki gücünden türetilir (apply_energy_model,
+        arızada 0), separation_min_m sürü içi en yakın komşu mesafesidir
+        (_update_separation). Böylece GPS_LOST / MOTOR_FAILURE /
+        SEPARATION_BREACH kuralları canlı olarak tetiklenebilir.
 
         inside_geofence: ARTIK burada HESAPLANMIYOR — çağıran taraf
         (_evaluate_alarms) TÜM filo için TEK bir vektörize sorguyla
@@ -453,14 +795,15 @@ class SwarmEngine:
         """
         return TelemetrySnapshot(
             battery_pct=uav.battery,
-            gps_fix=True,
+            gps_fix=not uav.fault_gps,
             speed_mps=uav.speed,
             altitude_m=uav.z,
-            motor_rpm=None,
+            motor_rpm=uav.motor_rpm,
             motor_status="FAILED" if uav.status == "ERROR" else "OK",
             is_flying=uav.status == "FLYING",
             seconds_since_last_update=time.monotonic() - uav.last_ok_update_ts,
             inside_geofence=inside_geofence,
+            separation_min_m=uav.separation_min_m,
         )
 
     def _geofence_mask(self):
@@ -512,7 +855,11 @@ class SwarmEngine:
         """
         aircraft = []
         for i, uav in enumerate(self.uavs):
-            fuel_seconds_remaining = uav.fuel / BATTERY_DRAIN_PER_SECOND if uav.fuel > 0 else 0.0
+            # Yakıt ETA'sı ANLIK tüketim oranıyla hesaplanır (fiziksel model,
+            # bkz. apply_energy_model) — uçak henüz uçmuyorsa/oran sıfırsa
+            # seyir kalibrasyonu referans alınır ki menzil tahmini boş dönmesin.
+            fuel_rate = uav.fuel_rate_pct_s if uav.fuel_rate_pct_s > 1e-9 else FUEL_CRUISE_PCT_PER_S
+            fuel_seconds_remaining = uav.fuel / fuel_rate if uav.fuel > 0 else 0.0
             fuel_range_km = (fuel_seconds_remaining * uav.speed) / 1000.0
             battery_minutes_remaining = max(0.0, (uav.battery - RTB_BATTERY_THRESHOLD_PCT) / BATTERY_DRAIN_PER_SECOND / 60.0)
             aircraft.append({
@@ -599,8 +946,8 @@ class SwarmEngine:
         # tetiklenmez, takipçi liderle birlikte hareket etmeye devam eder.
         if distance < 0.1 and desired_speed < 0.1:
             uav.speed = 0.0
-            uav.battery = max(0.0, uav.battery - BATTERY_DRAIN_PER_SECOND * dt)
-            uav.fuel = max(0.0, uav.fuel - BATTERY_DRAIN_PER_SECOND * dt)
+            uav.vz_mps = 0.0
+            uav.apply_energy_model(dt)
             return
 
         speed = min(uav.V_max, desired_speed)
@@ -624,18 +971,25 @@ class SwarmEngine:
         uav.x += vx * dt
         uav.y += vy * dt
         uav.z += vz * dt
-        uav.battery = max(0.0, uav.battery - BATTERY_DRAIN_PER_SECOND * dt)
-        uav.fuel = max(0.0, uav.fuel - BATTERY_DRAIN_PER_SECOND * dt)
+        uav.vz_mps = vz
 
         if abs(vx) > 0.01 or abs(vy) > 0.01:
             uav.yaw = math.atan2(vy, vx)
-            uav.pitch = math.asin(vz / uav.speed) if uav.speed > 0 else 0.0
             uav.roll = 0.0
+            gamma = math.asin(vz / uav.speed) if uav.speed > 0 else 0.0
+            # Takipçi de LİDERLE (update()) AYNI pitch=gamma+alpha kuralını
+            # kullanır — burada roll her zaman 0 olduğu için load_factor=1.
+            uav.flight_path_angle = gamma
+            uav.angle_of_attack = angle_of_attack_rad(uav.speed, 0.0)
+            uav.pitch = gamma + uav.angle_of_attack
+        uav.apply_energy_model(dt)
 
     def telemetry_rows(self):
         rows = []
         for i, uav in enumerate(self.uavs):
-            lon, lat = self.geo_transformer.transform(float(uav.x), float(uav.y))
+            # GPS arızasında son sağlıklı fix döner (bkz. reported_latlon) —
+            # gerçek bir GCS'in GPS kaybında gördüğü donmuş konum davranışı.
+            lon, lat = self.reported_latlon(uav)
             speed_val = self.center_uav.speed if i == 0 else uav.speed
             rows.append([
                 i + 1,

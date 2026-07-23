@@ -105,7 +105,9 @@ def encode_swarm_mavlink_batch(swarm, include_slow_fields: bool = True) -> tuple
 
     for i, uav in enumerate(swarm.uavs):
         frame_start = len(frames)
-        lon, lat = swarm.geo_transformer.transform(float(uav.x), float(uav.y))
+        # GPS arızası enjekte edilmişse son sağlıklı fix gönderilir (bkz.
+        # SwarmEngine.reported_latlon) — gerçek konum değil.
+        lon, lat = swarm.reported_latlon(uav)
         # yaw, CoordinatedUAVEngine.update()'te AYNI atan2(dy,dx) kuralıyla
         # üretiliyor (bkz. main.py'nin fly_towards'ı) — burada tersine
         # çevirip vx/vy'yi speed*cos/sin(yaw) ile yeniden kurmak, frontend'in
@@ -212,7 +214,9 @@ def capture_swarm_packet_snapshot(
     """
     aircraft = []
     for i, uav in enumerate(swarm.uavs):
-        lon, lat = swarm.geo_transformer.transform(float(uav.x), float(uav.y))
+        # GPS arızası enjekte edilmişse son sağlıklı fix gönderilir (bkz.
+        # SwarmEngine.reported_latlon) — gerçek konum değil.
+        lon, lat = swarm.reported_latlon(uav)
         vx_ms = uav.speed * math.cos(uav.yaw)
         vy_ms = uav.speed * math.sin(uav.yaw)
         hdg_deg = (90.0 - math.degrees(uav.yaw)) % 360.0
@@ -222,11 +226,32 @@ def capture_swarm_packet_snapshot(
         aircraft.append({
             "aircraftId": i + 1,
             "bytes": per_aircraft_bytes[i] if per_aircraft_bytes and i < len(per_aircraft_bytes) else None,
+            # "raw" carries EVERY field this aircraft's CoordinatedUAVEngine
+            # tracks this tick, not just the ones actually MAVLink-encoded —
+            # the Packet Inspector is a diagnostic view, not a byte-for-byte
+            # wire dump (that's what the WS bytes themselves are for), so it
+            # intentionally shows more than what's on the wire (motor_rpm,
+            # gps_fix, separation_min_m, attitude, fuel burn rate, etc.) to
+            # answer "what is this aircraft's full simulated state right now".
             "raw": {
                 "lat": round(float(lat), 7), "lon": round(float(lon), 7),
                 "alt_m": round(float(uav.z), 2), "hdg_deg": round(hdg_deg, 2),
                 "vx_ms": round(vx_ms, 3), "vy_ms": round(vy_ms, 3),
+                "vz_ms": round(float(uav.vz_mps), 3),
                 "battery_remaining_pct": battery_pct, "fuel_remaining_pct": fuel_pct,
+                "fuel_rate_pct_s": round(float(uav.fuel_rate_pct_s), 5),
+                "motor_rpm": round(float(uav.motor_rpm), 0),
+                "gps_fix": not uav.fault_gps,
+                "roll_deg": round(math.degrees(uav.roll), 3),
+                "pitch_deg": round(math.degrees(uav.pitch), 3),
+                "flight_path_angle_deg": round(math.degrees(uav.flight_path_angle), 3),
+                "angle_of_attack_deg": round(math.degrees(uav.angle_of_attack), 3),
+                "yaw_rate_deg_s": round(math.degrees(uav.yaw_rate), 3),
+                "path_curvature_ahead_rad_m": round(float(uav.path_curvature_ahead), 6),
+                "separation_min_m": (
+                    round(float(uav.separation_min_m), 1) if uav.separation_min_m is not None else None
+                ),
+                "status": uav.status,
             },
             "wireRow": [
                 i + 1, swarm.formation_name, round(float(lat), 7), round(float(lon), 7),

@@ -56,6 +56,11 @@ class MissionPayload(BaseModel):
     # Formasyon merkezini (lider yerine) rota eksenine ankore eder — canli
     # split/redirect senaryolarinda anlamli, su an frontend'de bir kontrolu yok.
     center_formation_on_route: bool = False
+    # Mission basjnamadan once verilebilen MSL tavani — verilirse SwarmEngine
+    # bu mission'a ozel alarms.AltitudeLimitRule esigini DEGISTIRIR (diger tum
+    # kurallar varsayilan haliyle korunur). None ise alarms/config.py#
+    # DEFAULT_MAX_ALTITUDE_M kullanilmaya devam eder.
+    mission_ceiling_msl: Optional[float] = None
 
 
 class ReformPayload(BaseModel):
