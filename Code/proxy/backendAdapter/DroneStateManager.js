@@ -34,14 +34,14 @@ export class DroneStateManager {
    * @param {number} aircraftId
    * @returns {import("./telemetryTypes.js").DroneState}
    */
-  _getOrCreate(aircraftId, sysid, swarmId, now) {
+  _getOrCreate(aircraftId, sysid, missionSwarmId, now) {
     let drone = this.drones.get(aircraftId);
     if (!drone) {
       // Nesne SADECE BİR KEZ kurulur — mevcut telemetryReconciler.js'nin
       // "yerinde mutasyon, spread yok" GC-baskısı optimizasyonu AYNEN
       // uygulanıyor (500 İHA × 50Hz'de her tick'te yeni nesne tahsisi
       // ana GC baskısı kaynağı olurdu).
-      drone = { sysid, aircraftId, swarmId, alarms: [], lastSeen: now };
+      drone = { sysid, aircraftId, missionSwarmId, alarms: [], lastSeen: now };
       this.drones.set(aircraftId, drone);
     }
     return drone;
@@ -49,18 +49,18 @@ export class DroneStateManager {
 
   /**
    * @param {import("./telemetryTypes.js").DecodedMavlinkMessage[]} decodedMessages
-   * @param {{ sysidToAircraftId: Map<number, string|number>, swarmId: string|number|null, now?: number }} ctx
+   * @param {{ sysidToAircraftId: Map<number, string|number>, missionSwarmId: string|number|null, now?: number }} ctx
    * @returns {import("./telemetryTypes.js").DroneState[]} bu çağrıda GERÇEKTEN güncellenen DroneState'ler (dokunulmayanlar dahil edilmez).
    */
-  ingest(decodedMessages, { sysidToAircraftId, swarmId = null, now = Date.now() }) {
+  ingest(decodedMessages, { sysidToAircraftId, missionSwarmId = null, now = Date.now() }) {
     const touched = new Map(); // aircraftId -> drone (bu tick'te dokunulanlar, tekrar eklemeyi önler)
 
     for (const { sysid, msgid, message } of decodedMessages) {
       const aircraftId = sysidToAircraftId.get(sysid);
       if (aircraftId == null) continue; // bilinmeyen sysid — mevcut mavlinkMessagesToWireRows deseniyle aynı
 
-      const drone = this._getOrCreate(aircraftId, sysid, swarmId, now);
-      drone.swarmId = swarmId;
+      const drone = this._getOrCreate(aircraftId, sysid, missionSwarmId, now);
+      drone.missionSwarmId = missionSwarmId;
       drone.lastSeen = now;
 
       // msgid tabanlı dispatch — instanceof YOK (500 İHA × 50Hz'de her

@@ -36,9 +36,34 @@ DEBUG_DASHBOARD_HTML = """<!doctype html>
   .pv-cols > div { min-width:220px; }
   .pv-cols h3 { font-size:11px; color:#8a94a6; margin:0 0 4px; }
   .pv-ac-bytes { margin-top:8px; padding-top:6px; border-top:1px dashed #232838; font-size:11px; color:#8ab4f8; }
+  .pv-ac.pv-ac-hidden { display:none; }
+  .topbar { display:flex; align-items:center; gap:10px; margin-bottom:12px; flex-wrap:wrap; }
+  .topbar h1 { margin:0; }
+  .capture-badge { font-size:11px; padding:2px 8px; border-radius:10px; font-weight:700; border:1px solid transparent; }
+  .capture-on { background:#1e3a2a; color:#4ade80; border-color:#2a5a3a; }
+  .capture-off { background:#3a1e1e; color:#f87171; border-color:#5a2a2a; }
+  .alarm-badge { padding:1px 8px; border-radius:10px; font-size:11px; font-weight:700; }
+  .alarm-INFO { background:#1a2a3a; color:#7dd3fc; }
+  .alarm-WARNING { background:#2a2a1e; color:#facc15; }
+  .alarm-ERROR { background:#3a2a1e; color:#fb923c; }
+  .alarm-CRITICAL { background:#3a1e1e; color:#f87171; }
+  .filters { display:flex; gap:8px; align-items:center; flex-wrap:wrap; margin-bottom:10px; }
+  .filters input[type=text] { background:#1a1f2b; color:#d7dde5; border:1px solid #2a3040; border-radius:4px; padding:4px 10px; font-family:inherit; font-size:12px; min-width:160px; }
+  .filters select { background:#1a1f2b; color:#d7dde5; border:1px solid #2a3040; border-radius:4px; padding:4px 10px; font-family:inherit; font-size:12px; }
+  .filters label { font-size:12px; color:#8a94a6; display:flex; align-items:center; gap:4px; cursor:pointer; }
+  .filters .filter-count { font-size:11px; color:#8a94a6; }
+  .am-alarm-row { display:flex; gap:8px; align-items:baseline; padding:4px 0; border-bottom:1px dashed #232838; font-size:12px; }
+  .am-alarm-row:last-child { border-bottom:none; }
+  .am-alarm-ac { color:#8ab4f8; font-weight:700; min-width:34px; }
+  .am-metrics-table { width:100%; border-collapse:collapse; font-size:12px; margin-top:6px; }
+  .am-metrics-table th, .am-metrics-table td { text-align:left; padding:3px 8px; border-bottom:1px solid #232838; }
+  .am-metrics-table th { color:#8a94a6; font-weight:600; }
 </style></head>
 <body>
-<h1>/plan paket izleyici — frontend'den gelen ham istekler (en yeni üstte, otomatik yenilenir)</h1>
+<div class="topbar">
+  <h1>/plan paket izleyici — frontend'den gelen ham istekler (en yeni üstte, otomatik yenilenir)</h1>
+  <span class="capture-badge" id="capture-badge">Paket yakalama: …</span>
+</div>
 <div class="pv">
   <h2>Paket İzleyici — WS ile gönderilen ham MAVLink alanları ve işlenmiş wire row</h2>
   <div class="pv-controls">
@@ -47,8 +72,24 @@ DEBUG_DASHBOARD_HTML = """<!doctype html>
     <button id="pv-prev" disabled>&larr; Geri</button>
     <span class="pv-counter" id="pv-counter">—</span>
     <button id="pv-next" disabled>İleri &rarr;</button>
+    <input type="text" id="pv-ac-filter" placeholder="İHA id filtrele (ör. 3)" style="background:#1a1f2b;color:#d7dde5;border:1px solid #2a3040;border-radius:4px;padding:4px 10px;font-family:inherit;font-size:12px;width:150px;">
   </div>
   <div id="pv-body"><div id="empty">Henüz paket yüklenmedi…</div></div>
+</div>
+<div class="pv">
+  <h2>Alarmlar &amp; Türetilmiş Metrikler — İHA başına risk skoru, pil/yakıt ve aktif alarmlar</h2>
+  <div class="pv-controls">
+    <select id="am-mission"><option value="">Mission seç…</option></select>
+    <button id="am-load">Yükle</button>
+  </div>
+  <div id="am-body"><div id="empty">Henüz yüklenmedi…</div></div>
+</div>
+<div class="filters">
+  <input type="text" id="f-search" placeholder="Mission id ara…">
+  <select id="f-status"><option value="">Tüm durumlar</option></select>
+  <select id="f-formation"><option value="">Tüm formasyonlar</option></select>
+  <label><input type="checkbox" id="f-alarms-only"> Sadece alarmlı</label>
+  <span class="filter-count" id="f-count"></span>
 </div>
 <div id="list"><div id="empty">Henüz mission yok…</div></div>
 <script>
@@ -138,6 +179,28 @@ function formatBytes(n) {
   return n < 1024 ? `${n} B` : `${(n / 1024).toFixed(2)} KB`;
 }
 
+function alarmBadgeHtml(count, maxSeverity) {
+  if (!count) return "";
+  return `<span class="alarm-badge alarm-${maxSeverity || "INFO"}">⚠ ${count}</span>`;
+}
+
+// --- Paket yakalama durumu (state.py#DEBUG_PACKET_CAPTURE_ENABLED, /health
+// üzerinden) — sadece görüntüleme, buradan değiştirilemez (env var ile
+// kontrol edilir, backend yeniden başlatılmadan değişmez).
+async function refreshCaptureBadge() {
+  try {
+    const res = await fetch("/health");
+    const data = await res.json();
+    const badge = document.getElementById("capture-badge");
+    const on = !!data.debug_packet_capture_enabled;
+    badge.textContent = `Paket yakalama: ${on ? "AÇIK" : "KAPALI"}`;
+    badge.className = `capture-badge ${on ? "capture-on" : "capture-off"}`;
+  } catch (e) {
+    // sessizce yut — health bir anlığına erişilemez olabilir, badge eski
+    // değerinde kalır, sonraki refresh döngüsü düzeltir.
+  }
+}
+
 // --- Paket İzleyici: seçilen mission'ın WS ile GERÇEKTEN gönderilen son N
 // paketini (ham İHA alanları + işlenmiş wire row) Prev/Next ile adım adım
 // gezmek için. /debug/missions/{mission_id}/packets'ten çeker, mevcut
@@ -162,8 +225,12 @@ function pvRenderCurrent() {
   const t = new Date(pkt.t * 1000).toLocaleTimeString("tr-TR", { hour12: false });
   const sizeLabel = formatBytes(pkt.bytes);
   counter.textContent = `Paket ${pvIndex + 1} / ${pvPackets.length} — ${t}${sizeLabel ? " · " + sizeLabel : ""}`;
+  // İHA id filtresi — boşsa tüm uçaklar gösterilir, doluysa sadece o id'yle
+  // eşleşen kart görünür kalır (kartlar hâlâ DOM'da, sadece gizli — Prev/
+  // Next arasında filtre input'unu her seferinde yeniden okumaya gerek yok).
+  const acFilter = document.getElementById("pv-ac-filter").value.trim();
   body.innerHTML = pkt.aircraft.map(ac => `
-    <div class="pv-ac">
+    <div class="pv-ac${acFilter && String(ac.aircraftId) !== acFilter ? " pv-ac-hidden" : ""}">
       <div class="pv-ac-title">İHA #${ac.aircraftId}</div>
       <div class="pv-cols">
         <div>
@@ -192,23 +259,118 @@ async function pvLoad() {
 document.getElementById("pv-load").addEventListener("click", pvLoad);
 document.getElementById("pv-prev").addEventListener("click", () => { if (pvIndex > 0) { pvIndex--; pvRenderCurrent(); } });
 document.getElementById("pv-next").addEventListener("click", () => { if (pvIndex < pvPackets.length - 1) { pvIndex++; pvRenderCurrent(); } });
+document.getElementById("pv-ac-filter").addEventListener("input", () => { if (pvPackets.length) pvRenderCurrent(); });
 
-function pvSyncMissionOptions(missions) {
-  const sel = document.getElementById("pv-mission");
+function missionSelectOptions(sel, missions) {
   const current = sel.value;
   const ids = missions.map(m => m.mission_id);
   sel.innerHTML = '<option value="">Mission seç…</option>' + ids.map(id => `<option value="${id}">${id}</option>`).join("");
   if (ids.includes(current)) sel.value = current;
+}
+function pvSyncMissionOptions(missions) { missionSelectOptions(document.getElementById("pv-mission"), missions); }
+function amSyncMissionOptions(missions) { missionSelectOptions(document.getElementById("am-mission"), missions); }
+
+// --- Alarmlar & Türetilmiş Metrikler: seçilen mission için mevcut
+// GET /alarms/{id} (aktif alarmlar, aircraftId etiketli) ve
+// GET /plan/telemetry-extra/{id} (riskScore/batteryMinutesRemaining/
+// fuelRangeKm, İHA başına) uç noktalarını birlikte çeker. Paket
+// İzleyici'yle AYNI desen (elle Yükle, kendi bağımsız state'i) —
+// refresh()'in 1.5sn'lik list.innerHTML değişimi bu bölüme dokunmaz.
+async function amLoad() {
+  const missionId = document.getElementById("am-mission").value;
+  const body = document.getElementById("am-body");
+  if (!missionId) return;
+  body.innerHTML = "Yükleniyor…";
+  try {
+    const [alarmsRes, metricsRes] = await Promise.all([
+      fetch(`/alarms/${missionId}`),
+      fetch(`/plan/telemetry-extra/${missionId}`),
+    ]);
+    if (!alarmsRes.ok || !metricsRes.ok) {
+      body.innerHTML = '<div id="empty">Mission bulunamadı veya henüz hazır değil.</div>';
+      return;
+    }
+    const alarmsData = await alarmsRes.json();
+    const metricsData = await metricsRes.json();
+    const alarms = alarmsData.alarms || [];
+    const aircraft = metricsData.aircraft || [];
+
+    const alarmsHtml = alarms.length
+      ? alarms.map(a => `
+        <div class="am-alarm-row">
+          <span class="am-alarm-ac">#${a.aircraftId}</span>
+          <span class="alarm-badge alarm-${a.severity}">${a.severity}</span>
+          <span>${a.code}</span>
+          <span style="color:#8a94a6">${a.message}</span>
+        </div>`).join("")
+      : '<div style="color:#8a94a6;font-size:12px;">Aktif alarm yok.</div>';
+
+    const metricsRows = aircraft.map(ac => `
+      <tr>
+        <td>#${ac.aircraftId}</td>
+        <td>${ac.riskScore}</td>
+        <td>${ac.batteryMinutesRemaining} dk</td>
+        <td>${ac.fuelRangeKm} km</td>
+      </tr>`).join("");
+    const metricsHtml = aircraft.length
+      ? `<table class="am-metrics-table"><thead><tr><th>İHA</th><th>Risk skoru</th><th>Pil (RTB'ye kalan)</th><th>Yakıt menzili</th></tr></thead><tbody>${metricsRows}</tbody></table>`
+      : '<div style="color:#8a94a6;font-size:12px;">Metrik yok.</div>';
+
+    body.innerHTML = `<h3 style="font-size:11px;color:#8a94a6;margin:4px 0;">Aktif alarmlar</h3>${alarmsHtml}<h3 style="font-size:11px;color:#8a94a6;margin:10px 0 4px;">Türetilmiş metrikler</h3>${metricsHtml}`;
+  } catch (e) {
+    body.innerHTML = '<div id="empty">Yüklenemedi.</div>';
+  }
+}
+document.getElementById("am-load").addEventListener("click", amLoad);
+
+// Durum/formasyon <select> seçeneklerini GÖRÜLEN TÜM mission'lardan (filtre
+// UYGULANMADAN önce) üretir — aksi halde bir filtre uygulandığı an diğer
+// filtrelerin seçenekleri daralır/kaybolur (kötü UX: "neden READY seçeneği
+// artık yok?"). Sadece değer değiştiyse DOM'a dokunur (seçili değeri korur).
+function syncFilterOptions(missions) {
+  const statusSel = document.getElementById("f-status");
+  const formationSel = document.getElementById("f-formation");
+  const statuses = [...new Set(missions.map(m => m.status))].sort();
+  const formations = [...new Set(missions.map(m => m.formation).filter(Boolean))].sort();
+  const fillIfChanged = (sel, values) => {
+    const key = values.join("|");
+    if (sel.dataset.optKey === key) return;
+    sel.dataset.optKey = key;
+    const current = sel.value;
+    sel.innerHTML = sel.firstElementChild.outerHTML + values.map(v => `<option value="${v}">${v}</option>`).join("");
+    if (values.includes(current)) sel.value = current;
+  };
+  fillIfChanged(statusSel, statuses);
+  fillIfChanged(formationSel, formations);
+}
+
+function applyFilters(missions) {
+  const search = document.getElementById("f-search").value.trim().toLowerCase();
+  const status = document.getElementById("f-status").value;
+  const formation = document.getElementById("f-formation").value;
+  const alarmsOnly = document.getElementById("f-alarms-only").checked;
+  return missions.filter(m => {
+    if (search && !m.mission_id.toLowerCase().includes(search)) return false;
+    if (status && m.status !== status) return false;
+    if (formation && m.formation !== formation) return false;
+    if (alarmsOnly && !m.alarm_count) return false;
+    return true;
+  });
 }
 
 async function refresh() {
   const res = await fetch("/debug/missions/data");
   const data = await res.json();
   pvSyncMissionOptions(data.missions);
+  amSyncMissionOptions(data.missions);
+  syncFilterOptions(data.missions);
   const list = document.getElementById("list");
+  const filtered = applyFilters(data.missions);
+  document.getElementById("f-count").textContent = `${filtered.length} / ${data.missions.length} mission gösteriliyor`;
   if (!data.missions.length) { list.innerHTML = '<div id="empty">Henüz mission yok…</div>'; return; }
+  if (!filtered.length) { list.innerHTML = '<div id="empty">Filtreyle eşleşen mission yok…</div>'; return; }
   const openIds = new Set([...list.querySelectorAll("details[open]")].map(d => d.dataset.id));
-  list.innerHTML = data.missions.map(m => {
+  list.innerHTML = filtered.map(m => {
     const t = new Date(m.received_at * 1000).toLocaleTimeString("tr-TR", { hour12: false });
     const openAttr = openIds.has(m.mission_id) ? "open" : "";
     const reqSize = formatBytes(m.request_bytes);
@@ -223,6 +385,7 @@ async function refresh() {
       <summary>
         <span class="id">${m.mission_id}</span>
         <span class="status ${statusClass(m.status)}">${m.status}</span>
+        ${alarmBadgeHtml(m.alarm_count, m.alarm_max_severity)}
         <span class="meta">${t} · N=${m.N} · ${m.formation} · wp=${m.waypoints.length}${m.restricted_areas ? " · yasak bölge=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ÇEMBER r=" + m.orbit_radius_m + "m" : ""} · istek=${reqSize}${routeSize ? " · rota paketi=" + routeSize : ""}${durationLabel ? " · planlama süresi=" + durationLabel : ""}</span>
       </summary>
       ${renderMapSVG(m)}
@@ -230,7 +393,13 @@ async function refresh() {
     </details>`;
   }).join("");
 }
+document.getElementById("f-search").addEventListener("input", refresh);
+document.getElementById("f-status").addEventListener("change", refresh);
+document.getElementById("f-formation").addEventListener("change", refresh);
+document.getElementById("f-alarms-only").addEventListener("change", refresh);
 refresh();
+refreshCaptureBadge();
 setInterval(refresh, 1500);
+setInterval(refreshCaptureBadge, 5000);
 </script>
 </body></html>"""

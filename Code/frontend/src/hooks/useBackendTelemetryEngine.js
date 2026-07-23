@@ -343,7 +343,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     // removal API exists), but ownership already flipped, so their frames
     // here must not overwrite the new mission's data.
     const touchedDroneStates = droneStateManagerRef.current
-      .ingest(messages, { sysidToAircraftId, swarmId: meta.swarmId, now: Date.now() })
+      .ingest(messages, { sysidToAircraftId, missionSwarmId: meta.swarmId, now: Date.now() })
       .filter(drone => missionOwnerRef.current.get(drone.aircraftId) === localKey);
 
     mergeFrame(missionByIdRef.current, touchedDroneStates);

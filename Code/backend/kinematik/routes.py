@@ -200,6 +200,27 @@ async def api_debug_mission_packets(mission_id: str):
 # bilgisi) canlı izlemek için. SADECE teşhis amaçlı — hiçbir planlama/uçuş
 # mantığını etkilemez, mission_requests'i (state.py) okur.
 # ==============================================================================
+# /debug/missions listesindeki her satıra alarm özetini eklemek için — TEK
+# bir severity sıralaması burada (debug görünümünde) tanımlı, alarms/ paketi
+# kendi içinde bir sıralama TUTMAZ (aktif/pasif dışında sıra kavramı yok).
+_ALARM_SEVERITY_RANK = {"INFO": 0, "WARNING": 1, "ERROR": 2, "CRITICAL": 3}
+
+
+def _mission_alarm_summary(mission_id: str) -> tuple[int, str | None]:
+    """(aktif alarm sayısı, en yüksek severity) — swarm henüz yoksa (READY
+    olmadan önce) (0, None). Sadece bellek-içi alarm_managers'ı sayar, I/O
+    yapmaz; /debug/missions/data zaten her 1.5sn'de tüm mission'ları
+    döndürdüğünden bu ek maliyet aynı büyüklük mertebesinde kalır."""
+    swarm = state.active_missions.get(mission_id)
+    if swarm is None:
+        return 0, None
+    alarms = swarm.get_active_alarms()
+    if not alarms:
+        return 0, None
+    worst = max(alarms, key=lambda a: _ALARM_SEVERITY_RANK.get(a["severity"], -1))
+    return len(alarms), worst["severity"]
+
+
 def _restricted_areas_summary(restricted_areas):
     if not restricted_areas:
         return None
@@ -223,10 +244,13 @@ async def api_debug_missions_data():
     rows = []
     for mission_id, entry in state.mission_requests.items():
         payload = entry["payload"]
+        alarm_count, alarm_max_severity = _mission_alarm_summary(mission_id)
         rows.append({
             "mission_id": mission_id,
             "status": state.mission_statuses.get(mission_id, "?"),
             "received_at": entry["received_at"],
+            "alarm_count": alarm_count,
+            "alarm_max_severity": alarm_max_severity,
             "formation": payload.get("formation"),
             "N": payload.get("N"),
             "start": payload.get("start"),

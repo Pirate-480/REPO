@@ -6,7 +6,7 @@ import { TRAIL_MAX } from "../engine/telemetryConstants.js";
 // yardımcısı (bkz. telemetryTypes.js#DroneState).
 function makeDrone(overrides = {}) {
   return {
-    aircraftId: 1, swarmId: null, latitude: 40.9, longitude: 28.8,
+    aircraftId: 1, missionSwarmId: null, latitude: 40.9, longitude: 28.8,
     altitude: 2000, heading: 90, speed: 150, alarms: [], lastSeen: Date.now(),
     ...overrides,
   };
@@ -23,6 +23,11 @@ describe("mergeFrame — yeni ve mevcut uçak birleştirme", () => {
     expect(ac.heading).toBe(90);
     expect(ac.speed).toBe(150);
     expect(ac.moving).toBe(true);
+    // swarmId = Fleet-owned organizational grouping (bkz. aşağıdaki "swarmId
+    // asla drone.missionSwarmId'den gelmez" testi) — yeni bir uçak henüz
+    // hiçbir Fleet overlay'i görmediğinden nötr null'dan başlar, mission
+    // dispatch'inin kendi bookkeeping id'sinden DEĞİL.
+    expect(ac.swarmId).toBeNull();
   });
 
   it("mevcut bir uçağın origin/name/selected gibi alanlarını korur, dinamik alanları günceller", () => {
@@ -30,15 +35,40 @@ describe("mergeFrame — yeni ve mevcut uçak birleştirme", () => {
       id: 1, name: "SÜRÜ-001", origin: "ADANA", selected: true,
       currentCoords: [37, 35], trail: [[37, 35]],
     }]]);
-    const drone = makeDrone({ aircraftId: 1, swarmId: 5, latitude: 37.1, longitude: 35.1, altitude: 2500, heading: 45, speed: 200 });
+    const drone = makeDrone({ aircraftId: 1, latitude: 37.1, longitude: 35.1, altitude: 2500, heading: 45, speed: 200 });
     const next = mergeFrame(previous, [drone]);
     const ac = next.get(1);
     expect(ac.name).toBe("SÜRÜ-001");
     expect(ac.origin).toBe("ADANA");
     expect(ac.selected).toBe(true);
-    expect(ac.swarmId).toBe(5);
     expect(ac.currentCoords).toEqual([37.1, 35.1]);
     expect(ac.trail).toEqual([[37, 35], [37.1, 35.1]]);
+  });
+
+  it("REGRESYON: ac.swarmId hiçbir zaman drone.missionSwarmId'den gelmez — sürü grubunun sağ panelde açılıp kapanması bug'ı", () => {
+    // Kök neden: missionSwarmId, bu mission DISPATCH'inin kendi bookkeeping
+    // id'si (useBackendTelemetryEngine.js#MISSION_SWARM_ID_BASE tabanlı, HER
+    // yeni komutta değişir) — operatörün Fleet'te kurduğu GERÇEK sürü
+    // (ac.swarmId, bkz. engine/fleetReconciliation.js#applyFleetOverlay) İLE
+    // AYNI ŞEY DEĞİLDİR. Eskiden mergeFrame ikisini AYNI alana yazıyordu; bu
+    // uçağın Fleet'te GERÇEKTEN bir sürüsü olsun (3) ya da hiç olmasın
+    // (null, "unassigned" bir uçak dispatch edildiğinde) fark etmeksizin,
+    // her telemetri tick'i bu değeri fleetReconciliation'ın yazdığı GERÇEK
+    // değerin üzerine EZİYORDU — aircraft fantom bir "SWARM-100047" grubuna
+    // "otomatik atanmış" gibi görünüyordu.
+    const previousAssigned = new Map([[1, {
+      id: 1, name: "SÜRÜ-001", swarmId: 3, currentCoords: [37, 35], trail: [[37, 35]],
+    }]]);
+    const droneA = makeDrone({ aircraftId: 1, missionSwarmId: 100047, latitude: 37.1, longitude: 35.1 });
+    const acAssigned = mergeFrame(previousAssigned, [droneA]).get(1);
+    expect(acAssigned.swarmId).toBe(3); // Fleet'in GERÇEK sürüsü — mission dispatch id'siyle EZİLMEDİ
+
+    const previousUnassigned = new Map([[2, {
+      id: 2, name: "SÜRÜ-002", swarmId: null, currentCoords: [37, 35], trail: [[37, 35]],
+    }]]);
+    const droneB = makeDrone({ aircraftId: 2, missionSwarmId: 100048, latitude: 37.1, longitude: 35.1 });
+    const acUnassigned = mergeFrame(previousUnassigned, [droneB]).get(2);
+    expect(acUnassigned.swarmId).toBeNull(); // hâlâ atanmamış — fantom bir sürüye "otomatik katılmadı"
   });
 
   it("bu frame'de görünmeyen ama STALE_TIMEOUT_MS içinde olan bir uçağı korur", () => {
@@ -121,11 +151,11 @@ describe("mergeFrame — yerinde mutasyon sözleşmesi (performans mimarisi)", (
       id: 1, name: "SÜRÜ-001", origin: "ADANA", selected: true,
       currentCoords: [37, 35], trail: [[37, 35]],
     }]]);
-    mergeFrame(state, [makeDrone({ aircraftId: 1, swarmId: 5, latitude: 37.1, longitude: 35.1, altitude: 2500, heading: 45, speed: 200 })]);
+    mergeFrame(state, [makeDrone({ aircraftId: 1, missionSwarmId: 5, latitude: 37.1, longitude: 35.1, altitude: 2500, heading: 45, speed: 200 })]);
     const ac = state.get(1);
     expect(ac.trail).toEqual([[37, 35], [37.1, 35.1]]);
     // Ring artık kurulu olduğundan bir SONRAKİ çağrı da doğru çalışmalı.
-    mergeFrame(state, [makeDrone({ aircraftId: 1, swarmId: 5, latitude: 37.2, longitude: 35.2, altitude: 2500, heading: 45, speed: 200 })]);
+    mergeFrame(state, [makeDrone({ aircraftId: 1, missionSwarmId: 5, latitude: 37.2, longitude: 35.2, altitude: 2500, heading: 45, speed: 200 })]);
     expect(ac.trail).toEqual([[37, 35], [37.1, 35.1], [37.2, 35.2]]);
   });
 });
@@ -145,7 +175,7 @@ describe("mergeFrame — geçersiz kayıt doğrulaması (veri kontrolleri)", () 
   });
 
   it("eksik alanlı (altitude/heading/speed tanımsız) bir kaydı atlar", () => {
-    const drone = { aircraftId: 1, swarmId: null, latitude: 40.9, longitude: 28.8, alarms: [], lastSeen: Date.now() };
+    const drone = { aircraftId: 1, missionSwarmId: null, latitude: 40.9, longitude: 28.8, alarms: [], lastSeen: Date.now() };
     const next = mergeFrame(new Map(), [drone]);
     expect(next.size).toBe(0);
   });
@@ -162,8 +192,8 @@ describe("mergeFrame — geçersiz kayıt doğrulaması (veri kontrolleri)", () 
     expect(next.size).toBe(0);
   });
 
-  it("swarmId=null olması geçerli bir kaydı reddetmez (nötr sürü)", () => {
-    const drone = makeDrone({ aircraftId: 1, swarmId: null });
+  it("missionSwarmId=null olması geçerli bir kaydı reddetmez (nötr sürü)", () => {
+    const drone = makeDrone({ aircraftId: 1, missionSwarmId: null });
     const next = mergeFrame(new Map(), [drone]);
     expect(next.has(1)).toBe(true);
   });

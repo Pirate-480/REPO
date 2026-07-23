@@ -31,7 +31,7 @@ export const STALE_TIMEOUT_MS = 5000;
  * @typedef {Object} DroneState
  * @property {number} sysid - MAVLink kaynak sistem id'si (mission-lokal, 1-tabanlı — mission'lar arası ÇAKIŞABİLİR, bkz. DroneStateManager'ın Map anahtarı notu).
  * @property {string|number} aircraftId - Uygulama genelinde benzersiz gerçek uçak id'si (sysidToAircraftId ile çözülür — DroneStateManager Map'inin GERÇEK anahtarı budur).
- * @property {string|number|null} swarmId - Sürü/mission grubu kimliği.
+ * @property {string|number|null} missionSwarmId - Bu telemetriyi üreten mission DISPATCH'inin kendi (useBackendTelemetryEngine.js#MISSION_SWARM_ID_BASE tabanlı, dispatch başına YENİDEN üretilen) senkron/bookkeeping id'si — operatörün Fleet'te kurduğu GERÇEK sürü (`ac.swarmId`, bkz. engine/fleetReconciliation.js#applyFleetOverlay) İLE AYNI ŞEY DEĞİLDİR ve mergeFrame tarafından ac.swarmId'ye ASLA yazılmaz (bkz. telemetryReconciler.js'in ilgili yorumu — bu ikisinin karıştırılması sürü grubunun sağ panelde açılıp kapanması gibi bir regresyona yol açmıştı).
  * @property {number} [latitude] - Derece.
  * @property {number} [longitude] - Derece.
  * @property {number} [altitude] - Metre (MSL).

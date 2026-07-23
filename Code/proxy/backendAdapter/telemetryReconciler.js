@@ -1,6 +1,6 @@
 // backendAdapter/telemetryReconciler.js
 // DroneStateManager'ın ürettiği dar `DroneState` nesnelerini (bkz.
-// telemetryTypes.js — sysid, aircraftId, swarmId, latitude, longitude,
+// telemetryTypes.js — sysid, aircraftId, missionSwarmId, latitude, longitude,
 // altitude, heading, speed, roll, pitch, yaw, battery, fuel, lastSeen) alır,
 // uygulamanın geniş uçak şemasıyla (~20 alan, bkz. TelemetryData.js'in
 // generateInitialAircraftData'sı) birleştirir: bazı alanlar her frame'de
@@ -150,7 +150,19 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
       const ring = createTrailRing();
       pushTrailPoint(ring, currentCoords);
       const ac = {
-        id, swarmId: drone.swarmId, name: makeAircraftName(id - 1), tailNumber: makeTailNumber(id - 1),
+        // swarmId: KASITLI OLARAK drone.missionSwarmId'den DEĞİL, sabit null'dan
+        // kuruluyor. missionSwarmId bu mission DISPATCH'inin kendi bookkeeping
+        // id'sidir (MISSION_SWARM_ID_BASE tabanlı, her yeni komutta değişir) —
+        // operatörün Fleet'te kurduğu GERÇEK sürü (ac.swarmId) İLE AYNI ŞEY
+        // DEĞİLDİR. ac.swarmId'nin TEK meşru yazarı engine/fleetReconciliation.js
+        // #applyFleetOverlay'dir (Fleet-configured properties.swarmId'den). Bu
+        // ikisi eskiden AYNI alana yazıyordu — iki bağımsız yazar aynı alanı
+        // her telemetri tick'inde birbirinin üzerine yazınca, sürü grubu sağ
+        // panelde (ve önceden atanmamış uçaklar dispatch edilince fantom bir
+        // sürüye "otomatik atanmış" gibi) sürekli açılıp kapanıyordu. null
+        // burada sadece geçici bir ilk değer — fleetReconciliation her zaman
+        // bir sonraki merge'de GERÇEK değerle (veya hâlâ null'la) üzerine yazar.
+        id, swarmId: null, name: makeAircraftName(id - 1), tailNumber: makeTailNumber(id - 1),
         // PLACEHOLDER: bu ANLIK ilk değer — handleMavlinkMessages
         // (useHybridEngine.js), mergeFrame'in HEMEN ardından, SENKRON olarak
         // uçağın GERÇEK (dispatch edilmeden önce roster'dan zaten bilinen)
@@ -177,7 +189,9 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
       state.set(id, ac);
     } else {
       // Mevcut uçak — nesne YERİNDE güncellenir (spread YOK). origin/name/
-      // selected gibi burada YAZILMAYAN alanlar dokunulmadan kalır.
+      // selected/swarmId gibi burada YAZILMAYAN alanlar dokunulmadan kalır.
+      // swarmId ÖZELLİKLE buraya EKLENMEMELİ — bkz. yukarıdaki "yeni uçak"
+      // dalının swarmId yorumu; bu alanın TEK sahibi Fleet konfigürasyonudur.
       if (!prev._trailRing) {
         // Reconciler dışında oluşturulmuş (örn. test fixture) bir kayıt —
         // mevcut düz trail dizisinden tohumlanır, bir sonraki çağrıdan
@@ -196,7 +210,6 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
       // örneklenen tahsisin %7.5'i, bkz. PERFORMANCE_EVIDENCE.md §5).
       pushTrailPoint(prev._trailRing, currentCoords);
 
-      prev.swarmId = drone.swarmId;
       prev.currentCoords = currentCoords;
       prev.targetCoords = currentCoords; // WS modunda bağımsız bir hedef kavramı yok
       prev.heading = drone.heading;
