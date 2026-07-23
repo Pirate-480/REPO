@@ -52,8 +52,37 @@ mission_requests: dict = {}
 # hatalarında bu dict DOLMAZ (bilinen/kabul edilen kayıp, bkz. CHANGELOG.md).
 mission_failure_geometry: dict = {}
 
-# Global CONFIG ve PRM yapısını ezerken race-condition olmaması için kilit
+# Global CONFIG ve PRM yapısını ezerken race-condition olmaması için kilit.
+# NOT: mission planning'in kendisi artık bu kilidi KULLANMIYOR (bkz.
+# mission_tasks.py#plan_mission_task) — CPU-yogun graf/A* araması
+# planning_process_pool'daki ayrı bir SÜREÇTE çalışıyor; her worker kendi
+# izole uav_adapter modül durumuna (svc/_service_for cache) sahip olduğundan
+# (spawn, bellek paylaşılmıyor) farklı worker'lardaki iki görev arasında
+# artık bir yarış durumu yok — bu kilit bunu SEÇENEKSİZ hale getiriyordu.
+# Kilit hâlâ prefetch_point/prefetch_restricted_areas/prefetch_route
+# (routes.py) için kullanılıyor: onlar hâlâ ANA sürecin kendi uav_adapter
+# önbelleğini ısıtıyor (thread, süreç değil), o yüzden kendi aralarında hâlâ
+# koruma gerekiyor.
 planning_lock = threading.Lock()
+
+# Mission planlama havuzu (bkz. mission_tasks.py#plan_mission_task) — main.py
+# startup event'inde bir ProcessPoolExecutor ile doldurulur, shutdown
+# event'inde kapatılır. None ise (henüz kurulmadıysa) plan_mission_task
+# çağrısı bunu bekler değil, hata verir — startup her zaman routes'tan ÖNCE
+# çalıştığı için normal akışta bu hiç olmaz.
+#
+# Varsayılan 2 (cpu_count degil): her worker _worker_init'te warm_region'ı
+# calistiriyor, ve bu ISINMIS haldeyken tek basina ~1.7GB RAM tutuyor
+# (olculdu — varsayilan bolgenin koridor/DEM onbellegi). 4 worker ~6.8GB
+# demekti, bu makinenin (15.7GB RAM) ucte birinden fazlasi SADECE planlama
+# havuzu icin — frontend'in kendi buyuk onbellekleri + tarayici + IDE ile
+# ustuste rahatsiz edici. 2 worker (~3.4GB) hala TAM SERIALIZASYONA gore
+# gercek bir kazanc (eskiden N eszamanli mission = N x tek-mission-suresi,
+# simdi en az 2 tanesi GERCEKTEN paralel) ama makul bir bellek tavaniyla.
+# Daha fazla RAM'i olan bir dagitim ortami PLANNING_POOL_WORKERS ortam
+# degiskeniyle bunu yukselte bilir.
+PLANNING_POOL_WORKERS = int(os.environ.get("PLANNING_POOL_WORKERS", str(min(2, os.cpu_count() or 1))))
+planning_process_pool = None
 
 # ── Mission yaşam döngüsü / öksüz (orphan) temizliği ────────────────────────
 # SORUN (canlı testte yaşandı): mission'lar hiç sonlanmıyordu — sekme

@@ -435,6 +435,15 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
 
     try:
         tick = 0
+        # Fixed-rate scheduler: target the NEXT tick's absolute timestamp
+        # rather than sleeping TELEMETRY_TICK_S after each send. A plain
+        # "do work, then sleep(TICK)" loop drifts by however long the work
+        # itself took (measured: ~58ms real cadence against a 50ms/20Hz
+        # target — encode+send+capture eating ~8ms that was never
+        # subtracted). If we fall behind by more than one tick (a slow
+        # frame, GC pause, etc.) we resync to now rather than firing a burst
+        # of catch-up frames back-to-back.
+        next_tick_at = time.perf_counter()
         while True:
             # bkz. dosya başı TELEMETRY_TICK_S/SLOW_FIELD_EVERY_N_TICKS notu
             # (ROADMAP.md A1) — pil/yakıt/rüzgar sadece her N'inci tick'te.
@@ -462,7 +471,12 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
                 await websocket.close(code=1000, reason="mission_completed")
                 break
 
-            await asyncio.sleep(TELEMETRY_TICK_S)
+            next_tick_at += TELEMETRY_TICK_S
+            sleep_for = next_tick_at - time.perf_counter()
+            if sleep_for > 0:
+                await asyncio.sleep(sleep_for)
+            else:
+                next_tick_at = time.perf_counter()
 
     except WebSocketDisconnect:
         print(f"[SOKET] {mission_id} istemcisi ayrildi.")
@@ -486,9 +500,15 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
     _ws_client_attached(mission_id)
 
     try:
+        next_tick_at = time.perf_counter()
         while True:
             await websocket.send_text(json.dumps(swarm.telemetry_rows()))
-            await asyncio.sleep(0.05)
+            next_tick_at += 0.05
+            sleep_for = next_tick_at - time.perf_counter()
+            if sleep_for > 0:
+                await asyncio.sleep(sleep_for)
+            else:
+                next_tick_at = time.perf_counter()
     except WebSocketDisconnect:
         print(f"[SOKET] JSON {mission_id} istemcisi ayrildi.")
     finally:

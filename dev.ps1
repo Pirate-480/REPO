@@ -72,6 +72,15 @@ function Start-DevWindow {
 # it - a leftover process from a previous run (crashed window, a manual
 # uvicorn/vite invocation, a debug session) otherwise fails the new one with
 # a socket-in-use error (WinError 10013/10048) that gives no hint why.
+#
+# Uses taskkill /T (tree-kill), NOT Stop-Process -Force: the kinematik
+# backend spawns a ProcessPoolExecutor worker pool as CHILD processes, and
+# Stop-Process only terminates the single named PID - its children (the
+# workers) survive as orphans (confirmed empirically: killing the main
+# uvicorn PID via Stop-Process left two ~100-700MB python.exe workers
+# running with no parent). taskkill /T correctly cascades to the whole
+# process tree, so restarting the backend repeatedly during a dev session
+# doesn't silently accumulate orphaned worker processes.
 function Stop-ProcessOnPort {
     param([int]$Port)
     $conns = Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue
@@ -79,8 +88,8 @@ function Stop-ProcessOnPort {
         if ($ownerPid -eq $PID) { continue }
         try {
             $proc = Get-Process -Id $ownerPid -ErrorAction Stop
-            Write-Host "  Port $Port is in use by $($proc.ProcessName) (PID $ownerPid) - stopping it."
-            Stop-Process -Id $ownerPid -Force -Confirm:$false -ErrorAction Stop
+            Write-Host "  Port $Port is in use by $($proc.ProcessName) (PID $ownerPid) - stopping it (with its child processes)."
+            taskkill /PID $ownerPid /F /T 2>&1 | Out-Null
         } catch {
             Write-Host "  Port $Port is in use by PID $ownerPid but it could not be stopped: $($_.Exception.Message)"
         }

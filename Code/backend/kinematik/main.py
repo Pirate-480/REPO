@@ -11,6 +11,7 @@
 import asyncio
 import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
 # Add project root and kinematik directories to Python's system path to resolve imports
@@ -21,6 +22,30 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.append(str(PROJECT_ROOT))
 sys.path.append(str(PROJECT_ROOT / "kinematik"))
+
+# state.planning_process_pool (bkz. asagida) taze SPAWN edilmis alt
+# sureclerdir (Windows'ta fork yok) — yukaridaki sys.path.append() cagrilari
+# SADECE bu ANA surecin sys.path'ini degistirir, cocuk surecler bunu miras
+# ALMAZ. PYTHONPATH ise bir ortam degiskeni oldugu icin normal isletim
+# sistemi surec-olusturma davranisiyla miras alinir — worker'larin
+# `import mission_tasks` / `import uav_bridge` yapabilmesi bu satira bagli.
+#
+# BILEREK SADECE "kinematik" — PROJECT_ROOT (Code/backend) DEGIL: o dizinin
+# altinda `compression/` adinda gercek bir klasor var, ve Python 3.14'un
+# YENI stdlib `compression` paketiyle ayni isimde. PROJECT_ROOT interpreter
+# BASLARKEN (PYTHONPATH okunurken) sys.path'e girerse, worker'in ilk kez
+# `import gzip` yaptigi an (pandas uzerinden, mission_tasks->physics
+# zincirinde) Python bu YEREL klasoru stdlib'in onune gecirip
+# `ModuleNotFoundError: No module named 'compression._common'` ile patliyor
+# (ayni hata, main.py'yi yanlislikla Code/backend'den calistirinca da
+# cikiyordu). uav_adapter.py zaten KENDI PROJECT_ROOT'unu (UAV_ROOT) kendi
+# sys.path.insert(0, ...) satiriyla ekliyor — o satir mission_tasks.py'nin
+# ASAGIDAKI erken `import gzip` satirindan SONRA calistigi icin (uav_bridge
+# importu physics importundan once), gzip o noktada zaten stdlib'den
+# ONBELLEKLENMIS oluyor ve uav_adapter'in eklemesi onu bir daha etkilemiyor.
+os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [
+    str(PROJECT_ROOT / "kinematik"), os.environ.get("PYTHONPATH", ""),
+]))
 # NOT: eski (route_core tabanlı) planlayıcı artık kullanılmıyor — kodu +
 # 29GB store'u + 889MB DEM'i eski_yol/ altında ARŞİV olarak duruyor, bu
 # sys.path'e BİLEREK eklenmiyor (bkz. CHANGELOG.md "uav motoru entegrasyonu"
@@ -41,6 +66,8 @@ os.environ.setdefault("UAV_STORE", str(PROJECT_ROOT / "database" / "graph_db.db"
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
+import state
+from mission_tasks import _worker_noop
 from routes import router
 from simulation import simulation_loop
 
@@ -57,6 +84,36 @@ app.add_middleware(
 app.include_router(router)
 
 
+async def _prime_planning_pool():
+    """Worker'lar initializer'siz bile ilk submit'te taze SPAWN edilir
+    (pandas/numpy/shapely/pyproj + mission_tasks'in tum importlarini
+    sifirdan yapmalari gerekir) — bu, gercek bir kullanicinin ilk /plan
+    isteginde degil, burada, sunucu ayaga kalkar kalkmaz (arka planda,
+    fire-and-forget — start_simulation'i BLOKLAMADAN) odenir. Boylece
+    startup KENDISI hizli kalir (~1-3s) ama ilk N mission de soguk
+    surec-spawn gecikmesi odemez (worker'lar zaten hazir/isinmis olur)."""
+    loop = asyncio.get_running_loop()
+    await asyncio.gather(*[
+        loop.run_in_executor(state.planning_process_pool, _worker_noop)
+        for _ in range(state.PLANNING_POOL_WORKERS)
+    ])
+
+
 @app.on_event("startup")
 async def start_simulation():
+    # mission_tasks.py#plan_mission_task artik agir graf/A* aramasini burada
+    # kurulan havuza devrediyor (bkz. state.py#planning_process_pool notu).
+    # Initializer YOK (bkz. mission_tasks.py#_worker_init'in yerindeki NOT —
+    # warm_region denendi/geri alindi, RAM/fayda orani kotuydu): worker'lar
+    # cizplak baslar, ilk isi ne olursa olsun ONDA hesaplar — tipki havuz-
+    # oncesi tek surecin davranisi gibi.
+    state.planning_process_pool = ProcessPoolExecutor(max_workers=state.PLANNING_POOL_WORKERS)
+    asyncio.create_task(_prime_planning_pool())
     asyncio.create_task(simulation_loop())
+
+
+@app.on_event("shutdown")
+async def stop_planning_pool():
+    if state.planning_process_pool is not None:
+        state.planning_process_pool.shutdown(wait=False, cancel_futures=True)
+        state.planning_process_pool = None

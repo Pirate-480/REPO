@@ -21,7 +21,16 @@
       "Bash(powershell -NoProfile -Command \"Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\engine\\\\telemetryConstants.js'; Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\services\\\\TelemetryData.js'; Get-ChildItem 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\' -Directory | Select-Object Name\")",
       "Bash(powershell -NoProfile -Command \"Compare-Object \\(Get-Content 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\services\\\\TelemetryData.js'\\) \\(Get-Content 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\services\\\\TelemetryData.js'\\)\")",
       "Bash(grep -iE \"^httpx$|^httpx-\")",
-      "Bash(./.venv/Scripts/python.exe -m pip show httpx httpx2)"
+      "Bash(./.venv/Scripts/python.exe -m pip show httpx httpx2)",
+      "Bash(.venv/Scripts/python.exe -c ' *)",
+      "Bash(python3 -c \"import sys; print\\(sys.version_info\\)\")",
+      "Bash(Code/backend/.venv/Scripts/python.exe -c \"import sys; print\\(sys.version\\)\")",
+      "Bash(Code/gateway/.venv/Scripts/python.exe -c \"import sys; print\\(sys.version\\)\")",
+      "Bash(git rm *)",
+      "Bash(curl -s -o /dev/null http://127.0.0.1:8000/health)",
+      "Bash(break)",
+      "Bash(../.venv/Scripts/python.exe -c \"import py_compile; py_compile.compile\\('main.py', doraise=True\\); print\\('OK'\\)\")",
+      "Bash(../.venv/Scripts/python.exe -c ' *)"
     ]
   }
 }

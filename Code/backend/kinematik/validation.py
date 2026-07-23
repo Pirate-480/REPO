@@ -13,8 +13,8 @@ def validate_mission_payload(payload: MissionPayload):
         raise ValueError(f"Gecersiz formasyon: {payload.formation}. Izin verilenler: {allowed}")
     if payload.N < 1:
         raise ValueError("N en az 1 olmali.")
-    if payload.N > 50:
-        raise ValueError("Prototip backend icin N en fazla 50 olmali.")
+    if payload.N > 200:
+        raise ValueError("Prototip backend icin N en fazla 200 olmali.")
     named_points = [("baslangic", payload.start), ("hedef", payload.goal)]
     named_points += [(f"ara nokta {i + 1}", wp) for i, wp in enumerate(payload.waypoints or [])]
     if payload.orbit_center is not None:

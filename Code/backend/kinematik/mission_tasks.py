@@ -5,6 +5,15 @@
 # route_core tabanlı planlayıcı (route_adapter.py/route_core_bridge.py)
 # eski_yol/ altında arşivlendi, artık BURADAN import EDİLMİYOR (bkz.
 # CHANGELOG.md "uav motoru entegrasyonu" girdisi).
+import gzip  # noqa: F401 — bkz. main.py'nin PYTHONPATH yorumu: bu satirin,
+# CPU-yogun plan_mission_task calisirken ProcessPoolExecutor'in taze spawn
+# ettigi worker surecte, `import uav_bridge`'DEN ONCE gelmesi sarttir —
+# aksi halde gzip'in ilk (ve tek) import'u pandas uzerinden daha SONRA,
+# uav_adapter.py PROJECT_ROOT'u sys.path'e ekledikten SONRA tetiklenir ve
+# Code/backend/compression/ klasoru Python 3.14'un stdlib `compression`
+# paketinin onune gecip worker'i cokertir.
+import asyncio
+import functools
 import threading
 import time
 
@@ -18,6 +27,29 @@ from models import MissionPayload
 from physics import CoordinatedUAVEngine, SwarmEngine
 from uav_adapter import UAVError
 from validation import validate_mission_payload
+
+
+# NOT (denendi, geri alindi): worker'lar icin bir initializer olarak
+# uav_adapter.warm_region()'i cagirmayi denedik (Numba JIT + varsayilan
+# bolge koridor onbellegini worker BASLARKEN isit, gercek bir /plan
+# istegine degil). Olculdu: worker basina ~4GB RAM'e mal oluyordu (2
+# worker ~7.8GB — bu makinenin 15.7GB'inin yarisi) ISITILAN TAM O
+# VARSAYILAN BOLGE ICINDEKI bir gorev icin bile HICBIR olculebilir hiz
+# kazanci OLMADAN — sicak/soguk koridor onbellegi ayni rotada 2.26s'e
+# karsi 2.33s cikti (gurultu payi icinde). Demek ki bu sistemde asil
+# maliyet CPU-bound arama/dogrulama, sogutulmus disk/DEM I/O degil — bu
+# yuzden koridor on-yukleme bu kod tabaninda pahali bir yatirim ama
+# faydasiz. Worker'lar artik CIPLAK baslar (initializer yok), tipki
+# bugunku (havuz-oncesi) tek-surecli tasarimin ilk gorevi ele alis
+# sekli gibi — ISITMA MALIYETI YOK, GERCEK HIZ KAYBI DA YOK.
+
+
+def _worker_noop() -> None:
+    """Havuzu startup'ta 'prime' etmek için — main.py, PLANNING_POOL_WORKERS
+    kadar bunu es zamanlı submit edip hepsinin bitmesini bekleyerek TÜM
+    worker süreçlerinin (ve _worker_init ısıtmalarının) ilk gerçek /plan
+    isteğinden ÖNCE ayakta olmasını garanti eder."""
+    return None
 
 
 def _build_followed_route_packet_async(mission_id: str, csv_path: str, crs,
@@ -42,86 +74,105 @@ def _build_followed_route_packet_async(mission_id: str, csv_path: str, crs,
         print(f"[UYARI] Takip-izi onizlemesi uretilmedi ({mission_id}): {e}")
 
 
-def plan_mission_task(mission_id: str, payload: MissionPayload):
-    with state.planning_lock:
-        try:
-            validate_mission_payload(payload)
-            state.mission_statuses[mission_id] = "BUILDING_ENVIRONMENT"
+async def plan_mission_task(mission_id: str, payload: MissionPayload):
+    """NOT (eski davranış): bu fonksiyon eskiden state.planning_lock ALTINDA,
+    tamamen senkron çalışırdı — CPU-yoğun uav_bridge.plan() çağrısı ANA
+    sürecin tek threading.Lock'unda kilitliydi, yani sistemdeki HER mission
+    dispatch'i, ne kadar bağımsız/uzak bölgede olurlarsa olsunlar, TEK TEK
+    sıraya giriyordu (5 eşzamanlı mission ≈ 5×tek-mission-süresi, çekirdek
+    sayısından bağımsız). Şimdi sadece ucuz/hızlı defter tutma (mkdir,
+    formation_envelope, state.* yazmaları) ana süreçte asyncio event loop'ta
+    kalıyor; asıl ağır graf/A* araması state.planning_process_pool'daki bir
+    worker SÜRECİNDE çalışıyor — worker'lar birbirinden İZOLE bellek
+    uzayına sahip olduğundan (spawn) eski kilidin önlediği yarış durumu artık
+    süreçler arası hiç oluşmuyor, sadece gerçekten paralel çalışabilir."""
+    try:
+        validate_mission_payload(payload)
+        state.mission_statuses[mission_id] = "BUILDING_ENVIRONMENT"
 
-            # Göreve özel dosya yolları — hepsi missions/{id}/ altında toplanır.
-            mission_dir = state.PROJECT_ROOT / "kinematik" / "missions" / mission_id
-            mission_dir.mkdir(parents=True, exist_ok=True)
-            csv_path = str(mission_dir / "path.csv")
+        # Göreve özel dosya yolları — hepsi missions/{id}/ altında toplanır.
+        mission_dir = state.PROJECT_ROOT / "kinematik" / "missions" / mission_id
+        mission_dir.mkdir(parents=True, exist_ok=True)
+        csv_path = str(mission_dir / "path.csv")
 
-            # envelope, formation.py'deki TÜM slot ofsetlerini (sadece
-            # bounding radius değil) taşır — uav_adapter artık her slotu
-            # (yalnız merkez rotayı değil) arazi/zone'a karşı ayrıca
-            # doğruluyor (bkz. uav_adapter.py#_validate_formation_sweep),
-            # bu da geniş formasyonların dar dönüşte dış kanadın araziye/
-            # zone'a girmesini merkez-rota-güvenli göründüğü halde
-            # yakalıyor. z bileşeni hep 0.0 — yatay güvenlik tamponu
-            # (zone inflate) DİKEY clearance_margin'e değil buraya eklenir.
-            envelope = formation_envelope(payload.formation, payload.N, 15.0)
+        # envelope, formation.py'deki TÜM slot ofsetlerini (sadece
+        # bounding radius değil) taşır — uav_adapter artık her slotu
+        # (yalnız merkez rotayı değil) arazi/zone'a karşı ayrıca
+        # doğruluyor (bkz. uav_adapter.py#_validate_formation_sweep),
+        # bu da geniş formasyonların dar dönüşte dış kanadın araziye/
+        # zone'a girmesini merkez-rota-güvenli göründüğü halde
+        # yakalıyor. z bileşeni hep 0.0 — yatay güvenlik tamponu
+        # (zone inflate) DİKEY clearance_margin'e değil buraya eklenir.
+        envelope = formation_envelope(payload.formation, payload.N, 15.0)
 
-            state.mission_statuses[mission_id] = "PLANNING_GLOBAL_PATH"
-            # initial_heading_deg/initial_speed_mps/hold_altitude_msl SADECE
-            # canli yeniden yonlendirmede (frontend zaten ucan bir aracin
-            # rotasini degistiriyorsa) doldurulur — bkz. models.py'nin bu
-            # alanlardaki yorumu. uav_bridge.plan **extra ile None olanlari
-            # otomatik eler, bu yuzden burada kosulsuz gecirilebilir.
-            meta, route_packet = uav_bridge.plan(
-                mission_id, payload, csv_path, envelope,
+        state.mission_statuses[mission_id] = "PLANNING_GLOBAL_PATH"
+        # initial_heading_deg/initial_speed_mps/hold_altitude_msl SADECE
+        # canli yeniden yonlendirmede (frontend zaten ucan bir aracin
+        # rotasini degistiriyorsa) doldurulur — bkz. models.py'nin bu
+        # alanlardaki yorumu. uav_bridge.plan **extra ile None olanlari
+        # otomatik eler, bu yuzden burada kosulsuz gecirilebilir.
+        # run_in_executor: uav_bridge.plan (dolayısıyla en pahalı iş —
+        # koridor/graf inşası + A* araması) burada ayrı bir SÜREÇTE çalışır;
+        # ana event loop bu süre boyunca diğer mission'ların planlamasını,
+        # WS telemetrisini ve HTTP isteklerini işlemeye devam eder (eskiden
+        # planning_lock tüm bunları TEK mission bitene kadar durdururdu).
+        loop = asyncio.get_running_loop()
+        meta, route_packet = await loop.run_in_executor(
+            state.planning_process_pool,
+            functools.partial(
+                uav_bridge.plan, mission_id, payload, csv_path, envelope,
                 initial_heading_deg=payload.initial_heading_deg,
                 initial_speed_mps=payload.initial_speed_mps,
                 hold_altitude_msl=payload.hold_altitude_msl,
                 checkpoint_mode=payload.checkpoint_mode,
                 checkpoint_capture_radius_m=payload.checkpoint_capture_radius_m,
                 center_formation_on_route=payload.center_formation_on_route,
-            )
-            state.mission_route_packets[mission_id] = route_packet
-            state.active_missions[mission_id] = SwarmEngine(
-                csv_path,
-                N=payload.N,
-                formation_name=payload.formation,
-                d=15.0,
-                crs=meta["dst_crs"],
-                orbit_loop_start_idx=meta.get("orbit_loop_start_idx"),
-                restricted_geometry=meta.get("restricted_geometry"),
-                initial_heading_deg=payload.initial_heading_deg,
-                initial_speed_mps=payload.initial_speed_mps,
-                center_formation_on_route=payload.center_formation_on_route,
-                max_altitude_m=payload.mission_ceiling_msl,
-            )
-            state.mission_statuses[mission_id] = "READY"
-            state.mission_completed_at[mission_id] = time.time()
-            # Öksüz saati READY anında başlar — istemci hiç bağlanmazsa
-            # (örn. sekme planlama sırasında kapandıysa) mission grace süresi
-            # sonunda temizlenir; normal akışta ilk WS bağlantısı bu damgayı
-            # hemen siler (bkz. routes.py#_ws_client_attached).
-            state.mission_orphaned_at[mission_id] = time.time()
-            leader = state.active_missions[mission_id].center_uav
-            threading.Thread(
-                target=_build_followed_route_packet_async,
-                args=(mission_id, csv_path, meta["dst_crs"], meta.get("orbit_loop_start_idx"),
-                      leader.yaw, leader.speed),
-                name=f"followed-route-{mission_id}",
-                daemon=True,
-            ).start()
-            print(
-                f"[BASARILI] Gorev {mission_id} planlandi: "
-                f"{meta.get('waypoints')} waypoint, packet={len(route_packet)} byte."
-            )
+            ),
+        )
+        state.mission_route_packets[mission_id] = route_packet
+        state.active_missions[mission_id] = SwarmEngine(
+            csv_path,
+            N=payload.N,
+            formation_name=payload.formation,
+            d=15.0,
+            crs=meta["dst_crs"],
+            orbit_loop_start_idx=meta.get("orbit_loop_start_idx"),
+            restricted_geometry=meta.get("restricted_geometry"),
+            initial_heading_deg=payload.initial_heading_deg,
+            initial_speed_mps=payload.initial_speed_mps,
+            center_formation_on_route=payload.center_formation_on_route,
+            max_altitude_m=payload.mission_ceiling_msl,
+        )
+        state.mission_statuses[mission_id] = "READY"
+        state.mission_completed_at[mission_id] = time.time()
+        # Öksüz saati READY anında başlar — istemci hiç bağlanmazsa
+        # (örn. sekme planlama sırasında kapandıysa) mission grace süresi
+        # sonunda temizlenir; normal akışta ilk WS bağlantısı bu damgayı
+        # hemen siler (bkz. routes.py#_ws_client_attached).
+        state.mission_orphaned_at[mission_id] = time.time()
+        leader = state.active_missions[mission_id].center_uav
+        threading.Thread(
+            target=_build_followed_route_packet_async,
+            args=(mission_id, csv_path, meta["dst_crs"], meta.get("orbit_loop_start_idx"),
+                  leader.yaw, leader.speed),
+            name=f"followed-route-{mission_id}",
+            daemon=True,
+        ).start()
+        print(
+            f"[BASARILI] Gorev {mission_id} planlandi: "
+            f"{meta.get('waypoints')} waypoint, packet={len(route_packet)} byte."
+        )
 
-        except UAVError as e:
-            # uav paketinin hata mesaji duz string (e.details gibi yapili
-            # ornek-nokta bilgisi YOK) — bu yuzden mission_failure_geometry
-            # BURADA doldurulmaz (eski fast_create_path.NoSafeRawPathError
-            # dalinin yaptigi gibi); /debug/missions'in hata-noktasi
-            # gorsellestirmesi bu akista bos kalir, bilinen/kabul edilen kayip.
-            state.mission_statuses[mission_id] = f"FAILED: {e}"
-            state.mission_completed_at[mission_id] = time.time()
-            print(f"[HATA] Gorev planlama basarisiz (uav): {e}")
-        except Exception as e:
-            state.mission_statuses[mission_id] = f"FAILED: {str(e)}"
-            state.mission_completed_at[mission_id] = time.time()
-            print(f"[HATA] Görev planlama yarıda kaldı: {e}")
+    except UAVError as e:
+        # uav paketinin hata mesaji duz string (e.details gibi yapili
+        # ornek-nokta bilgisi YOK) — bu yuzden mission_failure_geometry
+        # BURADA doldurulmaz (eski fast_create_path.NoSafeRawPathError
+        # dalinin yaptigi gibi); /debug/missions'in hata-noktasi
+        # gorsellestirmesi bu akista bos kalir, bilinen/kabul edilen kayip.
+        state.mission_statuses[mission_id] = f"FAILED: {e}"
+        state.mission_completed_at[mission_id] = time.time()
+        print(f"[HATA] Gorev planlama basarisiz (uav): {e}")
+    except Exception as e:
+        state.mission_statuses[mission_id] = f"FAILED: {str(e)}"
+        state.mission_completed_at[mission_id] = time.time()
+        print(f"[HATA] Görev planlama yarıda kaldı: {e}")
