@@ -223,4 +223,52 @@ describe("validateFleetConfiguration", () => {
       expect(elapsed).toBeLessThan(500); // generous ceiling — regresses hard if this ever falls back to O(k^2)
     });
   });
+
+  describe("capacity limits — null (unconfigured) must mean unlimited, not zero", () => {
+    // REGRESYON: Number(null) === 0 in JS. SwarmDetailsPanel/ZoneDetailsPanel
+    // both save an unset capacity field as `null` (their own "" -> null
+    // logic, placeholder text "Unlimited") — reading it through Number(...)
+    // silently turned every unconfigured swarm/zone into "limit of zero
+    // members", flagging every non-empty one as over capacity and covering
+    // the map in false SWARM_CAPACITY/ZONE_CAPACITY conflict markers.
+    it("does not flag SWARM_CAPACITY when maxSwarmSize is null", () => {
+      const zone = startZone();
+      const swarm = { id: "swarm-4", type: "swarm", position: null, properties: { leaderId: 1, maxSwarmSize: null } };
+      const members = [1, 2, 3].map(n => aircraftEntity(`aircraft-${n}`, n, [0.002 + n * 0.0001, 0.002], { swarmId: 4 }));
+      const result = validateFleetConfiguration({
+        fleetEntities: [swarm, ...members],
+        aircraft: members.map(mergedAircraft),
+        zones: [zone],
+      });
+      expect(result.conflicts.map(c => c.rule)).not.toContain("SWARM_CAPACITY");
+    });
+
+    it("still flags SWARM_CAPACITY when maxSwarmSize is an explicit, exceeded number", () => {
+      const zone = startZone();
+      const swarm = { id: "swarm-4", type: "swarm", position: null, properties: { leaderId: 1, maxSwarmSize: 2 } };
+      const members = [1, 2, 3].map(n => aircraftEntity(`aircraft-${n}`, n, [0.002 + n * 0.0001, 0.002], { swarmId: 4 }));
+      const result = validateFleetConfiguration({
+        fleetEntities: [swarm, ...members],
+        aircraft: members.map(mergedAircraft),
+        zones: [zone],
+      });
+      expect(result.conflicts.map(c => c.rule)).toContain("SWARM_CAPACITY");
+    });
+
+    it("does not flag ZONE_CAPACITY/ZONE_SWARM_CAPACITY when the zone's limits are null", () => {
+      const zone = startZone();
+      zone.properties.maxAircraftCapacity = null;
+      zone.properties.maxSwarmCapacity = null;
+      const first = aircraftEntity("aircraft-1", 1, [0.002, 0.002], { assignedStartZoneId: zone.id });
+      const second = aircraftEntity("aircraft-2", 2, [0.008, 0.008], { assignedStartZoneId: zone.id });
+      const result = validateFleetConfiguration({
+        fleetEntities: [first, second],
+        aircraft: [mergedAircraft(first), mergedAircraft(second)],
+        zones: [zone],
+      });
+      const rules = result.conflicts.map(c => c.rule);
+      expect(rules).not.toContain("ZONE_CAPACITY");
+      expect(rules).not.toContain("ZONE_SWARM_CAPACITY");
+    });
+  });
 });

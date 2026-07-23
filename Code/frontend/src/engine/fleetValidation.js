@@ -268,12 +268,17 @@ export function validateFleetConfiguration({
       continue;
     }
     const assigned = aircraft.filter(member => effectiveStartZoneId(member) === zone.id);
-    const capacity = Number(zone.properties?.maxAircraftCapacity);
+    // Number(null) === 0 — a zone/swarm with NO capacity configured (stored
+    // as null, meaning "unlimited") would otherwise silently become "limit
+    // of zero" and flag every non-empty zone/swarm as over capacity. Reading
+    // the raw property (never coerced) keeps null/undefined excluded by
+    // Number.isFinite, exactly as "unconfigured = no limit" intends.
+    const capacity = zone.properties?.maxAircraftCapacity;
     if (Number.isFinite(capacity) && capacity >= 0 && assigned.length > capacity) {
       addConflict("ZONE_CAPACITY", "critical", `${zone.properties?.name || zone.id} capacity is ${capacity}, but ${assigned.length} aircraft are assigned.`, [zone.id, ...assigned.map(member => member.fleetEntityId ?? member.id)], { actualCount: assigned.length, allowedCount: capacity });
     }
     const assignedSwarms = swarmEntities.filter(swarm => swarm.properties?.assignedStartZoneId === zone.id);
-    const swarmCapacity = Number(zone.properties?.maxSwarmCapacity);
+    const swarmCapacity = zone.properties?.maxSwarmCapacity;
     if (Number.isFinite(swarmCapacity) && swarmCapacity >= 0 && assignedSwarms.length > swarmCapacity) {
       addConflict("ZONE_SWARM_CAPACITY", "critical", `${zone.properties?.name || zone.id} swarm capacity is ${swarmCapacity}, but ${assignedSwarms.length} swarms are assigned.`, [zone.id, ...assignedSwarms.map(swarm => swarm.id)], { actualCount: assignedSwarms.length, allowedCount: swarmCapacity });
     }
@@ -388,7 +393,10 @@ export function validateFleetConfiguration({
     if (backupLeaderId != null && !members.some(member => member.id === backupLeaderId)) {
       addConflict("SWARM_BACKUP_INVALID", "critical", `${swarm.properties?.name || swarm.id}'s backup leader is not a current member.`, [swarm.id, backupLeaderId]);
     }
-    const maximum = Number(swarm.properties?.maxSwarmSize);
+    // Number(null) === 0 — see the identical zone-capacity comment above.
+    // A swarm with no configured maxSwarmSize (null = "Unlimited" in
+    // SwarmDetailsPanel's own save logic) must never be treated as limit=0.
+    const maximum = swarm.properties?.maxSwarmSize;
     if (Number.isFinite(maximum) && maximum >= 0 && members.length > maximum) {
       addConflict("SWARM_CAPACITY", "critical", `${swarm.properties?.name || swarm.id} has ${members.length} members; its limit is ${maximum}.`, [swarm.id, ...members.map(member => member.fleetEntityId ?? member.id)]);
     }

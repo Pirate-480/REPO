@@ -170,7 +170,11 @@ function AircraftCard({
           />
           <Metric label="Battery" value={formatTelemetryNumber(ac.battery)} unit="%" cls={batClass}/>
           <Metric label="Fuel" value={formatTelemetryNumber(ac.fuel)} unit="%" cls={fuelClass}/>
-          <Metric label="Range" value={formatTelemetryNumber(ac.rangeKm)} unit=" km"/>
+          {/* fuelRangeKm: backend-computed (GET /plan/telemetry-extra, see
+              useBackendTelemetryEngine.js), not client-estimated — ac.rangeKm
+              was never written by any producer (dead field), which left this
+              metric permanently blank for every backend-driven aircraft. */}
+          <Metric label="Range" value={formatTelemetryNumber(ac.fuelRangeKm)} unit=" km"/>
           <Metric label="Heading" value={formatTelemetryNumber(ac.heading)} unit="°"/>
           <Metric label="Signal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
           <Metric label="Origin"   value={ac.origin}                  unit="" small/>
@@ -251,11 +255,19 @@ function AircraftCard({
           <Metric label="Battery Life Left"
             value={ac.rtb
               ? "Returning"
+              // batteryTimeRemainingSeconds: MAVLink BATTERY_STATUS.timeRemaining
+              // (mock/real-MAVLink engines only — kinematik never sends it).
+              // batteryMinutesRemaining: backend-computed (GET /plan/telemetry-
+              // extra, see useBackendTelemetryEngine.js) for backend-driven
+              // missions — without this fallback, every backend aircraft showed
+              // "Unavailable" here regardless of its actual battery state.
               : Number.isFinite(ac.batteryTimeRemainingSeconds)
                 ? formatEta(ac.batteryTimeRemainingSeconds)
-                : Number.isFinite(ac.battery) && ac.battery <= RTB_BATTERY_THRESHOLD
-                  ? "At Threshold"
-                  : null}
+                : Number.isFinite(ac.batteryMinutesRemaining)
+                  ? formatEta(ac.batteryMinutesRemaining * 60)
+                  : Number.isFinite(ac.battery) && ac.battery <= RTB_BATTERY_THRESHOLD
+                    ? "At Threshold"
+                    : null}
             unit=""
             cls={batClass}/>
           <Metric label="Logged Trail Points" value={ac.trail?.length ?? 0} unit=""/>
