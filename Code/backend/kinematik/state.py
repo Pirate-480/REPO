@@ -14,6 +14,9 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 active_missions: dict = {}
 mission_statuses: dict = {}
+# Timeline command scheduler state. Commands remain server-authoritative; dispatch adapters update status.
+timeline_commands: dict = {}
+timeline_command_lock = threading.RLock()
 mission_route_packets: dict = {}
 # Takip-izi onizleme paketi (bkz. physics.py#CoordinatedUAVEngine.
 # predicted_followed_route_rows, routes.py#api_followed_path_bytes) — bir

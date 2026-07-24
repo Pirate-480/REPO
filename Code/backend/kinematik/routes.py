@@ -54,6 +54,47 @@ def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_b
         state.mission_requests.pop(oldest_id, None)
 
 
+
+# Timeline command scheduler API. Dispatch is deliberately separate from this
+# persistence/status surface so unsupported vehicle actions cannot silently be
+# treated as successful flight commands.
+@router.get("/timeline/commands")
+async def api_timeline_commands():
+    with state.timeline_command_lock:
+        return {"commands": list(state.timeline_commands.values())}
+
+@router.post("/timeline/commands", status_code=201)
+async def api_timeline_command_create(payload: dict):
+    command_type = str(payload.get("type", "")).strip()
+    target = payload.get("target")
+    if command_type not in {"taxi", "takeoff", "climb", "route", "target", "orbit", "return", "join-swarm", "leave-swarm"}:
+        raise HTTPException(status_code=400, detail="Unsupported timeline command type.")
+    if not isinstance(target, dict) or not target.get("id"):
+        raise HTTPException(status_code=400, detail="Command target is required.")
+    command_id = str(uuid.uuid4())
+    command = {"id": command_id, "type": command_type, "target": target, "parameters": payload.get("parameters", {}), "scheduled_at": payload.get("scheduled_at"), "status": "scheduled", "created_at": time.time()}
+    with state.timeline_command_lock:
+        state.timeline_commands[command_id] = command
+    return command
+
+@router.patch("/timeline/commands/{command_id}")
+async def api_timeline_command_update(command_id: str, patch: dict):
+    with state.timeline_command_lock:
+        command = state.timeline_commands.get(command_id)
+        if command is None: raise HTTPException(status_code=404, detail="Timeline command not found.")
+        if command["status"] not in {"scheduled", "failed"}: raise HTTPException(status_code=409, detail="Dispatched commands cannot be rescheduled.")
+        for key in ("target", "parameters", "scheduled_at"):
+            if key in patch: command[key] = patch[key]
+        return command
+
+@router.delete("/timeline/commands/{command_id}")
+async def api_timeline_command_cancel(command_id: str):
+    with state.timeline_command_lock:
+        command = state.timeline_commands.get(command_id)
+        if command is None: raise HTTPException(status_code=404, detail="Timeline command not found.")
+        if command["status"] == "running": raise HTTPException(status_code=409, detail="Running command cannot be cancelled here.")
+        command["status"] = "cancelled"
+        return command
 @router.post("/plan")
 async def api_plan(payload: MissionPayload, request: Request, bg_tasks: BackgroundTasks):
     raw_body = await request.body()

@@ -175,10 +175,17 @@ function MeasureLayer({
 
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
+  const lastPrimaryClickRef = useRef(null);
+  const finishInFlightRef = useRef(false);
 
   // Mod her açıldığında/değiştiğinde temiz başla
   useEffect(() => {
-    if (active) { pointsRef.current = []; setPoints([]); }
+    if (active) {
+      pointsRef.current = [];
+      setPoints([]);
+      lastPrimaryClickRef.current = null;
+      finishInFlightRef.current = false;
+    }
     setHoverPoint(null);
     setFillHoverPoint(null);
     setHoverElevation(null);
@@ -244,20 +251,32 @@ function MeasureLayer({
   }, [viewer, active, mode, snapEnabled, snapCandidates, showElevation]);
 
   const finish = (finalPoints) => {
-    if (mode === "AREA" && !drawingAreaIsValid(finalPoints, geometryMode, enforceBoundaryRules)) return;
+    // A double-click may arrive without a usable final terrain pick. Never
+    // clear the live preview unless a valid measurement was actually stored.
+    const candidate = finalPoints.filter(point => Array.isArray(point) && point.length === 2);
+    let completed = false;
+    if (mode === "CIRCLE" && candidate.length === 2) {
+      const radius = haversineMeters(candidate[0], candidate[1]);
+      if (radius > 0) {
+        finishInFlightRef.current = true;
+        onFinishRef.current("CIRCLE", [candidate[0]], { radiusMeters: radius });
+        completed = true;
+      }
+    } else if (mode === "AREA" && candidate.length >= 3 && drawingAreaIsValid(candidate, geometryMode, enforceBoundaryRules)) {
+      finishInFlightRef.current = true;
+      onFinishRef.current("AREA", candidate, {});
+      completed = true;
+    } else if (mode === "LINEAR" && candidate.length >= 2) {
+      finishInFlightRef.current = true;
+      onFinishRef.current("LINEAR", candidate, {});
+      completed = true;
+    }
+    if (!completed) return false;
     pointsRef.current = [];
     setPoints([]);
     setHoverPoint(null);
-    if (mode === "CIRCLE" && finalPoints.length === 2) {
-      const radius = haversineMeters(finalPoints[0], finalPoints[1]);
-      onFinishRef.current("CIRCLE", [finalPoints[0]], { radiusMeters: radius });
-    } else if (mode === "AREA" && finalPoints.length >= 3) {
-      onFinishRef.current("AREA", finalPoints, {});
-    } else if (mode === "LINEAR" && finalPoints.length >= 2) {
-      onFinishRef.current("LINEAR", finalPoints, {});
-    }
+    return true;
   };
-
   useScreenSpaceClickHandler(viewer, active, {
     onClick: (e) => {
       const picked = pickGroundLatLng(viewer, e.position);
@@ -277,22 +296,31 @@ function MeasureLayer({
         return;
       }
 
+      // Cesium's LEFT_DOUBLE_CLICK may race with the two LEFT_CLICK events.
+      // Detect the double gesture here, in the one event stream that owns
+      // vertex placement, so finalization cannot lose a just-placed point.
+      const now = performance.now();
+      const lastClick = lastPrimaryClickRef.current;
+      const isDoubleClick = lastClick
+        && now - lastClick.time < 350
+        && Math.hypot(e.position.x - lastClick.x, e.position.y - lastClick.y) < 12;
+      if (isDoubleClick) {
+        lastPrimaryClickRef.current = null;
+        const finalPoints = [...pointsRef.current];
+        const lastIndex = finalPoints.length - 1;
+        if (lastIndex >= 0 && pixelDistance(viewer, finalPoints[lastIndex], e.position) < 8) {
+          finalPoints[lastIndex] = ll;
+        } else {
+          finalPoints.push(ll);
+        }
+        finish(finalPoints);
+        return;
+      }
+      lastPrimaryClickRef.current = { x: e.position.x, y: e.position.y, time: now };
       const next = [...pointsRef.current, ll];
       pointsRef.current = next; setPoints(next);
     },
-    onDoubleClick: (e) => {
-      if (mode === "CIRCLE") return;
-      const picked = pickGroundLatLng(viewer, e.position);
-      const finalPoint = resolveSnapPointFromScreen(viewer, picked, e.position, snapCandidates, snapEnabled);
-      const finalPoints = [...pointsRef.current];
-      while (finalPoints.length && pixelDistance(viewer, finalPoints[finalPoints.length - 1], e.position) < 8) {
-        finalPoints.pop();
-      }
-      if (finalPoint) finalPoints.push(finalPoint);
-      if (finalPoints.length >= 2) finish(finalPoints);
-    },
-    onCancel,
-  });
+    onCancel,  });
 
   const undoLastPoint = () => {
     const next = pointsRef.current.slice(0, -1);

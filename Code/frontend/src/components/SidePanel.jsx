@@ -94,7 +94,13 @@ const SYSTEM_CATEGORIES = [
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
 ];
 
-export const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
+// The primary navigation is now a compact floating rail in both display
+// states. Keeping one shared width also makes every portal popup consistently
+// dock immediately beside the rail.
+// The rail remains icon-only when collapsed; expanding it reveals the text
+// labels without creating a second side-by-side toolbar.
+export const SIDEBAR_WIDTH = { expanded: 224, collapsed: 48 };
+const FLOATING_RAIL_SUBTOOLS = true;
 // Shared with AircraftConfigPanel.jsx/GcsDetailsPanel.jsx/ZoneDetailsPanel.jsx's
 // own `wide` prop — when one of those opens FROM Fleet Management (see
 // MapWindow.jsx's pinFleetHub/gcsEditFromFleet/zoneEditFromFleet), it's sized
@@ -263,6 +269,8 @@ export default function SidePanel({
 
   // Inline sub-mode row for the Ruler/Draw tools: null | "RULER" | "DRAW".
   const [openFlyout, setOpenFlyout] = useState(null);
+  // Assets is a toolbar group; its children still open their own panels.
+  const [assetsOpen, setAssetsOpen] = useState(false);
   // Several category popups can coexist when pinned. Unpinned popups stay
   // transient so the sidebar does not turn into accidental window clutter.
   const [openPopups, setOpenPopups] = useState([]);
@@ -349,6 +357,12 @@ export default function SidePanel({
     setHudCfgOpen(false);
   };
 
+  const handleAssetsClick = () => {
+    closeTransientOverlays();
+    setOpenFlyout(null);
+    setAssetsOpen(open => !open);
+  };
+
   const updateCollapsedFlyoutAnchor = (anchorRef) => {
     if (!collapsed || !anchorRef.current || typeof window === "undefined") return;
     const rect = anchorRef.current.getBoundingClientRect();
@@ -374,14 +388,17 @@ export default function SidePanel({
 
   // Opening a popup keeps any PINNED popups around and drops the rest — pin
   // is the escape hatch for "let me compare two of these side by side".
-  const openPopup = (id) => {
+  // Each category popup originates from the button that opened it, rather
+  // than from the screen center. Pinned popups retain their own position.
+  const openPopup = (id, trigger = null) => {
     setHudCfgOpen(false);
     setOpenFlyout(null);
+    const anchorTop = trigger?.getBoundingClientRect?.().top ?? 58;
     zCounterRef.current += 1;
     const z = zCounterRef.current;
     setOpenPopups(prev => {
       if (prev.some(p => p.id === id)) return prev.filter(p => p.id !== id);
-      return [...prev.filter(p => p.pinned), { id, pinned: false, z }];
+      return [...prev.filter(p => p.pinned), { id, pinned: false, z, topOffset: anchorTop }];
     });
   };
   const closePopup = (id) => setOpenPopups(prev => prev.filter(p => p.id !== id));
@@ -514,7 +531,7 @@ export default function SidePanel({
         <button
           key={c.id}
           className={`category-btn ${openPopups.some(p => p.id === c.id) ? "active" : ""}`}
-          onClick={() => openPopup(c.id)}
+          onClick={event => openPopup(c.id, event.currentTarget)}
           title={c.label}
         >
           <Icon name={c.icon} size={12}/>
@@ -527,7 +544,14 @@ export default function SidePanel({
 
   const toolIconRail = (
     <>
-      <div className="tool-icon-row">
+      <div className="tool-icon-row">        <button
+          className={btnCls("tool-rail-toggle")}
+          onClick={onToggleCollapse}
+          title={collapsed ? "Expand toolbar" : "Collapse toolbar"}
+          aria-label={collapsed ? "Expand toolbar" : "Collapse toolbar"}
+        >
+          <Icon name={collapsed ? "chevron-right" : "chevron-left"} size={13}/><Label>{collapsed ? "Expand" : "Collapse"}</Label>
+        </button>
         <button className={btnCls(selectToolActive ? "active" : "")} data-tool="select" onClick={handleSelectToolClick} title="Select">
           <Icon name="select" size={13}/><Label>Select</Label>
         </button>
@@ -957,7 +981,7 @@ export default function SidePanel({
     : null;
 
   return (
-    <aside className={`side-panel ${collapsed ? "side-panel--collapsed" : ""}`}>
+    <aside className={`side-panel side-panel--rail ${collapsed ? "side-panel--collapsed" : ""}`}>
       <div className="side-panel__header">
         {!collapsed && (
           <div>
@@ -977,13 +1001,26 @@ export default function SidePanel({
           {toolIconRail}
         </div>
 
-        <div className="sidebar-section">
-          {!collapsed && <div className="sidebar-section__title">Assets</div>}
-          {categoryRow(ASSET_CATEGORIES)}
+        <div className={`sidebar-section sidebar-section--assets ${assetsOpen ? "is-open" : ""}`}>
+          <button
+            className={`category-btn asset-toggle ${assetsOpen ? "active" : ""}`}
+            onClick={handleAssetsClick}
+            title="Assets"
+            aria-expanded={assetsOpen}
+            aria-controls="asset-categories"
+          >
+            <Icon name="blackbox" size={13}/>
+            <span className="category-btn__label">Assets</span>
+            <Icon name={assetsOpen ? "chevron-up" : "chevron-down"} size={11} className="asset-toggle__chevron"/>
+          </button>
+          {assetsOpen && (
+            <div id="asset-categories" className="asset-children">
+              {categoryRow(ASSET_CATEGORIES)}
+            </div>
+          )}
         </div>
 
-        <div className="sidebar-section">
-          {!collapsed && <div className="sidebar-section__title">System</div>}
+        <div className="sidebar-section sidebar-section--system">
           {categoryRow(SYSTEM_CATEGORIES)}
         </div>
       </div>
@@ -1004,6 +1041,7 @@ export default function SidePanel({
         return (
           <SidebarPopup
             key={p.id}
+            topOffset={p.topOffset}
             sidebarWidth={hudCfgOpen ? HUD_CFG_WIDTH : collapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
             stackIndex={i}
             title={title}

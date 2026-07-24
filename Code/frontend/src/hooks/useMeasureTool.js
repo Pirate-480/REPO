@@ -32,7 +32,8 @@ export function useMeasureTool({ drawingStore, interactionMode, measureMode, set
   }, [interactionMode, measureMode, setMeasureMode, setInteractionMode]);
 
   const onFinish = useCallback((kind, coordinates, properties) => {
-    drawingStore.add("measurement", coordinates, { kind, ...properties });
+    const persistedCoordinates = coordinates.map(point => [...point]);
+    drawingStore.add("measurement", persistedCoordinates, { kind, ...properties });
     setInteractionMode("NORMAL");
   }, [drawingStore, setInteractionMode]);
 

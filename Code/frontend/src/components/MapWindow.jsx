@@ -77,7 +77,6 @@ import MeasureLayer   from "./MeasureLayer.jsx";
 import MarkerLayer    from "./MarkerLayer.jsx";
 import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
-import SwarmSummary   from "./SwarmSummary.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
@@ -229,7 +228,7 @@ export default function MapWindow() {
       .map(e => [parseFleetNumericId(e.id), e.properties?.name])
       .filter(([, name]) => name),
   ), [fleetStore.entities]);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
   // HUD CFG (SidePanel footer) — display density/accent theme + optional-
   // panel visibility + alert severity filter. Density/accent apply as
@@ -1352,7 +1351,17 @@ export default function MapWindow() {
               measurements={renderedMeasurements}
               active={measureTool.active}
               mode={measureTool.mode}
-              onFinish={measureTool.onFinish}
+              onFinish={(kind, coordinates, properties) => {
+                // The live ruler preview remains visible while drawing even
+                // when the Measurements layer is hidden. Make the completed
+                // measurement visible before committing it so it cannot look
+                // like it disappeared after the final double-click.
+                setHudConfig(prev => ({
+                  ...prev,
+                  layerVisibility: { ...DEFAULT_LAYER_VISIBILITY, ...prev.layerVisibility, measurements: true },
+                }));
+                measureTool.onFinish(kind, coordinates, properties);
+              }}
               onCancel={measureTool.onCancel}
               visible={layerVisibility.measurements}
               showLabels={layerVisibility.labels}
@@ -1458,7 +1467,6 @@ export default function MapWindow() {
           onCreateLoiter={handleLoiterAt}
         />
 
-        {hudConfig.showSwarmSummary && <SwarmSummary acs={acs} swarmNames={swarmNames}/>}
       </div>
 
       {swarmCreateOpen && (
@@ -1563,7 +1571,7 @@ export default function MapWindow() {
       </div>
 
       {expanderOpen && (
-        <ExpanderPanel acs={acs} timeline={timeline} onClose={() => setExpanderOpen(false)}/>
+        <ExpanderPanel acs={acs} routes={drawingStore.drawings.filter(drawing => drawing.type === "route")} timeline={timeline} onDispatch={async command => { const members = acs.filter(aircraft => String(aircraft.id) === String(command.targetId) || String(aircraft.swarmId) === String(command.targetId)); const ids = new Set(members.map(aircraft => aircraft.id)); if (!ids.size) return { ok:false, error:"Timeline target has no active UAV." }; if (command.type === "return") return engine.sendRTB(ids, formationRef.current); if (command.type === "orbit") return engine.sendLoiter({ mode:"CIRCULAR", radiusMeters:command.parameters.radiusMeters }, ids, formationRef.current); if (command.type === "route") { const route = drawingStore.drawings.find(drawing => drawing.id === command.parameters.routeId); return route ? engine.sendRoute(route.coordinates, ids, formationRef.current) : { ok:false, error:"Selected route no longer exists." }; } return { ok:false, error:`${command.type} dispatch adapter is not available yet.` }; }} onClose={() => setExpanderOpen(false)}/>
       )}
 
       {targetTool.editing && (
