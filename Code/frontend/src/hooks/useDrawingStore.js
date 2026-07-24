@@ -9,7 +9,7 @@ import { createDrawingStore } from "../store/drawingStore.js";
 
 export function useDrawingStore(initial) {
   const storeRef = useRef(null);
-  if (!storeRef.current) storeRef.current = createDrawingStore(initial);
+  if (!storeRef.current) storeRef.current = createDrawingStore(initial, { persist: true });
   const store = storeRef.current;
 
   const drawingsRef = useRef(store.getAll());

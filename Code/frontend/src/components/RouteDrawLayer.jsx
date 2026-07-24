@@ -13,6 +13,7 @@ import * as Cesium from "cesium";
 import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import { OPEN_EDGE_WIDTH, dashedLineMaterial } from "../engine/drawingLineStyle.js";
+import { isValidLine } from "../engine/geometry.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
@@ -82,7 +83,12 @@ function RouteDrawLayer({
     pointsRef.current = [];
     setPoints([]);
     setHoverPoint(null);
-    if (finished.length >= 2) onFinishRef.current(finished);
+    // isValidLine, not just a length check — a fast double-click that barely
+    // moves the cursor produces two (near-)identical points, which would
+    // otherwise save/render as a zero-length clampToGround polyline (see
+    // engine/geometry.js#isValidLine's header comment for the crash this
+    // silently caused).
+    if (isValidLine(finished)) onFinishRef.current(finished);
   };
 
   useScreenSpaceClickHandler(viewer, active, {
@@ -232,6 +238,12 @@ function RouteDrawLayer({
     if (!viewer || !visible) return;
     const entities = [];
     routes.forEach(r => {
+      // Second line of defense (belt-and-suspenders with the finish()
+      // guard above — same pattern as ZoneDrawLayer.jsx's hasValidRing):
+      // a route already in the store with a degenerate (near-zero-length)
+      // leg must never reach viewer.entities.add() as a clampToGround
+      // polyline, whichever path put it there.
+      if (!isValidLine(r.coordinates)) return;
       const routeId = `route-${r.id}`;
       const positions = r.coordinates.map(p => latLngToCartesian(p));
       entities.push(viewer.entities.add({

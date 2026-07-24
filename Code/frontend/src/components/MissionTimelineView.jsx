@@ -3,8 +3,16 @@ import { buildAircraftGroups } from "../engine/aircraftGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import {
   normalizeBackendCommands,
-  timelineCommandDefinition,
+  normalizeTimelineTasks,
 } from "../engine/timelineCommands.js";
+import {
+  cancelTimelineTask,
+  claimTimelineTask,
+  completeTimelineTask,
+  createTimelineTask,
+  fetchTimelineTasks,
+  updateTimelineTask,
+} from "@proxy/backendMissionClient.js";
 import CommandDetailPanel from "./CommandDetailPanel.jsx";
 import TimelineContextMenu from "./TimelineContextMenu.jsx";
 import Icon from "./icons/Icon.jsx";
@@ -20,32 +28,10 @@ const TICK_INTERVALS_MS = [
   60 * MINUTE_MS, 3 * 60 * MINUTE_MS, 6 * 60 * MINUTE_MS,
 ];
 
-const STATUS_FILTERS = ["ALL", "QUEUED", "PLANNED", "EXECUTING", "COMPLETED", "FAILED"];
-
-function newQueueId() {
-  return globalThis.crypto?.randomUUID?.() ?? `queued-${Date.now()}-${Math.random().toString(36).slice(2)}`;
-}
-
-function createQueuedCommand(input) {
-  const definition = timelineCommandDefinition(input.commandType);
-  const queueId = newQueueId();
-  return {
-    timelineId: `local:${queueId}`,
-    id: queueId.slice(0, 8),
-    commandType: input.commandType,
-    taskTypeId: input.taskTypeId,
-    label: definition.label,
-    code: definition.code,
-    status: "QUEUED",
-    aircraftIds: [...input.aircraftIds],
-    params: input.params,
-    issuedAt: input.dispatchAt,
-    startedAt: null,
-    completedAt: null,
-    origin: "local",
-    error: "",
-  };
-}
+const STATUS_FILTERS = [
+  "ALL", "QUEUED", "READY", "DISPATCHING", "PLANNED",
+  "EXECUTING", "COMPLETED", "FAILED", "CANCELLED",
+];
 
 function selectedAircraft(aircraft, selectedIds) {
   const selected = new Set([...selectedIds].map(String));
@@ -106,7 +92,7 @@ function commandsForLane(commands, lane, statusFilter) {
 function commandEnd(command, now) {
   if (Number.isFinite(command.completedAt)) return command.completedAt;
   if (command.status === "EXECUTING") return now;
-  return command.issuedAt + DEFAULT_COMMAND_DURATION_MS;
+  return command.issuedAt + (command.durationMs ?? DEFAULT_COMMAND_DURATION_MS);
 }
 
 function visibleBlockStyle(command, view, plotWidth, now) {
@@ -153,15 +139,26 @@ function TimelineCommandBlock({
   now,
   selected,
   onSelect,
-  onReschedule,
+  onMove,
+  onResize,
 }) {
   const dragRef = useRef(null);
-  const style = visibleBlockStyle(command, view, plotWidth, now);
+  const resizeRef = useRef(null);
+  const [previewIssuedAt, setPreviewIssuedAt] = useState(null);
+  const [previewDurationMs, setPreviewDurationMs] = useState(null);
+  const previewCommand = previewIssuedAt == null && previewDurationMs == null
+    ? command
+    : {
+        ...command,
+        issuedAt: previewIssuedAt ?? command.issuedAt,
+        durationMs: previewDurationMs ?? command.durationMs,
+      };
+  const style = visibleBlockStyle(previewCommand, view, plotWidth, now);
   if (!style) return null;
-  const draggable = command.origin === "local" && command.status === "QUEUED";
+  const editable = command.origin === "task" && ["QUEUED", "READY"].includes(command.status);
 
   const beginDrag = event => {
-    if (!draggable) return;
+    if (!editable || resizeRef.current) return;
     event.stopPropagation();
     event.currentTarget.setPointerCapture(event.pointerId);
     dragRef.current = { startX: event.clientX, issuedAt: command.issuedAt };
@@ -171,13 +168,48 @@ function TimelineCommandBlock({
     if (!dragRef.current) return;
     const delta = (event.clientX - dragRef.current.startX) / Math.max(1, plotWidth) * (view.end - view.start);
     const snapped = Math.round((dragRef.current.issuedAt + delta) / MINUTE_MS) * MINUTE_MS;
-    onReschedule(command.timelineId, Math.max(Date.now() + 1000, snapped));
+    setPreviewIssuedAt(Math.max(Date.now() + 1000, snapped));
   };
 
   const endDrag = event => {
     if (!dragRef.current) return;
     event.currentTarget.releasePointerCapture(event.pointerId);
     dragRef.current = null;
+    const dropLane = document.elementFromPoint(event.clientX, event.clientY)
+      ?.closest?.(".mission-timeline__lane");
+    const aircraftIds = dropLane?.dataset.aircraftIds
+      ? JSON.parse(dropLane.dataset.aircraftIds)
+      : command.aircraftIds;
+    onMove(command, previewIssuedAt ?? command.issuedAt, aircraftIds);
+    setPreviewIssuedAt(null);
+  };
+
+  const beginResize = event => {
+    if (!editable) return;
+    event.preventDefault();
+    event.stopPropagation();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    resizeRef.current = {
+      startX: event.clientX,
+      durationMs: command.durationMs ?? DEFAULT_COMMAND_DURATION_MS,
+    };
+  };
+
+  const moveResize = event => {
+    if (!resizeRef.current) return;
+    event.stopPropagation();
+    const delta = (event.clientX - resizeRef.current.startX) / Math.max(1, plotWidth) * (view.end - view.start);
+    const next = Math.max(MINUTE_MS, Math.round((resizeRef.current.durationMs + delta) / MINUTE_MS) * MINUTE_MS);
+    setPreviewDurationMs(next);
+  };
+
+  const endResize = event => {
+    if (!resizeRef.current) return;
+    event.stopPropagation();
+    event.currentTarget.releasePointerCapture(event.pointerId);
+    resizeRef.current = null;
+    onResize(command, previewDurationMs ?? command.durationMs ?? DEFAULT_COMMAND_DURATION_MS);
+    setPreviewDurationMs(null);
   };
 
   return (
@@ -185,7 +217,7 @@ function TimelineCommandBlock({
       type="button"
       className={`mission-timeline__block is-${command.status.toLowerCase()} ${selected ? "is-selected" : ""}`}
       style={style}
-      title={`${command.label} / ${command.status}${draggable ? " / drag to reschedule" : ""}`}
+      title={`${command.label} / ${command.status}${editable ? " / drag to reschedule or reassign" : ""}`}
       aria-label={`${command.code} ${command.label} ${command.status}`}
       onClick={event => {
         event.stopPropagation();
@@ -198,6 +230,16 @@ function TimelineCommandBlock({
     >
       <b>{command.code}</b>
       <span>{command.label}</span>
+      {editable && (
+        <span
+          className="mission-timeline__resize-handle"
+          title="Drag to change expected duration"
+          onPointerDown={beginResize}
+          onPointerMove={moveResize}
+          onPointerUp={endResize}
+          onPointerCancel={endResize}
+        />
+      )}
     </button>
   );
 }
@@ -214,11 +256,16 @@ function TimelineLane({
   selectedCommandId,
   onToggle,
   onSelectCommand,
-  onReschedule,
+  onMove,
+  onResize,
   onContextMenu,
 }) {
   return (
-    <div className={`mission-timeline__lane is-${lane.type}`} style={{ top, height: LANE_HEIGHT }}>
+    <div
+      className={`mission-timeline__lane is-${lane.type}`}
+      style={{ top, height: LANE_HEIGHT }}
+      data-aircraft-ids={JSON.stringify(lane.aircraftIds)}
+    >
       <button
         type="button"
         className="mission-timeline__lane-label"
@@ -240,7 +287,8 @@ function TimelineLane({
             now={now}
             selected={selectedCommandId === command.timelineId}
             onSelect={onSelectCommand}
-            onReschedule={onReschedule}
+            onMove={onMove}
+            onResize={onResize}
           />
         ))}
       </div>
@@ -277,7 +325,8 @@ export default function MissionTimelineView({
   const [scope, setScope] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [openSwarms, setOpenSwarms] = useState(() => new Set());
-  const [queuedCommands, setQueuedCommands] = useState([]);
+  const [taskCommands, setTaskCommands] = useState([]);
+  const [timelineError, setTimelineError] = useState("");
   const [selectedCommandId, setSelectedCommandId] = useState(null);
   const [contextMenu, setContextMenu] = useState(null);
   const [plotWidth, setPlotWidth] = useState(1);
@@ -287,7 +336,13 @@ export default function MissionTimelineView({
   const groups = useMemo(() => buildAircraftGroups(aircraft), [aircraft]);
   const selectedMembers = useMemo(() => selectedAircraft(aircraft, selectedIds), [aircraft, selectedIds]);
   const backendCommands = useMemo(() => normalizeBackendCommands(timeline?.records), [timeline?.records, timeline?.version]);
-  const allCommands = useMemo(() => [...backendCommands, ...queuedCommands], [backendCommands, queuedCommands]);
+  const allCommands = useMemo(() => {
+    const taskMissionIds = new Set(taskCommands.map(command => command.missionId).filter(Boolean));
+    return [
+      ...backendCommands.filter(command => !taskMissionIds.has(command.missionId)),
+      ...taskCommands,
+    ];
+  }, [backendCommands, taskCommands]);
   const lanes = useMemo(
     () => scopedLanes(groups, openSwarms, scope, selectedMembers),
     [groups, openSwarms, scope, selectedMembers],
@@ -334,49 +389,91 @@ export default function MissionTimelineView({
     return () => observer.disconnect();
   }, [open, selectedCommandId]);
 
-  const markDispatchResult = useCallback((timelineId, response) => {
-    if (response?.ok === false) {
-      setQueuedCommands(current => current.map(command => command.timelineId === timelineId
-        ? {
-            ...command,
-            status: "FAILED",
-            completedAt: Date.now(),
-            error: response.error || "Command dispatch failed.",
-          }
-        : command));
-      return;
+  const refreshTasks = useCallback(async ({ quiet = false } = {}) => {
+    try {
+      const tasks = await fetchTimelineTasks();
+      setTaskCommands(normalizeTimelineTasks(tasks));
+      setTimelineError("");
+    } catch (error) {
+      if (!quiet) setTimelineError(error instanceof Error ? error.message : "Could not load Timeline tasks.");
     }
-    setQueuedCommands(current => current.filter(command => command.timelineId !== timelineId));
   }, []);
 
+  useEffect(() => {
+    let cancelled = false;
+    const poll = async () => {
+      if (!cancelled) await refreshTasks({ quiet: taskCommands.length > 0 });
+    };
+    poll();
+    const timer = setInterval(poll, 1000);
+    return () => {
+      cancelled = true;
+      clearInterval(timer);
+    };
+  }, [refreshTasks, taskCommands.length]);
+
   const dispatchQueued = useCallback(async command => {
-    if (dispatchingRef.current.has(command.timelineId)) return;
-    dispatchingRef.current.add(command.timelineId);
-    setQueuedCommands(current => current.map(candidate => candidate.timelineId === command.timelineId
-      ? { ...candidate, status: "DISPATCHING", startedAt: Date.now() }
-      : candidate));
+    if (!command.taskId || dispatchingRef.current.has(command.taskId)) return;
+    dispatchingRef.current.add(command.taskId);
     try {
-      const response = await onDispatchCommand(command);
-      markDispatchResult(command.timelineId, response);
+      const claimed = await claimTimelineTask(command.taskId);
+      const claimedCommand = normalizeTimelineTasks([claimed])[0];
+      setTaskCommands(current => current.map(candidate =>
+        candidate.taskId === command.taskId ? claimedCommand : candidate));
+      let response;
+      try {
+        response = await onDispatchCommand(claimedCommand);
+      } catch (error) {
+        response = {
+          ok: false,
+          acknowledged: false,
+          error: error instanceof Error ? error.message : "Command dispatch failed.",
+        };
+      }
+      await completeTimelineTask(command.taskId, {
+        status: response?.ok === false ? "FAILED" : response?.missionId ? "PLANNED" : "COMPLETED",
+        mission_id: response?.missionId ?? null,
+        error: response?.ok === false ? (response.error || "Command dispatch failed.") : "",
+        result: {
+          ok: response?.ok !== false,
+          acknowledged: response?.acknowledged === true,
+        },
+      });
     } catch (error) {
-      markDispatchResult(command.timelineId, { ok: false, error: error instanceof Error ? error.message : "Command dispatch failed." });
+      if (error?.status !== 400) {
+        setTimelineError(error instanceof Error ? error.message : "Timeline dispatch failed.");
+      }
     } finally {
-      dispatchingRef.current.delete(command.timelineId);
+      dispatchingRef.current.delete(command.taskId);
+      await refreshTasks({ quiet: true });
     }
-  }, [markDispatchResult, onDispatchCommand]);
+  }, [onDispatchCommand, refreshTasks]);
 
   useEffect(() => {
-    const due = queuedCommands.find(command =>
-      command.status === "QUEUED"
-      && command.issuedAt <= now
-      && !dispatchingRef.current.has(command.timelineId));
+    const due = taskCommands.find(command =>
+      command.status === "READY"
+      && !dispatchingRef.current.has(command.taskId));
     if (due) dispatchQueued(due);
-  }, [dispatchQueued, now, queuedCommands]);
+  }, [dispatchQueued, taskCommands]);
 
-  const queueCommand = useCallback(input => {
-    const command = createQueuedCommand(input);
-    setQueuedCommands(current => [...current, command]);
-    setSelectedCommandId(command.timelineId);
+  const queueCommand = useCallback(async input => {
+    try {
+      const task = await createTimelineTask({
+        task_type_id: input.taskTypeId,
+        command_type: input.commandType,
+        aircraft_ids: input.aircraftIds,
+        swarm_id: input.swarmId ?? null,
+        params: input.params,
+        scheduled_at: input.dispatchAt / 1000,
+        duration_seconds: (input.durationMs ?? DEFAULT_COMMAND_DURATION_MS) / 1000,
+      });
+      const command = normalizeTimelineTasks([task])[0];
+      setTaskCommands(current => [...current, command]);
+      setSelectedCommandId(command.timelineId);
+      setTimelineError("");
+    } catch (error) {
+      setTimelineError(error instanceof Error ? error.message : "Could not create Timeline task.");
+    }
   }, []);
 
   const duplicateCommand = useCallback(command => {
@@ -384,21 +481,45 @@ export default function MissionTimelineView({
       commandType: command.commandType,
       taskTypeId: command.taskTypeId,
       aircraftIds: command.aircraftIds,
+      swarmId: command.swarmId,
       params: command.params,
+      durationMs: command.durationMs,
       dispatchAt: Date.now() + MINUTE_MS,
     });
   }, [queueCommand]);
 
-  const deleteCommand = useCallback(timelineId => {
-    setQueuedCommands(current => current.filter(command => command.timelineId !== timelineId));
-    setSelectedCommandId(current => current === timelineId ? null : current);
-  }, []);
+  const deleteCommand = useCallback(async command => {
+    if (command.origin !== "task" || !command.taskId) return;
+    try {
+      await cancelTimelineTask(command.taskId);
+      setSelectedCommandId(current => current === command.timelineId ? null : current);
+      await refreshTasks({ quiet: true });
+    } catch (error) {
+      setTimelineError(error instanceof Error ? error.message : "Could not cancel Timeline task.");
+    }
+  }, [refreshTasks]);
 
-  const rescheduleCommand = useCallback((timelineId, issuedAt) => {
-    setQueuedCommands(current => current.map(command => command.timelineId === timelineId
-      ? { ...command, issuedAt, status: "QUEUED", startedAt: null, error: "" }
-      : command));
-  }, []);
+  const updateTaskCommand = useCallback(async (command, patch) => {
+    if (command.origin !== "task" || !command.taskId) return;
+    try {
+      await updateTimelineTask(command.taskId, patch);
+      await refreshTasks({ quiet: true });
+    } catch (error) {
+      setTimelineError(error instanceof Error ? error.message : "Could not update Timeline task.");
+      await refreshTasks({ quiet: true });
+    }
+  }, [refreshTasks]);
+
+  const moveCommand = useCallback((command, issuedAt, aircraftIds) => {
+    updateTaskCommand(command, {
+      scheduled_at: issuedAt / 1000,
+      aircraft_ids: aircraftIds,
+    });
+  }, [updateTaskCommand]);
+
+  const resizeCommand = useCallback((command, durationMs) => {
+    updateTaskCommand(command, { duration_seconds: durationMs / 1000 });
+  }, [updateTaskCommand]);
 
   const toggleSwarm = useCallback(groupId => {
     setOpenSwarms(current => {
@@ -497,7 +618,7 @@ export default function MissionTimelineView({
           <span><b>{groups.length}</b> swarms</span>
           <span><b>{aircraft.length}</b> UAVs</span>
           <span><b>{backendCommands.length}</b> records</span>
-          <span><b>{queuedCommands.filter(command => command.status === "QUEUED").length}</b> queued</span>
+          <span><b>{taskCommands.filter(command => ["QUEUED", "READY"].includes(command.status)).length}</b> queued</span>
         </div>
         <button type="button" className="mission-timeline__close" onClick={onClose} title="Close full timeline">
           <Icon name="close" size={14}/>
@@ -541,6 +662,12 @@ export default function MissionTimelineView({
           <button type="button" onClick={() => setOpenSwarms(new Set())}>Collapse</button>
         </div>
       </div>
+      {timelineError && (
+        <div className="mission-timeline__error" role="alert">
+          {timelineError}
+          <button type="button" onClick={() => refreshTasks()}>Retry</button>
+        </div>
+      )}
 
       <div className="mission-timeline__workspace">
         <div className="mission-timeline__chart">
@@ -594,7 +721,8 @@ export default function MissionTimelineView({
                   selectedCommandId={selectedCommandId}
                   onToggle={toggleSwarm}
                   onSelectCommand={setSelectedCommandId}
-                  onReschedule={rescheduleCommand}
+                  onMove={moveCommand}
+                  onResize={resizeCommand}
                   onContextMenu={openContextMenu}
                 />
               ))}

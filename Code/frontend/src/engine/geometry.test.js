@@ -3,7 +3,7 @@ import {
   haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2,
   centroid, destinationPoint, circlePolygon, pointInPolygon,
   segmentIntersectsPolygon, routeAroundZones, buildAvoidingRoute, isSimplePolygon,
-  canAppendPolygonVertex, zonesNearRoute,
+  canAppendPolygonVertex, zonesNearRoute, isValidLine,
 } from "./geometry.js";
 
 const SQUARE = [[0, 0], [0, 1], [1, 1], [1, 0]]; // ~111km x 111km kaba kare
@@ -54,6 +54,27 @@ describe("isSimplePolygon", () => {
 
   it("accepts a non-intersecting closed ring", () => {
     expect(isSimplePolygon(SQUARE)).toBe(true);
+  });
+});
+
+describe("isValidLine", () => {
+  it.each([
+    ["fewer than two points", [[40, 29]]],
+    ["an empty array", []],
+    ["two identical points (fast double-click, no cursor movement)", [[40, 29], [40, 29]]],
+    ["three points that all collapse to the same location", [[40, 29], [40, 29], [40, 29]]],
+    ["a non-array input", null],
+    ["a non-finite coordinate", [[40, 29], [NaN, 29]]],
+  ])("rejects %s", (_scenario, points) => {
+    expect(isValidLine(points)).toBe(false);
+  });
+
+  it("accepts two geometrically distinct points", () => {
+    expect(isValidLine([[40, 29], [41, 30]])).toBe(true);
+  });
+
+  it("accepts a longer route even with a duplicated interior waypoint", () => {
+    expect(isValidLine([[40, 29], [40, 29], [41, 30]])).toBe(true);
   });
 });
 

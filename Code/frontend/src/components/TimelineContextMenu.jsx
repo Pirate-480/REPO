@@ -80,6 +80,7 @@ export default function TimelineContextMenu({
     longitude: defaultLongitude,
     radius: "250",
     route: "",
+    durationMinutes: "5",
   });
 
   useEffect(() => {
@@ -109,7 +110,9 @@ export default function TimelineContextMenu({
   const submit = () => {
     const parameters = commandParameters(selectedType, form);
     const scheduledAt = new Date(form.dispatchAt).getTime();
-    if (!parameters || !Number.isFinite(scheduledAt)) {
+    const durationMinutes = Number(form.durationMinutes);
+    if (!parameters || !Number.isFinite(scheduledAt)
+      || !Number.isFinite(durationMinutes) || durationMinutes <= 0 || durationMinutes > 1440) {
       setError("Complete the required command parameters and schedule time.");
       return;
     }
@@ -119,6 +122,7 @@ export default function TimelineContextMenu({
       aircraftIds: lane.aircraftIds,
       params: parameters,
       dispatchAt: Math.max(Date.now() + 1000, scheduledAt),
+      durationMs: durationMinutes * 60_000,
     });
     onClose();
   };
@@ -167,6 +171,19 @@ export default function TimelineContextMenu({
               type="datetime-local"
               value={form.dispatchAt}
               onChange={event => update("dispatchAt", event.target.value)}
+            />
+          </label>
+
+          <label>
+            <span>Expected duration (minutes)</span>
+            <input
+              className="context-menu__input"
+              type="number"
+              min="0.02"
+              max="1440"
+              step="1"
+              value={form.durationMinutes}
+              onChange={event => update("durationMinutes", event.target.value)}
             />
           </label>
 

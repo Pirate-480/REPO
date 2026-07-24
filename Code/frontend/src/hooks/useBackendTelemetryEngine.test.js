@@ -37,9 +37,10 @@ class FakeWebSocket {
   constructor(url) {
     this.url = url;
     this.binaryType = null;
+    this.closed = false;
     FakeWebSocket.instances.push(this);
   }
-  close() { this.onclose?.(); }
+  close() { this.closed = true; this.onclose?.(); }
 }
 FakeWebSocket.instances = [];
 
@@ -227,6 +228,43 @@ describe("useBackendTelemetryEngine", () => {
     });
     const aStillNew = result.current.acRef.current.find(ac => ac.id === 1);
     expect(aStillNew.currentCoords[0]).toBeCloseTo(42.0, 4);
+  });
+
+  it("closes the OLD mission's socket when ALL of its aircraft are redirected elsewhere (no zombie mission left running)", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    // Dispatch A+B together under one mission and let ownership settle.
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "V");
+    });
+    const firstSocket = FakeWebSocket.instances.at(-1);
+    act(() => {
+      firstSocket.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 409100000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 409200000 }), 2),
+      ]) });
+    });
+    expect(firstSocket.closed).toBe(false);
+
+    // Redirect BOTH aircraft away in one go — the first mission now has
+    // nothing left to fly. Without the fix, nothing ever calls .close() on
+    // firstSocket: it (and the backend SwarmEngine/simulation behind it)
+    // would keep running forever, one zombie mission per full-swarm
+    // redirect — the actual mechanism behind the reported OOM after
+    // sustained multi-swarm operation.
+    await act(async () => {
+      await result.current.sendToTarget([42.0, 30.0], new Set([1, 2]), "V");
+    });
+
+    expect(firstSocket.closed).toBe(true);
   });
 
   it("rolls back cleanly on a /plan failure and pushes a danger alert", async () => {

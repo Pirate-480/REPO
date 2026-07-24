@@ -17,7 +17,13 @@ function formatTimestamp(timestamp) {
 function formatDuration(command, now) {
   const start = command.startedAt ?? command.issuedAt;
   const end = command.completedAt ?? (command.status === "EXECUTING" ? now : null);
-  if (!Number.isFinite(start) || !Number.isFinite(end)) return "Pending";
+  if (!Number.isFinite(start) || !Number.isFinite(end)) {
+    const expectedSeconds = Number(command.durationMs) / 1000;
+    if (!Number.isFinite(expectedSeconds)) return "Pending";
+    return expectedSeconds < 60
+      ? `${Math.round(expectedSeconds)} sec expected`
+      : `${Math.round(expectedSeconds / 60)} min expected`;
+  }
   const seconds = Math.max(0, Math.round((end - start) / 1000));
   if (seconds < 60) return `${seconds} sec`;
   const minutes = Math.floor(seconds / 60);
@@ -73,7 +79,7 @@ export default function CommandDetailPanel({
     );
   }
 
-  const localCommand = command.origin === "local";
+  const editableTask = command.origin === "task" && ["QUEUED", "READY"].includes(command.status);
   return (
     <aside className="command-detail">
       <div className="command-detail__header">
@@ -117,9 +123,20 @@ export default function CommandDetailPanel({
           <dt>Parameters</dt>
           <dd>{parameterSummary(command)}</dd>
         </div>
+        {command.missionId && (
+          <div>
+            <dt>Mission</dt>
+            <dd>{command.missionId}</dd>
+          </div>
+        )}
       </dl>
 
       {command.error && <div className="command-detail__error">{command.error}</div>}
+      {command.result && (
+        <div className="command-detail__result">
+          Result: {command.result.acknowledged ? "acknowledged" : command.result.ok ? "accepted" : "recorded"}
+        </div>
+      )}
 
       <div className="command-detail__actions">
         <button type="button" onClick={() => onDuplicate(command)}>
@@ -128,16 +145,16 @@ export default function CommandDetailPanel({
         <button
           type="button"
           className="is-danger"
-          disabled={!localCommand}
-          title={localCommand ? "Remove this local queued command" : "Backend commands cannot be retracted; supersede them with a new command."}
-          onClick={() => onDelete(command.timelineId)}
+          disabled={!editableTask}
+          title={editableTask ? "Cancel this scheduled task" : "Executing and historical commands are immutable operational records."}
+          onClick={() => onDelete(command)}
         >
-          <Icon name="trash" size={12}/> Delete
+          <Icon name="trash" size={12}/> Cancel
         </button>
       </div>
-      {!localCommand && (
+      {!editableTask && (
         <p className="command-detail__note">
-          Dispatched commands are immutable operational records. Issue RTB or a superseding command instead.
+          Executing and historical commands are immutable operational records. Issue RTB or a superseding command instead.
         </p>
       )}
     </aside>

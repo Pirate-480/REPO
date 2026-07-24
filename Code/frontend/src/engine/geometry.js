@@ -265,6 +265,32 @@ export function isFillableBoundary(points) {
   return filledPolygonFaces(points).length > 0;
 }
 
+// A route/LINEAR measurement needs at least 2 geometrically DISTINCT points,
+// not just a length >= 2 — unlike zones/AREA measurements (guarded by
+// isFillableBoundary above), nothing previously stopped a fast double-click
+// that barely moves the cursor from saving (and rendering) a zero-length
+// clampToGround polyline. A degenerate ground-clamped line like that is the
+// same class of crash the polygon guards above exist for (see
+// ZoneDrawLayer.jsx's hasValidRing comment on CLAMP_TO_GROUND + a NaN
+// cartesian): Cesium tessellates GroundPolylinePrimitive geometry on a worker
+// thread, and a zero-length segment's degenerate normal/cross-product makes
+// that tessellation fail — silently, and only for THIS entity, which is why
+// it looked like "the shape vanishes but everything else on the map (and the
+// sidebar's own record of it) is fine".
+export function isValidLine(points) {
+  if (!Array.isArray(points)) return false;
+  let distinctCount = 0;
+  let previous = null;
+  for (const point of points) {
+    if (!finiteBoundaryPoint(point)) return false;
+    if (!previous || !pointsMatch(previous, point, BOUNDARY_EPSILON)) {
+      distinctCount += 1;
+      previous = point;
+    }
+  }
+  return distinctCount >= 2;
+}
+
 export function filledPolygonAreaM2(points) {
   return filledPolygonFaces(points).reduce((total, face) => total + polygonAreaM2(face), 0);
 }

@@ -275,7 +275,10 @@ export default function MapWindow() {
 
   const mapNotice = useNotice();
 
-  const zoneTool    = useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode, notify: mapNotice.show });
+  const zoneTool    = useZoneTool({
+    drawingStore, interactionMode, toggle, setInteractionMode, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+  });
   const targetTool  = useTargetTool({ drawingStore, interactionMode, toggle, setInteractionMode });
   const gcsTool     = useGcsTool({ fleetStore, interactionMode, toggle, setInteractionMode });
   const measureTool = useMeasureTool({ drawingStore, interactionMode, measureMode, setMeasureMode, setInteractionMode });

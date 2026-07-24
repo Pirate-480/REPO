@@ -244,3 +244,63 @@ export async function fetchMissionCommands(missionId, apiBaseUrl = DEFAULT_API_B
   const payload = await res.json();
   return payload.commands ?? [];
 }
+
+async function timelineRequest(path, options = {}, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const response = await fetch(`${apiBaseUrl}${path}`, {
+    ...options,
+    headers: options.body
+      ? { "Content-Type": "application/json", ...(options.headers ?? {}) }
+      : options.headers,
+  });
+  if (!response.ok) {
+    let detail = `Timeline request failed (HTTP ${response.status}).`;
+    try {
+      const payload = await response.json();
+      if (payload?.detail) detail = payload.detail;
+    } catch {
+      // Keep the HTTP fallback when the server did not return JSON.
+    }
+    const error = new Error(detail);
+    error.status = response.status;
+    throw error;
+  }
+  return response.json();
+}
+
+export async function fetchTimelineTasks(apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const payload = await timelineRequest("/timeline/tasks", {}, apiBaseUrl);
+  return payload.tasks ?? [];
+}
+
+export function createTimelineTask(task, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  return timelineRequest("/timeline/tasks", {
+    method: "POST",
+    body: JSON.stringify(task),
+  }, apiBaseUrl);
+}
+
+export function updateTimelineTask(taskId, patch, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  return timelineRequest(`/timeline/tasks/${encodeURIComponent(taskId)}`, {
+    method: "PATCH",
+    body: JSON.stringify(patch),
+  }, apiBaseUrl);
+}
+
+export function cancelTimelineTask(taskId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  return timelineRequest(`/timeline/tasks/${encodeURIComponent(taskId)}`, {
+    method: "DELETE",
+  }, apiBaseUrl);
+}
+
+export function claimTimelineTask(taskId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  return timelineRequest(`/timeline/tasks/${encodeURIComponent(taskId)}/claim`, {
+    method: "POST",
+  }, apiBaseUrl);
+}
+
+export function completeTimelineTask(taskId, result, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  return timelineRequest(`/timeline/tasks/${encodeURIComponent(taskId)}/complete`, {
+    method: "POST",
+    body: JSON.stringify(result),
+  }, apiBaseUrl);
+}

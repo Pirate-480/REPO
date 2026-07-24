@@ -739,7 +739,26 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
           .map((ac, idx) => ({ id: ac.id, sysid: idx + 1 }))
           .filter(({ id }) => ownerMeta.dispatchedIdSet.has(id))
           .map(({ sysid }) => sysid);
-        if (remainingSysids.length === 0) continue;
+        if (remainingSysids.length === 0) {
+          // EVERY aircraft this mission was flying just got redirected
+          // elsewhere — there's nothing left for it to fly. Nothing else
+          // ever closes this mission's socket in that case: the backend only
+          // starts its orphan clock once mission_ws_clients drops to 0 (see
+          // kinematik/routes.py#_ws_client_detached), which never happens
+          // while this socket stays open, so kinematik/simulation.py#
+          // cleanup_orphaned_missions never reclaims its SwarmEngine either.
+          // Left alone, a full-swarm redirect (a routine re-command of
+          // already-flying aircraft, not an edge case) leaks one zombie
+          // mission per redirect — its backend physics sim keeps running at
+          // 50Hz, its WebSocket stays open, and the alarm/telemetry-extra
+          // poll above (metasWithMission) keeps polling it forever, which
+          // compounds into the OOM seen after sustained multi-swarm
+          // operation. Close it the same way a natural mission end does.
+          ownerMeta.abortController.abort();
+          ownerMeta.socket?.close();
+          handleMissionSocketClosed(ownerMeta.localKey);
+          continue;
+        }
         reformMission(ownerMeta.missionId, {
           aircraft_ids: remainingSysids,
           formation: toBackendFormationName(ownerMeta.formationMode),

@@ -1,0 +1,388 @@
+"""Durable operator task ledger for the Mission Timeline.
+
+The flight simulator remains mission-oriented, while the UI is asset-oriented.
+This module is the small durable boundary between those models: operator UAV
+IDs, schedule, duration, parameters, and terminal results survive browser and
+backend restarts. Flight execution is still performed by the existing command
+transport; a timeline task never pretends that a command succeeded.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import os
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+
+ACTIVE_STATUSES = {"QUEUED", "READY", "DISPATCHING", "PLANNED", "EXECUTING"}
+TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED"}
+EDITABLE_STATUSES = {"QUEUED", "READY"}
+VALID_COMMAND_TYPES = {
+    "TAXI", "TAKEOFF", "CLIMB", "FOLLOW_ROUTE", "LOITER",
+    "JOIN_SWARM", "LEAVE_SWARM", "GOTO_POINT", "GOTO_TARGET",
+    "IMMEDIATE_DIVE", "RTB", "REFORM",
+}
+MAX_TASKS = 5000
+CLAIM_LEASE_SECONDS = 5 * 60.0
+DEFAULT_DURATION_SECONDS = 300.0
+MIN_DURATION_SECONDS = 1.0
+MAX_DURATION_SECONDS = 24 * 60 * 60.0
+
+
+class TimelineTaskError(ValueError):
+    pass
+
+
+class TimelineTaskConflict(TimelineTaskError):
+    pass
+
+
+_lock = threading.RLock()
+_loaded_path: Path | None = None
+_tasks: dict[str, dict[str, Any]] = {}
+
+
+def _default_path() -> Path:
+    configured = os.environ.get("TIMELINE_STORE_PATH")
+    if configured:
+        return Path(configured).expanduser().resolve()
+    return Path(__file__).resolve().parent / "missions" / "timeline_tasks.json"
+
+
+def _finite_number(value: Any, field: str) -> float:
+    try:
+        number = float(value)
+    except (TypeError, ValueError) as exc:
+        raise TimelineTaskError(f"{field} must be a finite number.") from exc
+    if not math.isfinite(number):
+        raise TimelineTaskError(f"{field} must be a finite number.")
+    return number
+
+
+def _normalize_aircraft_ids(values: Any) -> list[int | str]:
+    if not isinstance(values, list) or not values:
+        raise TimelineTaskError("aircraft_ids must contain at least one UAV id.")
+    normalized: list[int | str] = []
+    seen: set[str] = set()
+    for value in values:
+        if isinstance(value, bool) or not isinstance(value, (int, str)):
+            raise TimelineTaskError("aircraft_ids may only contain integer or string ids.")
+        key = str(value).strip()
+        if not key:
+            raise TimelineTaskError("aircraft_ids may not contain blank ids.")
+        if key in seen:
+            continue
+        seen.add(key)
+        normalized.append(value)
+    if not normalized:
+        raise TimelineTaskError("aircraft_ids must contain at least one UAV id.")
+    return normalized
+
+
+def _load(path: Path) -> dict[str, dict[str, Any]]:
+    if not path.exists():
+        return {}
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return {}
+    rows = payload.get("tasks", []) if isinstance(payload, dict) else []
+    if not isinstance(rows, list):
+        return {}
+    return {
+        str(row["id"]): row
+        for row in rows
+        if isinstance(row, dict) and row.get("id")
+    }
+
+
+def _ensure_loaded(path: Path | None = None) -> Path:
+    global _loaded_path, _tasks
+    resolved = (path or _default_path()).resolve()
+    if _loaded_path != resolved:
+        _tasks = _load(resolved)
+        _loaded_path = resolved
+    return resolved
+
+
+_REPLACE_RETRY_ATTEMPTS = 30
+_REPLACE_RETRY_DELAY_SECONDS = 0.1
+
+
+def _persist(path: Path) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    payload = {
+        "version": 1,
+        "tasks": sorted(_tasks.values(), key=lambda task: (task["scheduled_at"], task["created_at"])),
+    }
+    temporary = path.with_suffix(f"{path.suffix}.tmp")
+    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    # os.replace onto an existing timeline.json can transiently fail on
+    # Windows with "PermissionError: [WinError 5] Access is denied" — this
+    # deployment's working tree lives under a OneDrive-synced Desktop folder,
+    # and OneDrive's sync engine briefly opens a just-written file the moment
+    # a previous _persist created/updated it. Confirmed reproducible here
+    # (30-60% of consecutive saves under a tight write burst), and it gets
+    # WORSE under load, consistent with OneDrive's own scan/upload queue
+    # backing up rather than a fixed-duration lock — so even a multi-second
+    # retry budget occasionally isn't enough. A task ledger surviving as a
+    # slightly-delayed direct write beats an operator's claim/complete/cancel
+    # outright failing, so once retries are exhausted this falls back to
+    # writing straight over `path` (still safe: `payload` is the same full,
+    # already-serialized snapshot either way, just without the rename's
+    # crash-mid-write guarantee — an acceptable trade for a task ledger,
+    # not a financial one).
+    for attempt in range(_REPLACE_RETRY_ATTEMPTS):
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if attempt == _REPLACE_RETRY_ATTEMPTS - 1:
+                path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                temporary.unlink(missing_ok=True)
+                return
+            time.sleep(_REPLACE_RETRY_DELAY_SECONDS)
+            time.sleep(_REPLACE_RETRY_DELAY_SECONDS)
+
+
+def _refresh_due(now: float) -> bool:
+    changed = False
+    for task in _tasks.values():
+        if task["status"] == "DISPATCHING" and float(task.get("claim_expires_at") or 0) <= now:
+            task["status"] = "READY"
+            task["started_at"] = None
+            task["claim_expires_at"] = None
+            task["error"] = "Previous dispatcher lease expired; task is ready to retry."
+            task["updated_at"] = now
+            changed = True
+        if task["status"] == "QUEUED" and task["scheduled_at"] <= now:
+            task["status"] = "READY"
+            task["updated_at"] = now
+            changed = True
+    return changed
+
+
+def _copy(task: dict[str, Any]) -> dict[str, Any]:
+    return json.loads(json.dumps(task))
+
+
+def _overlaps(left: dict[str, Any], right_start: float, right_duration: float, aircraft_ids: list[Any]) -> bool:
+    if left["status"] not in ACTIVE_STATUSES:
+        return False
+    left_ids = {str(value) for value in left["aircraft_ids"]}
+    if left_ids.isdisjoint(str(value) for value in aircraft_ids):
+        return False
+    left_start = float(left["scheduled_at"])
+    left_end = left_start + float(left["duration_seconds"])
+    right_end = right_start + right_duration
+    return left_start < right_end and right_start < left_end
+
+
+def _assert_no_conflict(
+    scheduled_at: float,
+    duration_seconds: float,
+    aircraft_ids: list[Any],
+    *,
+    exclude_id: str | None = None,
+) -> None:
+    conflicts = [
+        task["id"]
+        for task in _tasks.values()
+        if task["id"] != exclude_id and _overlaps(task, scheduled_at, duration_seconds, aircraft_ids)
+    ]
+    if conflicts:
+        raise TimelineTaskConflict(
+            "The task overlaps another active task for one or more assigned UAVs: "
+            + ", ".join(conflicts[:5])
+        )
+
+
+def list_tasks(*, now: float | None = None, path: Path | None = None) -> list[dict[str, Any]]:
+    with _lock:
+        resolved = _ensure_loaded(path)
+        current = time.time() if now is None else now
+        if _refresh_due(current):
+            _persist(resolved)
+        return [_copy(task) for task in sorted(_tasks.values(), key=lambda row: row["scheduled_at"])]
+
+
+def get_task(task_id: str, *, path: Path | None = None) -> dict[str, Any] | None:
+    with _lock:
+        _ensure_loaded(path)
+        task = _tasks.get(task_id)
+        return _copy(task) if task else None
+
+
+def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path | None = None) -> dict[str, Any]:
+    with _lock:
+        resolved = _ensure_loaded(path)
+        current = time.time() if now is None else now
+        command_type = str(payload.get("command_type", "")).upper()
+        if command_type not in VALID_COMMAND_TYPES:
+            raise TimelineTaskError(f"Unsupported timeline command_type: {command_type or '(blank)'}.")
+        scheduled_at = _finite_number(payload.get("scheduled_at"), "scheduled_at")
+        duration_seconds = _finite_number(
+            payload.get("duration_seconds", DEFAULT_DURATION_SECONDS),
+            "duration_seconds",
+        )
+        if not MIN_DURATION_SECONDS <= duration_seconds <= MAX_DURATION_SECONDS:
+            raise TimelineTaskError("duration_seconds must be between 1 second and 24 hours.")
+        aircraft_ids = _normalize_aircraft_ids(payload.get("aircraft_ids"))
+        params = payload.get("params") or {}
+        if not isinstance(params, dict):
+            raise TimelineTaskError("params must be an object.")
+        _refresh_due(current)
+        _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids)
+        task_id = uuid.uuid4().hex
+        task = {
+            "id": task_id,
+            "task_type_id": str(payload.get("task_type_id") or command_type),
+            "command_type": command_type,
+            "aircraft_ids": aircraft_ids,
+            "swarm_id": payload.get("swarm_id"),
+            "params": params,
+            "status": "READY" if scheduled_at <= current else "QUEUED",
+            "scheduled_at": scheduled_at,
+            "duration_seconds": duration_seconds,
+            "created_at": current,
+            "updated_at": current,
+            "started_at": None,
+            "completed_at": None,
+            "mission_id": None,
+            "error": "",
+            "result": None,
+            "claim_expires_at": None,
+        }
+        _tasks[task_id] = task
+        if len(_tasks) > MAX_TASKS:
+            terminal = sorted(
+                (row for row in _tasks.values() if row["status"] in TERMINAL_STATUSES),
+                key=lambda row: row["updated_at"],
+            )
+            for row in terminal[: max(0, len(_tasks) - MAX_TASKS)]:
+                _tasks.pop(row["id"], None)
+        _persist(resolved)
+        return _copy(task)
+
+
+def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None, path: Path | None = None) -> dict[str, Any]:
+    with _lock:
+        resolved = _ensure_loaded(path)
+        current = time.time() if now is None else now
+        _refresh_due(current)
+        task = _tasks.get(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task["status"] not in EDITABLE_STATUSES:
+            raise TimelineTaskError(f"Task {task_id} cannot be edited while {task['status']}.")
+        scheduled_at = _finite_number(patch.get("scheduled_at", task["scheduled_at"]), "scheduled_at")
+        duration_seconds = _finite_number(
+            patch.get("duration_seconds", task["duration_seconds"]),
+            "duration_seconds",
+        )
+        if not MIN_DURATION_SECONDS <= duration_seconds <= MAX_DURATION_SECONDS:
+            raise TimelineTaskError("duration_seconds must be between 1 second and 24 hours.")
+        aircraft_ids = _normalize_aircraft_ids(patch.get("aircraft_ids", task["aircraft_ids"]))
+        params = patch.get("params", task["params"])
+        if not isinstance(params, dict):
+            raise TimelineTaskError("params must be an object.")
+        _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids, exclude_id=task_id)
+        task.update({
+            "scheduled_at": scheduled_at,
+            "duration_seconds": duration_seconds,
+            "aircraft_ids": aircraft_ids,
+            "swarm_id": patch.get("swarm_id", task["swarm_id"]),
+            "params": params,
+            "status": "READY" if scheduled_at <= current else "QUEUED",
+            "updated_at": current,
+            "error": "",
+            "claim_expires_at": None,
+        })
+        _persist(resolved)
+        return _copy(task)
+
+
+def cancel_task(task_id: str, *, now: float | None = None, path: Path | None = None) -> dict[str, Any]:
+    with _lock:
+        resolved = _ensure_loaded(path)
+        current = time.time() if now is None else now
+        task = _tasks.get(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task["status"] not in EDITABLE_STATUSES:
+            raise TimelineTaskError(f"Task {task_id} cannot be cancelled while {task['status']}.")
+        task.update(
+            status="CANCELLED", completed_at=current, updated_at=current,
+            claim_expires_at=None,
+        )
+        _persist(resolved)
+        return _copy(task)
+
+
+def claim_task(task_id: str, *, now: float | None = None, path: Path | None = None) -> dict[str, Any]:
+    with _lock:
+        resolved = _ensure_loaded(path)
+        current = time.time() if now is None else now
+        _refresh_due(current)
+        task = _tasks.get(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task["status"] != "READY":
+            raise TimelineTaskError(f"Task {task_id} is {task['status']}, not READY.")
+        task.update(
+            status="DISPATCHING",
+            started_at=current,
+            updated_at=current,
+            claim_expires_at=current + CLAIM_LEASE_SECONDS,
+        )
+        _persist(resolved)
+        return _copy(task)
+
+
+def complete_task(
+    task_id: str,
+    *,
+    status: str,
+    mission_id: str | None = None,
+    error: str = "",
+    result: Any = None,
+    now: float | None = None,
+    path: Path | None = None,
+) -> dict[str, Any]:
+    normalized_status = str(status).upper()
+    if normalized_status not in {"PLANNED", "EXECUTING", "COMPLETED", "FAILED"}:
+        raise TimelineTaskError(f"Unsupported completion status: {normalized_status}.")
+    with _lock:
+        resolved = _ensure_loaded(path)
+        current = time.time() if now is None else now
+        task = _tasks.get(task_id)
+        if task is None:
+            raise KeyError(task_id)
+        if task["status"] in TERMINAL_STATUSES and task["status"] != normalized_status:
+            raise TimelineTaskError(f"Task {task_id} is already {task['status']}.")
+        task.update({
+            "status": normalized_status,
+            "mission_id": mission_id or task["mission_id"],
+            "error": str(error or ""),
+            "result": result,
+            "updated_at": current,
+            "claim_expires_at": None,
+        })
+        if normalized_status == "EXECUTING" and task["started_at"] is None:
+            task["started_at"] = current
+        if normalized_status in {"COMPLETED", "FAILED"}:
+            task["completed_at"] = current
+        _persist(resolved)
+        return _copy(task)
+
+
+def reset_for_tests(path: Path) -> None:
+    global _loaded_path, _tasks
+    with _lock:
+        _loaded_path = None
+        _tasks = {}

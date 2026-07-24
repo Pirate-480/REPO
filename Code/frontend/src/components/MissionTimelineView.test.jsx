@@ -2,6 +2,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import MissionTimelineView from "./MissionTimelineView.jsx";
 
+vi.mock("@proxy/backendMissionClient.js", () => ({
+  fetchTimelineTasks: vi.fn().mockResolvedValue([]),
+  createTimelineTask: vi.fn(),
+  updateTimelineTask: vi.fn(),
+  cancelTimelineTask: vi.fn(),
+  claimTimelineTask: vi.fn(),
+  completeTimelineTask: vi.fn(),
+}));
+
 afterEach(cleanup);
 
 const AIRCRAFT = [

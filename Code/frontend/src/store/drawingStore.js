@@ -10,6 +10,8 @@
 // dışa/içe aktarılabilir (Kaydet/Yükle isterleri).
 
 const VALID_TYPES = new Set(["zone", "route", "target", "measurement", "marker"]);
+const STORAGE_KEY = "gcs.drawing-store.v1";
+const STORAGE_VERSION = 1;
 
 // In-memory-only action log (deliberately NOT persisted — this store itself
 // isn't either; drawings only become durable via the existing Save/Load JSON
@@ -52,14 +54,42 @@ function computeStartCounter(drawings) {
   }, 0);
 }
 
-export function createDrawingStore(initial = []) {
-  let drawings = [...initial];
+function loadPersistedDrawings() {
+  if (typeof window === "undefined") return [];
+  try {
+    const parsed = JSON.parse(window.localStorage.getItem(STORAGE_KEY) || "[]");
+    const records = Array.isArray(parsed) ? parsed : parsed?.drawings;
+    return Array.isArray(records) ? records.filter(isValidDrawing) : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistDrawings(drawings) {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(STORAGE_KEY, JSON.stringify({
+      version: STORAGE_VERSION,
+      drawings,
+    }));
+  } catch {
+    // Storage denial/private browsing must never block drawing on the map.
+  }
+}
+
+export function createDrawingStore(initial, options = {}) {
+  const persist = options.persist === true;
+  const initialDrawings = initial === undefined && persist ? loadPersistedDrawings() : (initial ?? []);
+  let drawings = [...initialDrawings];
   let counter = computeStartCounter(drawings);
   let history = [];
   let auditSequence = 0;
   const listeners = new Set();
 
-  const notify = () => listeners.forEach(fn => fn(drawings));
+  const notify = () => {
+    if (persist) persistDrawings(drawings);
+    listeners.forEach(fn => fn(drawings));
+  };
   const nextId = (type) => { counter += 1; return `${type}-${counter}`; };
 
   const recordAudit = (action, entityType, entityId, previousValue, newValue) => {

@@ -14,8 +14,11 @@ def cleanup_orphaned_missions(now: float | None = None) -> list[str]:
     kinematik/tests/test_orphan_cleanup.py). Kaldırılan mission_id listesini
     döndürür.
 
-    mission_statuses/mission_requests/mission_completed_at BİLEREK korunur
-    (küçük, üst sınırlı — /debug/missions geçmişi); active_missions
+    mission_statuses/mission_requests/mission_completed_at/mission_arrived_at/
+    mission_failure_geometry BİLEREK korunur (/debug/missions geçmişi) — üst
+    sınırları BURADA değil, routes.py#_record_mission_request'in
+    mission_requests'i MISSION_REQUEST_LOG_MAX'a kırptığı yerde, AYNI
+    evicted mission_id'yle uygulanır (bkz. o fonksiyonun yorumu); active_missions
     (SwarmEngine), mission_route_packets/mission_followed_route_packets
     (GPLN baytları) ve mission_packet_log (Paket İzleyici tamponu) serbest
     bırakılır.

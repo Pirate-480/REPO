@@ -56,6 +56,7 @@ Code/backend/kinematik/missions/
 Code/gateway/.env
 Code/gateway/.venv/
 Code/gateway/.pytest_cache/
+Code/backend/kinematik/.test-tmp/
 
 .claude
 .agents

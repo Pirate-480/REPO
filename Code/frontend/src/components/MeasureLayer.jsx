@@ -13,6 +13,7 @@ import {
   centroid,
   destinationPoint,
   haversineMeters,
+  isValidLine,
   polylineLengthMeters,
 } from "../engine/geometry.js";
 import { formatDistanceMeters, formatAreaM2, formatDatumAltitude } from "../engine/formatters.js";
@@ -29,6 +30,18 @@ import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const CLOSE_HIT_PX = 16;
+// A CIRCLE whose two clicks resolve to the same point (both landing on the
+// same snap candidate, or a fast click-click with no cursor movement between
+// them) saves with radiusMeters === 0. addMeasurementEntities (below) already
+// refuses to render a non-positive radius — CLASSIFICATION-mode Cesium
+// entities from a zero-radius ring would be degenerate — but nothing
+// previously stopped it from being SAVED that way, so it was still added to
+// drawingStore and listed in the sidebar (which shows every measurement
+// unconditionally) while never appearing on the map at all: exactly the
+// "sidebar is right, the map is empty" report. Same treatment as AREA's
+// existing drawingAreaIsValid gate below — reject before it ever reaches
+// onFinish instead of silently saving something the render path will hide.
+const MIN_CIRCLE_RADIUS_METERS = 1;
 const MEASURE_COLOR = Cesium.Color.fromCssColorString("#ff9d00");
 // See the fill-preview effect and its mousemove-handler comment below — the
 // AREA fill polygon is deliberately updated slower than the ~20Hz outline.
@@ -245,6 +258,29 @@ function MeasureLayer({
 
   const finish = (finalPoints) => {
     if (mode === "AREA" && !drawingAreaIsValid(finalPoints, geometryMode, enforceBoundaryRules)) return;
+    if (mode === "CIRCLE" && finalPoints.length === 2
+        && haversineMeters(finalPoints[0], finalPoints[1]) < MIN_CIRCLE_RADIUS_METERS) {
+      // Keep just the center (finalPoints[0]) rather than resetting to zero
+      // points or leaving both — the center is still valid, only the edge
+      // click needs retrying, and CIRCLE auto-finishes as soon as a second
+      // point is added (see the onClick handler below), so leaving 2 points
+      // here would wedge the tool (a 3rd click grows to 3 points, which
+      // matches neither this branch's nor the real finish branch's
+      // `length === 2` check, and the tool would silently stop responding).
+      pointsRef.current = [finalPoints[0]];
+      setPoints([finalPoints[0]]);
+      onInvalidRef.current("Circle not saved: the two points are the same location — click a wider edge point.");
+      return;
+    }
+    if (mode === "LINEAR" && finalPoints.length >= 2 && !isValidLine(finalPoints)) {
+      // Same degenerate-geometry class as the CIRCLE guard above (see
+      // engine/geometry.js#isValidLine) — a fast double-click that barely
+      // moves the cursor collapses every placed point onto the same
+      // location, which would otherwise save/render as a zero-length
+      // clampToGround polyline.
+      onInvalidRef.current("Line not saved: all points are the same location — click a second, distinct point.");
+      return;
+    }
     pointsRef.current = [];
     setPoints([]);
     setHoverPoint(null);
@@ -665,7 +701,7 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules) {
       measurementVertexEntity(viewer, center, 0, 1, true, `${id}#v0`, geometryMode),
     ];
   }
-  if (!m.coordinates || m.coordinates.length < 2) return [];
+  if (!isValidLine(m.coordinates)) return [];
   // Finished linear measurements keep the same amber tactical language as the
   // live preview, with permanent vertex anchors for start/end/intermediate points.
   const positions = m.coordinates.map(p => latLngToCartesian(p));

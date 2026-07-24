@@ -73,6 +73,16 @@ function ZoneDrawLayer({
   // with no explanation — see the mode-switch effect below.
   const previousValidZoneIdsRef = useRef(null);
   const previousModeKeyRef = useRef(`${geometryMode}:${enforceBoundaryRules}`);
+  // Every zone id ever seen by this effect, valid or not — lets the effect
+  // below tell "a zone that was fine under the OLD mode just got hidden by a
+  // mode switch" (previousValidZoneIdsRef, already handled) apart from "a
+  // zone that's invalid the very FIRST time we ever see it" (e.g. loaded from
+  // a JSON file with a self-intersecting boundary, or any future path that
+  // adds a zone without going through useZoneTool.js's own drawingAreaIsValid
+  // save-gate) — the latter previously got NO warning at all: it would just
+  // render zero entities forever, indistinguishable from a genuine "shape
+  // vanished" bug, while still fully present in drawingStore/the sidebar.
+  const previousAllZoneIdsRef = useRef(new Set());
 
   // Mod her açıldığında temiz başla
   useEffect(() => {
@@ -224,8 +234,19 @@ function ZoneDrawLayer({
         );
       }
     }
+    // A zone that's invalid the FIRST time we ever see its id — never
+    // rendered even once, not a drop-out from a mode change — see
+    // previousAllZoneIdsRef's comment above for why this needs its own check.
+    const neverSeenInvalid = zones.filter(z => !validIds.has(z.id) && !previousAllZoneIdsRef.current.has(z.id));
+    if (neverSeenInvalid.length > 0) {
+      const names = neverSeenInvalid.map(z => z.properties?.name || z.id.replace("zone-", "ZONE-")).join(", ");
+      onInvalidRef.current(
+        `${neverSeenInvalid.length} zone${neverSeenInvalid.length > 1 ? "s" : ""} (${names}) ${neverSeenInvalid.length > 1 ? "are" : "is"} not shown on the map — their boundary self-intersects, which the current Geometry Mode/Boundary Rules setting doesn't allow. They still exist; switch that setting to see them.`,
+      );
+    }
     previousValidZoneIdsRef.current = validIds;
     previousModeKeyRef.current = modeKey;
+    previousAllZoneIdsRef.current = new Set(zones.map(z => z.id));
 
     const entities = validZones.flatMap(z => {
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");

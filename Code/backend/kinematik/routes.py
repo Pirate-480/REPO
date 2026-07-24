@@ -15,6 +15,7 @@ from fastapi import (
 )
 
 import state
+import timeline_store
 from debug_dashboard import DEBUG_DASHBOARD_HTML
 from mavlink_codec import capture_swarm_packet_snapshot, encode_swarm_mavlink_batch
 from mission_tasks import plan_mission_task
@@ -24,6 +25,91 @@ import uav_adapter
 from validation import validate_mission_payload
 
 router = APIRouter()
+
+
+def _timeline_http_error(error: Exception) -> HTTPException:
+    if isinstance(error, KeyError):
+        return HTTPException(status_code=404, detail="Timeline task not found.")
+    if isinstance(error, timeline_store.TimelineTaskConflict):
+        return HTTPException(status_code=409, detail=str(error))
+    return HTTPException(status_code=400, detail=str(error))
+
+
+def _reconcile_timeline_tasks() -> None:
+    """Copy authoritative simulator lifecycle state into durable timeline rows."""
+    for task in timeline_store.list_tasks():
+        mission_id = task.get("mission_id")
+        if not mission_id or task["status"] in timeline_store.TERMINAL_STATUSES:
+            continue
+        entries = list(state.mission_command_log.get(mission_id, ()))
+        entry = entries[-1] if entries else None
+        if entry is None:
+            mission_status = state.mission_statuses.get(mission_id, "")
+            if isinstance(mission_status, str) and mission_status.startswith(("FAILED", "REJECTED")):
+                timeline_store.complete_task(
+                    task["id"], status="FAILED", mission_id=mission_id,
+                    error=mission_status.split(":", 1)[-1].strip(),
+                )
+            continue
+        status = entry.get("status")
+        if status in {"PLANNED", "EXECUTING", "COMPLETED", "FAILED"} and status != task["status"]:
+            timeline_store.complete_task(
+                task["id"], status=status, mission_id=mission_id,
+                error="" if status != "FAILED" else str(entry.get("error") or "Mission failed."),
+                result={"backend_command_id": entry.get("id")},
+            )
+
+
+@router.get("/timeline/tasks")
+async def api_timeline_tasks():
+    _reconcile_timeline_tasks()
+    return {"tasks": timeline_store.list_tasks()}
+
+
+@router.post("/timeline/tasks")
+async def api_timeline_task_create(payload: dict):
+    try:
+        return timeline_store.create_task(payload)
+    except (timeline_store.TimelineTaskError, KeyError) as error:
+        raise _timeline_http_error(error)
+
+
+@router.patch("/timeline/tasks/{task_id}")
+async def api_timeline_task_update(task_id: str, payload: dict):
+    try:
+        return timeline_store.update_task(task_id, payload)
+    except (timeline_store.TimelineTaskError, KeyError) as error:
+        raise _timeline_http_error(error)
+
+
+@router.delete("/timeline/tasks/{task_id}")
+async def api_timeline_task_cancel(task_id: str):
+    try:
+        return timeline_store.cancel_task(task_id)
+    except (timeline_store.TimelineTaskError, KeyError) as error:
+        raise _timeline_http_error(error)
+
+
+@router.post("/timeline/tasks/{task_id}/claim")
+async def api_timeline_task_claim(task_id: str):
+    try:
+        return timeline_store.claim_task(task_id)
+    except (timeline_store.TimelineTaskError, KeyError) as error:
+        raise _timeline_http_error(error)
+
+
+@router.post("/timeline/tasks/{task_id}/complete")
+async def api_timeline_task_complete(task_id: str, payload: dict):
+    try:
+        return timeline_store.complete_task(
+            task_id,
+            status=payload.get("status", ""),
+            mission_id=payload.get("mission_id"),
+            error=payload.get("error", ""),
+            result=payload.get("result"),
+        )
+    except (timeline_store.TimelineTaskError, KeyError) as error:
+        raise _timeline_http_error(error)
 
 # ── Telemetri kare hızı (ROADMAP.md A1 / PERFORMANCE_EVIDENCE.md §1) ────────
 # Fizik simülasyonu (simulation.py) 50Hz'de KALIYOR — burada değişen SADECE
@@ -52,6 +138,22 @@ def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_b
     if len(state.mission_requests) > state.MISSION_REQUEST_LOG_MAX:
         oldest_id = next(iter(state.mission_requests))
         state.mission_requests.pop(oldest_id, None)
+        # mission_statuses/mission_completed_at/mission_arrived_at/
+        # mission_failure_geometry are ALSO keyed by mission_id and a fresh
+        # one is created on every single /plan call (state.py's own header
+        # comment on mission_requests notes every call mints a NEW mission_id)
+        # — but unlike mission_requests, none of them was ever capped or
+        # popped by cleanup_orphaned_missions (simulation.py deliberately
+        # leaves them alone for /debug/missions history). Left uncapped they
+        # grow for the entire life of the process, one entry per mission ever
+        # planned. mission_requests is already the bounded master index for
+        # this same debug history, so an id falling out of it is exactly the
+        # signal that its /debug/missions entry is gone too — evict the same
+        # id from the other four here instead of adding a second cap to track.
+        state.mission_statuses.pop(oldest_id, None)
+        state.mission_completed_at.pop(oldest_id, None)
+        state.mission_arrived_at.pop(oldest_id, None)
+        state.mission_failure_geometry.pop(oldest_id, None)
 
 
 def _infer_command_type(payload: MissionPayload) -> str:

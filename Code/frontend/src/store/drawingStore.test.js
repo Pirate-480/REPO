@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { createDrawingStore } from "./drawingStore.js";
 import { buildAvoidingRoute } from "../engine/geometry.js";
 
@@ -195,5 +195,32 @@ describe("createDrawingStore — toJSON", () => {
     const other = createDrawingStore();
     expect(() => other.loadJSON(json)).not.toThrow();
     expect(other.getAll()).toHaveLength(1);
+  });
+});
+
+describe("createDrawingStore — completed drawing persistence", () => {
+  const storageKey = "gcs.drawing-store.v1";
+
+  afterEach(() => window.localStorage.removeItem(storageKey));
+
+  it("restores finished routes and measurements when the map store is recreated", () => {
+    const store = createDrawingStore(undefined, { persist: true });
+    store.add("route", [[40.9, 28.8], [40.95, 28.85]], { name: "Persistent route" });
+    store.add("measurement", [[40.9, 28.8], [40.91, 28.82]], { kind: "LINEAR" });
+
+    const remounted = createDrawingStore(undefined, { persist: true });
+
+    expect(remounted.getByType("route")).toHaveLength(1);
+    expect(remounted.getByType("measurement")).toHaveLength(1);
+    expect(remounted.getByType("route")[0].properties.name).toBe("Persistent route");
+  });
+
+  it("ignores corrupt persisted data and keeps drawing usable", () => {
+    window.localStorage.setItem(storageKey, "{broken");
+
+    const store = createDrawingStore(undefined, { persist: true });
+
+    expect(store.getAll()).toEqual([]);
+    expect(() => store.add("marker", [40, 29])).not.toThrow();
   });
 });

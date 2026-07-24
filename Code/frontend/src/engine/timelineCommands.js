@@ -3,16 +3,16 @@ import { TASK_TYPES } from "../services/TelemetryData.js";
 const labelByTaskType = new Map(TASK_TYPES.map(task => [task.id, task.label]));
 
 export const TIMELINE_COMMANDS = [
-  { taskTypeId: "TAKSI", code: "TXI", commandType: null, phase: 2 },
-  { taskTypeId: "KALKIS", code: "TKO", commandType: null, phase: 2 },
-  { taskTypeId: "TIRMAN", code: "CLB", commandType: null, phase: 2 },
+  { taskTypeId: "TAKSI", code: "TXI", commandType: "TAXI", phase: 2 },
+  { taskTypeId: "KALKIS", code: "TKO", commandType: "TAKEOFF", phase: 2 },
+  { taskTypeId: "TIRMAN", code: "CLB", commandType: "CLIMB", phase: 2 },
   { taskTypeId: "ROTA_TAKIP", code: "RTE", commandType: "FOLLOW_ROUTE", phase: 1 },
   { taskTypeId: "LOITER", code: "LOI", commandType: "LOITER", phase: 1 },
-  { taskTypeId: "SURUYE_KATIL", code: "JON", commandType: null, phase: 2 },
-  { taskTypeId: "SURUDEN_AYRIL", code: "LEV", commandType: null, phase: 2 },
+  { taskTypeId: "SURUYE_KATIL", code: "JON", commandType: "JOIN_SWARM", phase: 2 },
+  { taskTypeId: "SURUDEN_AYRIL", code: "LEV", commandType: "LEAVE_SWARM", phase: 2 },
   { taskTypeId: "NOKTAYA_GIT", code: "GTP", commandType: "GOTO_POINT", phase: 1 },
   { taskTypeId: "HEDEFE_GIT", code: "GTT", commandType: "GOTO_TARGET", phase: 1 },
-  { taskTypeId: "HEMEN_DAL", code: "DVE", commandType: null, phase: 2 },
+  { taskTypeId: "HEMEN_DAL", code: "DVE", commandType: "IMMEDIATE_DIVE", phase: 2 },
   { taskTypeId: "PISTE_DON", code: "RTB", commandType: "RTB", phase: 1 },
 ];
 
@@ -90,6 +90,33 @@ export function normalizeBackendCommands(records = []) {
   return records
     .flatMap(record => (record.commands ?? []).map(command => backendCommand(record, command)))
     .sort((left, right) => left.issuedAt - right.issuedAt);
+}
+
+export function normalizeTimelineTasks(tasks = []) {
+  return tasks.map(task => {
+    const definition = timelineCommandDefinition(task.command_type);
+    return {
+      timelineId: `task:${task.id}`,
+      id: task.id.slice(0, 8),
+      taskId: task.id,
+      missionId: task.mission_id,
+      commandType: task.command_type,
+      taskTypeId: task.task_type_id ?? definition.taskTypeId,
+      label: definition.label,
+      code: definition.code,
+      status: task.status,
+      aircraftIds: [...(task.aircraft_ids ?? [])],
+      swarmId: task.swarm_id ?? null,
+      params: task.params ?? {},
+      issuedAt: epochMilliseconds(task.scheduled_at),
+      durationMs: Number(task.duration_seconds ?? 300) * 1000,
+      startedAt: epochMilliseconds(task.started_at),
+      completedAt: epochMilliseconds(task.completed_at),
+      origin: "task",
+      error: task.error ?? "",
+      result: task.result ?? null,
+    };
+  }).sort((left, right) => left.issuedAt - right.issuedAt);
 }
 
 export function timelineCommandCapability(definition, capabilities = {}) {

@@ -3411,12 +3411,50 @@ button { -webkit-tap-highlight-color: transparent; }
   color:#e4c576;
   cursor:ew-resize;
 }
+.mission-timeline__block.is-ready {
+  border-style:dashed;
+  border-color:#d39a3c;
+  background:rgba(128,82,18,.34);
+  color:#f0ce83;
+  cursor:move;
+}
 .mission-timeline__block.is-planned { border-color:#39728b; background:#102937; color:#9fcbdc; }
 .mission-timeline__block.is-executing,
 .mission-timeline__block.is-dispatching { border-color:#308d68; background:#123c2e; color:#a7dfc5; }
 .mission-timeline__block.is-completed { border-color:#426e89; background:#152b38; color:#9fb8c7; opacity:.84; }
 .mission-timeline__block.is-failed { border-color:#8d3838; background:#351619; color:#e9a2a2; }
+.mission-timeline__block.is-cancelled { border-color:#4d555b; background:#161b1f; color:#7d898f; opacity:.7; }
 .mission-timeline__block.is-selected { outline:1px solid #d8edf4; outline-offset:1px; z-index:5; }
+.mission-timeline__block .mission-timeline__resize-handle {
+  position:absolute;
+  top:0;
+  right:0;
+  bottom:0;
+  width:7px;
+  min-width:7px;
+  overflow:visible;
+  cursor:ew-resize;
+  background:linear-gradient(to left,rgba(216,237,244,.3),transparent);
+}
+.mission-timeline__error {
+  min-height:24px;
+  display:flex;
+  align-items:center;
+  justify-content:center;
+  gap:10px;
+  padding:4px 10px;
+  border-bottom:1px solid rgba(255,59,48,.35);
+  background:#261214;
+  color:#efaaa5;
+  font:8px var(--font-mono);
+}
+.mission-timeline__error button {
+  border:1px solid rgba(239,170,165,.45);
+  background:transparent;
+  color:inherit;
+  cursor:pointer;
+  font:700 7px var(--font-mono);
+}
 .mission-timeline__empty {
   position:absolute;
   inset:0;
@@ -3448,6 +3486,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .command-detail__facts dt { margin-bottom:3px; color:var(--c-muted); font:700 7px var(--font-mono); letter-spacing:.06em; text-transform:uppercase; }
 .command-detail__facts dd { color:var(--c-text); font:8.5px/1.4 var(--font-mono); overflow-wrap:anywhere; }
 .command-detail__error { margin-top:10px; padding:7px; border:1px solid rgba(255,59,48,.45); color:#ed9b96; font:8px/1.4 var(--font-mono); }
+.command-detail__result { margin-top:8px; padding:7px; border:1px solid rgba(57,114,139,.55); color:#9fcbdc; font:8px/1.4 var(--font-mono); }
 .command-detail__actions { margin-top:auto; padding-top:12px; display:grid; grid-template-columns:1fr 1fr; gap:6px; }
 .command-detail__actions button {
   min-height:30px;
