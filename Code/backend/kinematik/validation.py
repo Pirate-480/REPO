@@ -4,7 +4,7 @@ import math
 
 from formation import FORMATIONS
 
-from models import MissionPayload
+from models import COMMAND_TYPES, MissionPayload
 
 
 def validate_mission_payload(payload: MissionPayload):
@@ -29,3 +29,6 @@ def validate_mission_payload(payload: MissionPayload):
     if payload.mission_ceiling_msl is not None:
         if not math.isfinite(payload.mission_ceiling_msl) or payload.mission_ceiling_msl <= 0:
             raise ValueError("Gorev irtifa tavani (mission_ceiling_msl) pozitif ve sonlu bir sayi olmali.")
+    if payload.command_type is not None and payload.command_type not in COMMAND_TYPES:
+        allowed = ", ".join(COMMAND_TYPES)
+        raise ValueError(f"Gecersiz command_type: {payload.command_type}. Izin verilenler: {allowed}")

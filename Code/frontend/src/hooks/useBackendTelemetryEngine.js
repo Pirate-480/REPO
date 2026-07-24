@@ -88,7 +88,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { WS_STATUS } from "@proxy/wsStatus.js";
 import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
-  fetchMissionFollowedRoute, fetchMissionAlarms, fetchMissionTelemetryExtra, reformMission,
+  fetchMissionFollowedRoute, fetchMissionAlarms, fetchMissionTelemetryExtra,
+  fetchMissionCommands, reformMission,
   DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
 } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
@@ -113,6 +114,15 @@ const MAX_BACKEND_N = 50;
 // instead (see sendHold).
 const HOLD_RADIUS_M = 150;
 const ALARM_POLL_INTERVAL_MS = 2000;
+
+function mapCommandAircraftIds(meta, commands) {
+  return commands.map(command => ({
+    ...command,
+    aircraft_ids: (command.aircraft_ids ?? []).map(
+      systemId => meta.originalAircraft[systemId - 1]?.id ?? systemId,
+    ),
+  }));
+}
 const ALERT_LOG_MAX = 100;
 const MAX_SEEN_ALARM_KEYS = 5000;
 const BLACKBOX_RECORD_MAX = 20_000;
@@ -289,7 +299,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   // aircraft stays visible at its last known real position rather than
   // vanishing. Ids already redirected away to a different mission are left
   // alone (that mission now owns their cleanup).
-  const handleMissionSocketClosed = useCallback((localKey) => {
+  const handleMissionSocketClosed = useCallback((localKey, closeEvent) => {
     const meta = missionsRef.current.get(localKey);
     if (!meta) return;
     meta.dispatchedIdSet.forEach(id => {
@@ -298,7 +308,28 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     missionsRef.current.delete(localKey);
     recomputeWsStatus();
     recombine();
-  }, [recomputeWsStatus, recombine]);
+
+    if (closeEvent?.code !== 1000 || closeEvent.reason !== "mission_completed" || !meta.missionId) return;
+    fetchMissionCommands(meta.missionId, DEFAULT_API_BASE_URL)
+      .then(commands => {
+        derivedMissionsRef.current = [
+          ...derivedMissionsRef.current.filter(mission => mission.id !== localKey),
+          {
+            id: localKey,
+            target: meta.goal,
+            aircraftIds: [...meta.dispatchedIdSet],
+            aircraftCount: meta.dispatchedIdSet.size,
+            progress: 1,
+            etaSeconds: 0,
+            status: "DONE",
+            commandStatus: null,
+            commands: mapCommandAircraftIds(meta, commands),
+          },
+        ];
+        notify();
+      })
+      .catch(error => pushAlert(`Mission command history finalization failed: ${error.message}`, "warning"));
+  }, [notify, pushAlert, recomputeWsStatus, recombine]);
 
   // localKey: which mission this batch of decoded frames belongs to — no
   // need to search for it, each mission's onMessages closure already knows.
@@ -436,6 +467,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
             ac.batteryMinutesRemaining = a.batteryMinutesRemaining;
             ac.fuelRangeKm = a.fuelRangeKm;
           }
+          const commands = mapCommandAircraftIds(meta, extra.commands ?? []);
           return {
             id: meta.localKey,
             target: meta.goal,
@@ -445,6 +477,10 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
             etaSeconds: extra.mission?.etaSeconds ?? null,
             status: extra.mission?.status ?? "ACTIVE",
             commandStatus: null,
+            // Timeline swim-lane view (MissionTimelineView.jsx) reads this —
+            // real backend command history (bkz. state.py#record_command),
+            // already piggybacked on this SAME 2s poll, no new round trip.
+            commands,
           };
         } catch {
           return null;
@@ -474,13 +510,22 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     return () => { cancelled = true; clearInterval(timer); };
   }, [active, notify, pushAlert]);
 
-  // Single choke point every command dispatches through. points: array of
+  // Single choke point every command dispatches through. The request object
+  // keeps route, recipients, formation, command semantics, and optional orbit
+  // geometry together so each caller labels the backend record correctly.
+  // points: array of
   // [lat,lon] (or [lat,lon,alt], alt ignored — see MISSION_REQUEST_ALTITUDE)
   // waypoints, goal = last point, via-points = the rest; null when
   // orbitRadiusMeters is set (circular loiter has no drawn path). Returns
   // {ok, acknowledged, error?} so callers (useRouteTool.js's existing
   // `if (result?.ok === false) notify(result.error)` pattern) keep working.
-  const dispatchToBackend = useCallback(async (points, selectedIds, formationMode, orbitOptions = null) => {
+  const dispatchToBackend = useCallback(async ({
+    points,
+    selectedIds,
+    formationMode,
+    orbitOptions = null,
+    commandType = "GOTO_POINT",
+  }) => {
     const pendingIds = allPendingIds();
     const liveRedirectSources = new Map(); // aircraftId -> ownerMeta
     const idleSelected = [];
@@ -637,6 +682,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         restricted_areas: restrictedAreas,
         orbit_center: orbitCenter ? { lat: orbitCenter[0], lon: orbitCenter[1], ...orbitAltSpec } : null,
         orbit_radius_m: orbitCenter ? radiusMeters : null,
+        command_type: commandType,
         ...liveKinematics,
       }, DEFAULT_API_BASE_URL);
 
@@ -648,7 +694,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
 
       const socket = createMissionSocket(missionId, DEFAULT_WS_BASE_URL, {
         onMessages: (messages) => handleMavlinkMessages(localKey, messages),
-        onClose: () => handleMissionSocketClosed(localKey),
+        onClose: event => handleMissionSocketClosed(localKey, event),
       });
       if (!missionsRef.current.has(localKey)) { socket.close(); return { ok: false, acknowledged: false, error: "Dispatch canceled." }; }
       meta.socket = socket;
@@ -718,20 +764,20 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     }
   }, [allPendingIds, pushAlert, recomputeWsStatus, recombine, handleMavlinkMessages, handleMissionSocketClosed]);
 
-  const sendToTarget = useCallback((coordinate, selectedIds, formationMode) => {
+  const sendToTarget = useCallback((coordinate, selectedIds, formationMode, commandType = "GOTO_POINT") => {
     const lat = Number(coordinate?.[0]);
     const lon = Number(coordinate?.[1]);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "Go to target requires a valid coordinate." });
     }
-    return dispatchToBackend([[lat, lon]], selectedIds, formationMode);
+    return dispatchToBackend({ points: [[lat, lon]], selectedIds, formationMode, commandType });
   }, [dispatchToBackend]);
 
   const sendRoute = useCallback((waypoints, selectedIds, formationMode) => {
     if (!Array.isArray(waypoints) || waypoints.length === 0) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "Route assignment requires at least one waypoint." });
     }
-    return dispatchToBackend(waypoints, selectedIds, formationMode);
+    return dispatchToBackend({ points: waypoints, selectedIds, formationMode, commandType: "FOLLOW_ROUTE" });
   }, [dispatchToBackend]);
 
   const sendLoiter = useCallback((options, selectedIds, formationMode) => {
@@ -742,7 +788,12 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       }
       // No "loop forever" concept on the backend beyond a circular orbit —
       // flies the closed loop once (see header comment).
-      return dispatchToBackend([...waypoints, waypoints[0]], selectedIds, formationMode);
+      return dispatchToBackend({
+        points: [...waypoints, waypoints[0]],
+        selectedIds,
+        formationMode,
+        commandType: "LOITER",
+      });
     }
     const radiusMeters = Number(options?.radiusMeters);
     if (!Number.isFinite(radiusMeters) || radiusMeters <= 0) {
@@ -752,11 +803,17 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     // map (e.g. the double-click "Loiter Here" menu), not just around the
     // selected aircraft's own current position. See dispatchToBackend's own
     // comment on how the entrance point is derived from these.
-    return dispatchToBackend(null, selectedIds, formationMode, {
-      radiusMeters,
-      center: Array.isArray(options?.center) ? options.center : null,
-      altitude: Number.isFinite(options?.altitude) ? options.altitude : null,
-      altitudeReference: options?.altitudeReference ?? "AGL",
+    return dispatchToBackend({
+      points: null,
+      selectedIds,
+      formationMode,
+      commandType: "LOITER",
+      orbitOptions: {
+        radiusMeters,
+        center: Array.isArray(options?.center) ? options.center : null,
+        altitude: Number.isFinite(options?.altitude) ? options.altitude : null,
+        altitudeReference: options?.altitudeReference ?? "AGL",
+      },
     });
   }, [dispatchToBackend]);
 
@@ -769,7 +826,11 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     // batched into a single shared-goal mission.
     return Promise.all(liveIds.map(id => {
       const ac = missionByIdRef.current.get(id);
-      return dispatchToBackend([ac.currentCoords], new Set([id]), "NONE");
+      return dispatchToBackend({
+        points: [ac.currentCoords],
+        selectedIds: new Set([id]),
+        formationMode: "NONE",
+      });
     })).then(results => {
       const failed = results.filter(r => r?.ok === false);
       if (failed.length > 0) return { ok: false, acknowledged: true, error: failed.map(f => f.error).join("; ") };
@@ -802,7 +863,12 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         pushAlert(`RTB: GCS ${gcsId} has no position configured.`, "warning");
         return Promise.resolve({ ok: false, acknowledged: false, error: `GCS ${gcsId} has no position.` });
       }
-      return dispatchToBackend([gcs.position], ids, "NONE");
+      return dispatchToBackend({
+        points: [gcs.position],
+        selectedIds: ids,
+        formationMode: "NONE",
+        commandType: "RTB",
+      });
     })).then(results => {
       const failed = results.filter(r => r?.ok === false);
       if (failed.length > 0) return { ok: false, acknowledged: true, error: failed.map(f => f.error).join("; ") };
@@ -872,11 +938,17 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "Could not resolve the mission's current position." });
     }
     const altitude = Number.isFinite(leaderAc.altitudeMslFt) ? leaderAc.altitudeMslFt / FEET_PER_METER : null;
-    return dispatchToBackend(null, resolved.aircraftIds, formationMode ?? resolved.meta.formationMode, {
-      radiusMeters: HOLD_RADIUS_M,
-      center: leaderAc.currentCoords,
-      altitude,
-      altitudeReference: "MSL",
+    return dispatchToBackend({
+      points: null,
+      selectedIds: resolved.aircraftIds,
+      formationMode: formationMode ?? resolved.meta.formationMode,
+      commandType: "LOITER",
+      orbitOptions: {
+        radiusMeters: HOLD_RADIUS_M,
+        center: leaderAc.currentCoords,
+        altitude,
+        altitudeReference: "MSL",
+      },
     });
   }, [dispatchToBackend, resolveSelectionMission]);
 

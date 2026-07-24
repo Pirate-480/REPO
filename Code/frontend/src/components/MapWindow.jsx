@@ -6,7 +6,7 @@
 // useRouteTool, useTargetTool, useMeasureTool). Cesium viewer'ın kurulumu
 // useCesiumViewer'da, tick döngüsü/çarpışma tespiti/marker render'ı ve fare
 // yönetimi kendi modüllerinde (engine/, AircraftLayer, MapLasso) yaşıyor.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import { latLngToCartesian, groundRenderHeightMeters } from "../engine/cesiumInteraction.js";
@@ -79,6 +79,7 @@ import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
+import MissionTimelineView from "./MissionTimelineView.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
@@ -240,6 +241,7 @@ export default function MapWindow() {
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
   const [expanderOpen, setExpanderOpen] = useState(false);
+  const [missionTimelineOpen, setMissionTimelineOpen] = useState(false);
   // "Takip Et" (auto-follow) — açıkken kamera bu id'deki uçağı her karede
   // DEĞİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
   // ortalar; null ise takip kapalı. UnitDetailsPanel'deki "Ortala" butonunun
@@ -690,9 +692,14 @@ export default function MapWindow() {
 
   const handleFormationChange = (mode) => setFormation(mode);
 
-  const handleSendSelectedToTarget = async (coordinate) => {
+  const handleSendSelectedToTarget = async (coordinate, commandType = "GOTO_POINT") => {
     if (selection.selectedRef.current.size === 0) return { ok: false };
-    const result = await engine.sendToTarget(coordinate, selection.selectedRef.current, formationRef.current);
+    const result = await engine.sendToTarget(
+      coordinate,
+      selection.selectedRef.current,
+      formationRef.current,
+      commandType,
+    );
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return result;
@@ -702,6 +709,35 @@ export default function MapWindow() {
     mapNotice.show("Target command acknowledged");
     return result;
   };
+
+  const handleTimelineDispatch = useCallback(async command => {
+    const aircraftIds = new Set(command.aircraftIds);
+    let result;
+    if (command.commandType === "GOTO_POINT" || command.commandType === "GOTO_TARGET") {
+      result = await engine.sendToTarget(
+        command.params.coordinate,
+        aircraftIds,
+        formationRef.current,
+        command.commandType,
+      );
+    } else if (command.commandType === "FOLLOW_ROUTE") {
+      result = await engine.sendRoute(command.params.waypoints, aircraftIds, formationRef.current);
+    } else if (command.commandType === "LOITER") {
+      result = await engine.sendLoiter({
+        mode: "CIRCULAR",
+        radiusMeters: command.params.radiusMeters,
+        center: command.params.center,
+      }, aircraftIds, formationRef.current);
+    } else if (command.commandType === "RTB") {
+      result = await engine.sendRTB(aircraftIds);
+    } else {
+      result = { ok: false, acknowledged: false, error: `Unsupported timeline command: ${command.commandType}` };
+    }
+
+    if (result?.ok === false) mapNotice.show(result.error);
+    else mapNotice.show(`${command.label} dispatched from Timeline`);
+    return result;
+  }, [engine, mapNotice]);
 
   const handleRTB = async () => {
     if (selection.selectedRef.current.size === 0) return;
@@ -1076,7 +1112,10 @@ export default function MapWindow() {
         safetyRules={fleetStore.safetyRules}
         onSafetyRulesChange={fleetStore.updateSafetyRules}
         expanderOpen={expanderOpen}
-        onToggleExpander={() => setExpanderOpen(o => !o)}
+        onToggleExpander={() => {
+          setMissionTimelineOpen(false);
+          setExpanderOpen(open => !open);
+        }}
         centerOfMassRef={engine.centerOfMassRef}
         hudConfig={hudConfig}
         onHudConfigChange={setHudConfig}
@@ -1563,8 +1602,26 @@ export default function MapWindow() {
       </div>
 
       {expanderOpen && (
-        <ExpanderPanel acs={acs} timeline={timeline} onClose={() => setExpanderOpen(false)}/>
+        <ExpanderPanel
+          acs={acs}
+          timeline={timeline}
+          onOpenFullTimeline={() => {
+            setExpanderOpen(false);
+            setMissionTimelineOpen(true);
+          }}
+          onClose={() => setExpanderOpen(false)}
+        />
       )}
+
+      <MissionTimelineView
+        open={missionTimelineOpen}
+        aircraft={acs}
+        timeline={timeline}
+        selectedIds={selection.selectedIds}
+        commandCapabilities={engine.commandCapabilities}
+        onDispatchCommand={handleTimelineDispatch}
+        onClose={() => setMissionTimelineOpen(false)}
+      />
 
       {targetTool.editing && (
         <TargetDetailsPanel
@@ -1576,7 +1633,7 @@ export default function MapWindow() {
           selectedAircraftCount={selCount}
           commandEnabled={engine.commandCapabilities.target}
           commandUnavailableReason={engine.commandCapabilities.reason}
-          onSendSelected={handleSendSelectedToTarget}
+          onSendSelected={coordinate => handleSendSelectedToTarget(coordinate, "GOTO_TARGET")}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
         />

@@ -159,7 +159,7 @@ export function createMissionSocket(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, 
     onMessages?.(result.messages);
   };
   socket.onerror = () => onError?.(new Error("Mission telemetri soketi hata verdi."));
-  socket.onclose = () => onClose?.();
+  socket.onclose = event => onClose?.(event);
 
   return { close: () => socket.close() };
 }
@@ -236,4 +236,11 @@ export async function fetchMissionTelemetryExtra(missionId, apiBaseUrl = DEFAULT
   const res = await fetch(`${apiBaseUrl}/plan/telemetry-extra/${missionId}`);
   if (!res.ok) throw new Error(`Could not fetch mission telemetry-extra (HTTP ${res.status}).`);
   return res.json();
+}
+
+export async function fetchMissionCommands(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/commands/${missionId}`);
+  if (!res.ok) throw new Error(`Could not fetch mission command history (HTTP ${res.status}).`);
+  const payload = await res.json();
+  return payload.commands ?? [];
 }

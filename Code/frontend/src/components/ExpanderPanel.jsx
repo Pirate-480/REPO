@@ -1,9 +1,9 @@
 import { useMemo, useState } from "react";
 import { TASK_TYPES } from "../services/TelemetryData.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import { buildAircraftGroups } from "../engine/aircraftGroups.js";
 import Icon from "./icons/Icon.jsx";
 
-const UNASSIGNED_GROUP_ID = "UNASSIGNED";
 const RECORD_LIMIT = 8;
 const EVENT_LIMIT = 60;
 const EVENT_FILTERS = [
@@ -72,27 +72,6 @@ function statusClass(label) {
   if (/RTB|WARN|STALE|TIMEOUT/.test(label)) return "is-warning";
   if (/IDLE/.test(label)) return "";
   return "is-ok";
-}
-
-function buildGroups(aircraft) {
-  const groupsById = new Map();
-  for (const member of aircraft) {
-    const groupId = member.swarmId == null ? UNASSIGNED_GROUP_ID : String(member.swarmId);
-    if (!groupsById.has(groupId)) {
-      groupsById.set(groupId, {
-        id: groupId,
-        swarmId: member.swarmId ?? null,
-        label: member.swarmId == null ? "UNASSIGNED" : `SWARM-${member.swarmId}`,
-        members: [],
-      });
-    }
-    groupsById.get(groupId).members.push(member);
-  }
-  return [...groupsById.values()].sort((left, right) => {
-    if (left.id === UNASSIGNED_GROUP_ID) return 1;
-    if (right.id === UNASSIGNED_GROUP_ID) return -1;
-    return Number(left.id) - Number(right.id);
-  });
 }
 
 function summarizeMembers(members) {
@@ -164,7 +143,7 @@ function aircraftMatches(aircraft, query, taskFilter) {
   return haystack.includes(query);
 }
 
-export default function ExpanderPanel({ acs = [], timeline, onClose }) {
+export default function ExpanderPanel({ acs = [], timeline, onOpenFullTimeline, onClose }) {
   const [openSwarms, setOpenSwarms] = useState(() => new Set());
   const [queryText, setQueryText] = useState("");
   const [taskFilter, setTaskFilter] = useState("ALL");
@@ -176,7 +155,7 @@ export default function ExpanderPanel({ acs = [], timeline, onClose }) {
   const events = timeline?.events ?? [];
   const query = queryText.trim().toLowerCase();
 
-  const groups = useMemo(() => buildGroups(aircraft), [aircraft]);
+  const groups = useMemo(() => buildAircraftGroups(aircraft), [aircraft]);
   const taskOptions = useMemo(() => {
     const ids = new Set(aircraft.map(member => member.currentTask || "IDLE"));
     return [...ids].sort((left, right) => taskLabel(left).localeCompare(taskLabel(right)));
@@ -223,10 +202,16 @@ export default function ExpanderPanel({ acs = [], timeline, onClose }) {
     <div className="expander-panel">
       <div className="expander-panel__header">
         <span className="modal-title"><Icon name="expander"/> TIMELINE</span>
-        <button className="modal-close expander-panel__close" onClick={onClose} title="Close timeline">
-          <Icon name="close" size={12}/>
-          <span>CLOSE</span>
-        </button>
+        <div className="expander-panel__header-actions">
+          <button className="modal-close expander-panel__open-full" onClick={onOpenFullTimeline} title="Open full mission timeline">
+            <Icon name="expand" size={12}/>
+            <span>FULL TIMELINE</span>
+          </button>
+          <button className="modal-close expander-panel__close" onClick={onClose} title="Close timeline">
+            <Icon name="close" size={12}/>
+            <span>CLOSE</span>
+          </button>
+        </div>
       </div>
       <div className="expander-panel__body">
         <section className="timeline-live-section timeline-live-section--records">

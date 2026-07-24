@@ -35,6 +35,7 @@ def cleanup_orphaned_missions(now: float | None = None) -> list[str]:
         state.mission_route_packets.pop(mission_id, None)
         state.mission_followed_route_packets.pop(mission_id, None)
         state.mission_packet_log.pop(mission_id, None)
+        state.mission_command_log.pop(mission_id, None)
         removed.append(mission_id)
         print(f"[TEMIZLIK] Oksuz mission {mission_id} kaldirildi (istemcisiz {state.MISSION_ORPHAN_GRACE_S:.0f}s).")
     return removed
@@ -55,6 +56,35 @@ def _mark_arrived_missions() -> None:
         if swarm.is_finished:
             state.mission_statuses[mission_id] = "ARRIVED"
             state.mission_arrived_at[mission_id] = time.time()
+
+
+def _advance_command_log() -> None:
+    """Timeline swim-lane'in PLANNED->EXECUTING->COMPLETED/FAILED gecislerini
+    otomatik yakalar — YENI bir fizik/durum hook'u gerekmez, zaten var olan
+    state'i (mission_statuses, mission_arrived_at, SwarmEngine.center_uav.
+    status) yeniden okur. reform komutlari zaten senkron/terminal kaydedildigi
+    icin (bkz. routes.py#api_reform_remaining) burada SADECE /plan kaynakli
+    PLANNED girdiler ilerletilir; zaten COMPLETED/FAILED olanlara dokunulmaz
+    (idempotent, _mark_arrived_missions ile AYNI ruhta)."""
+    now = time.time()
+    for mission_id, log in list(state.mission_command_log.items()):
+        status = state.mission_statuses.get(mission_id, "")
+        failed = isinstance(status, str) and status.startswith(("FAILED", "REJECTED"))
+        arrived_at = state.mission_arrived_at.get(mission_id)
+        swarm = state.active_missions.get(mission_id)
+        flying = swarm is not None and swarm.center_uav.status == "FLYING"
+        for entry in log:
+            if entry["status"] in ("COMPLETED", "FAILED"):
+                continue
+            if failed:
+                entry["status"] = "FAILED"
+                entry["completed_at"] = now
+            elif arrived_at is not None:
+                entry["status"] = "COMPLETED"
+                entry["completed_at"] = arrived_at
+            elif flying and entry["status"] == "PLANNED":
+                entry["status"] = "EXECUTING"
+                entry["started_at"] = now
 
 
 SIM_TICK_S = 0.02          # döngü uyanma periyodu (50 Hz)
@@ -107,6 +137,10 @@ async def simulation_loop():
             _mark_arrived_missions()
         except Exception as e:
             print(f"[HATA] Varis tespiti basarisiz (atlandi): {e}")
+        try:
+            _advance_command_log()
+        except Exception as e:
+            print(f"[HATA] Komut gecmisi ilerletme basarisiz (atlandi): {e}")
         try:
             cleanup_orphaned_missions()
         except Exception as e:

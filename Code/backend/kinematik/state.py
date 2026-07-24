@@ -8,6 +8,9 @@
 # gerçek paylaşılan değer hiç güncellenmez.
 import os
 import threading
+import time
+import uuid
+from collections import deque
 from pathlib import Path
 
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
@@ -145,3 +148,46 @@ DEBUG_PACKET_CAPTURE_ENABLED = os.environ.get("DEBUG_PACKET_CAPTURE", "1") != "0
 SIM_TIME_SCALE_MIN = 0.1
 SIM_TIME_SCALE_MAX = 50.0
 sim_clock: dict = {"scale": 1.0, "paused": False}
+
+# ── Mission komut geçmişi (Timeline swim-lane görünümü için) ────────────────
+# /plan (yeni mission) ve /plan/reform/{id} (mevcut mission'ı yeniden
+# şekillendirme) çağrılarının HER BİRİ bir komut kaydı bırakır — frontend'in
+# gerçek zamanlı swim-lane Timeline görünümü (bkz. MissionTimelineView.jsx)
+# bunu /plan/telemetry-extra/{id} (gömülü, son ~10 kayıt) ve
+# /plan/commands/{id} (tam 50 kayıtlık gecmis) uzerinden okur. mission_id'ye
+# gore anahtarlanir — mission_packet_log ile AYNI deque(maxlen=...) deseni:
+# en eski kayıt otomatik atılır, sınırsız büyümez. cleanup_orphaned_missions
+# (simulation.py) mission tamamen temizlendiğinde bunu da siler.
+#
+# NOT: her /plan cagrisi YENİ bir mission_id/SwarmEngine yaratır (bu backend'de
+# kalıcı bir "swarm" kimliği YOK) — yani bu log neredeyse hep TEK kayıt tutar;
+# birden fazla kayıt sadece AYNI mission_id'ye ardışık /plan/reform çağrıları
+# geldiğinde birikir. Bir swarm'ın TÜM ömrü boyunca (birden fazla mission_id'yi
+# kapsayan) komut geçmişini birleştirmek frontend'in işi (useMissionTimeline.js
+# zaten aircraft trip'lerini mission_id sınırları arasında bu şekilde dikiyor).
+COMMAND_LOG_MAX_PER_MISSION = 50
+mission_command_log: dict = {}
+
+
+def record_command(mission_id: str, aircraft_ids: list, command_type: str,
+                    params: dict, status: str = "PLANNED") -> dict:
+    """mission_command_log'a yeni bir komut kaydı ekler ve kaydı döndürür —
+    çağıran (routes.py) dönen dict'i saklayıp SONRA mutasyona uğratabilir
+    (bkz. simulation.py#_advance_command_log, aynı dict referansını deque
+    içinde bulup status/started_at/completed_at alanlarını yerinde günceller).
+    """
+    now = time.time()
+    entry = {
+        "id": uuid.uuid4().hex,
+        "mission_id": mission_id,
+        "aircraft_ids": list(aircraft_ids),
+        "command_type": command_type,
+        "params": params,
+        "status": status,
+        "issued_at": now,
+        "started_at": now if status == "EXECUTING" else None,
+        "completed_at": now if status in ("COMPLETED", "FAILED") else None,
+    }
+    log = mission_command_log.setdefault(mission_id, deque(maxlen=COMMAND_LOG_MAX_PER_MISSION))
+    log.append(entry)
+    return entry

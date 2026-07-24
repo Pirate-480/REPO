@@ -3,6 +3,14 @@
 from typing import List, Optional, Dict, Any
 from pydantic import BaseModel
 
+# Timeline swim-lane komut turleri (bkz. MissionPayload.command_type,
+# state.py#record_command) — backend'in gercekten calistirdigi bes ucus
+# komutu ve mevcut mission uzerindeki REFORM islemi. PROJECT-UAV spec'inin
+# diger alti turu (Taxi/Takeoff/Climb/Immediate Dive/Join/Leave Swarm) bu
+# backend'de hicbir fizik/durum karsiligi olmadigi icin burada yoktur;
+# frontend bunlari "Phase 2" olarak devre disi gosterir.
+COMMAND_TYPES = ("GOTO_POINT", "GOTO_TARGET", "RTB", "LOITER", "FOLLOW_ROUTE", "REFORM")
+
 
 class GeoPoint(BaseModel):
     lat: float
@@ -61,6 +69,14 @@ class MissionPayload(BaseModel):
     # kurallar varsayilan haliyle korunur). None ise alarms/config.py#
     # DEFAULT_MAX_ALTITUDE_M kullanilmaya devam eder.
     mission_ceiling_msl: Optional[float] = None
+    # Timeline swim-lane goruntusu (bkz. state.py#record_command) icin — bu
+    # /plan cagrisinin HANGI kullanici komutundan geldigini frontend zaten
+    # biliyor (Go to Point mi, Go to Target mi, RTB mi...), backend bunu
+    # sadece start/goal/orbit_center'dan GUVENILIR sekilde ayirt edemez (ucu
+    # ayni: bir goal koordinati). Verilmezse routes.py#api_plan kendi
+    # geometriye-dayali tahminine duser (orbit_center varsa LOITER, waypoints
+    # varsa FOLLOW_ROUTE, aksi halde GOTO_POINT).
+    command_type: Optional[str] = None
 
 
 class ReformPayload(BaseModel):

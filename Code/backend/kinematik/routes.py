@@ -54,6 +54,21 @@ def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_b
         state.mission_requests.pop(oldest_id, None)
 
 
+def _infer_command_type(payload: MissionPayload) -> str:
+    """payload.command_type verilmemisse (eski/bilmeyen cagiranlar icin
+    geriye-donuk uyumluluk) geometriden kaba bir tahmin uretir — bkz.
+    models.py#MissionPayload.command_type'in neden bunun GUVENILIR bir
+    yerine gecmedigini aciklayan yorumu (Go to Point/Go to Target/RTB ucu
+    ayni: bir goal koordinati, backend'den ayirt edilemez)."""
+    if payload.command_type is not None:
+        return payload.command_type
+    if payload.orbit_center is not None:
+        return "LOITER"
+    if payload.waypoints:
+        return "FOLLOW_ROUTE"
+    return "GOTO_POINT"
+
+
 @router.post("/plan")
 async def api_plan(payload: MissionPayload, request: Request, bg_tasks: BackgroundTasks):
     raw_body = await request.body()
@@ -65,6 +80,19 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
         state.mission_statuses[mission_id] = f"REJECTED: {e}"
         raise HTTPException(status_code=400, detail=str(e))
     state.mission_statuses[mission_id] = "ACCEPTED"
+    # Timeline swim-lane komut kaydi — bkz. state.py#record_command notu.
+    # aircraft_ids: bu YENI mission'in kendi 1-tabanli sysid'leri (1..N); bu
+    # /plan cagrisinin GERCEK frontend UAV id'leriyle bir eslemesi yok, tipki
+    # SwarmEngine'in kendisinin de bilmedigi gibi (bkz. ReformPayload'in AYNI
+    # 1-tabanli konvansiyonu).
+    state.record_command(
+        mission_id, list(range(1, payload.N + 1)), _infer_command_type(payload),
+        {
+            "goal": payload.goal.model_dump(), "formation": payload.formation,
+            "orbit_radius_m": payload.orbit_radius_m,
+        },
+        status="PLANNED",
+    )
     bg_tasks.add_task(plan_mission_task, mission_id, payload)
     return {"mission_id": mission_id, "status": "ACCEPTED"}
 
@@ -153,7 +181,18 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
     try:
         swarm.reform_remaining(payload.aircraft_ids, payload.formation)
     except ValueError as e:
+        # Senkron cagri — sonuc hemen belli, tick-loop'ta bir ilerletme
+        # hook'una gerek yok (bkz. simulation.py#_advance_command_log'un
+        # sadece /plan'in ASENKRON PLANNED durumunu ilerlettigi notu).
+        state.record_command(
+            mission_id, payload.aircraft_ids, "REFORM",
+            {"formation": payload.formation}, status="FAILED",
+        )
         raise HTTPException(status_code=400, detail=str(e))
+    state.record_command(
+        mission_id, payload.aircraft_ids, "REFORM",
+        {"formation": payload.formation}, status="COMPLETED",
+    )
     return {
         "mission_id": mission_id,
         "formation": swarm.formation_name,
@@ -234,7 +273,22 @@ async def api_telemetry_extra(mission_id: str):
     swarm = state.active_missions.get(mission_id)
     if swarm is None:
         raise HTTPException(status_code=404, detail="Mission bulunamadı veya henüz hazır değil.")
-    return {"mission_id": mission_id, **swarm.get_derived_metrics()}
+    # Son ~10 komut — Timeline swim-lane'in her telemetri tick'inde (2sn,
+    # bkz. useBackendTelemetryEngine.js#poll) ZATEN cagirdigi bu uc noktaya
+    # gomulur, yeni bir polling dongusu GEREKMEZ. Tam gecmis (50) icin
+    # /plan/commands/{id}.
+    commands = list(state.mission_command_log.get(mission_id, ()))[-10:]
+    return {"mission_id": mission_id, "commands": commands, **swarm.get_derived_metrics()}
+
+
+@router.get("/plan/commands/{mission_id}")
+async def api_plan_commands(mission_id: str):
+    """Timeline'in CommandDetailPanel/gecmis-kaydirma ihtiyaci icin tam
+    (50 kayitlik) komut gecmisi — telemetry-extra'nin gomdugu son 10'dan
+    fazlasi gerektiginde. mission_command_log'da hic kayit yoksa (henuz
+    /plan/ /plan/reform hic cagrilmadiysa) bos liste doner, 404 ATILMAZ —
+    "henuz komut yok" gecerli/beklenen bir durum, hata degil."""
+    return {"mission_id": mission_id, "commands": list(state.mission_command_log.get(mission_id, ()))}
 
 
 # mission_packet_log'a websocket_telemetry tarafından yakalanan ham paketleri

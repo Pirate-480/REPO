@@ -1,0 +1,101 @@
+import { TASK_TYPES } from "../services/TelemetryData.js";
+
+const labelByTaskType = new Map(TASK_TYPES.map(task => [task.id, task.label]));
+
+export const TIMELINE_COMMANDS = [
+  { taskTypeId: "TAKSI", code: "TXI", commandType: null, phase: 2 },
+  { taskTypeId: "KALKIS", code: "TKO", commandType: null, phase: 2 },
+  { taskTypeId: "TIRMAN", code: "CLB", commandType: null, phase: 2 },
+  { taskTypeId: "ROTA_TAKIP", code: "RTE", commandType: "FOLLOW_ROUTE", phase: 1 },
+  { taskTypeId: "LOITER", code: "LOI", commandType: "LOITER", phase: 1 },
+  { taskTypeId: "SURUYE_KATIL", code: "JON", commandType: null, phase: 2 },
+  { taskTypeId: "SURUDEN_AYRIL", code: "LEV", commandType: null, phase: 2 },
+  { taskTypeId: "NOKTAYA_GIT", code: "GTP", commandType: "GOTO_POINT", phase: 1 },
+  { taskTypeId: "HEDEFE_GIT", code: "GTT", commandType: "GOTO_TARGET", phase: 1 },
+  { taskTypeId: "HEMEN_DAL", code: "DVE", commandType: null, phase: 2 },
+  { taskTypeId: "PISTE_DON", code: "RTB", commandType: "RTB", phase: 1 },
+];
+
+const definitionByCommandType = new Map(
+  TIMELINE_COMMANDS
+    .filter(definition => definition.commandType)
+    .map(definition => [definition.commandType, definition]),
+);
+
+const reformDefinition = {
+  taskTypeId: "REFORM",
+  label: "Reform Swarm",
+  code: "RFM",
+  commandType: "REFORM",
+  phase: 1,
+};
+
+export function timelineCommandDefinition(commandType) {
+  if (commandType === "REFORM") return reformDefinition;
+  const definition = definitionByCommandType.get(commandType);
+  if (!definition) {
+    return {
+      taskTypeId: commandType,
+      label: String(commandType || "Command").replaceAll("_", " "),
+      code: "CMD",
+      commandType,
+      phase: 1,
+    };
+  }
+  return {
+    ...definition,
+    label: labelByTaskType.get(definition.taskTypeId) ?? definition.taskTypeId,
+  };
+}
+
+export function timelineMenuCommands() {
+  return TIMELINE_COMMANDS.map(definition => ({
+    ...definition,
+    label: labelByTaskType.get(definition.taskTypeId) ?? definition.taskTypeId,
+  }));
+}
+
+export function epochMilliseconds(timestamp) {
+  if (timestamp == null || timestamp === "") return null;
+  const numeric = Number(timestamp);
+  if (!Number.isFinite(numeric)) return null;
+  return numeric < 1_000_000_000_000 ? numeric * 1000 : numeric;
+}
+
+function backendCommand(record, command) {
+  const definition = timelineCommandDefinition(command.command_type);
+  const aircraftIds = command.aircraft_ids?.length
+    ? command.aircraft_ids
+    : record.aircraftIds ?? [];
+  return {
+    timelineId: `backend:${record.key}:${command.id}`,
+    id: command.id,
+    missionId: command.mission_id ?? record.missionId,
+    recordKey: record.key,
+    commandType: command.command_type,
+    taskTypeId: definition.taskTypeId,
+    label: definition.label,
+    code: definition.code,
+    status: command.status,
+    aircraftIds: [...aircraftIds],
+    params: command.params ?? {},
+    issuedAt: epochMilliseconds(command.issued_at) ?? record.startedAt,
+    startedAt: epochMilliseconds(command.started_at),
+    completedAt: epochMilliseconds(command.completed_at),
+    origin: "backend",
+  };
+}
+
+export function normalizeBackendCommands(records = []) {
+  return records
+    .flatMap(record => (record.commands ?? []).map(command => backendCommand(record, command)))
+    .sort((left, right) => left.issuedAt - right.issuedAt);
+}
+
+export function timelineCommandCapability(definition, capabilities = {}) {
+  if (!definition.commandType) return false;
+  if (definition.commandType === "RTB") return capabilities.rtb !== false;
+  if (definition.commandType === "LOITER") return capabilities.loiter !== false;
+  if (definition.commandType === "FOLLOW_ROUTE") return capabilities.route !== false;
+  return capabilities.target !== false;
+}

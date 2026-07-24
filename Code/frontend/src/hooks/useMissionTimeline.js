@@ -19,6 +19,37 @@ const MAX_EVENTS = 5000;
 const BASE_EVENTS_PER_RECORD = 500;
 const EVENTS_PER_AIRCRAFT = 50;
 const MAX_EVENTS_PER_RECORD = 20_000;
+// record.commands (real backend command history, bkz. state.py#
+// record_command) is merged in by id rather than overwritten each poll —
+// telemetry-extra only ever embeds the mission's LATEST ~10 (bkz.
+// routes.py#api_telemetry_extra), and if this record's underlying
+// mission_id is ever reassigned (a live redirect keeping the same
+// localKey/record but pointing at a brand-new SwarmEngine), overwriting
+// would silently drop the previous mission_id's already-seen commands.
+// Bounded like every other unbounded-risk list in this file.
+const MAX_COMMANDS_PER_RECORD = 200;
+
+function mergeCommands(record, incoming) {
+  if (!incoming?.length) return false;
+  if (!record.commands) record.commands = [];
+  const byId = new Map(record.commands.map(command => [command.id, command]));
+  let changed = false;
+  for (const command of incoming) {
+    const existing = byId.get(command.id);
+    if (!existing) {
+      record.commands.push(command);
+      byId.set(command.id, command);
+      changed = true;
+    } else if (existing.status !== command.status || existing.completed_at !== command.completed_at) {
+      Object.assign(existing, command);
+      changed = true;
+    }
+  }
+  if (record.commands.length > MAX_COMMANDS_PER_RECORD) {
+    record.commands.splice(0, record.commands.length - MAX_COMMANDS_PER_RECORD);
+  }
+  return changed;
+}
 
 function eventLimit(aircraftCount) {
   return Math.min(MAX_EVENTS_PER_RECORD, BASE_EVENTS_PER_RECORD + EVENTS_PER_AIRCRAFT * Math.max(1, aircraftCount));
@@ -209,6 +240,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
           completedAt: mission.status === "DONE" ? now : null,
           snapshots: [],
           events: [],
+          commands: [],
         };
         runtime = {
           lastSampleAt: 0,
@@ -223,6 +255,8 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
       }
+
+      if (mergeCommands(record, mission.commands)) changed = true;
 
       const shouldSample = now - runtime.lastSampleAt >= sampleIntervalMs(members.length)
         || (mission.status === "DONE" && record.status !== "DONE");
