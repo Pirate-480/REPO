@@ -27,7 +27,13 @@ function tileUrlForCoords(lat, lng) {
   return satelliteTileUrl(x, y, z);
 }
 
-export default function CameraFeed({ displayData, big = false, onSwap = () => {} }) {
+export default function CameraFeed({
+  displayData, big = false, onSwap = () => {},
+  // Lifted to MapWindow.jsx so the right sidebar's "UAV Camera" footer button
+  // (mirrors SidePanel.jsx's HUD CFG button) can open/close this from outside
+  // — previously local-only state, so nothing else could reach it.
+  visible = true, onVisibleChange = () => {},
+}) {
   // Konumu bilinen HER uçak kamerada görünür (sadece uçuştakiler değil —
   // "her uçak için kamera görünümü") — ac.currentCoords olmadan devam etmek
   // aşağıdaki tileUrlForCoords/HudOverlay'i çökertip haritayı beyaz ekrana düşürürdü,
@@ -36,7 +42,6 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
     .filter(ac => ac?.currentCoords)
     .sort((a, b) => (b?.moving ? 1 : 0) - (a?.moving ? 1 : 0));
 
-  const [visible,      setVisible]      = useState(true);
   const [currentIdx,   setCurrentIdx]   = useState(0);
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -118,34 +123,10 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
   // Uçuşta uçak yoksa görünmez
   if (aircraft.length === 0) return null;
 
-  // ── Kapalıysa sadece küçük toggle butonu göster ──────────
-  if (!visible) {
-    return (
-      <button
-        onClick={() => setVisible(true)}
-        title="Open camera feed"
-        style={{
-          position:    "fixed",
-          bottom:      50,
-          right:       10,
-          zIndex:      900,
-          width:       36,
-          height:      36,
-          borderRadius: 6,
-          background:  "color-mix(in srgb, var(--c-bg) 92%, transparent)",
-          border:      "1px solid color-mix(in srgb, var(--c-accent) 35%, transparent)",
-          color:       "var(--c-accent)",
-          fontSize:    16,
-          cursor:      "pointer",
-          display:     "flex",
-          alignItems:  "center",
-          justifyContent: "center",
-        }}
-      >
-        <Icon name="camera" size={18}/>
-      </button>
-    );
-  }
+  // Kapalıysa hiçbir şey render etmez — açma/kapama artık TEK giriş noktası
+  // side-panel-right'ın "UAV CAMERA" footer butonu (bkz. MapWindow.jsx), eski
+  // yüzen (position:fixed) toggle ikonu kaldırıldı.
+  if (!visible) return null;
 
   // ── Container stili ───────────────────────────────────────
   // "big" (haritayla yer değiştirmiş) modda konumlandırma CSS sınıfında
@@ -284,7 +265,7 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
           </CamBtn>
           <CamBtn
             title="Close camera"
-            onClick={e => { e.stopPropagation(); setIsFullscreen(false); setVisible(false); if (big) onSwap(); }}
+            onClick={e => { e.stopPropagation(); setIsFullscreen(false); onVisibleChange(false); if (big) onSwap(); }}
           >
             <Icon name="close" size={14}/>
           </CamBtn>

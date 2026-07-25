@@ -19,15 +19,16 @@ def _clean_state():
     saved = (
         dict(state.mission_requests), dict(state.mission_statuses),
         dict(state.mission_completed_at), dict(state.mission_arrived_at),
-        dict(state.mission_failure_geometry),
+        dict(state.mission_failure_geometry), dict(state.mission_route_cache_stats),
     )
     state.mission_requests.clear()
     state.mission_statuses.clear()
     state.mission_completed_at.clear()
     state.mission_arrived_at.clear()
     state.mission_failure_geometry.clear()
+    state.mission_route_cache_stats.clear()
     yield
-    (mr, ms, mc, ma, mf) = saved
+    (mr, ms, mc, ma, mf, mrcs) = saved
     state.mission_requests.clear()
     state.mission_requests.update(mr)
     state.mission_statuses.clear()
@@ -38,6 +39,8 @@ def _clean_state():
     state.mission_arrived_at.update(ma)
     state.mission_failure_geometry.clear()
     state.mission_failure_geometry.update(mf)
+    state.mission_route_cache_stats.clear()
+    state.mission_route_cache_stats.update(mrcs)
 
 
 def _payload():
@@ -56,6 +59,7 @@ def test_evicting_oldest_mission_request_also_evicts_its_debug_state():
     state.mission_completed_at[first_id] = 1.0
     state.mission_arrived_at[first_id] = 2.0
     state.mission_failure_geometry[first_id] = {"points": [[0, 0]]}
+    state.mission_route_cache_stats[first_id] = {"tile_blob_cache": {"hits_total": 1}}
 
     for i in range(1, state.MISSION_REQUEST_LOG_MAX + 1):
         routes._record_mission_request(f"mission-{i:04d}", payload, 0)
@@ -65,6 +69,7 @@ def test_evicting_oldest_mission_request_also_evicts_its_debug_state():
     assert first_id not in state.mission_completed_at
     assert first_id not in state.mission_arrived_at
     assert first_id not in state.mission_failure_geometry
+    assert first_id not in state.mission_route_cache_stats
     assert len(state.mission_requests) == state.MISSION_REQUEST_LOG_MAX
 
 

@@ -198,7 +198,17 @@ export function validateFleetConfiguration({
 
   const systemIds = new Map();
   for (const entity of aircraftEntities) {
-    const systemId = Number(entity.properties?.systemId);
+    // Must check for null/undefined BEFORE the Number() coercion below —
+    // Number(null) is 0, and 0 is a valid Number.isInteger() result, so an
+    // aircraft with no systemId assigned yet (common in bulk-imported/newly
+    // configured fleets — see engine/aircraftImport.js, which allows it)
+    // was being treated as if it had a real, conflicting id of 0. Every
+    // aircraft without one collided with every other one on that same
+    // phantom "0", producing a DUPLICATE_SYSTEM_ID conflict for each pair —
+    // confirmed with a 500-aircraft import where none had a systemId yet.
+    const rawSystemId = entity.properties?.systemId;
+    if (rawSystemId == null) continue;
+    const systemId = Number(rawSystemId);
     if (!Number.isInteger(systemId)) continue;
     const previous = systemIds.get(systemId);
     if (previous) {

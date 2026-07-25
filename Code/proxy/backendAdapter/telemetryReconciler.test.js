@@ -125,15 +125,18 @@ describe("mergeFrame — yerinde mutasyon sözleşmesi (performans mimarisi)", (
     const snapshotTrailAtCaptureTime = snapshot.trail;
     expect(snapshotTrailAtCaptureTime).toEqual([[40, 28.8]]);
 
-    // Canlı nesne birkaç tick daha ilerlesin (yeni konumlar iz'e eklensin).
-    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 41 })]);
-    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 42 })]);
+    // Canlı nesne birkaç tick daha ilerlesin (yeni konumlar iz'e eklensin) —
+    // AYNI uçuşun devamı gibi görünecek kadar KÜÇÜK (TRAIL_RESET_JUMP_METERS
+    // altı) adımlarla, aksi halde bu ardışık güncellemelerin kendisi bir
+    // "farklı uçuş" sıçraması sayılıp ring'i sıfırlardı (bkz. o testin kendisi).
+    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 40.001 })]);
+    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 40.002 })]);
 
     // snapshot ANINDA alınmış düz bir dizi — canlı ring'in sonraki push'larından ETKİLENMEMELİ.
     expect(snapshot.trail).toEqual([[40, 28.8]]);
     expect(snapshot.trail).toBe(snapshotTrailAtCaptureTime); // aynı referans, mutasyona uğramamış
     // Canlı nesnenin KENDİSİ ise güncel iki yeni noktayı da içermeli.
-    expect(live.trail).toEqual([[40, 28.8], [41, 28.8], [42, 28.8]]);
+    expect(live.trail).toEqual([[40, 28.8], [40.001, 28.8], [40.002, 28.8]]);
   });
 
   it("_trailRing iç alanı enumerable değildir — shallow-copy'ye (spread) sızmaz", () => {
@@ -141,6 +144,42 @@ describe("mergeFrame — yerinde mutasyon sözleşmesi (performans mimarisi)", (
     mergeFrame(state, [makeDrone({ aircraftId: 1 })]);
     const snapshot = { ...state.get(1) };
     expect(Object.keys(snapshot)).not.toContain("_trailRing");
+  });
+
+  it("REGRESYON: aynı aircraft id çok uzak bir noktadan yeniden dispatch edilince eski ize sahte bir sıçrama çizgisi eklemez", () => {
+    // Kök neden: bu aircraft id daha önce (uzakta) uçmuş, mission bitmiş,
+    // sonra AYNI id (aynı fleet aircraft) staging/idle konumundan TAMAMEN
+    // farklı bir mission'la yeniden dispatch edilmiş — canlı bir yeniden-
+    // yönlendirmede böyle bir sıçrama HİÇ olmaz (yeni mission'ın "start"ı
+    // zaten aracın o anki gerçek konumudur), sadece "eski uçuş bitti, id
+    // yeniden kullanıldı" durumunda olur. Eski ring bu yeni konuma sessizce
+    // uzatılırsa, haritada gerçekte hiç uçulmamış tek bir düz "iz" çizgisi
+    // görünür (kullanıcının bildirdiği "izler haritaya bağlı değil/kopuk"
+    // sorunu) — bu test ring'in bunun yerine SIFIRLANDIĞINI doğrular.
+    const state = new Map();
+    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 40.9, longitude: 28.8 })]);
+    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 40.901, longitude: 28.801 })]);
+    expect(state.get(1).trail.length).toBe(2);
+
+    // Aynı id, çok uzak (>3km) bir noktadan yeni bir "uçuş" — sıçramanın
+    // KENDİSİ trail'e eski konumla birlikte GİRMEMELİ, ring sıfırlanmalı.
+    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 41.5, longitude: 29.5 })]);
+    const ac = state.get(1);
+    expect(ac.trail.length).toBe(1);
+    expect(ac.trail[0]).toEqual([41.5, 29.5]);
+
+    // Sıfırlamadan SONRA normal, yakın-mesafeli güncellemeler yine birikir.
+    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 41.501, longitude: 29.501 })]);
+    expect(ac.trail.length).toBe(2);
+  });
+
+  it("küçük/normal mesafeli ardışık güncellemeler ring'i sıfırlamaz", () => {
+    const state = new Map();
+    mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 40.9, longitude: 28.8 })]);
+    for (let i = 1; i <= 5; i++) {
+      mergeFrame(state, [makeDrone({ aircraftId: 1, latitude: 40.9 + i * 0.0005, longitude: 28.8 })]);
+    }
+    expect(state.get(1).trail.length).toBe(6);
   });
 
   it("reconciler DIŞINDA elle kurulmuş bir kayıt (düz trail dizili, ring'siz) sorunsuz devam eder", () => {
@@ -151,12 +190,14 @@ describe("mergeFrame — yerinde mutasyon sözleşmesi (performans mimarisi)", (
       id: 1, name: "SÜRÜ-001", origin: "ADANA", selected: true,
       currentCoords: [37, 35], trail: [[37, 35]],
     }]]);
-    mergeFrame(state, [makeDrone({ aircraftId: 1, missionSwarmId: 5, latitude: 37.1, longitude: 35.1, altitude: 2500, heading: 45, speed: 200 })]);
+    mergeFrame(state, [makeDrone({ aircraftId: 1, missionSwarmId: 5, latitude: 37.001, longitude: 35.001, altitude: 2500, heading: 45, speed: 200 })]);
     const ac = state.get(1);
-    expect(ac.trail).toEqual([[37, 35], [37.1, 35.1]]);
-    // Ring artık kurulu olduğundan bir SONRAKİ çağrı da doğru çalışmalı.
-    mergeFrame(state, [makeDrone({ aircraftId: 1, missionSwarmId: 5, latitude: 37.2, longitude: 35.2, altitude: 2500, heading: 45, speed: 200 })]);
-    expect(ac.trail).toEqual([[37, 35], [37.1, 35.1], [37.2, 35.2]]);
+    expect(ac.trail).toEqual([[37, 35], [37.001, 35.001]]);
+    // Ring artık kurulu olduğundan bir SONRAKİ çağrı da doğru çalışmalı —
+    // yine küçük bir adımla (bkz. TRAIL_RESET_JUMP_METERS testinin kendisi
+    // büyük bir sıçramada ne olması gerektiğini ayrıca doğruluyor).
+    mergeFrame(state, [makeDrone({ aircraftId: 1, missionSwarmId: 5, latitude: 37.002, longitude: 35.002, altitude: 2500, heading: 45, speed: 200 })]);
+    expect(ac.trail).toEqual([[37, 35], [37.001, 35.001], [37.002, 35.002]]);
   });
 });
 

@@ -240,6 +240,11 @@ export default function MapWindow() {
   useEffect(() => saveHudConfig(hudConfig), [hudConfig]);
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
+  // Lifted out of CameraFeed.jsx so the right sidebar's "UAV Camera" footer
+  // button (side-panel-right, mirrors SidePanel.jsx's HUD CFG button) can
+  // open/close it — default true matches CameraFeed's own previous internal
+  // default (shown automatically once any aircraft has a position).
+  const [cameraFeedVisible, setCameraFeedVisible] = useState(true);
   const [expanderOpen, setExpanderOpen] = useState(false);
   const [missionTimelineOpen, setMissionTimelineOpen] = useState(false);
   // "Takip Et" (auto-follow) — açıkken kamera bu id'deki uçağı her karede
@@ -1195,6 +1200,25 @@ export default function MapWindow() {
               })}
             </div>
           )}
+          {/* Same footer pattern as SidePanel.jsx's HUD CFG button (identical
+              side-panel__footer/category-btn classes, so styling/dimensions
+              match exactly) — pinned below the scrollable body, always
+              reachable regardless of scroll position, mirroring the left
+              sidebar's footer. Rendered in BOTH expanded and collapsed states
+              (icon-only when collapsed, same as HUD CFG's own collapsed
+              treatment — see .side-panel-right--collapsed .side-panel__footer
+              in index.css) — the camera toggle shouldn't disappear just
+              because the Swarm Monitor panel is collapsed. */}
+          <div className="side-panel__footer">
+            <button
+              className={`category-btn ${cameraFeedVisible ? "active" : ""}`}
+              onClick={() => setCameraFeedVisible(v => !v)}
+              title="UAV Camera"
+            >
+              <Icon name="camera" size={12}/>
+              {!rightSidebarCollapsed && <span className="category-btn__label">UAV CAMERA</span>}
+            </button>
+          </div>
         </aside>
       )}
 
@@ -1828,6 +1852,8 @@ export default function MapWindow() {
         displayData={acs}
         big={mainView === "CAMERA"}
         onSwap={() => setMainView(v => v === "CAMERA" ? "MAP" : "CAMERA")}
+        visible={cameraFeedVisible}
+        onVisibleChange={setCameraFeedVisible}
       />
 
       <input

@@ -946,6 +946,10 @@ button.fleet-validation-item { cursor:pointer; }
 .side-panel--collapsed .side-panel__footer { padding: 5px 4px; }
 .side-panel--collapsed .side-panel__footer .category-btn { width:26px; height:26px; justify-content:center; padding:0; }
 .side-panel--collapsed .side-panel__footer .category-btn__label { display:none; }
+/* Right sidebar's "UAV Camera" footer button — same compact/icon-only
+   collapsed treatment as the left sidebar's HUD CFG footer above. */
+.side-panel-right--collapsed .side-panel__footer { padding: 5px 4px; }
+.side-panel-right--collapsed .side-panel__footer .category-btn { width:26px; height:26px; justify-content:center; padding:0; }
 
 /* ── Toggle switch — small pill switch used by HUD CFG's visibility/filter
    rows (K2-inspired). ── */
@@ -2478,6 +2482,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .side-panel__footer .category-btn { width:100%; min-height:calc(var(--status-bar-h) - 1px); height:calc(var(--status-bar-h) - 1px); }
 .side-panel--collapsed .side-panel__footer { padding:0 4px; }
 .side-panel--collapsed .side-panel__footer .category-btn { width:26px; height:26px; min-height:26px; }
+.side-panel-right--collapsed .side-panel__footer { padding:0 4px; }
+.side-panel-right--collapsed .side-panel__footer .category-btn { width:26px; height:26px; min-height:26px; }
 
 .tool-icon-btn, .subtool-btn, .collapsed-subtool-btn, .category-btn,
 .sidebar-popup__item, .sidebar-flyout__iconbtn, .btn,

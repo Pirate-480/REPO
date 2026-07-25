@@ -573,6 +573,24 @@ def _service_for(bbox) -> PlannerService:
     return _service
 
 
+def route_cache_stats() -> dict | None:
+    """Aktif PlannerService'in tile-blob + assembled-graph LRU cache
+    istatistikleri (bkz. uav/tileprovider.py#SQLiteTileProvider) — /health'te
+    raporlanir. Servis henuz kurulmadiysa (ilk /plan cagrisindan once) veya
+    aktif profil ResidentTileProvider mmap koprusunu kullaniyorsa (bu yolun
+    SQLiteTileProvider tabanli bir LRU'su yok) None doner."""
+    svc = _service
+    if svc is None:
+        return None
+    provider = svc.provider
+    sqlite_provider = getattr(provider, "_cached", provider)
+    cache_stats = getattr(sqlite_provider, "cache_stats", None)
+    graph_cache_stats = getattr(sqlite_provider, "graph_cache_stats", None)
+    if cache_stats is None or graph_cache_stats is None:
+        return None
+    return {"tile_blob_cache": cache_stats(), "assembled_graph_cache": graph_cache_stats()}
+
+
 def _to_metric_point(p: dict) -> tuple[float, float, float]:
     x, y = _TO_METRIC.transform(float(p["lon"]), float(p["lat"]))
     if not (math.isfinite(x) and math.isfinite(y)):

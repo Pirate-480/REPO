@@ -39,6 +39,21 @@ mission_completed_at: dict = {}
 # (bkz. dosya başı "Mission yaşam döngüsü" notu, öksüz-temizlikle
 # TAMAMLAYICI, onun YERİNE değil).
 mission_arrived_at: dict = {}
+# uav_bridge.plan()'in worker SÜRECİNDE (state.planning_process_pool, bkz.
+# main.py) o worker'ın KENDİ uav_adapter._service tile-blob/assembled-graph
+# LRU cache istatistiklerini (uav_adapter.route_cache_stats()) mission'ın
+# dönen meta'sına iliştirip buraya taşır. /health'ten canlı sorgulanamaz —
+# ana süreç hiç planlama yapmaz (her /plan işi izole bir worker'a gider,
+# bkz. mission_tasks.py#plan_mission_task) ve ProcessPoolExecutor'a ayrı bir
+# "istatistik" görevi göndermek gerçek mission işiyle AYNI kuyruğu paylaşıp
+# /health'i bir worker boşalana kadar bloklardı — bu yüzden veri, zaten
+# dönmekte olan mission sonucuna ücretsiz (ek IPC'siz) bindirilir. Her
+# mission KENDİ worker'ının anlık görüntüsünü taşır; süreçler izole olduğu
+# için bu, sistem genelinde TEK bir sayı değil, mission_id'ye göre bir
+# örnektir. mission_requests ile AYNI mission_id kümesi üzerinde yaşar,
+# o yüzden _record_mission_request'in MISSION_REQUEST_LOG_MAX kırpmasında
+# aynı id burada da silinir.
+mission_route_cache_stats: dict = {}
 # Frontend'den /plan'e GERÇEKTEN gelen ham payload'ı (formation, N, start/goal,
 # yasak bölgeler, ara noktalar, çember bilgisi) mission_id'ye göre saklar —
 # SADECE /debug/missions görünümü için (bkz. routes.py#api_plan), hiçbir

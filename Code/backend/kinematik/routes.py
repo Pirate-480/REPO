@@ -16,7 +16,7 @@ from fastapi import (
 
 import state
 import timeline_store
-from debug_dashboard import DEBUG_DASHBOARD_HTML
+from debug_dashboard import DEBUG_ARCHITECTURE_HTML, DEBUG_DASHBOARD_HTML, DEBUG_MISSION_DETAIL_HTML
 from mavlink_codec import capture_swarm_packet_snapshot, encode_swarm_mavlink_batch
 from mission_tasks import plan_mission_task
 from models import MissionPayload, ReformPayload
@@ -154,6 +154,7 @@ def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_b
         state.mission_completed_at.pop(oldest_id, None)
         state.mission_arrived_at.pop(oldest_id, None)
         state.mission_failure_geometry.pop(oldest_id, None)
+        state.mission_route_cache_stats.pop(oldest_id, None)
 
 
 def _infer_command_type(payload: MissionPayload) -> str:
@@ -199,6 +200,23 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
     return {"mission_id": mission_id, "status": "ACCEPTED"}
 
 
+def _last_known_route_cache_stats() -> dict | None:
+    """En son READY/FAILED olan mission'in worker-surecinden tasidigi cache
+    anlik goruntusu (bkz. state.py#mission_route_cache_stats). /health BURADA
+    canli sorgu YAPAMAZ: planlama HER ZAMAN ayri bir worker surecinde
+    calisir (bkz. mission_tasks.py#plan_mission_task), ana surecin kendi
+    uav_adapter._service'i hicbir zaman kurulmaz — dogrudan cagrilirsa
+    (uav_adapter.route_cache_stats()) sessizce hep None doner. En yeni
+    tamamlanmis mission'inkini gostermek, worker'lari GERCEK mission isiyle
+    AYNI havuz kuyruguna ekstra bir "istatistik" gorevi sokup /health'i bir
+    worker bosalana kadar bloklamaktan (uzun bir /plan sirasinda dakikalarca
+    surebilir) cok daha guvenlidir."""
+    for stats in reversed(state.mission_route_cache_stats.values()):
+        if stats is not None:
+            return stats
+    return None
+
+
 @router.get("/health")
 async def api_health():
     return {
@@ -213,6 +231,15 @@ async def api_health():
             "dem_dir_exists": uav_adapter.DEM_DIR.exists(),
             "store": str(uav_adapter.STORE_PATH),
             "store_exists": uav_adapter.STORE_PATH.exists(),
+            "cache_note": (
+                "Each planning worker process (see PLANNING_POOL_WORKERS) holds its "
+                "own independent tile-blob/assembled-graph LRU cache, so there is no "
+                "single live global number here. 'cache' below is the snapshot the "
+                "most recently completed mission's worker reported — see this same "
+                "mission's own entry on /debug/missions for the authoritative per-"
+                "mission figure."
+            ),
+            "cache": _last_known_route_cache_stats(),
         },
     }
 
@@ -494,48 +521,87 @@ def _restricted_areas_summary(restricted_areas):
     return features
 
 
+def _build_mission_debug_row(mission_id: str, entry: dict) -> dict:
+    """Tek bir mission_id icin /debug/missions/data satiri — hem toplu listede
+    (api_debug_missions_data) hem de tek-mission JSON'unda (api_debug_mission_data,
+    /debug/missions/{id} detay sayfasinin veri kaynagi) AYNI sekli uretmek icin
+    ortak fonksiyona cikarildi; iki yerde kopyalanan mantik ayrisirsa (bkz.
+    fleetValidation.js#DUPLICATE_SYSTEM_ID'nin save-gate/render-gate ayrisma
+    hatasi) sessizce farkli veriler dönebilirdi."""
+    payload = entry["payload"]
+    alarm_count, alarm_max_severity = _mission_alarm_summary(mission_id)
+    return {
+        "mission_id": mission_id,
+        "status": state.mission_statuses.get(mission_id, "?"),
+        "received_at": entry["received_at"],
+        "alarm_count": alarm_count,
+        "alarm_max_severity": alarm_max_severity,
+        "formation": payload.get("formation"),
+        "N": payload.get("N"),
+        "start": payload.get("start"),
+        "goal": payload.get("goal"),
+        "waypoints": payload.get("waypoints") or [],
+        "restricted_areas": _restricted_areas_summary(payload.get("restricted_areas")),
+        "orbit_center": payload.get("orbit_center"),
+        "orbit_radius_m": payload.get("orbit_radius_m"),
+        "failure_geometry": state.mission_failure_geometry.get(mission_id),
+        "request_bytes": entry.get("request_bytes"),
+        "route_packet_bytes": (
+            len(state.mission_route_packets[mission_id]) if mission_id in state.mission_route_packets else None
+        ),
+        # Planlama süresi: POST /plan'ın ALINDIĞI an (received_at) ile
+        # mission'ın READY/FAILED'e ULAŞTIĞI an (mission_completed_at)
+        # arasındaki fark — "yolu kaç saniyede bulup gönderdi" sorusuna
+        # cevap. Mission hâlâ planlanıyorsa (henüz terminal duruma
+        # ulaşmadıysa) None.
+        "planning_duration_seconds": (
+            round(state.mission_completed_at[mission_id] - entry["received_at"], 2)
+            if mission_id in state.mission_completed_at else None
+        ),
+        # O worker surecinin (bkz. state.py#mission_route_cache_stats yorumu)
+        # tile-blob + assembled-graph LRU cache anlik goruntusu — bu mission
+        # icin cache-hit'lerin gercekten planlama suresini kisaltip
+        # kisaltmadigini gosterir. None: mission henuz READY/FAILED'e
+        # ulasmadi VEYA aktif profil ResidentTileProvider mmap koprusunu
+        # kullaniyor (bu yolun SQLiteTileProvider tabanli bir LRU'su yok).
+        "route_cache_stats": state.mission_route_cache_stats.get(mission_id),
+    }
+
+
 @router.get("/debug/missions/data")
 async def api_debug_missions_data():
-    rows = []
-    for mission_id, entry in state.mission_requests.items():
-        payload = entry["payload"]
-        alarm_count, alarm_max_severity = _mission_alarm_summary(mission_id)
-        rows.append({
-            "mission_id": mission_id,
-            "status": state.mission_statuses.get(mission_id, "?"),
-            "received_at": entry["received_at"],
-            "alarm_count": alarm_count,
-            "alarm_max_severity": alarm_max_severity,
-            "formation": payload.get("formation"),
-            "N": payload.get("N"),
-            "start": payload.get("start"),
-            "goal": payload.get("goal"),
-            "waypoints": payload.get("waypoints") or [],
-            "restricted_areas": _restricted_areas_summary(payload.get("restricted_areas")),
-            "orbit_center": payload.get("orbit_center"),
-            "orbit_radius_m": payload.get("orbit_radius_m"),
-            "failure_geometry": state.mission_failure_geometry.get(mission_id),
-            "request_bytes": entry.get("request_bytes"),
-            "route_packet_bytes": (
-                len(state.mission_route_packets[mission_id]) if mission_id in state.mission_route_packets else None
-            ),
-            # Planlama süresi: POST /plan'ın ALINDIĞI an (received_at) ile
-            # mission'ın READY/FAILED'e ULAŞTIĞI an (mission_completed_at)
-            # arasındaki fark — "yolu kaç saniyede bulup gönderdi" sorusuna
-            # cevap. Mission hâlâ planlanıyorsa (henüz terminal duruma
-            # ulaşmadıysa) None.
-            "planning_duration_seconds": (
-                round(state.mission_completed_at[mission_id] - entry["received_at"], 2)
-                if mission_id in state.mission_completed_at else None
-            ),
-        })
+    rows = [_build_mission_debug_row(mission_id, entry) for mission_id, entry in state.mission_requests.items()]
     rows.reverse()  # en yeni mission en üstte
     return {"missions": rows}
+
+
+# Tek mission'un /debug/missions/data satirini dogrudan dondurur — /debug/missions/{id}
+# detay sayfasinin (DEBUG_MISSION_DETAIL_HTML) tum mission listesini cekip
+# istemci tarafinda filtrelemesine gerek birakmaz. 404: mission_id hic /plan
+# edilmemis (mission_requests'te yok) — "henuz yok" ile "var ama silindi" ayrimi
+# mission_requests'in kendi MISSION_REQUEST_LOG_MAX kirpma davranisiyla ayni
+# (bkz. _record_mission_request): eski bir mission id kirpilmissa burada da 404.
+@router.get("/debug/missions/{mission_id}/data")
+async def api_debug_mission_data(mission_id: str):
+    entry = state.mission_requests.get(mission_id)
+    if entry is None:
+        raise HTTPException(status_code=404, detail="Mission bulunamadi (hic /plan edilmemis veya log'dan kirpilmis).")
+    return _build_mission_debug_row(mission_id, entry)
 
 
 @router.get("/debug/missions")
 async def api_debug_missions_page():
     return Response(content=DEBUG_DASHBOARD_HTML, media_type="text/html")
+
+
+@router.get("/debug/missions/{mission_id}")
+async def api_debug_mission_detail_page(mission_id: str):
+    return Response(content=DEBUG_MISSION_DETAIL_HTML, media_type="text/html")
+
+
+@router.get("/debug/architecture")
+async def api_debug_architecture_page():
+    return Response(content=DEBUG_ARCHITECTURE_HTML, media_type="text/html")
 
 
 @router.get("/plan/path-bytes/{mission_id}")

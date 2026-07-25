@@ -130,6 +130,7 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             ),
         )
         state.mission_route_packets[mission_id] = route_packet
+        state.mission_route_cache_stats[mission_id] = meta.get("route_cache_stats")
         state.active_missions[mission_id] = SwarmEngine(
             csv_path,
             N=payload.N,

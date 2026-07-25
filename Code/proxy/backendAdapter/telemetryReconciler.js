@@ -73,6 +73,28 @@ function seedTrailRing(existingTrail) {
   return ring;
 }
 
+// Bu aircraft id daha ONCE (uzakta) bir mission'da uctuysa ve simdi TAMAMEN
+// FARKLI/uzak bir noktadan yeni bir mission'la yeniden BASLADIYSA (aynı fleet
+// aircraft'i staging/idle konumundan yeniden dispatch etmek gibi — canlı bir
+// yeniden-yonlendirmede yeni mission'in "start"i zaten aracin O ANKİ gerçek
+// konumudur, bu yuzden boyle bir sicrama hic olmaz), eski ring bu YENİ
+// konuma sessizce UZATILIRDI: iki uctan biri gercekte hic ucmamis, tek bir
+// duz cizgi olarak render edilen "izler haritaya bagli degil / kopuk"
+// sikayetinin dogrudan nedeni buydu. Gercek bir sinyal kaybi/telemetri
+// gecikmesi bu kadar buyuk BIR TICK'lik bir sicramaya asla yol acmaz (STALE_
+// TIMEOUT_MS zaten 15sn'lik bir kopuklugu ayri ele aliyor) — bu yuzden esik
+// yalnizca "bu ayni ucus degil" durumunda tetiklenecek kadar yuksek secildi.
+const TRAIL_RESET_JUMP_METERS = 3000;
+
+function haversineMeters(a, b) {
+  const lat1 = a[0] * Math.PI / 180;
+  const lat2 = b[0] * Math.PI / 180;
+  const dLat = lat2 - lat1;
+  const dLon = (b[1] - a[1]) * Math.PI / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6_371_008.8 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+}
+
 // `ac.trail`'i, AŞAĞIDA anlatılan yardımcı üzerinden lazy/memoized bir
 // getter'a bağlar — AircraftLayer/UnitDetailsPanel/testler bunun ring
 // tabanlı olduğunu hiç bilmeden `ac.trail` okumaya devam eder. configurable:true
@@ -199,6 +221,13 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
         // burada (ring'in İLK kurulduğu an) tanımlanır — bkz. aşağıdaki not.
         setTrailRing(prev, seedTrailRing(prev.trail));
         defineTrailProperty(prev);
+      } else if (prev.currentCoords && haversineMeters(prev.currentCoords, currentCoords) > TRAIL_RESET_JUMP_METERS) {
+        // Bkz. TRAIL_RESET_JUMP_METERS'in yorumu — bu, AYNI ucusun devami
+        // DEGIL, bu aircraft id'nin YENI/kopuk bir mission'la yeniden
+        // basladigi sinyali. Eski ring'i bu noktaya UZATMAK yerine sifirdan
+        // baslatilir; ilk nokta bu YENİ baslangic olur, gecmis (alakasiz)
+        // konuma giden sahte "iz" cizgisi hic olusmaz.
+        setTrailRing(prev, createTrailRing());
       }
       // NOT (ROADMAP.md A5): defineTrailProperty(prev) ARTIK HER frame'de
       // (yukarıdaki if bloğunun DIŞINDA, koşulsuz) ÇAĞRILMIYOR — getter,

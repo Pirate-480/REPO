@@ -244,6 +244,10 @@ export default function AircraftLayer({
   const showClustersRef = useRef(showClusters); showClustersRef.current = showClusters;
   const trailScratchPoolRef = useRef(new Map());
   const guidanceScratchPoolRef = useRef(new Map());
+  // Uçak billboard/polyline'larının YAŞADIĞI kalıcı koleksiyonlar — artık
+  // SADECE viewer değişince kurulur/yıkılır (bkz. aşağıdaki kurulum effect'i).
+  const billboardsCollectionRef = useRef(null);
+  const polylinesCollectionRef = useRef(null);
 
   useEffect(() => {
     polylineByIdRef.current.forEach(line => { line.show = showTrails; });
@@ -263,7 +267,20 @@ export default function AircraftLayer({
     billboardByIdRef.current.forEach(billboard => { billboard.show = true; });
   }, [showClusters]);
 
-  // ── Billboard/polyline kurulumu — SADECE filo değiştiğinde (uçak sayısı/reset) ──
+  // ── Koleksiyon kurulumu — SADECE viewer değişince (bkz. dosya başı roadmap
+  // notu: "AircraftLayer.jsx'in fleetVersion-değişince-TAM-yeniden-kurulum
+  // sorunu"). ESKİDEN bu effect `engine.fleetVersion`'a da bağımlıydı — filo
+  // id KÜMESİ her değiştiğinde (yeni mission dispatch, redirect, stale-
+  // eviction — normal operasyon sırasında sık sık olan şeyler, ÖZELLİKLE
+  // yüzlerce uçaklık bir filoda) TÜM billboard/polyline/guidance koleksiyonu
+  // yıkılıp SIFIRDAN kuruluyordu: N uçaklık bir filoda tek bir uçağın
+  // gelmesi/gitmesi bile geri kalan N-1 uçağın da GPU tarafındaki texture/
+  // buffer'larının atılıp yeniden tahsis edilmesi demekti. 500 uçaklık bir
+  // filoda tekrarlayan mission dispatch'leri boyunca bu döngü, "mid of
+  // missions" bildirilen bellek büyümesinin asıl kaynağıydı — artık bu
+  // koleksiyonlar viewer'ın YAŞAM SÜRESİ boyunca sabit kalıyor, uçak başına
+  // entity'ler aşağıdaki applyFrame içinde TEK TEK/artımlı olarak
+  // ekleniyor/kaldırılıyor (bkz. ensureAircraftEntity/removeAircraftEntity).
   useEffect(() => {
     if (!viewer) return;
 
@@ -275,6 +292,8 @@ export default function AircraftLayer({
     viewer.scene.primitives.add(polylines);
     viewer.scene.primitives.add(clusterBillboards);
     viewer.scene.primitives.add(clusterBadges);
+    billboardsCollectionRef.current = billboards;
+    polylinesCollectionRef.current = polylines;
     clusterBillboardsRef.current = clusterBillboards;
     clusterBadgesRef.current = clusterBadges;
     clusterSlotsRef.current = [];
@@ -287,10 +306,35 @@ export default function AircraftLayer({
     trailScratchPoolRef.current = new Map();
     guidanceScratchPoolRef.current = new Map();
 
-    engine.acRef.current.forEach(ac => {
-      // Geç/eksik telemetri karesi — konumsuz bir uçak için billboard/iz
-      // kurmaya çalışmak Cesium'u (ve dolayısıyla tüm haritayı) çökertir.
-      if (!ac || !ac.currentCoords) return;
+    return () => {
+      safeViewerCleanup(viewer, () => {
+        viewer.scene.primitives.remove(billboards);
+        viewer.scene.primitives.remove(polylines);
+        viewer.scene.primitives.remove(clusterBillboards);
+        viewer.scene.primitives.remove(clusterBadges);
+      });
+      billboardsCollectionRef.current = null;
+      polylinesCollectionRef.current = null;
+      clusterBillboardsRef.current = null;
+      clusterBadgesRef.current = null;
+      clusterSlotsRef.current = [];
+    };
+  }, [viewer]);
+
+  // ── Her tick'te imperatif güncelleme — motora doğrudan abone, throttle YOK ──
+  useEffect(() => {
+    if (!viewer) return;
+    let frame = 0;
+
+    // Tek bir uçak için billboard + iz + rehber çizgisi kurar — eskiden
+    // yukarıdaki kurulum effect'inin TÜM filo için tek seferde yaptığı işin
+    // AYNISI, artık yeni görülen HER uçak için tek tek (bkz. applyFrame'in
+    // başındaki uzlaştırma döngüsü).
+    const ensureAircraftEntity = (ac) => {
+      const billboards = billboardsCollectionRef.current;
+      const polylines = polylinesCollectionRef.current;
+      if (!billboards || !polylines || billboardByIdRef.current.has(ac.id)) return;
+
       const line = polylines.add({
         positions: trailPositions(ac.trail, ac, viewer, trailScratchPoolRef.current, ac.id),
         width: 1.2,
@@ -326,32 +370,45 @@ export default function AircraftLayer({
       billboard.setImage(`aircraft-${key}`, AIRCRAFT_ICON_CANVASES[key]);
       stateKeyByIdRef.current.set(ac.id, key);
       billboardByIdRef.current.set(ac.id, billboard);
-    });
-
-    return () => {
-      safeViewerCleanup(viewer, () => {
-        viewer.scene.primitives.remove(billboards);
-        viewer.scene.primitives.remove(polylines);
-        viewer.scene.primitives.remove(clusterBillboards);
-        viewer.scene.primitives.remove(clusterBadges);
-      });
-      clusterBillboardsRef.current = null;
-      clusterBadgesRef.current = null;
-      clusterSlotsRef.current = [];
     };
-    // engine.fleetVersion: WS motorunda veri asenkron geldiğinden (mount anında
-    // acRef boş olabilir), aircraftCount tek başına yeterli değil — filo BÜYÜKLÜĞÜ
-    // gerçekten değiştiğinde (0→N ilk frame dahil) de yeniden kurulum gerekir.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, engine, engine.fleetVersion]);
 
-  // ── Her tick'te imperatif güncelleme — motora doğrudan abone, throttle YOK ──
-  useEffect(() => {
-    if (!viewer) return;
-    let frame = 0;
+    // Filodan düşmüş (redirect edilmiş/stale/mission bitmiş) bir uçağın
+    // entity'lerini kaldırır — koleksiyonun KENDİSİNİ değil, sadece bu TEK
+    // uçağın billboard/polyline/guidance'ını (BillboardCollection.remove/
+    // PolylineCollection.remove tek bir öğeyi serbest bırakır, komşularına
+    // dokunmaz).
+    const removeAircraftEntity = (id) => {
+      const billboards = billboardsCollectionRef.current;
+      const polylines = polylinesCollectionRef.current;
+      const billboard = billboardByIdRef.current.get(id);
+      if (billboard) { if (billboards) billboards.remove(billboard); billboardByIdRef.current.delete(id); }
+      const line = polylineByIdRef.current.get(id);
+      if (line) { if (polylines) polylines.remove(line); polylineByIdRef.current.delete(id); }
+      const guidance = guidanceByIdRef.current.get(id);
+      if (guidance) { if (polylines) polylines.remove(guidance); guidanceByIdRef.current.delete(id); }
+      stateKeyByIdRef.current.delete(id);
+      trailScratchPoolRef.current.delete(id);
+      guidanceScratchPoolRef.current.delete(id);
+    };
 
     const applyFrame = () => {
       frame++;
+
+      // ── Artımlı uzlaştırma — bu tick'te GERÇEKTEN yeni görülen uçaklar
+      // için entity kur, artık listede olmayanlar için kaldır. Aşağıdaki
+      // ana güncelleme döngüsü zaten HER uçak için engine.acRef.current'ı
+      // dolaşıyor — bu ayrı bir ek geçiş değil, sadece o döngüden ÖNCE
+      // eksik/fazla entity'leri tamamlıyor.
+      const currentIds = new Set();
+      for (const ac of engine.acRef.current) {
+        if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
+        currentIds.add(ac.id);
+        if (!billboardByIdRef.current.has(ac.id)) ensureAircraftEntity(ac);
+      }
+      for (const id of billboardByIdRef.current.keys()) {
+        if (!currentIds.has(id)) removeAircraftEntity(id);
+      }
+
       const doCluster = frame % CLUSTER_UPDATE_EVERY_N_TICKS === 0;
       const selected = selection.selectedRef.current;
 
