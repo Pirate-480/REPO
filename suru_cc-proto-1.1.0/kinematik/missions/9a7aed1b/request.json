@@ -1,0 +1,52 @@
+{
+  "start": {
+    "lat": 40.9789,
+    "lon": 28.813599999999997,
+    "alt": 0.0
+  },
+  "goal": {
+    "lat": 38.930948192922365,
+    "lon": 42.68332908098866,
+    "alt": 0.0
+  },
+  "waypoints": [],
+  "checkpoint_mode": "PASS_THROUGH",
+  "checkpoint_capture_radius_m": 250.0,
+  "restricted_features": [],
+  "orbit_center": null,
+  "orbit_radius_m": null,
+  "initial_heading_deg": null,
+  "initial_speed_mps": null,
+  "hold_altitude_msl": null,
+  "mission_ceiling_msl": null,
+  "center_formation_on_route": false,
+  "formation_envelope": {
+    "lateral_radius_m": 0.0,
+    "longitudinal_radius_m": 0.0,
+    "turn_radius_m": 0.0,
+    "centered_offsets_m": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "leader_lateral_radius_m": 0.0,
+    "leader_turn_radius_m": 0.0,
+    "leader_offsets_m": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "active_offsets_m": [
+      [
+        0.0,
+        0.0,
+        0.0
+      ]
+    ],
+    "zone_radius_m": 0.0
+  }
+}

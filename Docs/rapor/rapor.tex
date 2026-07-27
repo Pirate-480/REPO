@@ -1,0 +1,1067 @@
+% =====================================================================
+%  SkyPath / Sürü GCS — Teknik Rapor
+%  Derleme:  pdflatex -shell-escape rapor.tex   (2 kez, referanslar için)
+%  Gereken paketler: babel(turkish), amsmath, booktabs, graphicx,
+%                    listings, hyperref, geometry, siunitx, tikz
+% =====================================================================
+\documentclass[11pt,a4paper]{article}
+
+\usepackage[T1]{fontenc}
+\usepackage[utf8]{inputenc}
+% shorthands=off ZORUNLU: Turkce babel ':', '!', '=' karakterlerini "aktif"
+% yapar; bu, TikZ/pgfkeys ve \includegraphics gibi key=value ayrıştıran her
+% yerde "The key ... requires a value" hatasina yol acar. Kapatmak Turkce
+% heceleme ve baslik cevirilerini (Icindekiler, Sekil, Tablo) ETKILEMEZ.
+\usepackage[shorthands=off,turkish]{babel}
+\usepackage[a4paper,margin=2.4cm]{geometry}
+\usepackage{amsmath,amssymb}
+\usepackage{booktabs}
+\usepackage{longtable}
+\usepackage{graphicx}
+\usepackage{siunitx}
+\usepackage{xcolor}
+\usepackage{listings}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning,fit,backgrounds}
+\usepackage[hidelinks,colorlinks=true,linkcolor=blue!50!black,
+            urlcolor=blue!50!black,citecolor=blue!50!black]{hyperref}
+
+\sisetup{output-decimal-marker={,},group-separator={.},group-minimum-digits=4}
+
+% siunitx'te varsayilan tanimli olmayan birimler (binary ve imparatorluk):
+\DeclareSIUnit{\byte}{B}
+\DeclareSIUnit{\gibibyte}{GiB}
+\DeclareSIUnit{\foot}{ft}
+
+\lstset{
+  basicstyle=\ttfamily\footnotesize,
+  breaklines=true,
+  frame=single,
+  rulecolor=\color{gray!40},
+  backgroundcolor=\color{gray!5},
+  columns=fullflexible,
+  keepspaces=true,
+}
+
+\newcommand{\code}[1]{\texttt{\small #1}}
+
+\title{\textbf{SkyPath / Sürü GCS}\\[0.3em]
+\large Arazi ve Uçuşa-Yasak-Bölge Kısıtlı, Enerji-Optimal\\
+3B İHA Rota Planlama Sistemi \\[0.4em]
+\normalsize Teknik Rapor}
+\author{}
+\date{25 Temmuz 2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+\noindent
+Bu rapor, sabit-kanat insansız hava araçları (İHA) için geliştirilen
+\textbf{SkyPath} rota planlama motorunu ve bu motoru kullanan
+\textbf{Sürü GCS} uçuş simülasyon/yer kontrol arka ucunu teknik olarak
+belgeler. Sistem, Türkiye ölçeğinde \num{31288908} düğüm ve
+\num{1596699426} yönlü kenardan oluşan bir 3B kafes graf üzerinde, arazi
+takibi (terrain-following), uçuşa yasak bölge (NFZ) kaçınması ve sabit-kanat
+enerji modeli kısıtları altında rota üretir. Ölçülen sonuçlar: ısınmış
+durumda \SI{1351}{\kilo\meter}'lik bir rota için \SI{0.031}{\second} A\textsuperscript{*}
+süresi, \SI{0}{\percent} son-doğrulama ihlal oranı (113 segment/yay),
+ve ağırlıklı A\textsuperscript{*} ile enerji-optimal aramaya göre
+\num{959}$\times$ daha az düğüm genişletme. Rapordaki tüm ölçümler
+25.07.2026 tarihinde yeniden çalıştırılarak üretilmiştir.
+\end{abstract}
+
+\tableofcontents
+\newpage
+
+% =====================================================================
+\section{Giriş}
+% =====================================================================
+
+\subsection{Problem tanımı}
+
+Sabit-kanat bir İHA için rota planlama, klasik 2B en-kısa-yol probleminden
+üç açıdan ayrılır:
+
+\begin{enumerate}
+  \item \textbf{Maliyet metriği mesafe değil enerjidir.} Tırmanış potansiyel
+        enerji gerektirir, alçalış kısmi kredi verir; seyir gücü hava
+        yoğunluğuna ($\rho$) ve dolayısıyla irtifaya bağlıdır. En kısa yol,
+        en ucuz yol değildir.
+  \item \textbf{Kısıtlar kinematiktir.} Araç keyfi keskinlikte dönemez
+        (minimum dönüş yarıçapı $R_{\min}$), keyfi dikliktte tırmanamaz
+        (maksimum uçuş yolu açısı $\gamma_{\max}$).
+  \item \textbf{Güvenlik ihlal edilemez.} Arazi ile minimum düşey ayrım,
+        servis tavanı ve NFZ kısıtları \emph{hiçbir} optimizasyon adımında
+        gevşetilemez.
+\end{enumerate}
+
+Bunlara ölçek boyutu eklenir: ülke ölçeğinde arama uzayı $\sim$31 milyon
+düğümdür ve operasyonel gereksinim, yanıtın saniyenin altında olmasıdır.
+
+\subsection{Kapsam}
+
+Bu rapor sistemin frontend (React arayüzü) dışındaki tüm bileşenlerini
+kapsar:
+
+\begin{itemize}
+  \item \code{skypath/} — çekirdek rota planlama kütüphanesi
+  \item \code{scripts/}, \code{manual\_pipeline/} — çevrimdışı veri üretim
+        hattı ve komut satırı test aracı
+  \item \code{suru\_cc-proto-1.1.0/kinematik/} — FastAPI tabanlı sürü uçuş
+        simülasyonu ve HTTP/WebSocket API'si
+\end{itemize}
+
+% =====================================================================
+\section{Sistem Mimarisi}
+% =====================================================================
+
+Sistem üç katmana ayrılmıştır. Bu ayrım, çevrimdışı ön-hesaplama maliyetinin
+çalışma zamanı gecikmesine hiç yansımaması ilkesine dayanır.
+
+\begin{figure}[htbp]
+\centering
+\begin{tikzpicture}[
+  node distance=0.55cm,
+  box/.style={draw,rounded corners=2pt,align=left,inner sep=6pt,
+              text width=0.86\textwidth,font=\small},
+  lbl/.style={font=\footnotesize\itshape,text=gray!60!black},
+  arr/.style={-{Latex[length=2.4mm]},thick,gray!60!black}
+]
+\node[box,fill=blue!5] (l3) {%
+  \textbf{3. Simülasyon / API katmanı} \quad \code{kinematik/}\\
+  FastAPI; \code{CoordinatedUAVEngine} (tek İHA fiziği),
+  \code{SwarmEngine} (N-İHA, \SI{50}{\hertz}), alarm kuralları, MAVLink v2 telemetri};
+\node[box,fill=green!5,below=of l3] (l1) {%
+  \textbf{1. Çekirdek planlama motoru} \quad \code{skypath/}\\
+  \code{PlannerService.plan()}: attach $\rightarrow$ A\textsuperscript{*}
+  $\rightarrow$ gate $\rightarrow$ shortcut $\rightarrow$ fillet $\rightarrow$ final validation};
+\node[box,fill=orange!5,below=of l1] (l2) {%
+  \textbf{2. Çevrimdışı veri üretim hattı} \quad \code{scripts/}\\
+  DEM $\rightarrow$ CSR store $\rightarrow$ canonical terrain $\rightarrow$
+  resident binary $\rightarrow$ ALT landmark tablosu \quad
+  ($\Rightarrow$ \code{artifacts/<region>/})};
+
+\draw[arr] (l3) -- node[right,lbl,xshift=2mm]{\code{skypath\_adapter.py} (tek temas noktası)} (l1);
+\draw[arr] (l2) -- node[right,lbl,xshift=2mm]{mmap / SQLite okuma (salt-okunur)} (l1);
+\end{tikzpicture}
+\caption{Üç katmanlı mimari. Katman 2 yalnızca bölge kurulumunda bir kez
+çalışır; çalışma zamanında hiç çağrılmaz. Katman 3, katman 1'in iç
+yapılarına asla doğrudan erişmez.}
+\label{fig:mimari}
+\end{figure}
+
+\subsection{Katman sorumlulukları}
+
+\begin{longtable}{@{}p{0.30\textwidth}p{0.64\textwidth}@{}}
+\toprule
+\textbf{Modül} & \textbf{Sorumluluk} \\
+\midrule
+\endhead
+\multicolumn{2}{@{}l}{\textit{Arama çekirdeği}} \\
+\code{gridgraph.py} & 3B CSR kafes grafın çevrimdışı inşası (\code{build\_grid}) \\
+\code{search.py} & Numba-JIT A\textsuperscript{*}; birleştirilmiş (\emph{merged}) graf üzerinde çalışır — yedek yol \\
+\code{resident.py} & \emph{tile-native} hızlı yol: mmap'li ikili dosya üzerinde, graf hiç birleştirilmeden arama \\
+\code{cch.py} & Contraction Hierarchies denemesi — üretime alınmadı (§\ref{sec:cch}) \\
+\midrule
+\multicolumn{2}{@{}l}{\textit{Arazi ve kısıtlar}} \\
+\code{terrain.py} & mmap DEM, bilineer örnekleme, chunk+LRU önbellek \\
+\code{zones.py}, \code{zonemask.py} & NFZ poligonları; idempotent, referans sayımlı düğüm/kenar maskeleri \\
+\code{validate.py} & LoS / $\gamma$ / clearance / tavan / zone kontrolünün \emph{tek} kaynağı \\
+\code{alt\_disk.py}, \code{landmark\_alt.py} & ALT sezgiseli (§\ref{sec:alt}) — \emph{irtifa değil}, A\textsuperscript{*}+Landmarks+Triangle-inequality \\
+\midrule
+\multicolumn{2}{@{}l}{\textit{Orkestrasyon}} \\
+\code{service.py} & \code{PlannerService} — tek giriş noktası, tile-native $\rightarrow$ merged geri düşme \\
+\code{config.py} & \code{PlannerConfig} — tüm sabitlerin tek kaynağı (frozen dataclass) \\
+\code{energy.py} & Enerji maliyet modeli + kabul edilebilir sezgisel \\
+\code{postprocess.py} & Gate, çok-geçişli kısaltma, fillet yumuşatma \\
+\bottomrule
+\end{longtable}
+
+% =====================================================================
+\section{Konfigürasyon Parametreleri}
+% =====================================================================
+
+Tüm araç kısıtları ve model katsayıları \code{skypath/config.py} içindeki
+tek bir dondurulmuş (\code{frozen=True}) veri sınıfında toplanmıştır; kod
+içinde hiçbir yerde gömülü sabit yoktur. Bu, parametrelerin farklı
+modüllerde tutarsız kopyalarının oluşmasını yapısal olarak engeller.
+
+\subsection{Planlayıcı konfigürasyonu (\code{PlannerConfig})}
+
+\begin{longtable}{@{}llll@{}}
+\toprule
+\textbf{Parametre} & \textbf{Sembol} & \textbf{Değer} & \textbf{Açıklama} \\
+\midrule
+\endhead
+\multicolumn{4}{@{}l}{\textit{Kinematik kısıtlar}} \\
+\code{max\_gamma\_deg} & $\gamma_{\max}$ & \SI{20}{\degree} & Azami tırmanış/iniş açısı \\
+\code{max\_bank\_deg} & $\phi_{\max}$ & \SI{30}{\degree} & Azami yatış açısı \\
+\code{ceiling\_m} & $h_{\text{ceil}}$ & \SI{3048}{\meter} & Servis tavanı (\SI{10000}{\foot} MSL) \\
+\code{v\_cruise\_mps} & $v_c$ & \SI{36.011}{\meter\per\second} & Seyir hızı (70 KTAS) \\
+\code{v\_min\_mps} & $v_{\min}$ & \SI{20}{\meter\per\second} & Asgari hız (mühendislik varsayımı) \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Emniyet tamponları}} \\
+\code{vehicle\_radius\_m} & --- & \SI{3}{\meter} & Araç yarıçapı \\
+\code{horizontal\_safety\_distance\_m} & --- & \SI{30}{\meter} & Yatay emniyet mesafesi \\
+\code{position\_uncertainty\_m} & --- & \SI{15}{\meter} & Konum belirsizliği \\
+\code{zone\_extra\_safety\_margin\_m} & --- & \SI{20}{\meter} & NFZ ek payı \\
+\code{vertical\_clearance\_m} & $c_v$ & \SI{100}{\meter} & Arazi üstü asgari düşey ayrım \\
+\code{nfz\_soft\_guard\_m} & --- & \SI{10000}{\meter} & NFZ çevresi yumuşak ceza halkası \\
+\code{nfz\_soft\_cost\_multiplier} & --- & $6.0$ & Halka içi maliyet çarpanı \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Enerji modeli (sabit kanat)}} \\
+\code{mass\_kg} & $m$ & \SI{800}{\kilo\gram} & Azami kalkış ağırlığı \\
+\code{wing\_area\_m2} & $S$ & \SI{1.2}{\meter\squared} & Kanat alanı \\
+\code{aspect\_ratio} & $AR$ & $10.0$ & Açıklık oranı \\
+\code{oswald\_e} & $e$ & $0.8$ & Oswald verimlilik faktörü \\
+\code{c\_d0} & $C_{D_0}$ & $0.03$ & Sıfır-kaldırma sürükleme katsayısı \\
+\code{descent\_credit\_eta} & $\eta$ & $0.2$ & Alçalış enerji kredisi \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Kafes / inşa}} \\
+\code{grid\_spacing\_m} & $s$ & \SI{500}{\meter} & Yatay kafes adımı \\
+\code{alt\_layers\_m} & --- & $\{1500, 2000, 2500, 3000\}$ & MSL irtifa katmanları (m) \\
+\code{los\_sample\_step\_m} & --- & \SI{100}{\meter} & Görüş hattı örnekleme adımı \\
+\code{tile\_size\_m} & --- & \SI{50000}{\meter} & CSR karo boyutu \\
+\midrule
+\multicolumn{4}{@{}l}{\textit{Çalışma zamanı}} \\
+\code{corridor\_half\_width\_m} & $W$ & \SI{25000}{\meter} & Koridor yarı-genişliği \\
+\code{corridor\_max\_expansions} & --- & $3$ & Genişletme kademeleri ($W, 2W, 4W, 8W$) \\
+\code{attach\_k} & $k$ & $12$ & Uç nokta bağlama aday sayısı \\
+\code{load\_margin\_m} & --- & \SI{20000}{\meter} & bbox etrafına eklenen pay \\
+\code{tile\_cache\_budget\_bytes} & --- & \SI{8}{\gibibyte} & Karo LRU önbellek bütçesi \\
+\bottomrule
+\end{longtable}
+
+\subsubsection*{Türetilmiş büyüklükler}
+
+Konfigürasyondan doğrudan hesaplanan ve kod içinde \code{@property} olarak
+sunulan değerler:
+
+\begin{align}
+  W_N &= m\,g = \num{800} \times \num{9.80665} = \SI{7845.32}{\newton}
+    \label{eq:weight}\\[2pt]
+  R_{\min} &= \frac{v_c^2}{g\,\tan\phi_{\max}}
+    = \frac{36.011^2}{9.80665 \cdot \tan 30^\circ} = \SI{229.04}{\meter}
+    \label{eq:rmin}\\[2pt]
+  R_{\min}\big|_{v_{\min}} &= \frac{v_{\min}^2}{g\,\tan\phi_{\max}} = \SI{70.65}{\meter}
+    \label{eq:rminv}\\[2pt]
+  b_h &= r_{\text{araç}} + d_{\text{emniyet}} + \sigma_{\text{konum}}
+        + m_{\text{zone}} + r_{\text{formasyon}} = \SI{68}{\meter}
+    \label{eq:buffer}
+\end{align}
+
+Denklem~\eqref{eq:rmin} ile hesaplanan $R_{\min} = \SI{229.04}{\meter}$
+değeri, §\ref{sec:ornek}'te üretilen gerçek rotanın çıktı JSON'undaki yay
+yarıçapıyla (\code{"radius": 229.039}) birebir örtüşmektedir --- fillet
+adımının kinematik kısıtı fiilen uyguladığının doğrudan kanıtıdır.
+
+\subsection{Simülasyon konfigürasyonu (\code{kinematik/main.py})}
+
+Simülasyon katmanı, planlayıcıdan \emph{bağımsız} bir araç profili kullanır
+(planlayıcı \SI{800}{\kilo\gram}'lık bir zarfı, simülasyon \SI{45}{\kilo\gram}'lık
+bir demo aracı modeller):
+
+\begin{longtable}{@{}llll@{}}
+\toprule
+\textbf{Sabit} & \textbf{Sembol} & \textbf{Değer} & \textbf{Açıklama} \\
+\midrule
+\endhead
+\code{SIM\_MASS\_KG} & $m$ & \SI{45}{\kilo\gram} & Araç kütlesi \\
+\code{SIM\_WING\_AREA\_M2} & $S$ & \SI{2.2}{\meter\squared} & Kanat alanı \\
+\code{SIM\_CD0} & $C_{D_0}$ & $0.035$ & Sıfır-kaldırma sürükleme \\
+\code{SIM\_INDUCED\_K} & $k$ & $0.05$ & Endüktif sürükleme katsayısı \\
+\code{SIM\_AIR\_RHO} & $\rho$ & \SI{1.112}{\kilo\gram\per\meter\cubed} & Hava yoğunluğu ($\sim$\SI{1000}{\meter} MSL) \\
+\code{SIM\_PROP\_EFFICIENCY} & $\eta_p$ & $0.72$ & Pervane verimi \\
+\code{SIM\_CRUISE\_SPEED\_MPS} & $V_{\max}$ & \SI{25}{\meter\per\second} & Seyir/azami hız \\
+\code{SIM\_CL\_ALPHA} & $C_{L_\alpha}$ & \SI{5.5}{\per\radian} & Kaldırma eğrisi eğimi \\
+\code{SIM\_ALPHA\_MAX} & $\alpha_{\max}$ & \SI{14}{\degree} & Stall öncesi kırpma \\
+\code{SIM\_GLIDE\_SPEED\_MPS} & --- & \SI{18}{\meter\per\second} & Süzülme hızı (motor arızası) \\
+\code{SIM\_GLIDE\_ANGLE\_DEG} & --- & \SI{5}{\degree} & Süzülme açısı \\
+\code{SIM\_TICK\_S} & $\Delta t$ & \SI{0.02}{\second} & Simülasyon adımı (\SI{50}{\hertz}) \\
+\code{gamma\_max} (motor) & $\gamma_{\max}$ & \SI{15}{\degree} & Simülasyondaki tırmanış limiti \\
+\code{roll\_max} (motor) & $\phi_{\max}$ & \SI{30}{\degree} & Simülasyondaki yatış limiti \\
+\bottomrule
+\end{longtable}
+
+% =====================================================================
+\section{Matematiksel Model}
+% =====================================================================
+
+\subsection{Kafes graf inşası}
+
+Planlama uzayı, metrik bir Lambert Konformal Konik (LCC) projeksiyonunda
+tanımlı ayrık bir 3B kafestir. Türkiye için standart paraleller
+$36{,}5^\circ$ ve $40{,}5^\circ$, merkez meridyen $35^\circ$'dir; keyfi bir
+bölge için \code{PlannerConfig.for\_bbox\_wgs84()} Snyder kuralıyla
+($1/6$ ve $5/6$ enlem noktaları) düşük distorsiyonlu bir LCC türetir.
+
+Bir düğüm $(i,j,k)$ ancak ve ancak şu koşulu sağlarsa grafta \emph{var}dır:
+\begin{equation}
+  z_k \;\geq\; T(x_i, y_j) + c_v
+  \quad\wedge\quad
+  z_k \;\leq\; h_{\text{ceil}}
+  \label{eq:node_exists}
+\end{equation}
+Burada $T(\cdot)$ bilineer örneklenmiş DEM yükseklik alanı, $c_v = \SI{100}{\meter}$
+düşey ayrım payıdır.
+
+Kenarlar iki sınıftır:
+\begin{itemize}
+  \item \textbf{Katman-içi} ($\Delta k = 0$): 16 yönlü any-angle komşuluk.
+  \item \textbf{Katmanlar-arası} ($\Delta k = \pm 1$): $\gamma_{\max}$
+        kısıtını sağlaması gereken, zikzak önleyici daha geniş ofsetler.
+\end{itemize}
+
+Katmanlar-arası bir kenarın geçerli olması için gereken asgari yatay
+uzunluk:
+\begin{equation}
+  L_h \;\geq\; \frac{\Delta z}{\tan \gamma_{\max}}
+  \label{eq:climb_offset}
+\end{equation}
+$\Delta z = \SI{500}{\meter}$ ve $\gamma_{\max} = 20^\circ$ için
+$L_h \geq \SI{1373.7}{\meter}$, yani $s = \SI{500}{\meter}$ kafes adımıyla
+en az $2{,}75$ hücre. \code{gridgraph.py} bu koşulu sağlayan en kısa
+\emph{coprime} $(\Delta i, \Delta j)$ ofset kümesini üretir; kenar
+patlamasını önlemek için yalnızca $L_{\min}$'in $1{,}5$ katına kadar olan
+ofsetler alınır.
+
+Her statik kenar, inşa sırasında \emph{bir kez} \code{Validator} ile
+doğrulanır (invariant 1) --- çalışma zamanında statik kenarların yeniden
+doğrulanması gerekmez.
+
+\subsection{Enerji maliyet modeli}
+\label{sec:enerji}
+
+Seviye uçuş gücü, standart sabit-kanat sürükleme polarından türetilir:
+\begin{equation}
+  P_{\text{level}}(v, \rho)
+  \;=\;
+  \underbrace{\tfrac{1}{2}\,\rho\, v^3 S\, C_{D_0}}_{\text{parazit}}
+  \;+\;
+  \underbrace{\frac{2\,W_N^2}{\rho\, v\, S\, \pi\, e\, AR}}_{\text{endüktif}}
+  \label{eq:plevel}
+\end{equation}
+
+Hava yoğunluğu ISA troposfer modeliyle:
+\begin{equation}
+  \rho(h) \;=\; \rho_0 \left(1 - \num{2.25577e-5}\, h\right)^{4.2561},
+  \qquad \rho_0 = \SI{1.225}{\kilo\gram\per\meter\cubed}
+  \label{eq:isa}
+\end{equation}
+
+Bir kenarın ($P_0 \to P_1$, uzunluk $L$, yükseklik farkı $\Delta h$)
+toplam enerji maliyeti:
+\begin{equation}
+  E(P_0,P_1)
+  \;=\;
+  P_{\text{level}}\!\left(v_c,\ \rho\!\left(\tfrac{z_0+z_1}{2}\right)\right)\cdot
+  \frac{L}{v_c}
+  \;+\; W_N \max(0, \Delta h)
+  \;+\; \eta\, W_N \min(0, \Delta h)
+  \label{eq:edge_cost}
+\end{equation}
+
+Sayısal örnek (Denklem~\eqref{eq:plevel}, $v = v_c = \SI{36.011}{\meter\per\second}$):
+
+\begin{center}
+\begin{tabular}{@{}rrr@{}}
+\toprule
+İrtifa $h$ [m] & $\rho(h)$ [\si{\kilo\gram\per\meter\cubed}] & $P_{\text{level}}$ [kW] \\
+\midrule
+0    & $1{,}2250$ & $93{,}55$ \\
+1500 & $1{,}0581$ & $108{,}01$ \\
+3048 & $0{,}9046$ & $126{,}05$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Yüksek irtifada gücün artması, endüktif terimin $1/\rho$ ile ölçeklenmesinden
+kaynaklanır --- planlayıcının gereksiz yere tırmanmamasının fiziksel nedeni
+budur.
+
+\subsubsection{Kabul edilebilir (admissible) sezgisel}
+
+A\textsuperscript{*}'ın optimalliği, sezgiselin gerçek kalan maliyeti asla
+fazla tahmin etmemesini gerektirir. Denklem~\eqref{eq:plevel}'i birim mesafe
+başına maliyet olarak yazıp $v$ üzerinden minimize edersek:
+\begin{equation}
+  \min_{v} \frac{P_{\text{level}}(v,\rho)}{v}
+  \;=\;
+  2\,W_N \sqrt{\frac{C_{D_0}}{\pi\, e\, AR}}
+  \;\equiv\; e_{\min}
+  \label{eq:emin}
+\end{equation}
+
+Bu ifade \textbf{$\rho$'dan bağımsızdır} --- dolayısıyla \emph{her} irtifa ve
+\emph{her} hız için geçerli bir alt sınırdır. Proje değerleriyle:
+\begin{equation}
+  e_{\min} = 2 \cdot 7845{,}32 \cdot \sqrt{\frac{0{,}03}{\pi \cdot 0{,}8 \cdot 10}}
+  = \SI{542.1}{\joule\per\meter}
+\end{equation}
+
+Sezgisel fonksiyon, öklidyen mesafe $d$ ve yükseklik farkı $\Delta h$ için:
+\begin{equation}
+  h(u) \;=\; \max\left(0,\;\;
+  e_{\min}\cdot d(u, t)
+  \;+\;
+  \begin{cases}
+    W_N\,\Delta h & \Delta h > 0 \\
+    \eta\, W_N\, \Delta h & \Delta h \leq 0
+  \end{cases}
+  \right)
+  \label{eq:heuristic}
+\end{equation}
+
+Potansiyel terim de alt sınırdır: tırmanış için tam potansiyel enerji
+($W_N \Delta h$) ödenmek zorundadır; alçalış için alınabilecek \emph{azami}
+kredi $\eta W_N \Delta h$'tir. İki terim birlikte kabul edilebilirliği korur.
+
+\subsubsection{Ağırlıklı A\textsuperscript{*}}
+
+Üretimde, $\varepsilon \geq 1$ ağırlığıyla:
+\begin{equation}
+  f(u) = g(u) + \varepsilon \cdot h(u)
+  \label{eq:weighted}
+\end{equation}
+Bu, çözümün optimalden en fazla $\varepsilon$ kat kötü olabileceği
+garantisini verir ($\varepsilon$-suboptimal), karşılığında arama uzayını
+dramatik biçimde daraltır. Üretim varsayılanı $\varepsilon = 1{,}3$'tür
+(\code{run\_backend.bat}); ölçülen etkisi §\ref{sec:eps}'te verilmiştir.
+
+\subsection{ALT sezgisel hızlandırması}
+\label{sec:alt}
+
+\begin{quote}\small
+\textbf{Adlandırma uyarısı.} \code{alt\_disk.py} / \code{landmark\_alt.py}
+modüllerindeki ``ALT'' kısaltması \textbf{irtifa (altitude) ile ilgili
+değildir}; \textbf{A}\textsuperscript{*}, \textbf{L}andmarks,
+\textbf{T}riangle-inequality tekniğinin standart kısaltmasıdır.
+\end{quote}
+
+Seçilmiş $L$ landmark düğümünden tüm düğümlere olan gerçek mesafeler
+çevrimdışı hesaplanır. Üçgen eşitsizliğinden, herhangi bir $u \to t$ çifti
+için:
+\begin{equation}
+  h_{\text{ALT}}(u,t) \;=\; \max_{\ell \in L} \big| d(\ell, t) - d(\ell, u) \big|
+  \;\leq\; d(u,t)
+  \label{eq:alt}
+\end{equation}
+
+Bu sınır kabul edilebilirdir ve genellikle Denklem~\eqref{eq:heuristic}'ten
+daha sıkıdır. Ülke ölçeğinde tablo RAM'e sığmadığından \code{alt\_disk.py}
+disk-mmap kullanır: yalnızca dokunulan düğümlerin sayfaları belleğe gelir.
+
+\paragraph{Niceleme (quantization) ve admissibility kanıtı.}
+v5 artifact'i tabloyu \code{uint16} olarak saklar ($\num{65535}$ = ulaşılamaz
+sentinel). Kodlama yukarı yuvarlamalıdır: $q(u) = \lceil d(u)/\text{scale} \rceil$.
+$\varepsilon_q$ niceleme hata tavanı olmak üzere
+\begin{equation}
+  d(u) \;\leq\; q(u) \;\leq\; d(u) + \varepsilon_q
+\end{equation}
+sağlanır. Buradan $\min_i\big(q(c_i) + w_i\big) - \varepsilon_q \leq
+\min_i\big(d(c_i) + w_i\big)$ ve $q(u) \geq d(u)$ olduğundan
+$A_L - q(u) \leq d(u, t^*)$ --- yani niceleme sonrası da sınır
+\emph{admissible} kalır. $\varepsilon_q$ manifestte saklanır.
+
+\subsection{Sürü kinematiği ve fizik modeli}
+\label{sec:kinematik}
+
+Simülasyon motoru (\code{CoordinatedUAVEngine.update()}) her
+$\Delta t = \SI{0.02}{\second}$ adımında aşağıdaki zinciri yürütür.
+
+\paragraph{1) Eğrilik tabanlı hız limiti.}
+Koordineli dönüşte yatış açısı ile yol eğriliği $\kappa$ arasındaki ilişki
+$\kappa = g\tan\phi / v^2$ olduğundan, $\phi \leq \phi_{\max}$ kısıtı
+altında güvenli azami hız:
+\begin{equation}
+  v_{\text{safe}} = \sqrt{\frac{g \tan \phi_{\max}}{\kappa}},
+  \qquad
+  V_{\text{hedef}} = \min\big(V_{\max},\ \max(5,\ v_{\text{safe}})\big)
+  \label{eq:vsafe}
+\end{equation}
+Kritik nokta: $\kappa$ (\code{path\_curvature\_ahead}) \emph{yalnızca rota
+geometrisinden} hesaplanır. Önceki uygulamada aracın kendi (zaten
+kırpılmış) \code{yaw\_rate}'i kullanılıyordu; bu kendini doğrulayan bir
+döngü oluşturup gerçek bir yavaşlama hiç üretmiyordu. Regresyon testi:
+\code{kinematik/test\_turn\_speed.py}.
+
+\paragraph{2) Yaw hızı kırpması.}
+\begin{equation}
+  \dot{\psi}_{\max} = \frac{g \tan \phi_{\max}}{\max(v, 5)},
+  \qquad
+  \dot{\psi} = \operatorname{clip}\!\left(\frac{\psi_{\text{err}}}{\Delta t},
+  -\dot{\psi}_{\max}, +\dot{\psi}_{\max}\right)
+  \label{eq:yawrate}
+\end{equation}
+
+\paragraph{3) Uçuş yolu açısı ve hız bileşenleri.}
+\begin{equation}
+  \gamma = \operatorname{clip}\!\left(\arctan\frac{\Delta z}{\sqrt{\Delta x^2 + \Delta y^2}},
+  \ -\gamma_{\max},\ +\gamma_{\max}\right)
+  \label{eq:gamma}
+\end{equation}
+\begin{equation}
+  v_x = v\cos\gamma\cos\psi, \qquad
+  v_y = v\cos\gamma\sin\psi, \qquad
+  v_z = v\sin\gamma
+  \label{eq:vel}
+\end{equation}
+Dikkat: $v_z$ bağımsız bir irtifa kontrolcüsünden \emph{gelmez}; rota
+üzerindeki bakış noktasına olan geometrik açıdan türetilir.
+
+\paragraph{4) Yatış açısı.}
+\begin{equation}
+  \phi = \operatorname{clip}\!\left(\arctan\frac{\dot{\psi}\, v}{g},
+  \ -\phi_{\max},\ +\phi_{\max}\right)
+  \label{eq:roll}
+\end{equation}
+
+\paragraph{5) Hücum açısı ve gerçek pitch.}
+Yarı-durağan (quasi-steady) denge varsayımıyla, yük faktörü
+$n = 1/\cos\phi$ ve dinamik basınç $q = \tfrac{1}{2}\rho v^2$ için denge
+kaldırma katsayısı:
+\begin{equation}
+  C_L = \frac{n\, W_N}{q\, S}
+  \qquad \Longrightarrow \qquad
+  \alpha = \operatorname{clip}\!\left(\frac{C_L}{C_{L_\alpha}},
+  \ -\alpha_{\max},\ +\alpha_{\max}\right)
+  \label{eq:aoa}
+\end{equation}
+Gerçek gövde açısı (pitch), uçuş yolu açısı ile hücum açısının toplamıdır:
+\begin{equation}
+  \boxed{\;\theta = \gamma + \alpha\;}
+  \label{eq:pitch}
+\end{equation}
+Bu, $\theta$'yı $\gamma$'nın kopyası olmaktan çıkarıp bağımsız bir sinyal
+hâline getirir. Testler: \code{kinematik/test\_pitch\_aoa.py} (8 test).
+
+\paragraph{6) İtki gücü ve yakıt.}
+Sürükleme polarından anlık itki gücü:
+\begin{equation}
+  D = q S\, C_{D_0} + k\,\frac{(n\,W_N)^2}{q S},
+  \qquad
+  P = \frac{D\,v + W_N \max(v_z, 0)}{\eta_p}
+  \label{eq:power}
+\end{equation}
+Yakıt tüketimi seyir gücüne oranlanarak kalibre edilir:
+\begin{equation}
+  \dot{f} = \dot{f}_{\text{cruise}} \cdot \frac{P(v, v_z, \phi)}{P_{\text{cruise}}},
+  \qquad \dot{f}_{\text{cruise}} = \SI{0.01}{\percent\per\second}
+  \label{eq:fuel}
+\end{equation}
+Batarya ve yakıt \emph{bağımsız} kaynaklardır: batarya sabit bir aviyonik
+yükü (\SI{0.01}{\percent\per\second}) ile azalır, yakıt yukarıdaki fizikten
+türetilir.
+
+\paragraph{Sayısal örnek (simülasyon profili).}
+$v = \SI{25}{\meter\per\second}$, düz uçuş ($v_z = 0$):
+$qS = \SI{764.5}{\newton}$, $W_N = \SI{441.45}{\newton}$,
+$D = \SI{39.5}{\newton}$, $P = \SI{1371.6}{\watt}$,
+$C_L = 0{,}577$, $\alpha = 6{,}02^\circ$.
+Aynı hızda $\phi = 30^\circ$ yatışta: $n = 1{,}155$,
+$D = \SI{43.75}{\newton}$ ($+\SI{10.8}{\percent}$),
+$P = \SI{1519.1}{\watt}$, $\alpha = 6{,}95^\circ$ --- dönüşte yakıtın
+gerçekten daha hızlı tükendiğini gösteren, modelden doğal olarak çıkan
+bir sonuç.
+
+\paragraph{Motor arızası.}
+\code{POST /debug/inject} ile motor arızası enjekte edilirse
+\code{glide\_without\_thrust} devreye girer: sabit süzülme açısı
+($5^\circ$) ve hızı (\SI{18}{\meter\per\second}), itki $= 0$,
+yakıt akışı $= 0$, \code{motor\_rpm} $= 0$ (bu da
+\code{MotorFailureRule} alarmını gerçek bir sinyalle tetikler).
+
+% =====================================================================
+\section{Arama Algoritmaları ve Uygulama}
+% =====================================================================
+
+\subsection{Resident tile-native hızlı yol}
+
+Klasik yaklaşım (\code{store.py} + \code{tileprovider.py}), sorgu
+koridorundaki karoları SQLite'tan okuyup \emph{tek bir birleştirilmiş}
+\code{GridGraph} oluşturur, sonra bu graf üzerinde A\textsuperscript{*}
+çalıştırır. Birleştirme maliyeti soğuk başlangıcın ana bileşenidir
+(§\ref{sec:latency}, merged kırılımı: \code{merge} $\approx$ \SIrange{0.4}{1.3}{\second}).
+
+\emph{Tile-native} yaklaşım bu adımı tamamen ortadan kaldırır:
+
+\begin{enumerate}
+  \item Tüm graf, tek bir büyük ikili dosyada (\code{resident.bin},
+        Türkiye için \SI{13.11}{\gibibyte}) mmap'lenir --- hiçbir birleştirme veya
+        kopyalama yapılmaz.
+  \item A\textsuperscript{*}'ın komşu genişletme adımı doğrudan karo-yerel
+        indekslerle çalışır. Karolar arası geçişler \emph{nibble-paketli}
+        komşu-karo kodlarıyla çözülür:
+        \begin{equation}
+          \text{code} = (\Delta t_y + 1)\cdot 3 + (\Delta t_x + 1),
+          \qquad 15 = \text{yok}
+          \label{eq:tilecode}
+        \end{equation}
+        Bu, $3\times3$ komşulukta 9 durumu + sentinel'i tek bir nibble'da
+        (4 bit) kodlar --- kenar başına 4 bit maliyetle karo geçişi.
+  \item NFZ maskeleri de karo-yerel olarak, sorgu anında hesaplanır
+        (\code{zone\_masks\_for\_tile\_native}).
+  \item Numba ile derlenen \code{\_tile\_native\_kernel} tüm bunları tek bir
+        sıkı döngüde yürütür.
+\end{enumerate}
+
+\paragraph{Veri yapısı.} Karo başına beş dizi (örnek: tipik bir karo,
+\num{40000} düğüm / \num{2080000} kenar):
+
+\begin{center}
+\begin{tabular}{@{}llrr@{}}
+\toprule
+\textbf{Dizi} & \textbf{Tip} & \textbf{Şekil} & \textbf{Boyut} \\
+\midrule
+\code{keys} & \code{int32} & $(\num{40000}, 3)$ & \SI{480}{\kilo\byte} \\
+\code{indptr} & \code{uint32} & $(\num{40001},)$ & \SI{160}{\kilo\byte} \\
+\code{target\_local} & \code{int32} & $(\num{2080000},)$ & \SI{8.32}{\mega\byte} \\
+\code{target\_tile\_code\_packed} & \code{uint8} & $(\num{1040000},)$ & \SI{1.04}{\mega\byte} \\
+\code{weights} & \code{float32} & $(\num{2080000},)$ & \SI{8.32}{\mega\byte} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+\paragraph{Güvenlik ağı.} \code{PlannerService.plan()} her zaman önce
+tile-native yolu dener; \emph{herhangi} bir istisnada --- sessizce değil,
+loglanarak --- kanıtlanmış merged yola geri düşer. İki yolun sayısal
+eşdeğerliği \code{tests/test\_resident\_tile\_native.py} ve
+\code{tests/test\_store\_search.py} ile doğrulanmıştır (Numba çekirdeği
+ile saf-Python referans implementasyonun maliyet/yol çıktıları birebir
+eşleşir).
+
+\subsection{Contraction Hierarchies: ölçülüp reddedilen alternatif}
+\label{sec:cch}
+
+Contraction Hierarchies (CH/CCH), yol ağlarında yaygın bir hızlandırma
+tekniğidir. \code{skypath/cch.py} bunu resident graf üzerinde denemiştir.
+\num{300} düğümlük bir alt-grafta yapılan ölçümde CCH sorguları düz
+Dijkstra'dan \textbf{$\sim$5{,}3$\times$ daha yavaş} çıkmıştır.
+
+Nedeni yapısaldır: CH'nin teorik avantajı, iyi bir \emph{contraction
+ordering}'e (witness search + nested dissection) bağlıdır. Bu olmadan
+kısayol (shortcut) sayısı patlar ve hiyerarşi fayda sağlamaz. Ayrıca
+düzenli 3B kafes grafların, CH'nin tasarlandığı yol ağlarına kıyasla
+çok daha yüksek ``treewidth''i vardır. Bu nedenle CCH hiçbir zaman
+üretime bağlanmamış, tarihsel referans olarak korunmuştur.
+
+\subsection{Çok-bölgeli ve makro hiyerarşi}
+
+Ülke sınırlarını aşan rotalar için \code{region\_catalog.py} /
+\code{region\_pool.py}, \code{artifacts/<region>/region.manifest.json}
+şemasını (\code{skypath-region-v1}) tarayarak bölgeler arası bir komşuluk
+grafı kurar ve en kısa bölge zincirini bulur. Her bölge kendi
+\code{PlannerService}'i ile planlanır; eksik artifact durumunda sessiz
+geri düşme yoktur, hata fırlatılır.
+
+Ayrıca iki \emph{koridor daraltma} mekanizması uygulanmıştır --- makro-hücre
+seviyesi (\SI{10}{\kilo\meter}, \code{macro\_profile\_graph.py}) ve karo
+seviyesi (\code{portal\_graph.py}). \textbf{Her ikisi de şu an ``shadow
+mode''dadır}: test korpusunda mevcut \SI{25}{\kilo\meter} sabit koridordan
+daha dar bir koridor önermedikleri için üretimde etkin değildirler. Kod
+bağlıdır ve ölçülebilir durumdadır; etkinleştirme ayrı bir karardır.
+
+\subsection{Katmanlı güvenlik doğrulaması}
+\label{sec:validation}
+
+Güvenlik, tek bir kontrol noktasına değil bir \emph{zincire} dayanır.
+Ham A\textsuperscript{*} yolu sırasıyla:
+
+\begin{equation}
+  \texttt{raw\_path\_gate}
+  \;\rightarrow\;
+  \texttt{shortcut\_multipass}
+  \;\rightarrow\;
+  \texttt{fillet\_path}
+  \;\rightarrow\;
+  \texttt{final\_validate}
+  \nonumber
+\end{equation}
+
+\begin{description}
+  \item[\code{raw\_path\_gate}] Ham yolu ilk güvenlik kontrolünden geçirir
+    (invariant 3: yumuşatma bunu maskeleyemez).
+  \item[\code{shortcut\_multipass}] Çok geçişli görüş hattı kısaltması;
+    ara düğüm atlanabiliyorsa doğrudan bağlanır. Sabit noktaya kadar
+    yinelenir (azami 32 geçiş), bağlantılı liste ile $O(n)$/geçiş.
+  \item[\code{fillet\_path}] Her köşeye $R_{\min}$ (veya gerekirse
+    $R_{\min}|_{v_{\min}}$) yarıçaplı bir yay oturtur. Bir köşenin
+    başarısızlığı diğerlerinin kabul edilmiş yaylarını silmez.
+  \item[\code{final\_validate}] Tüm rotanın bağımsız son doğrulaması.
+\end{description}
+
+Kritik nokta: her adım, \emph{kendi ürettiği yeni geometriyi} yeniden
+örnekleyip aynı \code{Validator} ile doğrular. Segment doğrulaması
+(\code{Validator.segment\_ok}) şunları kontrol eder:
+\begin{align}
+  \left|\arcsin\frac{\Delta z}{\|P_1 - P_0\|}\right| &\leq \gamma_{\max}
+    &&\text{(uçuş yolu açısı)} \label{eq:val_gamma}\\
+  \max(z_0, z_1) &\leq h_{\text{ceil}} &&\text{(servis tavanı)} \\
+  z(t) &\geq T(x(t), y(t)) + c_v \quad \forall t &&\text{(arazi ayrımı)} \\
+  P_0 P_1 &\cap Z_{\text{inflated}} = \varnothing &&\text{(NFZ)}
+\end{align}
+Arazi ayrımı, segment boyunca \code{los\_sample\_step\_m} $= \SI{100}{\meter}$
+adımlarla örneklenerek kontrol edilir.
+
+Bu tasarımın ölçülen sonucu §\ref{sec:safety}'deki
+\SI{0}{\percent} ihlal oranıdır.
+
+% =====================================================================
+\section{Çevrimdışı Veri Üretim Hattı}
+% =====================================================================
+
+Bir bölge için bir kez çalıştırılan, beş aşamalı (Türkiye'ye özel üç ek
+aşamalı) zincir. Orkestratör: \code{scripts/prebuild\_area.py}.
+
+\begin{longtable}{@{}clll@{}}
+\toprule
+\textbf{\#} & \textbf{Betik} & \textbf{Girdi} & \textbf{Çıktı} \\
+\midrule
+\endhead
+1 & \code{offline.build\_store} & Copernicus GLO-90 DEM + bbox & \code{store\_v2.db} (SQLite CSR) \\
+2 & \code{build\_canonical\_terrain.py} & v2 store + DEM & \code{canonical\_terrain.bin} \\
+3 & \code{build\_resident.py} & v2 store & \code{resident.bin} (mmap) \\
+4 & \code{make\_resident\_sidecar\_from\_stats.py} & resident + manifest & \code{resident\_c\_shaped.json} \\
+5 & \code{build\_alt\_landmarks.py} & resident graf & \code{alt\_landmarks.npy} \\
+\midrule
+6 & \code{build\_portal\_graph.py} & resident & \code{turkey\_portal\_v1.json} \\
+7 & \code{build\_portal\_profiles.py} & portal graf & \code{turkey\_portal\_profiles\_v1.json} \\
+8 & \code{build\_macro\_profiles.py} & resident & \code{turkey\_macro\_profiles\_10km\_v1.json} \\
+\bottomrule
+\end{longtable}
+
+\subsection{Üretilen veri ölçeği (Türkiye)}
+
+\begin{center}
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Büyüklük} & \textbf{Değer} \\
+\midrule
+Bölge sınırları (WGS84) & $22{,}06^\circ$E--$46{,}72^\circ$E, $33{,}86^\circ$N--$43{,}36^\circ$N \\
+Karo sayısı & \num{840} \\
+Toplam düğüm & \num{31288908} \\
+Toplam yönlü kenar & \num{1596699426} \\
+Resident ikili dosya & \SI{13.11}{\gibibyte} \\
+Kafes adımı / karo boyutu & \SI{500}{\meter} / \SI{50}{\kilo\meter} \\
+İrtifa katmanları & 4 (\SIrange{1500}{3000}{\meter}, \SI{500}{\meter} adım) \\
+DEM sürümü & COP90-global-2026-07-16 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Kenar/düğüm oranı $\approx 51$ --- 16 yönlü katman-içi komşuluk artı
+katmanlar-arası tırmanış/iniş ofsetlerinin beklenen sonucu.
+
+% =====================================================================
+\section{Deneysel Sonuçlar}
+% =====================================================================
+
+\begin{quote}\small
+\textbf{Ölçüm ortamı.} Windows 11, Python 3.14, Numba JIT etkin,
+üretim varsayılanları (\code{SkyPath\_SEARCH\_MODE=tile\_native},
+\code{SkyPath\_ASTAR\_EPSILON=1.3}). Tüm ölçümler 25.07.2026'da bu rapor
+yazılırken çalıştırılmıştır.
+\end{quote}
+
+\subsection{Otomatik test paketleri}
+
+\begin{center}
+\begin{tabular}{@{}llc@{}}
+\toprule
+\textbf{Paket} & \textbf{Komut} & \textbf{Sonuç} \\
+\midrule
+\code{skypath} çekirdeği & \code{pytest tests -q} & \textbf{140 / 140} \\
+\code{kinematik} simülasyonu & \code{pytest .../kinematik -q} & \textbf{97 / 100} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Kinematik paketindeki 3 başarısızlık (\code{test\_global\_route.py}:
+\code{test\_same\_region\_is\_rejected},
+\code{test\_cross\_region\_boundary\_hop\_is\_ready},
+\code{test\_cross\_region\_wall\_formation\_end\_to\_end\_is\_ready})
+bu ortamdaki bölge-katalog artifact durumundan kaynaklanır. İlgisiz tüm
+değişiklikler geri alınıp testler yeniden çalıştırılarak aynı üç
+başarısızlığın tekrar ürediği doğrulanmıştır --- kod regresyonu değil,
+ortam/artifact bağımlılığıdır.
+
+\subsection{Gecikme ölçümü: soğuk ve ısınmış}
+\label{sec:latency}
+
+\code{scripts/report\_latency\_bench.py} ile 15 rastgele görev (sabit
+tohumlu, kısa/orta/uzun mesafe). COLD: ilk planlama, karo bağlamı yeniden
+kurulur. WARM: aynı serviste hedef $\sim$\SI{2}{\kilo\meter} kaydırılıp
+tekrar planlanır (\code{reused\_superset} yolu).
+
+\begin{center}
+\begin{tabular}{@{}llrrrr@{}}
+\toprule
+\textbf{Grup} & \textbf{Durum} & \textbf{n} & \textbf{p50 [s]} & \textbf{p90 [s]} & \textbf{p99 [s]} \\
+\midrule
+Kısa  & soğuk   & 5 & $0{,}0798$ & $3{,}1039$ & $4{,}8807$ \\
+Kısa  & ısınmış & 5 & $0{,}0133$ & $0{,}0356$ & $0{,}0460$ \\
+Orta  & soğuk   & 4 & $0{,}0991$ & $0{,}1434$ & $0{,}1538$ \\
+Orta  & ısınmış & 4 & $0{,}0258$ & $0{,}0298$ & $0{,}0306$ \\
+Uzun  & soğuk   & 5 & $0{,}2280$ & $0{,}4236$ & $0{,}4791$ \\
+Uzun  & ısınmış & 5 & $0{,}0618$ & $0{,}0888$ & $0{,}0960$ \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Kısa grubun p90/p99'unun yüksek olması, ilk görevin Numba JIT derleme
+maliyetini (tek seferlik, $\sim$\SI{5}{\second}) taşımasındandır; p50
+değerleri gerçek çalışma performansını yansıtır. Isınmış durumda tüm
+gruplarda p99 $< \SI{0.1}{\second}$'dir.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.86\textwidth]{gorseller/latency_vs_distance.png}
+\caption{Rota mesafesine karşı planlama gecikmesi (soğuk ve ısınmış).
+Ham veri: \code{results/csv/latency\_tasks.csv}.}
+\label{fig:latency}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.86\textwidth]{gorseller/latency_cold_breakdown.png}
+\caption{Soğuk başlangıç faz kırılımı (merged mod). CSR birleştirme
+maliyetinin baskınlığı, tile-native yolun varlık gerekçesidir.}
+\label{fig:breakdown}
+\end{figure}
+
+\subsection{Ağırlıklı A\textsuperscript{*} etkisi}
+\label{sec:eps}
+
+Aynı \code{PlannerService} örneği üzerinde, aynı sorgu (İstanbul
+$\rightarrow$ Hakkari, $\sim$\SI{1351}{\kilo\meter}) iki $\varepsilon$
+değeriyle ölçüldü:
+
+\begin{center}
+\begin{tabular}{@{}lrrrr@{}}
+\toprule
+\textbf{Mod} & \textbf{$t_{A^*}$ soğuk [s]} & \textbf{$t_{A^*}$ ısınmış [s]} & \textbf{Genişletilen düğüm} & \textbf{Rota [km]} \\
+\midrule
+$\varepsilon = 1{,}0$ (optimal) & $4{,}929$ & $3{,}573$ & \num{2076056} & $1362{,}5$ \\
+$\varepsilon = 1{,}3$ (üretim)  & $0{,}911$ & $\mathbf{0{,}031}$ & \num{2164} & $1351{,}1$ \\
+\midrule
+\textbf{Kazanç} & $5{,}4\times$ & $\mathbf{115\times}$ & $\mathbf{959\times}$ & --- \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Bu, Denklem~\eqref{eq:weighted}'in pratikteki etkisidir: $\varepsilon$'un
+$1{,}0 \to 1{,}3$'e çıkarılması genişletilen düğüm sayısını $959$ kat
+azaltmış, ısınmış A\textsuperscript{*} süresini \SI{31}{\milli\second}'ye
+indirmiştir. Teorik $\varepsilon$-suboptimallik garantisi
+($\leq 30\%$ kötüleşme) karşısında ölçülen gerçek rota farkı yalnızca
+$-0{,}84\%$'tür (\num{1362.5} vs \num{1351.1} km; ağırlıklı sürüm daha
+kısa çıkmıştır çünkü metrik enerjidir, mesafe değil).
+
+\subsection{Başarı oranı ve güvenlik doğrulaması}
+\label{sec:safety}
+
+\code{scripts/report\_success\_safety\_bench.py} ile 20 rastgele görev
+(bir kısmı yoğun/seyrek NFZ içeren):
+
+\begin{center}
+\begin{tabular}{@{}lrr@{}}
+\toprule
+\textbf{Metrik} & \textbf{Sayı} & \textbf{Oran} \\
+\midrule
+Toplam görev & 20 & \SI{100}{\percent} \\
+READY (rota üretildi) & 17 & \SI{85}{\percent} \\
+FAILED & 3 & \SI{15}{\percent} \\
+\quad $\hookrightarrow$ \code{endpoint\_nopath} & 3 & \SI{15}{\percent} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Üç başarısızlığın tamamı \code{endpoint\_nopath} kategorisindedir: rastgele
+üretilen başlangıç/hedef noktasının kendisi Denklem~\eqref{eq:node_exists}
+koşulunu sağlamamaktadır (arazi/tavan/zone ihlali). Sistem bunları
+\emph{doğru şekilde} reddetmiştir --- bu bir hata değil, beklenen güvenlik
+davranışıdır.
+
+\paragraph{En kritik sonuç --- bağımsız yeniden doğrulama.}
+
+\begin{center}
+\begin{tabular}{@{}rrrr@{}}
+\toprule
+\textbf{Kontrol edilen rota} & \textbf{İhlalli rota} & \textbf{İhlal oranı} & \textbf{Kontrol edilen segment/yay} \\
+\midrule
+17 & $\mathbf{0}$ & $\mathbf{\SI{0.0}{\percent}}$ & 113 \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Kabul edilen 17 rotanın tamamı, 113 segment/yay üzerinde yapılan bağımsız
+son doğrulamadan sıfır ihlalle geçmiştir. Bu, §\ref{sec:validation}'deki
+katmanlı doğrulama zincirinin --- özellikle kısaltma ve fillet adımlarının
+güvenlik garantisini bozmadığının --- doğrudan deneysel kanıtıdır.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.62\textwidth]{gorseller/failure_reasons.png}
+\caption{Başarısızlık nedenlerinin dağılımı. Tüm başarısızlıklar geçersiz
+uç nokta kaynaklıdır; algoritma kaynaklı başarısızlık yoktur.}
+\label{fig:failures}
+\end{figure}
+
+\subsection{Uçtan uca örnek: İstanbul $\rightarrow$ Konya}
+\label{sec:ornek}
+
+\code{manual\_pipeline/run\_pipeline.py} ile gerçek bir rota üretildi:
+
+\begin{lstlisting}[language=bash]
+py -3.14 manual_pipeline/run_pipeline.py \
+    --start 41.0082 28.9784 1200 --goal 37.8746 32.4932 1200 \
+    --ceiling 3000 --fast
+\end{lstlisting}
+
+\begin{center}
+\begin{tabular}{@{}lr@{}}
+\toprule
+\textbf{Büyüklük} & \textbf{Değer} \\
+\midrule
+Durum & \code{READY} \\
+Rota uzunluğu & \SI{461.21}{\kilo\meter} \\
+Doğrudan mesafeye oran & $1{,}0008$ \\
+Toplam enerji & \SI{1.381e9}{\joule} \\
+Segment sayısı & 8 (6 doğru + 2 yay) \\
+Yay yarıçapı & \SI{229.039}{\meter} $\equiv R_{\min}$ (Denk.~\eqref{eq:rmin}) \\
+Yüklenen karo & 28 \\
+Genişletilen düğüm & \num{2096} \\
+$\varepsilon$ & $1{,}05$ \\
+\midrule
+Toplam süre & \SI{2.360}{\second} \\
+\quad soğuk yükleme & \SI{0.218}{\second} \\
+\quad uç nokta bağlama & \SI{0.833}{\second} \\
+\quad A\textsuperscript{*} & \SI{1.175}{\second} \\
+\quad gate + kısaltma + fillet & \SI{0.113}{\second} \\
+\quad son doğrulama & \SI{0.0007}{\second} \\
+\bottomrule
+\end{tabular}
+\end{center}
+
+Rotanın doğrudan mesafeye oranının $1{,}0008$ olması, planlayıcının arazi
+ve kinematik kısıtları sağlarken neredeyse düz bir hat üretebildiğini
+gösterir. İrtifa profili $1200 \to 1500 \to 2000 \to \SI{1200}{\meter}$
+şeklinde değişmektedir --- kafes katmanları arasında
+Denklem~\eqref{eq:climb_offset}'i sağlayan geçişler.
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{gorseller/istanbul_konya_route_map.png}
+\caption{İstanbul $\rightarrow$ Konya rotası, arazi yükseklik haritası
+üzerine bindirilmiş. Renk skalası DEM yüksekliğini, çizgi nihai
+(attach $\rightarrow$ A\textsuperscript{*} $\rightarrow$ postprocess sonrası)
+rota geometrisini gösterir.}
+\label{fig:route}
+\end{figure}
+
+\begin{figure}[htbp]
+\centering
+\includegraphics[width=0.92\textwidth]{gorseller/istanbul_konya_flight_profile.png}
+\caption{Aynı rotanın düşey profili: arazi kesiti, uçuş irtifası ve
+\SI{100}{\meter}'lik düşey ayrım payı (Denk.~\eqref{eq:node_exists}).}
+\label{fig:profile}
+\end{figure}
+
+% =====================================================================
+\section{Tartışma}
+% =====================================================================
+
+\subsection{Mimari kararların değerlendirmesi}
+
+\paragraph{Hızlı yol + kanıtlanmış yedek.}
+Tile-native çekirdek, birleştirme maliyetini tamamen ortadan kaldırarak
+§\ref{sec:latency}'deki gecikme rakamlarını mümkün kılmıştır. Ancak yeni ve
+görece az test edilmiş bir kodun tek başına üretim yolu olması risklidir.
+``Önce hızlıyı dene, istisnada kanıtlanmışa düş'' deseni, bu riski
+sıfırlarken hız kazancını korumuştur. İki yolun eşdeğerliği testlerle
+sabitlendiği için bu bir teknik borç değil, kalıcı bir güvenlik ağıdır.
+
+\paragraph{Negatif sonucun değeri.}
+CCH'nin reddedilmesi (§\ref{sec:cch}) bir başarısızlık değil, erken ve
+ucuz bir ölçüm kararıdır. Literatürde standart kabul edilen bir tekniğin,
+problem yapısı (düzenli 3B kafes, yüksek treewidth) nedeniyle işe
+yaramayabileceğini göstermesi açısından tekrar üretilebilir bir bulgudur.
+
+\paragraph{Shadow mode disiplini.}
+Makro/portal hiyerarşileri kodda hazır ve test edilebilir durumdadır ancak
+ölçülen fayda sağlamadıkları için etkin değildirler. Bu, ``çalışıyor gibi
+görünen ama kanıtlanmamış'' bir optimizasyonun üretime sızmasını engelleyen
+bilinçli bir uygulamadır.
+
+\subsection{Bilinen sınırlamalar}
+
+\begin{enumerate}
+  \item \textbf{Bağımlılık manifestosu yok.} Depoda \code{requirements.txt}
+        veya \code{pyproject.toml} bulunmamaktadır; bağımlılıklar
+        (\code{numpy}, \code{scipy}, \code{shapely}, \code{pyproj},
+        \code{numba}, \code{fastapi}, \code{uvicorn}, \code{matplotlib})
+        ayrıca kurulmalıdır.
+  \item \textbf{Yarı-durağan fizik modeli.} Denklem~\eqref{eq:aoa}, hücum
+        açısının her adımda \emph{anında} kurulduğunu varsayar; gerçek
+        pitch-rate/atalet dinamiği ve gövdeye özgü $C_{L_0}$ modellenmez.
+  \item \textbf{Sabit hız varsayımı (planlayıcı).}
+        Denklem~\eqref{eq:edge_cost} enerjiyi $v_c$ sabit seyir hızında
+        fiyatlar; hız optimizasyonu arama uzayının bir boyutu değildir.
+  \item \textbf{Portal/makro hattı Türkiye'ye özeldir} (aşamalar 6--8);
+        diğer bölgeler için genelleştirilmemiştir.
+  \item \textbf{Üç kinematik testi bu ortamda başarısızdır} (§6.1) ---
+        bölge-katalog artifact bağımlılığı araştırılmalıdır.
+\end{enumerate}
+
+% =====================================================================
+\section{Sonuç}
+% =====================================================================
+
+Bu çalışmada, ülke ölçeğinde (\num{31288908} düğüm, \num{1596699426}
+kenar) bir 3B arama uzayında, arazi takibi, uçuşa yasak bölge kaçınması ve
+sabit-kanat kinematik kısıtları altında enerji-optimal rota üreten bir
+sistem geliştirilmiş ve ölçülmüştür. Başlıca sonuçlar:
+
+\begin{itemize}
+  \item Isınmış durumda \SI{1351}{\kilo\meter}'lik bir rota için
+        A\textsuperscript{*} süresi \SI{31}{\milli\second}; tüm mesafe
+        gruplarında ısınmış p99 $< \SI{0.1}{\second}$.
+  \item Ağırlıklı A\textsuperscript{*} ($\varepsilon = 1{,}3$) ile
+        genişletilen düğüm sayısında $959\times$ azalma; ölçülen rota
+        kalitesi kaybı ihmal edilebilir düzeyde.
+  \item Kabul edilen 17 rotanın 113 segment/yayında
+        \textbf{sıfır güvenlik ihlali} --- katmanlı doğrulama zincirinin
+        deneysel doğrulaması.
+  \item Merge'siz (tile-native) arama ile soğuk başlangıç maliyetinin
+        baskın bileşeninin ortadan kaldırılması.
+\end{itemize}
+
+\subsection*{Önerilen sonraki adımlar}
+
+\begin{enumerate}
+  \item \code{requirements.txt} / \code{pyproject.toml} eklenmesi
+        (sürüm sabitlemeli).
+  \item \code{test\_global\_route.py}'deki üç testin ortam bağımlılığının
+        giderilmesi.
+  \item Makro/portal hiyerarşisinin daha geniş bir korpus üzerinde
+        ölçülmesi; fayda kanıtlanırsa ``active'' moda alınması.
+  \item Enerji modelinin hız boyutunda genişletilmesi (değişken $v$ ile
+        arama), Denklem~\eqref{eq:edge_cost}'in sabit-$v_c$ varsayımının
+        kaldırılması.
+  \item Portal/makro üretim hattının (aşama 6--8) bölge-bağımsız hâle
+        getirilmesi.
+\end{enumerate}
+
+\vspace{1em}
+\begin{center}\rule{0.4\textwidth}{0.4pt}\end{center}
+\vspace{0.5em}
+
+\noindent\small
+\textbf{Ek dokümantasyon.} Mimari ayrıntı: \code{docs/MIMARI.md}.
+Kurulum ve veri hattı komutları: \code{docs/KURULUM.md}.
+API referansı: \code{docs/API.md}.
+Algoritma açıklamaları: \code{docs/ALGORITMALAR.md}.
+Kronolojik geliştirme kaydı: \code{PROGRESS.md} ve \code{docs/history/}.
+
+\end{document}

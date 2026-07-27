@@ -1,0 +1,137 @@
+// hooks/usePointerActions.js
+// Always-on map actions: right-click cancel/details, middle-click commands,
+// middle-drag panning. (Hedef/Yer İşareti Go-to butonları eskiden burada
+// hover ile tetikleniyordu — sürekli fare-konumu izleme + eşik civarında
+// titreme sorunluydu, TIKLAMA tabanlı bir modele taşındı; bkz.
+// useLeftClickTool.js#handleEntityClick ve useMapInteractions.js#clickedTargetId.)
+
+import { useEffect } from "react";
+import * as Cesium from "cesium";
+import { pickGroundLatLng, classifyEntityId } from "../engine/cesiumInteraction.js";
+
+const DOUBLE_CLICK_MS = 350;
+const DOUBLE_CLICK_PX = 12;
+const DRAG_THRESHOLD_PX = 4;
+
+function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
+  const currentGroundPoint = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
+  if (!currentGroundPoint) return;
+
+  const rotationAxis = Cesium.Cartesian3.cross(currentGroundPoint, anchor, new Cesium.Cartesian3());
+  if (Cesium.Cartesian3.magnitude(rotationAxis) < Cesium.Math.EPSILON10) return;
+
+  Cesium.Cartesian3.normalize(rotationAxis, rotationAxis);
+  const angle = Cesium.Cartesian3.angleBetween(currentGroundPoint, anchor);
+  const rotation = Cesium.Matrix3.fromQuaternion(Cesium.Quaternion.fromAxisAngle(rotationAxis, angle));
+
+  viewer.camera.position = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.position, new Cesium.Cartesian3());
+  viewer.camera.direction = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.direction, new Cesium.Cartesian3());
+  viewer.camera.up = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.up, new Cesium.Cartesian3());
+  viewer.camera.right = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.right, new Cesium.Cartesian3());
+}
+
+export function usePointerActions({
+  viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
+  onCancelToolRef, onOpenContextMenuRef, setGcsClass,
+}) {
+  useEffect(() => {
+    if (!viewer) return;
+
+    const canvas = viewer.scene.canvas;
+    const screenSpaceHandler = new Cesium.ScreenSpaceEventHandler(canvas);
+
+    const suppressContextMenu = (event) => event.preventDefault();
+    canvas.addEventListener("contextmenu", suppressContextMenu);
+
+    const pan = { down: null, anchor: null, dragging: false };
+    let singleClickTimer = null;
+    let lastClick = null;
+
+    const clearPendingSingleClick = () => {
+      if (!singleClickTimer) return;
+      clearTimeout(singleClickTimer);
+      singleClickTimer = null;
+    };
+
+    const resetPan = () => {
+      pan.down = null;
+      pan.anchor = null;
+      pan.dragging = false;
+      setGcsClass("");
+    };
+
+    const finishMiddleClick = (position) => {
+      const now = performance.now();
+      const isDoubleClick = lastClick &&
+        now - lastClick.time < DOUBLE_CLICK_MS &&
+        Math.hypot(position.x - lastClick.pos.x, position.y - lastClick.pos.y) < DOUBLE_CLICK_PX;
+
+      if (isDoubleClick) {
+        clearPendingSingleClick();
+        lastClick = null;
+        const latLng = pickGroundLatLng(viewer, position);
+        if (latLng) onOpenContextMenuRef.current(position, latLng);
+        return;
+      }
+
+      lastClick = { pos: position, time: now };
+      singleClickTimer = setTimeout(() => {
+        singleClickTimer = null;
+        const latLng = pickGroundLatLng(viewer, position);
+        if (latLng) onTargetRef.current(latLng);
+      }, DOUBLE_CLICK_MS);
+    };
+
+    screenSpaceHandler.setInputAction((event) => {
+      const picked = viewer.scene.pick(event.position);
+      const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
+
+      if (hit?.kind === "target") {
+        onSelectTargetRef.current(hit.rawId);
+        return;
+      }
+
+      if (hit?.kind === "measurement") {
+        onMeasurementContextRef.current(hit.rawId, event.position);
+        return;
+      }
+
+      onCancelToolRef.current();
+    }, Cesium.ScreenSpaceEventType.RIGHT_CLICK);
+
+    screenSpaceHandler.setInputAction((event) => {
+      pan.down = { x: event.position.x, y: event.position.y };
+      pan.anchor = viewer.camera.pickEllipsoid(event.position, viewer.scene.globe.ellipsoid);
+      pan.dragging = false;
+    }, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
+
+    screenSpaceHandler.setInputAction((event) => {
+      if (!pan.down) return;
+      const distanceFromDown = Math.hypot(event.endPosition.x - pan.down.x, event.endPosition.y - pan.down.y);
+      if (!pan.dragging && distanceFromDown < DRAG_THRESHOLD_PX) return;
+
+      if (!pan.dragging) {
+        clearPendingSingleClick();
+        lastClick = null;
+        pan.dragging = true;
+        setGcsClass("pan-active");
+      }
+
+      if (pan.anchor) rotateCameraToKeepGroundAnchor(viewer, pan.anchor, event.endPosition);
+    }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
+
+    screenSpaceHandler.setInputAction((event) => {
+      const wasDragging = pan.dragging;
+      resetPan();
+      if (wasDragging) return;
+      finishMiddleClick({ x: event.position.x, y: event.position.y });
+    }, Cesium.ScreenSpaceEventType.MIDDLE_UP);
+
+    return () => {
+      screenSpaceHandler.destroy();
+      canvas.removeEventListener("contextmenu", suppressContextMenu);
+      clearPendingSingleClick();
+      resetPan();
+    };
+  }, [viewer, setGcsClass]);
+}

@@ -1,0 +1,84 @@
+// components/SwarmCentroidLayer.jsx
+// Seçili HA'ların içinde bulunduğu her BENZERSİZ sürünün ağırlık merkezini
+// (centroid — bkz. engine/swarmMath.js) haritada küçük bir "+" işaretiyle
+// gösterir. DivePredictionLayer.jsx ile AYNI imperatif desen (React hiçbir
+// zaman entity reconcile etmez, engine.subscribe ile her tick mutasyon) —
+// AMA ayrı bir aç/kapa toggle'ı YOK: seçim varken otomatik görünür/kaybolur
+// (kullanıcının "seçildiğinde göstereceğiz" ifadesiyle tutarlı).
+
+import { useEffect, useRef } from "react";
+import * as Cesium from "cesium";
+import { computeSwarmCentroid } from "../engine/swarmMath.js";
+import { latLngToCartesian } from "../engine/cesiumInteraction.js";
+
+const CENTROID_COLOR = Cesium.Color.fromCssColorString("#ffd23f");
+
+export default function SwarmCentroidLayer({ viewer, engine, selection }) {
+  const entitiesBySwarmRef = useRef(new Map()); // swarmId -> Cesium.Entity
+
+  useEffect(() => {
+    if (!viewer) return;
+
+    const removeEntity = (swarmId) => {
+      const entity = entitiesBySwarmRef.current.get(swarmId);
+      if (!entity) return;
+      // Destroy edilmiş viewer'da .entities erişimi fırlatır (unmount cleanup
+      // buradan da geçer — bkz. useCameraTiltControl.js'teki aynı koruma).
+      if (!viewer.isDestroyed()) viewer.entities.remove(entity);
+      entitiesBySwarmRef.current.delete(swarmId);
+    };
+
+    const applyFrame = () => {
+      const selected = selection.selectedRef.current;
+      const swarmIds = new Set();
+      for (const ac of engine.acRef.current) {
+        if (ac?.swarmId != null && selected.has(ac.id)) swarmIds.add(ac.swarmId);
+      }
+
+      swarmIds.forEach(swarmId => {
+        const centroid = computeSwarmCentroid(engine.acRef.current, swarmId);
+        if (!centroid) { removeEntity(swarmId); return; }
+        const pos = latLngToCartesian(centroid);
+
+        let entity = entitiesBySwarmRef.current.get(swarmId);
+        if (!entity) {
+          entity = viewer.entities.add({
+            id: `swarmcentroid-${swarmId}`,
+            position: pos,
+            point: {
+              pixelSize: 16,
+              color: Cesium.Color.TRANSPARENT,
+              outlineColor: CENTROID_COLOR,
+              outlineWidth: 2,
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            },
+            label: {
+              text: `+ SWARM-${swarmId} Center of Mass`,
+              font: "600 11px sans-serif",
+              fillColor: CENTROID_COLOR,
+              pixelOffset: new Cesium.Cartesian2(0, -16),
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            },
+          });
+          entitiesBySwarmRef.current.set(swarmId, entity);
+        } else {
+          entity.position = pos;
+        }
+      });
+
+      // Artık seçimde temsil edilmeyen sürülerin işaretini kaldır.
+      Array.from(entitiesBySwarmRef.current.keys()).forEach(swarmId => {
+        if (!swarmIds.has(swarmId)) removeEntity(swarmId);
+      });
+    };
+
+    const unsub = engine.subscribe(applyFrame);
+    applyFrame();
+    return () => {
+      unsub();
+      Array.from(entitiesBySwarmRef.current.keys()).forEach(removeEntity);
+    };
+  }, [viewer, engine, selection]);
+
+  return null;
+}

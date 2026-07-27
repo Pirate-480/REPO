@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+numpy
+scipy
+shapely
+pyproj
+pandas
+pymavlink
+matplotlib
+numba
