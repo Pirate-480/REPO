@@ -33,6 +33,20 @@
     Also start a fake MAVLink vehicle for the gateway to talk to. Implies
     -Gateway.
 
+.PARAMETER BackendPorts
+    One kinematik backend window per port listed (default: just 8000, the
+    single-instance behavior this script has always had). Every instance
+    shares the same repo-relative database/graph_db.db - the tile store is
+    read-only at request time (writes only ever happen from the offline
+    build script), so several instances reading it concurrently is safe,
+    no per-instance copy needed. Each instance still spawns its own
+    ProcessPoolExecutor worker pool (PLANNING_POOL_WORKERS, default 2), so
+    running N instances multiplies worker RAM - this is meant for process
+    isolation between fleets (one fleet's backend crashing/restarting
+    doesn't affect another's active missions), not as the first thing to
+    reach for if the actual goal is just "plan two fleets at once", which
+    already works today within a single instance's worker pool.
+
 .EXAMPLE
     .\dev.ps1
     Starts backend + frontend only (the default, mock telemetry engine).
@@ -43,6 +57,15 @@
     VITE_MAVLINK_COMMANDS_ENABLED=true in Code/frontend/.env.local to drive
     real MAVLink commands through it.
 
+.EXAMPLE
+    .\dev.ps1 -BackendPorts 8000,8001
+    Starts two independent kinematik backend instances (each with its own
+    worker pool, sharing one read-only tile store) plus the frontend - point
+    a fleet at whichever port it should isolate to (see Code/frontend/
+    .env.local's VITE_BACKEND_API_URL/VITE_BACKEND_WS_URL - one build talks
+    to one base URL, so a second instance needs its own frontend build/env
+    or a manual base-URL override until per-fleet routing exists).
+
 .NOTES
     If PowerShell blocks running this script (execution policy), invoke it
     with a per-call bypass instead of changing your system policy:
@@ -50,7 +73,8 @@
 #>
 param(
     [switch]$Gateway,
-    [switch]$FakeVehicle
+    [switch]$FakeVehicle,
+    [int[]]$BackendPorts = @(8000)
 )
 
 $ErrorActionPreference = "Stop"
@@ -138,10 +162,13 @@ if ($Gateway) {
     }
 }
 
-Write-Host "Starting kinematik backend on http://127.0.0.1:8000 ..."
-Stop-ProcessOnPort -Port 8000
-Start-DevWindow -Title "kinematik backend" -WorkingDirectory (Join-Path $root "Code\backend\kinematik") `
-    -Command "..\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000"
+foreach ($port in $BackendPorts) {
+    Write-Host "Starting kinematik backend on http://127.0.0.1:$port ..."
+    Stop-ProcessOnPort -Port $port
+    $title = if ($BackendPorts.Count -gt 1) { "kinematik backend ($port)" } else { "kinematik backend" }
+    Start-DevWindow -Title $title -WorkingDirectory (Join-Path $root "Code\backend\kinematik") `
+        -Command "..\.venv\Scripts\python.exe -m uvicorn main:app --reload --port $port"
+}
 
 Write-Host "Starting frontend dev server ..."
 Stop-ProcessOnPort -Port 5173
@@ -164,6 +191,6 @@ if ($FakeVehicle) {
 
 Write-Host ""
 Write-Host "All services started in separate windows - close a window (or Ctrl+C inside it) to stop that service."
-Write-Host "  Backend:  http://127.0.0.1:8000/health"
+foreach ($port in $BackendPorts) { Write-Host "  Backend:  http://127.0.0.1:$port/health" }
 Write-Host "  Frontend: http://localhost:5173"
 if ($Gateway) { Write-Host "  Gateway:  http://127.0.0.1:8765/health" }

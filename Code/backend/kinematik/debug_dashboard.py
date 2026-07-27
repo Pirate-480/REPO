@@ -218,8 +218,20 @@ function renderMapSVG(m) {
     svg += `<polygon points="${d}" fill="#ff3b55" fill-opacity="0.12" stroke="#ff3b55" stroke-width="1.5" stroke-dasharray="4,3"/>`;
   });
 
-  if (m.start && m.goal) {
-    svg += `<line x1="${px(m.start.lon)}" y1="${py(m.start.lat)}" x2="${px(m.goal.lon)}" y2="${py(m.goal.lat)}" stroke="#3a4256" stroke-width="1" stroke-dasharray="2,3"/>`;
+  // Requested route, IN ORDER (start -> waypoints as given in the request ->
+  // goal) — previously this only drew a single straight start-goal line and
+  // left every waypoint as an unconnected dot, which for a many-waypoint
+  // mission (see the wp=11/wp=20 examples this was reported against) just
+  // looks like scattered noise instead of a route. This is the REQUESTED
+  // via-point order, not the obstacle-avoiding path the planner actually
+  // solves (that geometry isn't in this row — see the note in the legend).
+  const routePts = [];
+  if (m.start) routePts.push(m.start);
+  (m.waypoints || []).forEach(wp => routePts.push(wp));
+  if (m.goal) routePts.push(m.goal);
+  if (routePts.length >= 2) {
+    const d = routePts.map(p => `${px(p.lon)},${py(p.lat)}`).join(" ");
+    svg += `<polyline points="${d}" fill="none" stroke="#8ab4f8" stroke-width="1.5" stroke-dasharray="5,4"/>`;
   }
 
   failSegments.forEach(seg => {
@@ -234,13 +246,17 @@ function renderMapSVG(m) {
 
   if (m.start) svg += `<circle cx="${px(m.start.lon)}" cy="${py(m.start.lat)}" r="6" fill="#4ade80" stroke="#0b0e14" stroke-width="1.5"/>`;
   if (m.goal) svg += `<circle cx="${px(m.goal.lon)}" cy="${py(m.goal.lat)}" r="6" fill="#f87171" stroke="#0b0e14" stroke-width="1.5"/>`;
-  (m.waypoints || []).forEach(wp => svg += `<circle cx="${px(wp.lon)}" cy="${py(wp.lat)}" r="4" fill="#8ab4f8" stroke="#0b0e14" stroke-width="1"/>`);
+  (m.waypoints || []).forEach((wp, i) => {
+    svg += `<circle cx="${px(wp.lon)}" cy="${py(wp.lat)}" r="4" fill="#8ab4f8" stroke="#0b0e14" stroke-width="1"/>`;
+    svg += `<text x="${px(wp.lon) + 6}" y="${py(wp.lat) - 6}" fill="#8ab4f8" font-size="8">${i + 1}</text>`;
+  });
 
   svg += "</svg>";
   return `<div class="mapwrap">${svg}
     <div class="maplegend">
       <span><i class="dot" style="background:#4ade80"></i>Start</span>
       <span><i class="dot" style="background:#f87171"></i>Goal</span>
+      <span><i class="dot" style="background:#8ab4f8"></i>Requested route order (straight-line — not the obstacle-avoiding path actually flown)</span>
       ${zoneRings.length ? '<span><i class="dot" style="background:#ff3b55"></i>Restricted zone</span>' : ""}
       ${failSegments.length ? '<span><i class="dot" style="background:#f59e0b"></i>Failure point (climb/collision)</span>' : ""}
     </div>
@@ -536,12 +552,19 @@ async function refresh() {
     // (see /debug/architecture's cache note for why there is no single number).
     const gc = m.route_cache_stats && m.route_cache_stats.assembled_graph_cache;
     const cacheLabel = gc ? ` · graph-cache ${gc.hits_total}h/${gc.misses_total}m` : "";
+    // corridor_widening: how many legs needed A* to retry with a wider
+    // search corridor (bkz. state.py#mission_corridor_widening) — 0 legs
+    // widened is the common/fast case, so this label only appears when it
+    // actually happened (a route that took longer than usual to find).
+    const cw = m.corridor_widening;
+    const wideningLabel = cw && cw.legs_widened > 0
+      ? ` · corridor widened (${cw.legs_widened}/${cw.total_legs} legs, max ${cw.max_widening_count}x)` : "";
     return `<details class="mission" data-id="${m.mission_id}" ${openAttr}>
       <summary>
         <span class="id-row"><span class="id">${m.mission_id}</span>${copyBtnHtml(m.mission_id, "")}</span>
         <span class="status ${statusClass(m.status)}">${m.status}</span>
         ${alarmBadgeHtml(m.alarm_count, m.alarm_max_severity)}
-        <span class="meta">${t} · N=${m.N} · ${m.formation} · wp=${m.waypoints.length}${m.restricted_areas ? " · restricted zones=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ORBIT r=" + m.orbit_radius_m + "m" : ""} · request=${reqSize}${routeSize ? " · route packet=" + routeSize : ""}${durationLabel ? " · planning time=" + durationLabel : ""}${cacheLabel}</span>
+        <span class="meta">${t} · N=${m.N} · ${m.formation} · wp=${m.waypoints.length}${m.restricted_areas ? " · restricted zones=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ORBIT r=" + m.orbit_radius_m + "m" : ""} · request=${reqSize}${routeSize ? " · route packet=" + routeSize : ""}${durationLabel ? " · planning time=" + durationLabel : ""}${cacheLabel}${wideningLabel}</span>
         <a class="detail-link" href="/debug/missions/${m.mission_id}" onclick="event.stopPropagation()" title="Open this mission's own page: full JSON, map, packets, physics, alarms &amp; metrics all in one place">Open Detail Page ↗</a>
       </summary>
       ${renderMapSVG(m)}
@@ -643,6 +666,8 @@ DEBUG_MISSION_DETAIL_HTML = """<!doctype html>
 <div class="section" id="cache-section">
   <h2>Route Planner Cache (this mission's worker)<span id="cache-copy" class="section-copy"></span></h2>
   <div id="cache-body"><div id="empty">Loading…</div></div>
+  <h3 style="margin-top:14px;">Corridor Widening</h3>
+  <div id="widening-body"><div id="empty">Loading…</div></div>
 </div>
 
 <div class="section" id="raw-section">
@@ -766,8 +791,18 @@ function renderMapSVG(m) {
     const d = ring.map(p => `${px(p.lon)},${py(p.lat)}`).join(" ");
     svg += `<polygon points="${d}" fill="#ff3b55" fill-opacity="0.12" stroke="#ff3b55" stroke-width="1.5" stroke-dasharray="4,3"/>`;
   });
-  if (m.start && m.goal) {
-    svg += `<line x1="${px(m.start.lon)}" y1="${py(m.start.lat)}" x2="${px(m.goal.lon)}" y2="${py(m.goal.lat)}" stroke="#3a4256" stroke-width="1" stroke-dasharray="2,3"/>`;
+  // Requested route, IN ORDER (start -> waypoints as given in the request ->
+  // goal) — see the list-page copy of this function for why the old single
+  // straight start-goal line plus unconnected waypoint dots looked wrong for
+  // many-waypoint missions. Not the obstacle-avoiding path actually flown
+  // (that geometry isn't in this row).
+  const routePts = [];
+  if (m.start) routePts.push(m.start);
+  (m.waypoints || []).forEach(wp => routePts.push(wp));
+  if (m.goal) routePts.push(m.goal);
+  if (routePts.length >= 2) {
+    const d = routePts.map(p => `${px(p.lon)},${py(p.lat)}`).join(" ");
+    svg += `<polyline points="${d}" fill="none" stroke="#8ab4f8" stroke-width="1.5" stroke-dasharray="5,4"/>`;
   }
   failSegments.forEach(seg => {
     const color = seg.kind === "restricted_zone" ? "#ff3b55" : "#f59e0b";
@@ -778,12 +813,16 @@ function renderMapSVG(m) {
   });
   if (m.start) svg += `<circle cx="${px(m.start.lon)}" cy="${py(m.start.lat)}" r="6" fill="#4ade80" stroke="#0b0e14" stroke-width="1.5"/>`;
   if (m.goal) svg += `<circle cx="${px(m.goal.lon)}" cy="${py(m.goal.lat)}" r="6" fill="#f87171" stroke="#0b0e14" stroke-width="1.5"/>`;
-  (m.waypoints || []).forEach(wp => svg += `<circle cx="${px(wp.lon)}" cy="${py(wp.lat)}" r="4" fill="#8ab4f8" stroke="#0b0e14" stroke-width="1"/>`);
+  (m.waypoints || []).forEach((wp, i) => {
+    svg += `<circle cx="${px(wp.lon)}" cy="${py(wp.lat)}" r="4" fill="#8ab4f8" stroke="#0b0e14" stroke-width="1"/>`;
+    svg += `<text x="${px(wp.lon) + 6}" y="${py(wp.lat) - 6}" fill="#8ab4f8" font-size="8">${i + 1}</text>`;
+  });
   svg += "</svg>";
   return `<div class="mapwrap">${svg}
     <div class="maplegend">
       <span><i class="dot" style="background:#4ade80"></i>Start</span>
       <span><i class="dot" style="background:#f87171"></i>Goal</span>
+      <span><i class="dot" style="background:#8ab4f8"></i>Requested route order (straight-line — not the obstacle-avoiding path actually flown)</span>
       ${zoneRings.length ? '<span><i class="dot" style="background:#ff3b55"></i>Restricted zone</span>' : ""}
       ${failSegments.length ? '<span><i class="dot" style="background:#f59e0b"></i>Failure point (climb/collision)</span>' : ""}
     </div>
@@ -812,7 +851,7 @@ async function loadOverview() {
   document.getElementById("overview-body").innerHTML = `
     <div class="meta">${t} · N=${m.N} · ${m.formation} · waypoints=${m.waypoints.length}${m.restricted_areas ? " · restricted zones=" + m.restricted_areas.length : ""}${m.orbit_center ? " · ORBIT r=" + m.orbit_radius_m + "m" : ""} · request=${reqSize}${routeSize ? " · route packet=" + routeSize : ""}${durationLabel ? " · planning time=" + durationLabel : ""} ${alarmBadgeHtml(m.alarm_count, m.alarm_max_severity)}</div>
     ${renderMapSVG(m) || '<div id="empty">Not enough geometry to plot (need at least start+goal).</div>'}`;
-  renderCacheSection(m.route_cache_stats);
+  renderCacheSection(m.route_cache_stats, m.corridor_widening);
   const rawJson = JSON.stringify(m, null, 2);
   document.getElementById("raw-copy").innerHTML = copyBtnHtml(rawJson, "Copy JSON");
   document.getElementById("raw-body").innerHTML = `<pre>${rawJson.replace(/</g, "&lt;")}</pre>`;
@@ -824,23 +863,36 @@ async function loadOverview() {
 // (see /debug/architecture's cache note for why there's no single global
 // number). null: mission hasn't reached READY/FAILED yet, or the active
 // profile uses the ResidentTileProvider mmap path (no LRU cache to report).
-function renderCacheSection(stats) {
+function renderCacheSection(stats, widening) {
   const body = document.getElementById("cache-body");
   if (!stats) {
     document.getElementById("cache-copy").innerHTML = "";
     body.innerHTML = '<div id="empty">No cache snapshot for this mission (still planning, or the active profile has no tile/graph LRU to report).</div>';
-    return;
+  } else {
+    document.getElementById("cache-copy").innerHTML = copyBtnHtml(JSON.stringify(stats, null, 2), "Copy JSON");
+    const row = (label, c) => c ? `
+      <tr><td>${label}</td><td>${c.hits_total}</td><td>${c.misses_total}</td>
+      <td>${c.hits_total + c.misses_total > 0 ? Math.round(100 * c.hits_total / (c.hits_total + c.misses_total)) + "%" : "n/a"}</td>
+      <td>${c.cached_bytes != null ? (c.cached_bytes / 1024 / 1024).toFixed(1) + " MB" : "n/a"} / ${c.budget_bytes != null ? (c.budget_bytes / 1024 / 1024).toFixed(0) + " MB" : "n/a"}</td>
+      <td>${c.evictions_total ?? "n/a"}</td></tr>` : "";
+    body.innerHTML = `<div class="table-scroll"><table class="dt">
+      <thead><tr><th>Cache</th><th>Hits</th><th>Misses</th><th>Hit rate</th><th>Size / budget</th><th>Evictions</th></tr></thead>
+      <tbody>${row("Tile-blob (compressed, per-tile)", stats.tile_blob_cache)}${row("Assembled graph (per tile-set, merged CSR)", stats.assembled_graph_cache)}</tbody>
+    </table></div>`;
   }
-  document.getElementById("cache-copy").innerHTML = copyBtnHtml(JSON.stringify(stats, null, 2), "Copy JSON");
-  const row = (label, c) => c ? `
-    <tr><td>${label}</td><td>${c.hits_total}</td><td>${c.misses_total}</td>
-    <td>${c.hits_total + c.misses_total > 0 ? Math.round(100 * c.hits_total / (c.hits_total + c.misses_total)) + "%" : "n/a"}</td>
-    <td>${c.cached_bytes != null ? (c.cached_bytes / 1024 / 1024).toFixed(1) + " MB" : "n/a"} / ${c.budget_bytes != null ? (c.budget_bytes / 1024 / 1024).toFixed(0) + " MB" : "n/a"}</td>
-    <td>${c.evictions_total ?? "n/a"}</td></tr>` : "";
-  body.innerHTML = `<div class="table-scroll"><table class="dt">
-    <thead><tr><th>Cache</th><th>Hits</th><th>Misses</th><th>Hit rate</th><th>Size / budget</th><th>Evictions</th></tr></thead>
-    <tbody>${row("Tile-blob (compressed, per-tile)", stats.tile_blob_cache)}${row("Assembled graph (per tile-set, merged CSR)", stats.assembled_graph_cache)}</tbody>
-  </table></div>`;
+  // corridor_widening: how many legs of THIS mission needed A* to retry with
+  // a wider search corridor (bkz. uav/service.py's W,2W,4W,8W widening,
+  // state.py#mission_corridor_widening). 0 legs widened is the fast/common
+  // case and renders as a quiet note, not a warning.
+  const cwBody = document.getElementById("widening-body");
+  if (!cwBody) return;
+  if (!widening) {
+    cwBody.innerHTML = '<div id="empty">No widening snapshot for this mission (still planning).</div>';
+  } else if (widening.legs_widened === 0) {
+    cwBody.innerHTML = `<div class="note">All ${widening.total_legs} leg(s) found a path at the default corridor width — no widening needed.</div>`;
+  } else {
+    cwBody.innerHTML = `<div class="meta">${widening.legs_widened} / ${widening.total_legs} leg(s) needed a wider search corridor · ${widening.widening_steps_total} total widening step(s) · max ${widening.max_widening_count}x width on any single leg</div>`;
+  }
 }
 
 // --- Packet Inspector — same UI/behavior as the mission-list page's Packet

@@ -646,6 +646,13 @@ class PlannerService:
         except UAVError as err:
             if isinstance(err, NoPathError) and _widening_count < self.cfg.corridor_max_expansions:
                 return self.plan(start, goal, mission_id, _widening_count + 1, incoming_heading)
+            # corridor_widening_count/corridor_width_m ALSO reported here (not
+            # just on the READY path above) — a NoPathError that exhausts every
+            # widening retry (self.cfg.corridor_max_expansions) is exactly the
+            # case observability needs most; leaving it out made a total
+            # planning failure indistinguishable from "widening was never even
+            # tried" in /debug/missions (bkz. uav_adapter.py#plan_uav_mission'in
+            # bunu topladigi yer).
             return {
                 "mission_id": mission_id,
                 "state": "FAILED",
@@ -654,7 +661,11 @@ class PlannerService:
                 "total_energy": 0.0,
                 "route_direct_ratio": 0.0,
                 "error_details": f"{type(err).__name__}: {err}",
-                "stats": {"timings": {k: round(v, 4) for k, v in timings.items()}},
+                "stats": {
+                    "timings": {k: round(v, 4) for k, v in timings.items()},
+                    "corridor_width_m": corridor_width,
+                    "corridor_widening_count": _widening_count,
+                },
             }
 
     def to_wgs84(self, result: dict) -> dict:

@@ -14,6 +14,9 @@ import {
 const ALERT_COOLDOWN_MS = 8000;
 const ALERT_LOG_MAX = 100;
 const BLACKBOX_RECORD_MAX = 20_000;
+// See useBackendTelemetryEngine.js's identical constant for why this is
+// bounded but generous, not just uncapped or capped as small as ALERT_LOG_MAX.
+const BLACKBOX_ALERT_MAX = 20_000;
 const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
 const DEFAULT_WS_URL = import.meta.env.VITE_TELEMETRY_WS_URL || "ws://127.0.0.1:8765";
 const COMMANDS_CONFIGURED = import.meta.env.VITE_MAVLINK_COMMANDS_ENABLED === "true";
@@ -153,7 +156,9 @@ export function useTelemetrySocket(active = true) {
       time: new Date(now).toLocaleTimeString("en-GB", { hour12: false }),
       source: "MAVLink",
     };
-    blackboxRef.current.alerts.push(entry);
+    const alerts = blackboxRef.current.alerts;
+    alerts.push(entry);
+    if (alerts.length > BLACKBOX_ALERT_MAX) alerts.splice(0, alerts.length - BLACKBOX_ALERT_MAX);
     alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
     notify({ type: "alert", alert: entry });
   }, [notify]);

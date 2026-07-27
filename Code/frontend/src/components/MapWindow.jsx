@@ -83,6 +83,7 @@ import MissionTimelineView from "./MissionTimelineView.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
+import FleetTrailLayer from "./FleetTrailLayer.jsx";
 import DrawingEditHandlesLayer from "./DrawingEditHandlesLayer.jsx";
 import PinpointCaptureLayer from "./PinpointCaptureLayer.jsx";
 import AirportLayer from "./AirportLayer.jsx";
@@ -1489,6 +1490,8 @@ export default function MapWindow() {
             <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
 
             <SwarmCentroidLayer viewer={viewer} engine={engine} selection={selection} visible={layerVisibility.swarmCentroids}/>
+
+            <FleetTrailLayer viewer={viewer} engine={engine} visible={layerVisibility.fleetTrails}/>
 
             <TargetPingLayer viewer={viewer} coord={targetCoord} show={movingCount > 0}/>
 

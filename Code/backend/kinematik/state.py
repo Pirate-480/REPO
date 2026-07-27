@@ -54,6 +54,16 @@ mission_arrived_at: dict = {}
 # o yüzden _record_mission_request'in MISSION_REQUEST_LOG_MAX kırpmasında
 # aynı id burada da silinir.
 mission_route_cache_stats: dict = {}
+# uav_adapter.py#plan_uav_mission'in her bacak icin PlannerService.plan()'in
+# dondurdugu stats.corridor_widening_count'u topladigi ozet (bkz. uav/
+# service.py — A* NoPathError verirse koridor W,2W,4W,8W genisletilerek
+# yeniden dener). SADECE basarili (READY) mission'lar icin doldurulur —
+# TUKENEN genisletmeyle basarisiz olan bacaklar zaten kendi NoPathError
+# mesajina bu bilgiyi gomer (bkz. plan_uav_mission'in "corridor widened Nx"
+# notu), cunku istisna r["stats"]'i tasimaz. mission_route_cache_stats ile
+# AYNI mission_id kumesi uzerinde yasar, ayni MISSION_REQUEST_LOG_MAX
+# kirpmasinda silinir.
+mission_corridor_widening: dict = {}
 # Frontend'den /plan'e GERÇEKTEN gelen ham payload'ı (formation, N, start/goal,
 # yasak bölgeler, ara noktalar, çember bilgisi) mission_id'ye göre saklar —
 # SADECE /debug/missions görünümü için (bkz. routes.py#api_plan), hiçbir

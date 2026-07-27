@@ -520,9 +520,35 @@ export default function DrawingEditHandlesLayer({
     // "active" until the next unrelated LEFT_DOWN happened to overwrite it.
     window.addEventListener("blur", cancelDrag);
 
+    // REGRESSION (reported: a handle stuck rendering at "dragging" size —
+    // 13px vs the normal 9px "idle" size — after a drag that never visibly
+    // ended): Cesium's LEFT_UP is scoped to the CANVAS element itself. If the
+    // mouse is released while positioned over a SIBLING DOM element that
+    // overlaps the map — most commonly one of the non-blocking
+    // SidebarPopup-based detail panels (RouteDetailsPanel/ZoneDetailsPanel/
+    // MeasurementDetailsPanel, all deliberately rendered ON TOP of the map
+    // per SidebarPopup.jsx so their own drag handles stay usable at the same
+    // time) — the mouseup event target is that panel, not the canvas, so
+    // Cesium's own handler never fires and `dragRef.current` is left set
+    // forever: the grabbed handle stays styled "dragging" (bigger) until an
+    // unrelated future gesture happens to overwrite it, exactly the
+    // inconsistent-vertex-size symptom reported.
+    // BUBBLE phase deliberately (NOT capture): a release actually on the
+    // canvas must let Cesium's own native-event listener run FIRST and
+    // properly commit+clear dragRef.current — this handler only needs to
+    // catch the case where that never happened at all (mouseup target was
+    // never the canvas, so Cesium's handler was never invoked), the same
+    // safety-net role the blur listener above plays for OS-focus loss.
+    // Nothing in the panel stack calls stopPropagation() on mouseup (only
+    // SidebarPopup's own resize-grip stops mousedown), so this always sees
+    // the event once it bubbles to window.
+    const onWindowMouseUp = () => { if (dragRef.current) cancelDrag(); };
+    window.addEventListener("mouseup", onWindowMouseUp);
+
     return () => {
       if (dragRef.current) restoreInputs();
       window.removeEventListener("blur", cancelDrag);
+      window.removeEventListener("mouseup", onWindowMouseUp);
       handler.destroy();
     };
   }, [viewer, activityRef, geometryMode, enforceBoundaryRules]);

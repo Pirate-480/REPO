@@ -244,6 +244,20 @@ export default function AircraftLayer({
   const showClustersRef = useRef(showClusters); showClustersRef.current = showClusters;
   const trailScratchPoolRef = useRef(new Map());
   const guidanceScratchPoolRef = useRef(new Map());
+  // aircraftId -> last successfully-sampled guidance-line target height
+  // (meters). groundRenderHeightMeters (engine/cesiumInteraction.js) returns
+  // null whenever the terrain tile under the target hasn't finished loading
+  // yet at THIS sampling tick (documented on that function itself) — falling
+  // back to a hard 0 in that case snaps the line's endpoint to ellipsoid sea
+  // level, which can be meaningfully different from wherever the SAME
+  // coordinate's Target/GCS/Marker/Airport billboard actually renders (those
+  // all use Cesium's own continuously-updating HeightReference.CLAMP_TO_GROUND,
+  // which doesn't have this one-shot-sample gap) — the reported "guidance
+  // line doesn't reach the target, only when zoomed in" symptom. Falling
+  // back to the last REAL sample for this aircraft instead of a hard 0 keeps
+  // the line at approximately the right height through a brief tile-loading
+  // gap instead of visibly snapping to sea level.
+  const guidanceTargetHeightByIdRef = useRef(new Map());
   // Uçak billboard/polyline'larının YAŞADIĞI kalıcı koleksiyonlar — artık
   // SADECE viewer değişince kurulur/yıkılır (bkz. aşağıdaki kurulum effect'i).
   const billboardsCollectionRef = useRef(null);
@@ -305,6 +319,7 @@ export default function AircraftLayer({
     clusterStickyKeyRef.current = new Map();
     trailScratchPoolRef.current = new Map();
     guidanceScratchPoolRef.current = new Map();
+    guidanceTargetHeightByIdRef.current = new Map();
 
     return () => {
       safeViewerCleanup(viewer, () => {
@@ -389,6 +404,15 @@ export default function AircraftLayer({
       stateKeyByIdRef.current.delete(id);
       trailScratchPoolRef.current.delete(id);
       guidanceScratchPoolRef.current.delete(id);
+      guidanceTargetHeightByIdRef.current.delete(id);
+      // Was missing (bkz. bu oturumun OOM denetimi): clustering.js'in
+      // stickyKeyById'si bu Map'e her kumeleme gecisinde yazar ama hicbir
+      // yerde silmiyordu — bu ucak filodan tamamen ayrilsa bile (redirect/
+      // stale-eviction) burada sonsuza dek bir giris olarak kaliyordu.
+      // MAVLink systemId alani (1-255) tarafindan zaten sinirlandigi icin tek
+      // basina bir OOM nedeni degil, ama gercek bir sizinti — digerleriyle
+      // AYNI temizlik disiplinine tabi olmali.
+      clusterStickyKeyRef.current.delete(id);
     };
 
     const applyFrame = () => {
@@ -536,7 +560,9 @@ export default function AircraftLayer({
               const scratch = guidanceScratchPoolRef.current.get(ac.id);
               const height = displayHeight(ac, viewer);
               Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], height, undefined, scratch[0]);
-              const targetHeight = groundRenderHeightMeters(viewer, target) ?? 0;
+              const sampledHeight = groundRenderHeightMeters(viewer, target);
+              const targetHeight = sampledHeight ?? guidanceTargetHeightByIdRef.current.get(ac.id) ?? 0;
+              if (sampledHeight != null) guidanceTargetHeightByIdRef.current.set(ac.id, sampledHeight);
               Cesium.Cartesian3.fromDegrees(target[1], target[0], targetHeight, undefined, scratch[1]);
               guidance.positions = [scratch[0], scratch[1]];
               guidance.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.72);

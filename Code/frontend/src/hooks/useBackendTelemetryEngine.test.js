@@ -147,6 +147,66 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.acRef.current[0].id).toBe(1); // the auto-assigned systemId, not the fleetStore string id
   });
 
+  it("keeps centerOfMassRef as a live whole-fleet average of positioned aircraft", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    // Before any telemetry: no positioned aircraft yet in acRef, so no average.
+    expect(result.current.centerOfMassRef.current).toBeNull();
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "V");
+    });
+    const socket = FakeWebSocket.instances.at(-1);
+    act(() => {
+      socket.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 400000000, lon: 280000000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 420000000, lon: 300000000 }), 2),
+      ]) });
+    });
+
+    expect(result.current.centerOfMassRef.current.lat).toBeCloseTo(41.0, 5);
+    expect(result.current.centerOfMassRef.current.lon).toBeCloseTo(29.0, 5);
+  });
+
+  it("caps blackboxRef.current.alerts instead of growing it without bound (OOM regression)", async () => {
+    // Root cause: pushAlert() used to blackboxRef.current.alerts.push(entry)
+    // with NO cap at all (unlike alertLogRef, already capped at
+    // ALERT_LOG_MAX) — an alarm condition that flaps (repeatedly triggers/
+    // clears near its threshold) for a mission's entire runtime would mint
+    // one new entry per flap and grow this array forever, a real OOM cause
+    // during long multi-swarm missions. Pre-seeding near the real cap and
+    // triggering one more push (rather than looping tens of thousands of
+    // times through the full async dispatch path) keeps this test fast while
+    // still exercising the exact splice(...) eviction logic.
+    const fleetStore = makeFleetStore([{ id: "aircraft-2", type: "aircraft", updatedAt: 0, position: null, properties: { systemId: null } }]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    const BLACKBOX_ALERT_MAX = 20_000;
+    result.current.blackboxRef.current.alerts = Array.from(
+      { length: BLACKBOX_ALERT_MAX }, (_, i) => ({ msg: `seed-${i}`, type: "warning", timestamp: i }),
+    );
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set(["aircraft-2"]), "NONE");
+    });
+
+    const alerts = result.current.blackboxRef.current.alerts;
+    expect(alerts.length).toBe(BLACKBOX_ALERT_MAX); // capped, not 20_001
+    expect(alerts[alerts.length - 1].msg).toContain("unavailable for dispatch"); // newest entry survives
+    expect(alerts[0].msg).not.toBe("seed-0"); // oldest seed entry evicted, not the newest data
+  });
+
   it("rejects dispatch for an aircraft with no configured position, without calling the backend", async () => {
     const fleetStore = makeFleetStore([{ id: "aircraft-2", type: "aircraft", updatedAt: 0, position: null, properties: { systemId: null } }]);
     const { fetchMock } = makeFetchMock();

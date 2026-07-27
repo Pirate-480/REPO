@@ -1662,6 +1662,7 @@ const LAYER_ROW_DEFS = [
   ["coordinateGridLabels", "Grid Labels", "Adaptive latitude and longitude labels", "list", "Map Overlays"],
   ["labels", "Labels", "Route, zone, target, marker, measurement, and airport text", "expander", "Map Overlays"],
   ["trails", "Aircraft Trails", "Recent aircraft path traces", "move", "Map Overlays"],
+  ["fleetTrails", "Fleet Trails", "Persistent per-swarm trail spanning the whole mission (off by default — see hudConfig.js)", "move", "Map Overlays"],
   ["routeGuidance", "Route Guidance", "Dashed active leg from each moving aircraft to its next waypoint", "swap", "Map Overlays"],
   ["aircraftClusters", "Traffic Clusters", "Optional aggregate markers for dense low-zoom traffic", "checkall", "Map Overlays"],
 ];

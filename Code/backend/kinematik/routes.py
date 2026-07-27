@@ -155,6 +155,7 @@ def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_b
         state.mission_arrived_at.pop(oldest_id, None)
         state.mission_failure_geometry.pop(oldest_id, None)
         state.mission_route_cache_stats.pop(oldest_id, None)
+        state.mission_corridor_widening.pop(oldest_id, None)
 
 
 def _infer_command_type(payload: MissionPayload) -> str:
@@ -565,6 +566,11 @@ def _build_mission_debug_row(mission_id: str, entry: dict) -> dict:
         # ulasmadi VEYA aktif profil ResidentTileProvider mmap koprusunu
         # kullaniyor (bu yolun SQLiteTileProvider tabanli bir LRU'su yok).
         "route_cache_stats": state.mission_route_cache_stats.get(mission_id),
+        # bkz. state.py#mission_corridor_widening yorumu — kac bacagin A*
+        # icin koridoru genisletmek zorunda kaldigi (ve kac adim). None:
+        # mission henuz READY'e ulasmadi (basarisiz bacaklar bu bilgiyi
+        # bunun yerine kendi hata metinlerinde tasir, bkz. uav_adapter.py).
+        "corridor_widening": state.mission_corridor_widening.get(mission_id),
     }
 
 

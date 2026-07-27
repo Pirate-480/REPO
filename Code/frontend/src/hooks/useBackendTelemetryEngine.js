@@ -126,6 +126,21 @@ function mapCommandAircraftIds(meta, commands) {
 const ALERT_LOG_MAX = 100;
 const MAX_SEEN_ALARM_KEYS = 5000;
 const BLACKBOX_RECORD_MAX = 20_000;
+// blackboxRef.current.alerts is a DIFFERENT thing from alertLogRef above —
+// alertLogRef is a "recent glance" UI list (rightly capped small, 100), but
+// the black box is meant to be a complete flight-recorder export (see
+// useBlackboxReport.js#download) — silently dropping early-mission alerts
+// the same way alertLogRef does would make an exported report quietly
+// incomplete for exactly the auditing purpose a black box exists for. This
+// was a genuinely UNBOUNDED push() (confirmed: no cap anywhere), the
+// confirmed cause of an OOM during long multi-swarm missions whenever an
+// alarm condition FLAPS (repeatedly triggers/clears near its threshold —
+// e.g. SeparationBreachRule in tight formation, LowBattery/LowFuel hovering
+// at the cutoff) for the mission's entire runtime, each flap minting a new
+// alert entry. A high but bounded cap preserves "complete record" for any
+// realistic number of genuine, distinct alerts while still bounding the
+// pathological flapping case.
+const BLACKBOX_ALERT_MAX = 20_000;
 const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
 const STATUS_PRIORITY = [WS_STATUS.OPEN, WS_STATUS.CONNECTING, WS_STATUS.FAILED];
 const MAVLINK_SUPPORT = Object.freeze({ protocolVersions: [2], dialects: ["common"] });
@@ -211,7 +226,16 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   const listenersRef = useRef(new Set());
   const notifyRafRef = useRef(null);
   const weatherRef = useRef(null);
-  const centerOfMassRef = useRef(null); // always null, same as the mock engine's own placeholder
+  // { lat, lon } | null — SidePanel.jsx#CenterOfMassStat's shape. Kept live
+  // by recombine() below (whole-fleet average, matching that component's own
+  // "local average" fallback math exactly) so it's a real backend-sourced
+  // value instead of always falling through to that fallback. Per-swarm
+  // centers of mass (for the fleet-trail LOD layer) are a SEPARATE
+  // computation in FleetTrailLayer.jsx — ac.swarmId here still reflects the
+  // pre-useFleetAwareEngine-overlay placeholder (see telemetryReconciler.js's
+  // "swarmId: KASITLI OLARAK... null'dan kuruluyor" comment), so grouping by
+  // swarm at THIS layer would silently use the wrong id.
+  const centerOfMassRef = useRef(null);
   const missionRoutesRef = useRef([]);
   const alarmsRef = useRef([]);
   const fleetStoreRef = useRef(fleetStore);
@@ -249,7 +273,9 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
 
   const pushAlert = useCallback((msg, type = "warning") => {
     const entry = { msg, type, timestamp: Date.now(), time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
-    blackboxRef.current.alerts.push(entry);
+    const alerts = blackboxRef.current.alerts;
+    alerts.push(entry);
+    if (alerts.length > BLACKBOX_ALERT_MAX) alerts.splice(0, alerts.length - BLACKBOX_ALERT_MAX);
     alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
     notify({ type: "alert", alert: entry });
   }, [notify]);
@@ -271,6 +297,21 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   const recombine = useCallback(() => {
     const nextAircraft = Array.from(missionByIdRef.current.values());
     acRef.current = nextAircraft;
+    // Whole-fleet average of every currently-positioned aircraft — same math
+    // as SidePanel.jsx#CenterOfMassStat's own "local average" fallback, computed
+    // here instead so that fallback path (recomputed on every React render)
+    // isn't the only source; this ref is cheap to keep current since
+    // recombine() already iterates the fleet once per tick for other reasons.
+    let sumLat = 0, sumLon = 0, positionedCount = 0;
+    for (const ac of nextAircraft) {
+      if (!Array.isArray(ac.currentCoords)) continue;
+      const [lat, lon] = ac.currentCoords;
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      sumLat += lat; sumLon += lon; positionedCount++;
+    }
+    centerOfMassRef.current = positionedCount > 0
+      ? { lat: sumLat / positionedCount, lon: sumLon / positionedCount }
+      : null;
     missionRoutesRef.current = Array.from(missionsRef.current.values())
       .filter(m => m.routeWaypoints)
       .map(m => ({

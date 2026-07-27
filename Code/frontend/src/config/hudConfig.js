@@ -46,6 +46,13 @@ export const DEFAULT_LAYER_VISIBILITY = {
   aircraftClusters: true,
   fleetConflicts: true,
   swarmCentroids: true,
+  // Default OFF, unlike every other layer above — new, memory-sensitive,
+  // always-growing-until-explicitly-reset state (see FleetTrailLayer.jsx's
+  // header comment) in the same general area as a real OOM fixed earlier
+  // this session. Flip to true only after a manual soak test at full
+  // aircraft/swarm scale over a long-running session confirms no memory
+  // growth — see FleetTrailLayer.jsx/engine/fleetTrailBuffer.js.
+  fleetTrails: false,
 };
 
 // Hard region filter, opt-in (enabled:false by default — no behavior change

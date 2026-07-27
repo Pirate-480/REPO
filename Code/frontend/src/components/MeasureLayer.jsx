@@ -257,7 +257,16 @@ function MeasureLayer({
   }, [viewer, active, mode, snapEnabled, snapCandidates, showElevation]);
 
   const finish = (finalPoints) => {
-    if (mode === "AREA" && !drawingAreaIsValid(finalPoints, geometryMode, enforceBoundaryRules)) return;
+    if (mode === "AREA" && !drawingAreaIsValid(finalPoints, geometryMode, enforceBoundaryRules)) {
+      // Matches the CIRCLE/LINEAR guards just below — those both message the
+      // user on rejection; this branch used to return silently, so a
+      // self-intersecting/degenerate area's double-click/Enter appeared to
+      // do nothing at all (nothing saved, no feedback, easy to mistake for
+      // "the finish gesture didn't register" rather than "this shape was
+      // rejected").
+      onInvalidRef.current("Area not saved: this boundary is self-intersecting or encloses no area — adjust the points and try again.");
+      return;
+    }
     if (mode === "CIRCLE" && finalPoints.length === 2
         && haversineMeters(finalPoints[0], finalPoints[1]) < MIN_CIRCLE_RADIUS_METERS) {
       // Keep just the center (finalPoints[0]) rather than resetting to zero

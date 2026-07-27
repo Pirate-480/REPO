@@ -44,6 +44,7 @@ from pathlib import Path
 
 import numpy as np
 from pyproj import Transformer
+from shapely.geometry import MultiPolygon
 from shapely.geometry import shape as shapely_shape
 from shapely.ops import transform as shapely_transform, unary_union
 
@@ -644,8 +645,29 @@ def _zones_from_geojson(features: list[dict], lateral_radius_m: float) -> list[N
         if lateral_radius_m > 0:
             g_metric = g_metric.buffer(lateral_radius_m)
         name = (feat or {}).get("properties", {}).get("name") or f"zone-{i}"
-        zones.append(NoFlyZone(zone_id=f"mission-{name}-{i}", polygon_xy=g_metric,
-                               zmin=-np.inf, zmax=np.inf))
+        # BUG FIX: g_metric CAN come back as a MultiPolygon here even though
+        # the frontend only ever sends a single-ring "Polygon" GeoJSON
+        # feature (bkz. routes.py'nin zoneToRestrictedFeature yorumu) —
+        # buffering a SELF-INTERSECTING/bowtie zone (a degenerate shape the
+        # zone-drawing tool doesn't currently reject at draw/save time) is a
+        # well-known way for GEOS to return a valid geometry as several
+        # disjoint pieces instead of one. `NoFlyZone.__init__` (uav/zones.py)
+        # only accepts a real `Polygon` — passing it a MultiPolygon used to
+        # fall into `Polygon(polygon_xy)`, and Shapely 2.x's Polygon
+        # constructor tries to iterate that argument as a coordinate
+        # sequence, crashing with "'MultiPolygon' object is not iterable"
+        # (confirmed: this is EXACTLY the error users hit sending a mission
+        # through a bowtie-shaped restricted zone). Splitting into one
+        # NoFlyZone per sub-polygon (rather than a convex hull or picking
+        # just one piece) is the only option that neither under- nor
+        # over-blocks a safety constraint's actual footprint.
+        polys = list(g_metric.geoms) if isinstance(g_metric, MultiPolygon) else [g_metric]
+        for j, poly in enumerate(polys):
+            if poly.is_empty:
+                continue
+            suffix = f"-{j}" if len(polys) > 1 else ""
+            zones.append(NoFlyZone(zone_id=f"mission-{name}-{i}{suffix}", polygon_xy=poly,
+                                   zmin=-np.inf, zmax=np.inf))
     return zones
 
 
@@ -1216,6 +1238,17 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         smoothed: list[np.ndarray] = []
         junction_indices: list[int] = []
         raw_count = 0
+        # PlannerService.plan()'in her bacak icin dondurdugu stats.corridor_
+        # widening_count (bkz. uav/service.py — A* NoPathError verirse
+        # koridor W,2W,4W,8W genisletilerek yeniden dener) — SADECE gozlem
+        # icin toplanir (mission_route_cache_stats ile ayni ruhta, bkz.
+        # o alanin state.py yorumu): hangi mission'larin ne siklikta ve kac
+        # adim genisletmeye ihtiyac duydugunu /debug/missions'ta gormek,
+        # corridor_half_width_m/corridor_max_expansions varsayilanlarini
+        # KORNER veriyle (rastgele degil) ayarlamayi mumkun kilar.
+        widening_legs = 0
+        widening_steps_total = 0
+        widening_max = 0
         # Havada rota degistiren bir grubun ilk bacagi, son telemetriden gelen
         # bas vektoruyle attach edilir. UAV metrik CRS'lerinde x=Dogı/y=Kuzey
         # oldugu icin pusula derecesi (0=Kuzey, saat yonu) bu vektore dogrudan
@@ -1239,8 +1272,24 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                         incoming_heading=incoming_heading)
             print(f"[UAV-FAZ] {mission_id}-leg{i}: timings={r['stats'].get('timings')} "
                   f"load={r['stats'].get('load_breakdown')}", flush=True)
+            leg_widening = r["stats"].get("corridor_widening_count") or 0
+            if leg_widening:
+                widening_legs += 1
+                widening_steps_total += leg_widening
+                widening_max = max(widening_max, leg_widening)
+                print(f"[UAV] {mission_id}-leg{i}: corridor widened {leg_widening}x "
+                      f"(width={r['stats'].get('corridor_width_m')}m) before a path was found", flush=True)
             if r["state"] != "READY":
-                raise NoPathError(f"bacak {i + 1}/{len(coords) - 1}: {r['error_details']}")
+                # corridor_widening_count HALA burada bulunur (bkz. service.py'nin
+                # FAILED dalina eklenen alan) — genisletme tukendigi icin mi yoksa
+                # HIC denenmeden mi basarisiz oldugu, bu metin olmadan
+                # mission_statuses'ta ayirt edilemezdi (istisna, r["stats"]'i
+                # tasimaz — sadece bu metin tasir).
+                widening_note = (
+                    f" (corridor widened {leg_widening}x to {r['stats'].get('corridor_width_m')}m, still no path)"
+                    if leg_widening else ""
+                )
+                raise NoPathError(f"bacak {i + 1}/{len(coords) - 1}: {r['error_details']}{widening_note}")
             leg = _route_to_polyline(r["route"])
             raw_count += r["stats"]["n_segments"]
             if i > 0:
@@ -1407,6 +1456,15 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         "store": str(STORE_PATH),
         "planner_profile": PLANNER_PROFILE,
         "cache_hit": False,
+        # bkz. yukaridaki widening_legs/widening_steps_total/widening_max
+        # yorumu — 0 legs_widened, HICBIR bacagin A* icin koridoru
+        # genisletmesi gerekmedigi (yaygin/hizli yol) anlamina gelir.
+        "corridor_widening": {
+            "legs_widened": widening_legs,
+            "total_legs": len(coords) - 1,
+            "widening_steps_total": widening_steps_total,
+            "max_widening_count": widening_max,
+        },
     }
     # Shapely geometri ve lat/lon satirlari her mission icin yeniden uretilir;
     # cache'de yalniz rota dizisi ve JSON-benzeri sabit meta tutulur.

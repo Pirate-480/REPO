@@ -20,6 +20,7 @@ def _clean_state():
         dict(state.mission_requests), dict(state.mission_statuses),
         dict(state.mission_completed_at), dict(state.mission_arrived_at),
         dict(state.mission_failure_geometry), dict(state.mission_route_cache_stats),
+        dict(state.mission_corridor_widening),
     )
     state.mission_requests.clear()
     state.mission_statuses.clear()
@@ -27,8 +28,9 @@ def _clean_state():
     state.mission_arrived_at.clear()
     state.mission_failure_geometry.clear()
     state.mission_route_cache_stats.clear()
+    state.mission_corridor_widening.clear()
     yield
-    (mr, ms, mc, ma, mf, mrcs) = saved
+    (mr, ms, mc, ma, mf, mrcs, mcw) = saved
     state.mission_requests.clear()
     state.mission_requests.update(mr)
     state.mission_statuses.clear()
@@ -41,6 +43,8 @@ def _clean_state():
     state.mission_failure_geometry.update(mf)
     state.mission_route_cache_stats.clear()
     state.mission_route_cache_stats.update(mrcs)
+    state.mission_corridor_widening.clear()
+    state.mission_corridor_widening.update(mcw)
 
 
 def _payload():
@@ -60,6 +64,7 @@ def test_evicting_oldest_mission_request_also_evicts_its_debug_state():
     state.mission_arrived_at[first_id] = 2.0
     state.mission_failure_geometry[first_id] = {"points": [[0, 0]]}
     state.mission_route_cache_stats[first_id] = {"tile_blob_cache": {"hits_total": 1}}
+    state.mission_corridor_widening[first_id] = {"legs_widened": 1, "total_legs": 3}
 
     for i in range(1, state.MISSION_REQUEST_LOG_MAX + 1):
         routes._record_mission_request(f"mission-{i:04d}", payload, 0)
@@ -70,6 +75,7 @@ def test_evicting_oldest_mission_request_also_evicts_its_debug_state():
     assert first_id not in state.mission_arrived_at
     assert first_id not in state.mission_failure_geometry
     assert first_id not in state.mission_route_cache_stats
+    assert first_id not in state.mission_corridor_widening
     assert len(state.mission_requests) == state.MISSION_REQUEST_LOG_MAX
 
 

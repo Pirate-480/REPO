@@ -17,6 +17,7 @@ def _clean_state():
         dict(state.mission_requests), dict(state.mission_statuses),
         dict(state.mission_completed_at), dict(state.mission_failure_geometry),
         dict(state.mission_route_packets), dict(state.mission_route_cache_stats),
+        dict(state.mission_corridor_widening),
     )
     state.mission_requests.clear()
     state.mission_statuses.clear()
@@ -24,14 +25,16 @@ def _clean_state():
     state.mission_failure_geometry.clear()
     state.mission_route_packets.clear()
     state.mission_route_cache_stats.clear()
+    state.mission_corridor_widening.clear()
     yield
-    (mr, ms, mc, mf, mrp, mrcs) = saved
+    (mr, ms, mc, mf, mrp, mrcs, mcw) = saved
     state.mission_requests.clear(); state.mission_requests.update(mr)
     state.mission_statuses.clear(); state.mission_statuses.update(ms)
     state.mission_completed_at.clear(); state.mission_completed_at.update(mc)
     state.mission_failure_geometry.clear(); state.mission_failure_geometry.update(mf)
     state.mission_route_packets.clear(); state.mission_route_packets.update(mrp)
     state.mission_route_cache_stats.clear(); state.mission_route_cache_stats.update(mrcs)
+    state.mission_corridor_widening.clear(); state.mission_corridor_widening.update(mcw)
 
 
 def _seed_mission_request(mission_id, **payload_overrides):
@@ -108,6 +111,28 @@ def test_health_skips_a_trailing_null_snapshot_to_find_the_last_real_one():
     with TestClient(app) as client:
         res = client.get("/health")
     assert res.json()["route_core"]["cache"] == {"tile_blob_cache": {"hits_total": 7}}
+
+
+def test_corridor_widening_is_null_until_recorded():
+    _seed_mission_request("m-no-widening")
+    state.mission_statuses["m-no-widening"] = "READY"
+    with TestClient(app) as client:
+        res = client.get("/debug/missions/m-no-widening/data")
+    assert res.json()["corridor_widening"] is None
+
+
+def test_corridor_widening_surfaces_once_recorded():
+    # Simulates what mission_tasks.py stores from meta["corridor_widening"]
+    # (bkz. uav_adapter.py#plan_uav_mission, which sums PlannerService.plan()'s
+    # per-leg stats.corridor_widening_count) — read-side only, like the
+    # route_cache_stats tests above.
+    _seed_mission_request("m-widened")
+    state.mission_statuses["m-widened"] = "READY"
+    widening = {"legs_widened": 1, "total_legs": 3, "widening_steps_total": 2, "max_widening_count": 2}
+    state.mission_corridor_widening["m-widened"] = widening
+    with TestClient(app) as client:
+        res = client.get("/debug/missions/m-widened/data")
+    assert res.json()["corridor_widening"] == widening
 
 
 def test_404_for_a_mission_id_that_was_never_planned():
