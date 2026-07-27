@@ -115,6 +115,16 @@ export class RegionFilteredTerrainProvider {
     return this.source.loadTileDataAvailability(x, y, level);
   }
 
+  destroy() {
+    if (typeof this.source.destroy === "function" && !this.source.isDestroyed?.()) {
+      this.source.destroy();
+    }
+  }
+
+  isDestroyed() {
+    return this.source.isDestroyed?.() ?? false;
+  }
+
   hasRealElevationAt(latitude, longitude) {
     const { filterConfig, customAreasById } = this.getFilter();
     if (isRegionFilterEnabled(filterConfig)) {
@@ -204,6 +214,16 @@ export class RegionFilteredImageryProvider {
 
   pickFeatures(x, y, level, longitude, latitude) {
     return this.source.pickFeatures?.(x, y, level, longitude, latitude);
+  }
+
+  destroy() {
+    if (typeof this.source.destroy === "function" && !this.source.isDestroyed?.()) {
+      this.source.destroy();
+    }
+  }
+
+  isDestroyed() {
+    return this.source.isDestroyed?.() ?? false;
   }
 
   requestImage(x, y, level, request) {

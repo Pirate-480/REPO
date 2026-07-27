@@ -6,6 +6,24 @@ from formation import FORMATIONS
 
 from models import COMMAND_TYPES, MissionPayload
 
+MAX_RESTRICTED_AREA_VERTICES = 5000
+
+
+def _count_coordinate_vertices(value) -> int:
+    count = 0
+    pending = [value]
+    while pending:
+        current = pending.pop()
+        if not isinstance(current, list):
+            continue
+        if len(current) >= 2 and all(isinstance(item, (int, float)) for item in current[:2]):
+            count += 1
+            if count > MAX_RESTRICTED_AREA_VERTICES:
+                return count
+        else:
+            pending.extend(current)
+    return count
+
 
 def validate_mission_payload(payload: MissionPayload):
     if payload.formation not in FORMATIONS:
@@ -32,3 +50,16 @@ def validate_mission_payload(payload: MissionPayload):
     if payload.command_type is not None and payload.command_type not in COMMAND_TYPES:
         allowed = ", ".join(COMMAND_TYPES)
         raise ValueError(f"Gecersiz command_type: {payload.command_type}. Izin verilenler: {allowed}")
+    restricted_vertex_count = 0
+    for feature in payload.restricted_areas or []:
+        geometry = feature.get("geometry")
+        if not isinstance(geometry, dict):
+            raise ValueError("Yasak bolge geometry alani bir nesne olmali.")
+        if geometry.get("type") != "Polygon":
+            raise ValueError("Yasak bolge geometry turu Polygon olmali.")
+        coordinates = geometry.get("coordinates") or []
+        restricted_vertex_count += _count_coordinate_vertices(coordinates)
+    if restricted_vertex_count > MAX_RESTRICTED_AREA_VERTICES:
+        raise ValueError(
+            f"Yasak bolge geometrisi en fazla {MAX_RESTRICTED_AREA_VERTICES} nokta icerebilir."
+        )

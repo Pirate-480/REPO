@@ -7,6 +7,8 @@ const DEFAULT_SAMPLE_LEVEL = Math.max(
   Math.min(16, Number(import.meta.env.VITE_TERRAIN_SAMPLE_LEVEL) || 10),
 );
 const CACHE_PRECISION = 5;
+export const MAX_TERRAIN_SAMPLE_CACHE = 60000;
+export const MAX_TERRAIN_SAMPLE_IN_FLIGHT = 256;
 const samplers = new WeakMap();
 
 export const TERRAIN_SAMPLE_STATUS = Object.freeze({
@@ -30,8 +32,11 @@ function cacheKey([latitude, longitude]) {
 export function createTerrainSampler(provider, options = {}) {
   const sampleLevel = options.sampleLevel ?? DEFAULT_SAMPLE_LEVEL;
   const sample = options.sample ?? Cesium.sampleTerrain;
+  const maxCacheEntries = options.maxCacheEntries ?? MAX_TERRAIN_SAMPLE_CACHE;
+  const maxInFlight = options.maxInFlight ?? MAX_TERRAIN_SAMPLE_IN_FLIGHT;
   const cache = new Map();
   const inFlight = new Map();
+  let generation = 0;
   // The most recently resolved terrain tile — { level, x, y, rectangle,
   // terrainData } | null. A cursor hovering/drawing rarely leaves the tile
   // it was just in (the point-precision cache below only ever hits the
@@ -51,13 +56,16 @@ export function createTerrainSampler(provider, options = {}) {
   // populating retainedTile for the NEXT hover tick's fast path, so it must
   // never add latency to the sample that's actually being awaited right now.
   const retainTile = async (latitude, longitude, level) => {
+    const retainGeneration = generation;
     try {
       const position = Cesium.Cartographic.fromDegrees(longitude, latitude);
       const xy = provider.tilingScheme.positionToTileXY(position, level);
       if (!xy) return;
       const terrainData = await provider.requestTileGeometry(xy.x, xy.y, level);
       if (!terrainData) return;
-      retainedTile = { level, x: xy.x, y: xy.y, rectangle: provider.tilingScheme.tileXYToRectangle(xy.x, xy.y, level), terrainData };
+      if (retainGeneration === generation) {
+        retainedTile = { level, x: xy.x, y: xy.y, rectangle: provider.tilingScheme.tileXYToRectangle(xy.x, xy.y, level), terrainData };
+      }
     } catch {
       // Fast path stays disabled for this tile — the caller already has its
       // height from the real (slow) sample, so this has no user-facing effect.
@@ -137,8 +145,29 @@ export function createTerrainSampler(provider, options = {}) {
     }
 
     const key = cacheKey([latitude, longitude]);
-    if (cache.has(key)) return Promise.resolve(resultFromBase(cache.get(key)));
+    if (cache.has(key)) {
+      const cached = cache.get(key);
+      cache.delete(key);
+      cache.set(key, cached);
+      return Promise.resolve(resultFromBase(cached));
+    }
     if (inFlight.has(key)) return inFlight.get(key);
+    if (inFlight.size >= maxInFlight) {
+      return Promise.resolve({
+        status: TERRAIN_SAMPLE_STATUS.ERROR,
+        coordinate: [latitude, longitude],
+        provenance,
+        reason: "TERRAIN_SAMPLE_BACKPRESSURE",
+      });
+    }
+
+    const cacheBase = base => {
+      cache.delete(key);
+      cache.set(key, base);
+      while (cache.size > maxCacheEntries) {
+        cache.delete(cache.keys().next().value);
+      }
+    };
 
     // The overwhelmingly common case while hovering/drawing: the cursor is
     // still inside the same tile it was in a moment ago. No fetch, no
@@ -154,10 +183,11 @@ export function createTerrainSampler(provider, options = {}) {
         provenance,
         sampledAt: Date.now(),
       };
-      cache.set(key, base);
+      cacheBase(base);
       return Promise.resolve(resultFromBase(base));
     }
 
+    const requestGeneration = generation;
     const request = sampleAtAvailableLevel(latitude, longitude)
       .then(({ cartographic, level }) => {
         const ellipsoidHeightMeters = Number(cartographic?.height);
@@ -177,7 +207,7 @@ export function createTerrainSampler(provider, options = {}) {
           provenance,
           sampledAt: Date.now(),
         };
-        cache.set(key, base);
+        if (requestGeneration === generation) cacheBase(base);
         return resultFromBase(base);
       })
       .catch(error => ({
@@ -196,7 +226,12 @@ export function createTerrainSampler(provider, options = {}) {
 
   return {
     sample: sampleCoordinate,
-    clear: () => { cache.clear(); retainedTile = null; },
+    clear: () => {
+      generation += 1;
+      cache.clear();
+      inFlight.clear();
+      retainedTile = null;
+    },
     cacheSize: () => cache.size,
   };
 }
@@ -216,4 +251,11 @@ export function sampleTerrainHeight(viewer, coordinate) {
     samplers.set(provider, sampler);
   }
   return sampler.sample(coordinate);
+}
+
+export function clearTerrainSampler(viewer) {
+  const provider = viewer?.terrainProvider;
+  const sampler = provider ? samplers.get(provider) : null;
+  sampler?.clear();
+  if (provider) samplers.delete(provider);
 }

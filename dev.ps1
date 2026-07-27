@@ -47,6 +47,11 @@
     reach for if the actual goal is just "plan two fleets at once", which
     already works today within a single instance's worker pool.
 
+.PARAMETER ReloadBackend
+    Enable Uvicorn's file-watching reload supervisor. Off by default because
+    the supervisor adds another Python process and can briefly overlap old
+    and new planner worker pools during reloads.
+
 .EXAMPLE
     .\dev.ps1
     Starts backend + frontend only (the default, mock telemetry engine).
@@ -74,6 +79,7 @@
 param(
     [switch]$Gateway,
     [switch]$FakeVehicle,
+    [switch]$ReloadBackend,
     [int[]]$BackendPorts = @(8000)
 )
 
@@ -166,8 +172,9 @@ foreach ($port in $BackendPorts) {
     Write-Host "Starting kinematik backend on http://127.0.0.1:$port ..."
     Stop-ProcessOnPort -Port $port
     $title = if ($BackendPorts.Count -gt 1) { "kinematik backend ($port)" } else { "kinematik backend" }
+    $reloadArg = if ($ReloadBackend) { " --reload" } else { "" }
     Start-DevWindow -Title $title -WorkingDirectory (Join-Path $root "Code\backend\kinematik") `
-        -Command "..\.venv\Scripts\python.exe -m uvicorn main:app --reload --port $port"
+        -Command "..\.venv\Scripts\python.exe -m uvicorn main:app$reloadArg --port $port"
 }
 
 Write-Host "Starting frontend dev server ..."

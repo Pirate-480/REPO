@@ -60,7 +60,7 @@ from uav.resident import ResidentTileProvider              # noqa: E402
 from uav.precomputed_csr import PrecomputedCSRCatalog, PrecomputedCSRProvider  # noqa: E402
 from uav.service import PlannerService                    # noqa: E402
 from uav.store import CSRStore                            # noqa: E402
-from uav.terrain import make_canonical_terrain_fn         # noqa: E402
+from uav.terrain import clear_terrain_caches, make_canonical_terrain_fn  # noqa: E402
 from uav.tileprovider import SQLiteTileProvider           # noqa: E402
 from uav.zones import NoFlyZone                           # noqa: E402
 from formation import line as line_formation              # noqa: E402
@@ -124,7 +124,11 @@ class LazyDEMTileProvider:
         self.store = CSRStore(db_path)
         self.store.init_schema(cfg, (0.0, 0.0))
         self._lock = threading.Lock()
-        self._cached = SQLiteTileProvider(db_path, cfg.tile_cache_budget_bytes)
+        self._cached = SQLiteTileProvider(
+            db_path,
+            cfg.tile_cache_budget_bytes,
+            cfg.graph_cache_budget_bytes,
+        )
 
     def _existing_tiles(self) -> set[tuple[int, int]]:
         table = "tiles_v2" if self.store.read_meta()["format_version"] == 2 else "tiles"
@@ -176,6 +180,10 @@ class LazyDEMTileProvider:
         for tx, ty in coords:
             self._ensure_tiles((tx * T, ty * T, (tx + 1) * T, (ty + 1) * T))
         return self._cached.get_tiles_for_coords(coords, bbox)
+
+    def close(self) -> None:
+        self._cached.close()
+        self.store.close()
 
 
 _service: PlannerService | None = None
@@ -361,9 +369,8 @@ def _route_cache_get(key: str):
 
 def warm_region(lock) -> None:
     """Acilista varsayilan bolgeyi (UAV_WARM_BBOX='latmin,lonmin,latmax,lonmax';
-    vars. Marmara) planlayici onbellegine yukler. Verilen kilit (main.planning_lock)
-    ALTINDA kosar — gorevlerle veri yarisi yok; isitma bitene kadar gelen ilk
-    gorev kilitte bekler (isitmanin kendisi görev-yolu maliyetinde, ~1-3 sn)."""
+    vars. Marmara) planlayici onbellegine yukler. Kilit, ayni surecte calisan
+    baska bir isin servis durumunu eszamanli degistirmesini engeller."""
     import time as _t
     # Varsayilan: Istanbul cevresi (~12-16 karo). Buyuk bolge isitmak cazip
     # gorunse de yuklu graf buyudukce HER sorgunun H on-hesabi/dizi tahsisi
@@ -444,9 +451,8 @@ _ROUTE_PREFETCH_MAX_AREA_M2 = 2_500_000_000  # 2,500 km2: arka plan icin ust but
 
 def prefetch_point(lat: float, lon: float, lock) -> None:
     """UI niyet on-yuklemesi: kullanici ucak sectiginde start cevresini isitir.
-    planning_lock ALTINDA kosar (yaris yok); gercek planlama kilidi aldiginda
-    prefetch zaten bitmis ya da kuyrukta — planlama ONCELIGI kilit sirasiyla
-    korunur. Best-effort: hata yutulur, gorev akisi etkilenmez."""
+    Planlayici process pool'unda best-effort kosar; hata mission akisini
+    etkilemez."""
     key = (round(lat, 2), round(lon, 2))
     if _PREFETCH_LAST["key"] == key:
         return
@@ -572,6 +578,17 @@ def _service_for(bbox) -> PlannerService:
         _service = _new_service()
         return _service
     return _service
+
+
+def close_service() -> None:
+    global _service, _ROUTE_CACHE_BYTES
+    service = _service
+    _service = None
+    if service is not None:
+        service.close()
+    _ROUTE_CACHE.clear()
+    _ROUTE_CACHE_BYTES = 0
+    clear_terrain_caches()
 
 
 def route_cache_stats() -> dict | None:

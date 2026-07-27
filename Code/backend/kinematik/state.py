@@ -7,7 +7,6 @@
 # halde bir modülün kendi namespace'inde sessiz bir "gölge kopya" oluşur ve
 # gerçek paylaşılan değer hiç güncellenmez.
 import os
-import threading
 import time
 import uuid
 from collections import deque
@@ -64,10 +63,10 @@ mission_route_cache_stats: dict = {}
 # AYNI mission_id kumesi uzerinde yasar, ayni MISSION_REQUEST_LOG_MAX
 # kirpmasinda silinir.
 mission_corridor_widening: dict = {}
-# Frontend'den /plan'e GERÇEKTEN gelen ham payload'ı (formation, N, start/goal,
-# yasak bölgeler, ara noktalar, çember bilgisi) mission_id'ye göre saklar —
-# SADECE /debug/missions görünümü için (bkz. routes.py#api_plan), hiçbir
-# planlama mantığı buna bağlı değil. dict insertion-order (Python 3.7+)
+# Frontend'den /plan'e gelen payload'in debug icin gereken kucuk alanlarini
+# mission_id'ye gore saklar. Buyuk restricted-area koordinatlari tam kopya
+# yerine ozetlenir (bkz. routes.py#_record_mission_request). Hicbir planlama
+# mantigi buna bagli degildir. dict insertion-order (Python 3.7+)
 # sayesinde en son eklenen mission son sırada durur, view bunu ters çevirip
 # gösterir.
 MISSION_REQUEST_LOG_MAX = 200
@@ -79,19 +78,6 @@ mission_requests: dict = {}
 # mesaj taşır, yapılı örnek-nokta bilgisi vermez — bu yüzden route_core
 # hatalarında bu dict DOLMAZ (bilinen/kabul edilen kayıp, bkz. CHANGELOG.md).
 mission_failure_geometry: dict = {}
-
-# Global CONFIG ve PRM yapısını ezerken race-condition olmaması için kilit.
-# NOT: mission planning'in kendisi artık bu kilidi KULLANMIYOR (bkz.
-# mission_tasks.py#plan_mission_task) — CPU-yogun graf/A* araması
-# planning_process_pool'daki ayrı bir SÜREÇTE çalışıyor; her worker kendi
-# izole uav_adapter modül durumuna (svc/_service_for cache) sahip olduğundan
-# (spawn, bellek paylaşılmıyor) farklı worker'lardaki iki görev arasında
-# artık bir yarış durumu yok — bu kilit bunu SEÇENEKSİZ hale getiriyordu.
-# Kilit hâlâ prefetch_point/prefetch_restricted_areas/prefetch_route
-# (routes.py) için kullanılıyor: onlar hâlâ ANA sürecin kendi uav_adapter
-# önbelleğini ısıtıyor (thread, süreç değil), o yüzden kendi aralarında hâlâ
-# koruma gerekiyor.
-planning_lock = threading.Lock()
 
 # Mission planlama havuzu (bkz. mission_tasks.py#plan_mission_task) — main.py
 # startup event'inde bir ProcessPoolExecutor ile doldurulur, shutdown
@@ -109,8 +95,19 @@ planning_lock = threading.Lock()
 # simdi en az 2 tanesi GERCEKTEN paralel) ama makul bir bellek tavaniyla.
 # Daha fazla RAM'i olan bir dagitim ortami PLANNING_POOL_WORKERS ortam
 # degiskeniyle bunu yukselte bilir.
-PLANNING_POOL_WORKERS = int(os.environ.get("PLANNING_POOL_WORKERS", str(min(2, os.cpu_count() or 1))))
+PLANNING_POOL_WORKERS = max(
+    1,
+    int(os.environ.get("PLANNING_POOL_WORKERS", str(min(2, os.cpu_count() or 1)))),
+)
+PLANNING_MAX_TASKS_PER_CHILD = max(
+    1,
+    int(os.environ.get("PLANNING_MAX_TASKS_PER_CHILD", "8")),
+)
+PLANNING_PREFETCH_MAX_PENDING = PLANNING_POOL_WORKERS
+FOLLOWED_ROUTE_WORKERS = 2
+FOLLOWED_ROUTE_MAX_PENDING = 8
 planning_process_pool = None
+followed_route_pool = None
 
 # ── Mission yaşam döngüsü / öksüz (orphan) temizliği ────────────────────────
 # SORUN (canlı testte yaşandı): mission'lar hiç sonlanmıyordu — sekme
@@ -163,7 +160,7 @@ mission_packet_log: dict = {}
 # kalması, UI'da eski hata davranışının görünmesine yol açabiliyordu.
 BACKEND_BUILD = "kinematik-timeline-durable-2026-07-24-r1"
 
-DEBUG_PACKET_CAPTURE_ENABLED = os.environ.get("DEBUG_PACKET_CAPTURE", "1") != "0"
+DEBUG_PACKET_CAPTURE_ENABLED = os.environ.get("DEBUG_PACKET_CAPTURE", "0") != "0"
 
 # ── Simülasyon saati (bkz. routes.py#/sim/time, simulation.py#simulation_loop) ──
 # scale: sim-zamanı/gerçek-zaman çarpanı (1.0 = gerçek zamanlı). Sunumda uzun

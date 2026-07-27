@@ -11,7 +11,7 @@
 import asyncio
 import os
 import sys
-from concurrent.futures import ProcessPoolExecutor
+from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
 # Add project root and kinematik directories to Python's system path to resolve imports
@@ -63,15 +63,38 @@ from dotenv import load_dotenv
 load_dotenv(PROJECT_ROOT / "kinematik" / ".env")
 os.environ.setdefault("UAV_STORE", str(PROJECT_ROOT / "database" / "graph_db.db"))
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
 
 import state
-from mission_tasks import _worker_noop
+from mission_tasks import _worker_noop, cancel_background_futures
 from routes import router
 from simulation import simulation_loop
 
 app = FastAPI(title="UAV Swarm Orchestrator")
+MAX_REQUEST_BODY_BYTES = max(
+    1024,
+    int(os.environ.get("MAX_REQUEST_BODY_BYTES", str(2 * 1024 * 1024))),
+)
+
+
+@app.middleware("http")
+async def reject_oversized_request(request: Request, call_next):
+    declared_size = request.headers.get("content-length")
+    if declared_size:
+        try:
+            parsed_size = int(declared_size)
+            if parsed_size < 0:
+                raise ValueError
+            if parsed_size > MAX_REQUEST_BODY_BYTES:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": f"Request body exceeds {MAX_REQUEST_BODY_BYTES} bytes."},
+                )
+        except ValueError:
+            return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
+    return await call_next(request)
 
 app.add_middleware(
     CORSMiddleware,
@@ -82,6 +105,29 @@ app.add_middleware(
 )
 
 app.include_router(router)
+
+_runtime_tasks: set[asyncio.Task] = set()
+
+
+def _runtime_task_finished(task: asyncio.Task) -> None:
+    _runtime_tasks.discard(task)
+    if not task.cancelled() and task.exception() is not None:
+        print(f"[HATA] Arka plan gorevi sonlandi ({task.get_name()}): {task.exception()}")
+
+
+def _start_runtime_task(coroutine, name: str) -> None:
+    task = asyncio.create_task(coroutine, name=name)
+    _runtime_tasks.add(task)
+    task.add_done_callback(_runtime_task_finished)
+
+
+async def _stop_runtime_tasks() -> None:
+    tasks = list(_runtime_tasks)
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+    _runtime_tasks.clear()
 
 
 async def _prime_planning_pool():
@@ -107,13 +153,25 @@ async def start_simulation():
     # warm_region denendi/geri alindi, RAM/fayda orani kotuydu): worker'lar
     # cizplak baslar, ilk isi ne olursa olsun ONDA hesaplar — tipki havuz-
     # oncesi tek surecin davranisi gibi.
-    state.planning_process_pool = ProcessPoolExecutor(max_workers=state.PLANNING_POOL_WORKERS)
-    asyncio.create_task(_prime_planning_pool())
-    asyncio.create_task(simulation_loop())
+    state.planning_process_pool = ProcessPoolExecutor(
+        max_workers=state.PLANNING_POOL_WORKERS,
+        max_tasks_per_child=state.PLANNING_MAX_TASKS_PER_CHILD,
+    )
+    state.followed_route_pool = ThreadPoolExecutor(
+        max_workers=state.FOLLOWED_ROUTE_WORKERS,
+        thread_name_prefix="followed-route",
+    )
+    _start_runtime_task(_prime_planning_pool(), "planning-pool-prime")
+    _start_runtime_task(simulation_loop(), "simulation-loop")
 
 
 @app.on_event("shutdown")
 async def stop_planning_pool():
+    await _stop_runtime_tasks()
+    cancel_background_futures()
+    if state.followed_route_pool is not None:
+        state.followed_route_pool.shutdown(wait=True, cancel_futures=True)
+        state.followed_route_pool = None
     if state.planning_process_pool is not None:
-        state.planning_process_pool.shutdown(wait=False, cancel_futures=True)
+        state.planning_process_pool.terminate_workers()
         state.planning_process_pool = None

@@ -7,6 +7,7 @@ const SAVE_DEBOUNCE_MS = 750;
 let databasePromise = null;
 let saveTimer = null;
 let pendingRecords = null;
+let saveInProgress = null;
 
 function indexedDbAvailable() {
   return typeof indexedDB !== "undefined";
@@ -64,13 +65,27 @@ async function saveNow(records) {
   });
 }
 
+function flushPendingSaves() {
+  if (saveInProgress) return;
+  saveInProgress = (async () => {
+    while (pendingRecords) {
+      const next = pendingRecords;
+      pendingRecords = null;
+      await saveNow(next);
+    }
+  })().catch(error => {
+    console.warn("Mission history persistence failed:", error);
+  }).finally(() => {
+    saveInProgress = null;
+    if (pendingRecords) flushPendingSaves();
+  });
+}
+
 export function scheduleMissionHistorySave(records) {
   if (!indexedDbAvailable()) return;
   pendingRecords = records;
   clearTimeout(saveTimer);
   saveTimer = setTimeout(() => {
-    const next = pendingRecords;
-    pendingRecords = null;
-    saveNow(next).catch(error => console.warn("Mission history persistence failed:", error));
+    flushPendingSaves();
   }, SAVE_DEBOUNCE_MS);
 }

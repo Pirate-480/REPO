@@ -1,4 +1,5 @@
 from pathlib import Path
+import json
 
 import pytest
 
@@ -128,3 +129,65 @@ def test_claim_result_keeps_backend_mission_link(store_path):
     assert planned["mission_id"] == "mission-7"
     assert completed["status"] == "COMPLETED"
     assert completed["completed_at"] == 1_100.0
+
+
+def test_capacity_rejects_new_task_when_all_rows_are_active(store_path, monkeypatch):
+    monkeypatch.setattr(timeline_store, "MAX_TASKS", 2)
+    timeline_store.create_task(
+        _payload(aircraft_ids=[1], scheduled_at=2_000.0),
+        now=1_000.0,
+        path=store_path,
+    )
+    timeline_store.create_task(
+        _payload(aircraft_ids=[2], scheduled_at=2_000.0),
+        now=1_000.0,
+        path=store_path,
+    )
+
+    with pytest.raises(timeline_store.TimelineTaskConflict, match="capacity"):
+        timeline_store.create_task(
+            _payload(aircraft_ids=[3], scheduled_at=2_000.0),
+            now=1_000.0,
+            path=store_path,
+        )
+
+
+def test_params_and_results_have_serialized_size_limits(store_path, monkeypatch):
+    monkeypatch.setattr(timeline_store, "MAX_TASK_VALUE_BYTES", 64)
+    with pytest.raises(timeline_store.TimelineTaskError, match="storage limit"):
+        timeline_store.create_task(
+            _payload(params={"payload": "x" * 100}),
+            now=1_000.0,
+            path=store_path,
+        )
+
+    task = timeline_store.create_task(
+        _payload(params={}),
+        now=1_000.0,
+        path=store_path,
+    )
+    with pytest.raises(timeline_store.TimelineTaskError, match="storage limit"):
+        timeline_store.complete_task(
+            task["id"],
+            status="COMPLETED",
+            result={"payload": "x" * 100},
+            now=1_100.0,
+            path=store_path,
+        )
+
+
+def test_reload_caps_legacy_store_that_exceeds_capacity(store_path, monkeypatch):
+    monkeypatch.setattr(timeline_store, "MAX_TASKS", 2)
+    store_path.write_text(json.dumps({
+        "tasks": [
+            {"id": "old", "status": "COMPLETED", "scheduled_at": 1, "created_at": 1, "updated_at": 1},
+            {"id": "middle", "status": "COMPLETED", "scheduled_at": 2, "created_at": 2, "updated_at": 2},
+            {"id": "new", "status": "COMPLETED", "scheduled_at": 3, "created_at": 3, "updated_at": 3},
+        ],
+    }), encoding="utf-8")
+    timeline_store.reset_for_tests(store_path)
+
+    with pytest.warns(RuntimeWarning, match="retaining the newest 2"):
+        rows = timeline_store.list_tasks(path=store_path)
+
+    assert {row["id"] for row in rows} == {"middle", "new"}

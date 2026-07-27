@@ -15,6 +15,7 @@ import os
 import threading
 import time
 import uuid
+import warnings
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +29,8 @@ VALID_COMMAND_TYPES = {
     "IMMEDIATE_DIVE", "RTB", "REFORM",
 }
 MAX_TASKS = 5000
+MAX_TASK_VALUE_BYTES = 256 * 1024
+MAX_ERROR_CHARS = 4096
 CLAIM_LEASE_SECONDS = 5 * 60.0
 DEFAULT_DURATION_SECONDS = 300.0
 MIN_DURATION_SECONDS = 1.0
@@ -84,6 +87,17 @@ def _normalize_aircraft_ids(values: Any) -> list[int | str]:
     return normalized
 
 
+def _assert_json_budget(value: Any, field: str) -> None:
+    try:
+        byte_count = len(json.dumps(value, ensure_ascii=False).encode("utf-8"))
+    except (TypeError, ValueError) as exc:
+        raise TimelineTaskError(f"{field} must be JSON serializable.") from exc
+    if byte_count > MAX_TASK_VALUE_BYTES:
+        raise TimelineTaskError(
+            f"{field} exceeds the {MAX_TASK_VALUE_BYTES}-byte storage limit."
+        )
+
+
 def _load(path: Path) -> dict[str, dict[str, Any]]:
     if not path.exists():
         return {}
@@ -94,11 +108,19 @@ def _load(path: Path) -> dict[str, dict[str, Any]]:
     rows = payload.get("tasks", []) if isinstance(payload, dict) else []
     if not isinstance(rows, list):
         return {}
-    return {
-        str(row["id"]): row
-        for row in rows
-        if isinstance(row, dict) and row.get("id")
-    }
+    valid_rows = [row for row in rows if isinstance(row, dict) and row.get("id")]
+    if len(valid_rows) > MAX_TASKS:
+        warnings.warn(
+            f"Timeline store contained {len(valid_rows)} rows; retaining the newest {MAX_TASKS}.",
+            RuntimeWarning,
+            stacklevel=2,
+        )
+        valid_rows = sorted(
+            valid_rows,
+            key=lambda row: float(row.get("updated_at") or row.get("created_at") or 0),
+            reverse=True,
+        )[:MAX_TASKS]
+    return {str(row["id"]): row for row in valid_rows}
 
 
 def _ensure_loaded(path: Path | None = None) -> Path:
@@ -121,7 +143,8 @@ def _persist(path: Path) -> None:
         "tasks": sorted(_tasks.values(), key=lambda task: (task["scheduled_at"], task["created_at"])),
     }
     temporary = path.with_suffix(f"{path.suffix}.tmp")
-    temporary.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    temporary.write_text(serialized, encoding="utf-8")
     # os.replace onto an existing timeline.json can transiently fail on
     # Windows with "PermissionError: [WinError 5] Access is denied" — this
     # deployment's working tree lives under a OneDrive-synced Desktop folder,
@@ -143,11 +166,23 @@ def _persist(path: Path) -> None:
             return
         except PermissionError:
             if attempt == _REPLACE_RETRY_ATTEMPTS - 1:
-                path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+                path.write_text(serialized, encoding="utf-8")
                 temporary.unlink(missing_ok=True)
                 return
             time.sleep(_REPLACE_RETRY_DELAY_SECONDS)
-            time.sleep(_REPLACE_RETRY_DELAY_SECONDS)
+
+
+def _make_room_for_task() -> None:
+    terminal = sorted(
+        (row for row in _tasks.values() if row["status"] in TERMINAL_STATUSES),
+        key=lambda row: row["updated_at"],
+    )
+    while len(_tasks) >= MAX_TASKS and terminal:
+        _tasks.pop(terminal.pop(0)["id"], None)
+    if len(_tasks) >= MAX_TASKS:
+        raise TimelineTaskConflict(
+            f"Timeline capacity is {MAX_TASKS} active tasks; complete or cancel a task first."
+        )
 
 
 def _refresh_due(now: float) -> bool:
@@ -236,8 +271,10 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
         params = payload.get("params") or {}
         if not isinstance(params, dict):
             raise TimelineTaskError("params must be an object.")
+        _assert_json_budget(params, "params")
         _refresh_due(current)
         _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids)
+        _make_room_for_task()
         task_id = uuid.uuid4().hex
         task = {
             "id": task_id,
@@ -259,13 +296,6 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
             "claim_expires_at": None,
         }
         _tasks[task_id] = task
-        if len(_tasks) > MAX_TASKS:
-            terminal = sorted(
-                (row for row in _tasks.values() if row["status"] in TERMINAL_STATUSES),
-                key=lambda row: row["updated_at"],
-            )
-            for row in terminal[: max(0, len(_tasks) - MAX_TASKS)]:
-                _tasks.pop(row["id"], None)
         _persist(resolved)
         return _copy(task)
 
@@ -291,6 +321,7 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
         params = patch.get("params", task["params"])
         if not isinstance(params, dict):
             raise TimelineTaskError("params must be an object.")
+        _assert_json_budget(params, "params")
         _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids, exclude_id=task_id)
         task.update({
             "scheduled_at": scheduled_at,
@@ -357,6 +388,7 @@ def complete_task(
     normalized_status = str(status).upper()
     if normalized_status not in {"PLANNED", "EXECUTING", "COMPLETED", "FAILED"}:
         raise TimelineTaskError(f"Unsupported completion status: {normalized_status}.")
+    _assert_json_budget(result, "result")
     with _lock:
         resolved = _ensure_loaded(path)
         current = time.time() if now is None else now
@@ -368,7 +400,7 @@ def complete_task(
         task.update({
             "status": normalized_status,
             "mission_id": mission_id or task["mission_id"],
-            "error": str(error or ""),
+            "error": str(error or "")[:MAX_ERROR_CHARS],
             "result": result,
             "updated_at": current,
             "claim_expires_at": None,

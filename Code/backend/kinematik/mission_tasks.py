@@ -13,6 +13,7 @@ import gzip  # noqa: F401 — bkz. main.py'nin PYTHONPATH yorumu: bu satirin,
 # Code/backend/compression/ klasoru Python 3.14'un stdlib `compression`
 # paketinin onune gecip worker'i cokertir.
 import asyncio
+import atexit
 import functools
 import threading
 import time
@@ -20,6 +21,7 @@ import time
 from pyproj import Transformer
 
 import uav_bridge
+import uav_adapter
 import state
 from formation import formation_envelope
 from mavlink_codec import encode_route_packet, make_display_route_rows
@@ -27,6 +29,14 @@ from models import MissionPayload
 from physics import CoordinatedUAVEngine, SwarmEngine
 from uav_adapter import UAVError
 from validation import validate_mission_payload
+
+atexit.register(uav_adapter.close_service)
+
+_prefetch_futures = set()
+_prefetch_futures_lock = threading.Lock()
+_followed_route_futures = set()
+_followed_route_futures_lock = threading.Lock()
+_worker_prefetch_lock = threading.Lock()
 
 
 # NOT (denendi, geri alindi): worker'lar icin bir initializer olarak
@@ -50,6 +60,89 @@ def _worker_noop() -> None:
     worker süreçlerinin (ve _worker_init ısıtmalarının) ilk gerçek /plan
     isteğinden ÖNCE ayakta olmasını garanti eder."""
     return None
+
+
+def _prefetch_point_worker(lat: float, lon: float) -> None:
+    uav_adapter.prefetch_point(lat, lon, _worker_prefetch_lock)
+
+
+def _prefetch_zones_worker(features: list[dict]) -> None:
+    uav_adapter.prefetch_restricted_areas(features, _worker_prefetch_lock)
+
+
+def _prefetch_route_worker(points: list[tuple[float, float]]) -> None:
+    uav_adapter.prefetch_route(points, _worker_prefetch_lock)
+
+
+def _discard_future(future, futures: set, lock: threading.Lock) -> None:
+    with lock:
+        futures.discard(future)
+
+
+def _submit_prefetch(worker, arguments: tuple) -> bool:
+    pool = state.planning_process_pool
+    if pool is None:
+        return False
+    with _prefetch_futures_lock:
+        if len(_prefetch_futures) >= state.PLANNING_PREFETCH_MAX_PENDING:
+            return False
+        future = pool.submit(worker, *arguments)
+        _prefetch_futures.add(future)
+    future.add_done_callback(
+        lambda completed: _discard_future(completed, _prefetch_futures, _prefetch_futures_lock)
+    )
+    return True
+
+
+def submit_point_prefetch(lat: float, lon: float) -> bool:
+    return _submit_prefetch(_prefetch_point_worker, (lat, lon))
+
+
+def submit_zone_prefetch(features: list[dict]) -> bool:
+    return _submit_prefetch(_prefetch_zones_worker, (features,))
+
+
+def submit_route_prefetch(points: list[tuple[float, float]]) -> bool:
+    return _submit_prefetch(_prefetch_route_worker, (points,))
+
+
+def submit_followed_route_preview(preview_request: tuple) -> bool:
+    pool = state.followed_route_pool
+    if pool is None:
+        return False
+    with _followed_route_futures_lock:
+        if len(_followed_route_futures) >= state.FOLLOWED_ROUTE_MAX_PENDING:
+            return False
+        future = pool.submit(_build_followed_route_packet_async, *preview_request)
+        _followed_route_futures.add(future)
+    future.add_done_callback(
+        lambda completed: _discard_future(completed, _followed_route_futures, _followed_route_futures_lock)
+    )
+    return True
+
+
+def cancel_background_futures() -> None:
+    with _prefetch_futures_lock:
+        for future in _prefetch_futures:
+            future.cancel()
+        _prefetch_futures.clear()
+    with _followed_route_futures_lock:
+        for future in _followed_route_futures:
+            future.cancel()
+        _followed_route_futures.clear()
+
+
+def background_queue_stats() -> dict:
+    with _prefetch_futures_lock:
+        prefetch_pending = len(_prefetch_futures)
+    with _followed_route_futures_lock:
+        followed_route_pending = len(_followed_route_futures)
+    return {
+        "prefetch_pending": prefetch_pending,
+        "prefetch_limit": state.PLANNING_PREFETCH_MAX_PENDING,
+        "followed_route_pending": followed_route_pending,
+        "followed_route_limit": state.FOLLOWED_ROUTE_MAX_PENDING,
+    }
 
 
 def _build_followed_route_packet_async(mission_id: str, csv_path: str, crs,
@@ -153,13 +246,12 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
         # hemen siler (bkz. routes.py#_ws_client_attached).
         state.mission_orphaned_at[mission_id] = time.time()
         leader = state.active_missions[mission_id].center_uav
-        threading.Thread(
-            target=_build_followed_route_packet_async,
-            args=(mission_id, csv_path, meta["dst_crs"], meta.get("orbit_loop_start_idx"),
-                  leader.yaw, leader.speed),
-            name=f"followed-route-{mission_id}",
-            daemon=True,
-        ).start()
+        preview_request = (
+            mission_id, csv_path, meta["dst_crs"], meta.get("orbit_loop_start_idx"),
+            leader.yaw, leader.speed,
+        )
+        if not submit_followed_route_preview(preview_request):
+            print(f"[UYARI] Takip-izi onizlemesi kuyruk dolu oldugu icin atlandi ({mission_id}).")
         print(
             f"[BASARILI] Gorev {mission_id} planlandi: "
             f"{meta.get('waypoints')} waypoint, packet={len(route_packet)} byte."

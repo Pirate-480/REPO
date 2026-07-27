@@ -5,6 +5,8 @@ const BACKOFF_MAX_MS = 10_000;
 const BACKOFF_JITTER = 0.2;
 const MAX_QUEUED_BUFFERS = 2048;
 const MAX_BUFFERS_PER_FRAME = 8;
+export const MAX_TELEMETRY_MESSAGE_BYTES = 2 * 1024 * 1024;
+export const MAX_TELEMETRY_QUEUE_BYTES = 16 * 1024 * 1024;
 
 export const WS_STATUS = Object.freeze({
   IDLE: "IDLE",
@@ -31,7 +33,13 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
   let intentionallyClosed = false;
   let rafId = null;
   let forcedFlushCount = 0;
+  let droppedMessageCount = 0;
+  let pendingBytes = 0;
   const pendingBuffers = [];
+
+  const byteLengthOf = buffer => (
+    Number(buffer?.byteLength ?? buffer?.size ?? 0)
+  );
 
   const setStatus = next => {
     if (status === next) return;
@@ -44,6 +52,7 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
     const count = Math.min(limit, pendingBuffers.length);
     for (let index = 0; index < count; index += 1) {
       const buffer = pendingBuffers.shift();
+      pendingBytes -= byteLengthOf(buffer);
       try {
         frames.push(...decodeMavlinkBatch(buffer));
       } catch {
@@ -86,10 +95,21 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
       setStatus(WS_STATUS.OPEN);
     };
     socket.onmessage = event => {
+      const messageBytes = byteLengthOf(event.data);
+      if (messageBytes > MAX_TELEMETRY_MESSAGE_BYTES) {
+        droppedMessageCount += 1;
+        return;
+      }
       pendingBuffers.push(event.data);
-      if (pendingBuffers.length >= MAX_QUEUED_BUFFERS) {
+      pendingBytes += messageBytes;
+      if (pendingBuffers.length >= MAX_QUEUED_BUFFERS || pendingBytes > MAX_TELEMETRY_QUEUE_BYTES) {
         forcedFlushCount += 1;
-        flushPending(Number.POSITIVE_INFINITY);
+        flushPending(MAX_BUFFERS_PER_FRAME * 4);
+      }
+      while (pendingBuffers.length >= MAX_QUEUED_BUFFERS || pendingBytes > MAX_TELEMETRY_QUEUE_BYTES) {
+        const dropped = pendingBuffers.shift();
+        pendingBytes -= byteLengthOf(dropped);
+        droppedMessageCount += 1;
       }
     };
     socket.onerror = () => {};
@@ -114,6 +134,7 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
       rafId = null;
     }
     pendingBuffers.length = 0;
+    pendingBytes = 0;
     if (socket) {
       socket.onopen = null;
       socket.onmessage = null;
@@ -135,9 +156,10 @@ export function createTelemetrySocket(url, { onMessages, onStatusChange } = {}) 
     connect,
     disconnect,
     send,
-    getDroppedMessageCount: () => 0,
+    getDroppedMessageCount: () => droppedMessageCount,
     getForcedFlushCount: () => forcedFlushCount,
     getQueuedMessageCount: () => pendingBuffers.length,
+    getQueuedByteCount: () => pendingBytes,
     getStatus: () => status,
   };
 }

@@ -124,6 +124,19 @@ describe("DatumTerrainProvider — calibrated-tile caching", () => {
     expect(result._minimumHeight).toBe(0);
   });
 
+  it("does not repopulate its cache after destruction", async () => {
+    const source = fakeSource({ delayMs: 20 });
+    const provider = new DatumTerrainProvider(source, REAL_DATUM_OPTIONS);
+
+    const request = provider.requestTileGeometry(2, 2, 4);
+    provider.destroy();
+    await request;
+
+    expect(provider.isDestroyed()).toBe(true);
+    expect(provider._calibratedCache.size).toBe(0);
+    expect(provider._calibratingRequests.size).toBe(0);
+  });
+
   it("distinguishes tiles by x/y/level independently", async () => {
     const source = fakeSource();
     const provider = new DatumTerrainProvider(source, REAL_DATUM_OPTIONS);

@@ -1,7 +1,7 @@
 # kinematik/models.py
 # API veri modelleri (Frontend Sözleşmesi) — main.py'den taşındı.
 from typing import List, Optional, Dict, Any
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 # Timeline swim-lane komut turleri (bkz. MissionPayload.command_type,
 # state.py#record_command) — backend'in gercekten calistirdigi bes ucus
@@ -31,11 +31,11 @@ class MissionPayload(BaseModel):
     goal: GeoPoint
     formation: str = "V"
     N: int = 5
-    restricted_areas: Optional[List[Dict[str, Any]]] = None
+    restricted_areas: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=100)
     # Kullanıcının haritada çizdiği çok noktalı rotanın start/goal ARASINDAKİ ara
     # noktaları (sırayla ziyaret edilir) — bkz. _plan_chained_path. None/boş ise
     # eskisi gibi start->goal arası backend'in kendi roadmap'i doğrudan planlar.
-    waypoints: Optional[List[GeoPoint]] = None
+    waypoints: Optional[List[GeoPoint]] = Field(default=None, max_length=500)
     # "Çember At" komutu — verilirse `goal` çemberin KENAR (yaklaşım) noktası
     # sayılır: sürü önce oraya normal rota/kaçınmayla gider, vardığında YENİ
     # bir komut verilene kadar bu merkez etrafında sonsuza dek döner (bkz.

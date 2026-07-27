@@ -158,13 +158,12 @@ LOAD_STATS = {
 _TERRAIN_CHUNK_CELLS = 1024
 # Buyuk-olcek calisma icin genisletildi (bkz. proje hafizasi "Large-scale
 # roadmap" — binlerce ucak/cok sayida eszamanli mission hedefi): daha fazla
-# eszamanli planlama, ayni chunk'lari tekrar tekrar diskten/GeoTIFF'ten
-# okumak yerine sicak tutar. 64 -> 256 (yaklasik 256 MiB -> ~1024 MiB tavan,
-# 16 GB sistem RAM'inde rahat pay birakir).
-_TERRAIN_CHUNK_CACHE_MAX = 256  # yaklasik 1024 MiB terrain dizisi tavani
+# Eszamanli planlama ayni chunk'lari tekrar tekrar diskten/GeoTIFF'ten
+# okumak yerine sicak tutar; 64 giris worker basina yaklasik 256 MiB'dir.
+_TERRAIN_CHUNK_CACHE_MAX = 64  # Yaklasik 256 MiB terrain dizisi tavani.
 _terrain_chunk_cache: OrderedDict[tuple, TerrainGrid] = OrderedDict()
 _terrain_cache_lock = threading.RLock()
-_DEM_SOURCE_CACHE_MAX = 96  # 32 -> 96, ayni buyuk-olcek gerekcesiyle
+_DEM_SOURCE_CACHE_MAX = 32
 _dem_source_cache: OrderedDict[str, object] = OrderedDict()
 
 
@@ -211,6 +210,14 @@ def _cached_dem_source(rasterio, path: Path):
         _, old = _dem_source_cache.popitem(last=False)
         old.close()
     return source
+
+
+def clear_terrain_caches() -> None:
+    with _terrain_cache_lock:
+        _terrain_chunk_cache.clear()
+        while _dem_source_cache:
+            _, source = _dem_source_cache.popitem(last=False)
+            source.close()
 
 
 def _load_aligned_terrain(

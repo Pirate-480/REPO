@@ -18,7 +18,7 @@ import { DEFAULT_FLEET_SAFETY_RULES, normalizeFleetSafetyRules } from "../config
 
 const STORAGE_KEY = "gcs.fleet-store.v1";
 const SCHEMA_VERSION = 3;
-const MAX_AUDIT_EVENTS = 2000;
+const MAX_AUDIT_EVENTS = 3000;
 const VALID_TYPES = new Set(["aircraft", "swarm", "gcs"]);
 
 function isFiniteLatLng(v) {

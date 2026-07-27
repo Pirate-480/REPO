@@ -7,6 +7,7 @@ from collections import OrderedDict
 from pathlib import Path
 from typing import Protocol, Sequence
 
+import numpy as np
 from shapely.geometry import LineString, box
 
 from .gridgraph import GridGraph
@@ -19,10 +20,8 @@ class TileProvider(Protocol):
 
 
 def _graph_nbytes(graph: GridGraph) -> int:
-    total = graph.xyz.nbytes + graph.indptr.nbytes + graph.indices.nbytes + graph.weights.nbytes
-    if graph.keys is not None:
-        total += graph.keys.nbytes
-    return total
+    arrays = (value for value in vars(graph).values() if isinstance(value, np.ndarray))
+    return sum(array.nbytes for array in arrays)
 
 
 class SQLiteTileProvider:
@@ -84,12 +83,10 @@ class SQLiteTileProvider:
                     blob = self.store.read_tile_blob(*coord, meta=self.meta)
                     self._misses += 1
                     misses += 1
-                    if blob is not None:
+                    if blob is not None and blob.nbytes <= self.cache_budget_bytes:
                         self._cache[coord] = blob
                         self._cache_bytes += blob.nbytes
-                        # Yeni eklenen tile'i hemen atma; tek bir tile butceyi
-                        # asarsa da en azindan aktif sorgu onu kullanabilsin.
-                        while self._cache_bytes > self.cache_budget_bytes and len(self._cache) > 1:
+                        while self._cache_bytes > self.cache_budget_bytes:
                             _, old = self._cache.popitem(last=False)
                             self._cache_bytes -= old.nbytes
                             self._evictions += 1
@@ -139,13 +136,15 @@ class SQLiteTileProvider:
         graph = self.store.merge_tile_blobs(blobs, bbox, meta=self.meta)
         graph.meta["tile_cache"] = cache_stats
         graph.meta["tile_coords"] = [list(coord) for coord in coords]
+        graph_bytes = _graph_nbytes(graph)
         with self._lock:
-            self._graph_cache[key] = graph
-            self._graph_cache_bytes += _graph_nbytes(graph)
-            while self._graph_cache_bytes > self.graph_cache_budget_bytes and len(self._graph_cache) > 1:
-                _, old = self._graph_cache.popitem(last=False)
-                self._graph_cache_bytes -= _graph_nbytes(old)
-                self._graph_evictions += 1
+            if graph_bytes <= self.graph_cache_budget_bytes:
+                self._graph_cache[key] = graph
+                self._graph_cache_bytes += graph_bytes
+                while self._graph_cache_bytes > self.graph_cache_budget_bytes:
+                    _, old = self._graph_cache.popitem(last=False)
+                    self._graph_cache_bytes -= _graph_nbytes(old)
+                    self._graph_evictions += 1
         return graph
 
     def get_tiles(self, bbox: tuple[float, float, float, float]) -> GridGraph:
@@ -204,3 +203,11 @@ class SQLiteTileProvider:
                 "cached_graphs": len(self._graph_cache), "cached_bytes": self._graph_cache_bytes,
                 "budget_bytes": self.graph_cache_budget_bytes, "evictions_total": self._graph_evictions,
             }
+
+    def close(self) -> None:
+        with self._lock:
+            self._cache.clear()
+            self._graph_cache.clear()
+            self._cache_bytes = 0
+            self._graph_cache_bytes = 0
+        self.store.close()

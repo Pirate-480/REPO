@@ -103,6 +103,7 @@ async def simulation_loop():
     # SIM_MAX_SUBSTEP_S'lik alt adımlara bölünerek entegre edilir — 20x hızda
     # bile fizik 50 ms'lik adımlarla çözülür (bkz. routes.py#/sim/time).
     last = time.perf_counter()
+    failed_missions: set[str] = set()
     while True:
         await asyncio.sleep(SIM_TICK_S)
         now = time.perf_counter()
@@ -110,6 +111,12 @@ async def simulation_loop():
         # yaratmasın — 0.25 sn üstü gerçek boşluklar kırpılır.
         elapsed = min(now - last, 0.25)
         last = now
+        if state.sim_clock["paused"]:
+            try:
+                cleanup_orphaned_missions()
+            except Exception as error:
+                print(f"[HATA] Oksuz mission temizligi basarisiz (atlandi): {error}")
+        failed_missions.intersection_update(state.active_missions)
         if state.sim_clock["paused"] or elapsed <= 0.0:
             # Duraklatma "telemetri kesintisi" DEĞİLDİR — last_ok_update_ts
             # tazelenmezse ConnectionLostRule 3 sn'lik pause'u bağlantı kaybı
@@ -131,10 +138,15 @@ async def simulation_loop():
         # ağı: tek bir mission'ın çökmesi asla bu paylaşılan döngüyü (ve
         # dolayısıyla TÜM diğer mission'ların telemetrisini) durdurmasın.
         for mission_id, swarm in list(state.active_missions.items()):
+            if mission_id in failed_missions:
+                continue
             try:
                 for _ in range(steps):
                     swarm.update(h)
             except Exception as e:
+                failed_missions.add(mission_id)
+                state.mission_statuses[mission_id] = f"FAILED: simulation update: {e}"
+                state.mission_orphaned_at.setdefault(mission_id, time.time())
                 print(f"[HATA] Mission {mission_id} güncellemesi başarısız — SADECE bu mission durduruldu: {e}")
         try:
             _mark_arrived_missions()

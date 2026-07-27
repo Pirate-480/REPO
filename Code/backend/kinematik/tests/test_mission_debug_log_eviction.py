@@ -91,3 +91,30 @@ def test_eviction_leaves_other_missions_debug_state_untouched():
 
     assert "mission-keep" in state.mission_requests
     assert state.mission_statuses["mission-keep"] == "READY"
+
+
+def test_record_mission_request_bounds_restricted_area_debug_geometry():
+    point = GeoPoint(lat=40.9, lon=28.8, alt=0)
+    ring = [[28.8 + index * 0.000001, 40.9] for index in range(1_000)]
+    payload = MissionPayload(
+        start=point,
+        goal=point,
+        restricted_areas=[
+            {
+                "type": "Feature",
+                "properties": {"name": "large-zone"},
+                "geometry": {"type": "Polygon", "coordinates": [ring]},
+            }
+        ],
+    )
+
+    routes._record_mission_request("mission-summary", payload, 1234)
+
+    entry = state.mission_requests["mission-summary"]
+    assert "restricted_areas" not in entry["payload"]
+    assert entry["request_bytes"] == 1234
+    [summary] = entry["restricted_areas_summary"]
+    assert summary["name"] == "large-zone"
+    assert summary["point_count"] == 1_000
+    assert summary["points_truncated"] is True
+    assert len(summary["points_lonlat"]) == 64

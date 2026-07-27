@@ -5,9 +5,13 @@
 import asyncio
 import json
 import math
-import threading
 import time
 import uuid
+
+try:
+    import psutil
+except ImportError:  # Existing local venvs may not have installed the updated requirements yet.
+    psutil = None
 
 from fastapi import (
     APIRouter, BackgroundTasks, HTTPException, Request, Response,
@@ -18,7 +22,13 @@ import state
 import timeline_store
 from debug_dashboard import DEBUG_ARCHITECTURE_HTML, DEBUG_DASHBOARD_HTML, DEBUG_MISSION_DETAIL_HTML
 from mavlink_codec import capture_swarm_packet_snapshot, encode_swarm_mavlink_batch
-from mission_tasks import plan_mission_task
+from mission_tasks import (
+    background_queue_stats,
+    plan_mission_task,
+    submit_point_prefetch,
+    submit_route_prefetch,
+    submit_zone_prefetch,
+)
 from models import MissionPayload, ReformPayload
 from physics import propulsion_power_w
 import uav_adapter
@@ -124,15 +134,16 @@ SLOW_FIELD_EVERY_N_TICKS = round(1.0 / TELEMETRY_TICK_S)  # ~1Hz
 
 
 def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_bytes: int) -> None:
-    """/debug/missions görünümü için — frontend'den GERÇEKTEN gelen ham
-    payload'ı (doğrulamadan/planlamadan ÖNCE, geçerli ya da geçersiz fark
-    etmez) saklar. Sadece teşhis amaçlı, hiçbir planlama akışını etkilemez.
+    """/debug/missions görünümü için payload'in küçük alanlarını ve büyük
+    restricted-area geometrisinin özetini saklar. Sadece teşhis amaçlıdır.
     raw_body_bytes: FastAPI'nin Pydantic ile ayrıştırmadan ÖNCEKİ ham HTTP
     gövdesinin TAM bayt sayısı (request.body() ile alınır) — paket boyutu
     sorusuna dogru cevap icin."""
+    debug_payload = payload.model_dump(exclude={"restricted_areas"})
     state.mission_requests[mission_id] = {
         "received_at": time.time(),
-        "payload": payload.model_dump(),
+        "payload": debug_payload,
+        "restricted_areas_summary": _restricted_areas_summary(payload.restricted_areas),
         "request_bytes": raw_body_bytes,
     }
     if len(state.mission_requests) > state.MISSION_REQUEST_LOG_MAX:
@@ -218,6 +229,33 @@ def _last_known_route_cache_stats() -> dict | None:
     return None
 
 
+def _process_memory_stats() -> dict | None:
+    if psutil is None:
+        return None
+    try:
+        process = psutil.Process()
+        memory = process.memory_info()
+        child_rows = []
+        for child in process.children(recursive=True):
+            try:
+                child_rows.append({
+                    "pid": child.pid,
+                    "rss_bytes": child.memory_info().rss,
+                    "threads": child.num_threads(),
+                })
+            except (psutil.AccessDenied, psutil.NoSuchProcess):
+                continue
+        return {
+            "pid": process.pid,
+            "rss_bytes": memory.rss,
+            "threads": process.num_threads(),
+            "children": child_rows,
+            "tree_rss_bytes": memory.rss + sum(row["rss_bytes"] for row in child_rows),
+        }
+    except (psutil.AccessDenied, psutil.NoSuchProcess):
+        return None
+
+
 @router.get("/health")
 async def api_health():
     return {
@@ -226,6 +264,10 @@ async def api_health():
         "active_missions": len(state.active_missions),
         "route_packets": len(state.mission_route_packets),
         "debug_packet_capture_enabled": state.DEBUG_PACKET_CAPTURE_ENABLED,
+        "process_memory": _process_memory_stats(),
+        "background_queues": background_queue_stats(),
+        "planner_workers": state.PLANNING_POOL_WORKERS,
+        "planner_max_tasks_per_child": state.PLANNING_MAX_TASKS_PER_CHILD,
         "route_core": {
             "engine": "uav",
             "dem_dir": str(uav_adapter.DEM_DIR),
@@ -338,11 +380,7 @@ async def api_plan_prefetch(payload: dict):
         lat, lon = float(payload["lat"]), float(payload["lon"])
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="lat/lon gerekli")
-    threading.Thread(
-        target=uav_adapter.prefetch_point, args=(lat, lon, state.planning_lock),
-        name="uav-prefetch", daemon=True,
-    ).start()
-    return {"status": "ok"}
+    return {"status": "ok", "accepted": submit_point_prefetch(lat, lon)}
 
 
 @router.post("/plan/prefetch-zones")
@@ -351,11 +389,7 @@ async def api_plan_prefetch_zones(payload: dict):
     features = payload.get("restricted_areas") or []
     if not isinstance(features, list):
         raise HTTPException(status_code=400, detail="restricted_areas liste olmali")
-    threading.Thread(
-        target=uav_adapter.prefetch_restricted_areas, args=(features, state.planning_lock),
-        name="uav-zone-prefetch", daemon=True,
-    ).start()
-    return {"status": "ok", "zones": len(features)}
+    return {"status": "ok", "accepted": submit_zone_prefetch(features), "zones": len(features)}
 
 
 @router.post("/plan/prefetch-route")
@@ -371,11 +405,7 @@ async def api_plan_prefetch_route(payload: dict):
         pts = [(float(p["lat"]), float(p["lon"])) for p in points]
     except (KeyError, TypeError, ValueError):
         raise HTTPException(status_code=400, detail="her nokta {lat, lon} icermeli")
-    threading.Thread(
-        target=uav_adapter.prefetch_route, args=(pts, state.planning_lock),
-        name="uav-route-prefetch", daemon=True,
-    ).start()
-    return {"status": "ok", "points": len(pts)}
+    return {"status": "ok", "accepted": submit_route_prefetch(pts), "points": len(pts)}
 
 
 @router.get("/plan/status/{mission_id}")
@@ -507,6 +537,7 @@ def _mission_alarm_summary(mission_id: str) -> tuple[int, str | None]:
 def _restricted_areas_summary(restricted_areas):
     if not restricted_areas:
         return None
+    preview_points_remaining = 512
     features = []
     for feature in restricted_areas:
         geometry = (feature or {}).get("geometry") or {}
@@ -514,10 +545,23 @@ def _restricted_areas_summary(restricted_areas):
         # Polygon: coordinates[0] = dış halka [[lon,lat], ...] — bkz.
         # zoneToRestrictedFeature (frontend/useHybridEngine.js).
         ring = coords[0] if coords else []
+        preview_count = min(len(ring), 64, preview_points_remaining)
+        if preview_count == len(ring):
+            preview = ring
+        elif preview_count > 1:
+            last_index = len(ring) - 1
+            preview = [
+                ring[round(index * last_index / (preview_count - 1))]
+                for index in range(preview_count)
+            ]
+        else:
+            preview = ring[:preview_count]
+        preview_points_remaining -= preview_count
         features.append({
             "name": (feature or {}).get("properties", {}).get("name", ""),
             "point_count": len(ring),
-            "points_lonlat": ring,
+            "points_lonlat": preview,
+            "points_truncated": preview_count < len(ring),
         })
     return features
 
@@ -542,7 +586,7 @@ def _build_mission_debug_row(mission_id: str, entry: dict) -> dict:
         "start": payload.get("start"),
         "goal": payload.get("goal"),
         "waypoints": payload.get("waypoints") or [],
-        "restricted_areas": _restricted_areas_summary(payload.get("restricted_areas")),
+        "restricted_areas": entry.get("restricted_areas_summary"),
         "orbit_center": payload.get("orbit_center"),
         "orbit_radius_m": payload.get("orbit_radius_m"),
         "failure_geometry": state.mission_failure_geometry.get(mission_id),
@@ -675,6 +719,10 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
         while True:
             # bkz. dosya başı TELEMETRY_TICK_S/SLOW_FIELD_EVERY_N_TICKS notu
             # (ROADMAP.md A1) — pil/yakıt/rüzgar sadece her N'inci tick'te.
+            mission_status = state.mission_statuses.get(mission_id, "")
+            if isinstance(mission_status, str) and mission_status.startswith("FAILED"):
+                await websocket.close(code=1011, reason="mission_failed")
+                break
             include_slow_fields = tick % SLOW_FIELD_EVERY_N_TICKS == 0
             batch, per_aircraft_bytes = encode_swarm_mavlink_batch(swarm, include_slow_fields)
             await websocket.send_bytes(batch)
@@ -730,7 +778,14 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
     try:
         next_tick_at = time.perf_counter()
         while True:
+            mission_status = state.mission_statuses.get(mission_id, "")
+            if isinstance(mission_status, str) and mission_status.startswith("FAILED"):
+                await websocket.close(code=1011, reason="mission_failed")
+                break
             await websocket.send_text(json.dumps(swarm.telemetry_rows()))
+            if swarm.is_finished:
+                await websocket.close(code=1000, reason="mission_completed")
+                break
             next_tick_at += 0.05
             sleep_for = next_tick_at - time.perf_counter()
             if sleep_for > 0:

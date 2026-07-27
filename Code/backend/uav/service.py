@@ -227,6 +227,17 @@ class PlannerService:
 
     # ---------- zone yonetimi (idempotent; §9) ----------
 
+    def close(self) -> None:
+        close_provider = getattr(self.provider, "close", None)
+        if close_provider is not None:
+            close_provider()
+        self.graph = None
+        self.terrain = None
+        self.validator = None
+        self.zones = None
+        self.tree = None
+        self._corridor_tiles = None
+
     def add_zone(self, zone: NoFlyZone) -> bool:
         if zone.zone_id in self._pending_zones:
             return False
@@ -455,8 +466,24 @@ class PlannerService:
     # ---------- plan ----------
 
     def plan(
-        self, start, goal, mission_id: str | None = None, _widening_count: int = 0,
+        self, start, goal, mission_id: str | None = None,
         incoming_heading: np.ndarray | None = None,
+    ) -> dict:
+        plan_id = mission_id or str(uuid.uuid4())
+        start_point = np.asarray(start, np.float64)
+        goal_point = np.asarray(goal, np.float64)
+        for widening_count in range(self.cfg.corridor_max_expansions + 1):
+            try:
+                return self._plan_once(
+                    start_point, goal_point, plan_id, widening_count, incoming_heading,
+                )
+            except NoPathError:
+                continue
+        raise RuntimeError("corridor widening loop ended without a plan result")
+
+    def _plan_once(
+        self, start, goal, mission_id: str, widening_count: int,
+        incoming_heading: np.ndarray | None,
     ) -> dict:
         """Tam hat: cold-load(gerekirse) -> attach -> A* -> gate -> shortcut ->
         fillet -> final validation -> JSON-uyumlu sonuc.
@@ -468,12 +495,11 @@ class PlannerService:
         no-fly zone yuzunden bir onceki bacaktan geldigi yona ~180 derece ters
         donerek devam etmesini engeller.
         """
-        mission_id = mission_id or str(uuid.uuid4())
         start = np.asarray(start, np.float64)
         goal = np.asarray(goal, np.float64)
         timings: dict[str, float] = {}
         try:
-            corridor_width = self.cfg.corridor_half_width_m * (2 ** _widening_count)
+            corridor_width = self.cfg.corridor_half_width_m * (2 ** widening_count)
 
             # ── S3-Lite hizli yol: merge'siz arama (zone'lu gorevler de dahil —
             # tile-yerel kenar maskesi zone_masks_for_tile_native ile uygulanir).
@@ -527,7 +553,7 @@ class PlannerService:
                         "load_breakdown": load_breakdown,
                         "n_segments": len(route),
                         "corridor_width_m": corridor_width,
-                        "corridor_widening_count": _widening_count,
+                        "corridor_widening_count": widening_count,
                         "search_mode": "tile_native",
                     },
                 }
@@ -639,13 +665,13 @@ class PlannerService:
                     "load_breakdown": load_breakdown,
                     "n_segments": len(route),
                     "corridor_width_m": corridor_width,
-                    "corridor_widening_count": _widening_count,
+                    "corridor_widening_count": widening_count,
                     "tile_cache": self.graph.meta.get("tile_cache", {}),
                 },
             }
         except UAVError as err:
-            if isinstance(err, NoPathError) and _widening_count < self.cfg.corridor_max_expansions:
-                return self.plan(start, goal, mission_id, _widening_count + 1, incoming_heading)
+            if isinstance(err, NoPathError) and widening_count < self.cfg.corridor_max_expansions:
+                raise
             # corridor_widening_count/corridor_width_m ALSO reported here (not
             # just on the READY path above) — a NoPathError that exhausts every
             # widening retry (self.cfg.corridor_max_expansions) is exactly the
@@ -664,7 +690,7 @@ class PlannerService:
                 "stats": {
                     "timings": {k: round(v, 4) for k, v in timings.items()},
                     "corridor_width_m": corridor_width,
-                    "corridor_widening_count": _widening_count,
+                    "corridor_widening_count": widening_count,
                 },
             }
 

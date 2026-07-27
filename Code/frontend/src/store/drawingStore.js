@@ -19,7 +19,7 @@ const STORAGE_VERSION = 1;
 // an already-required notify(), no extra timers/writes/renders of its own —
 // see fleetStore.js's recordAudit for the sibling implementation this
 // mirrors (same shape) so a caller can merge both into one activity feed.
-const MAX_DRAWING_AUDIT_EVENTS = 300;
+const MAX_DRAWING_AUDIT_EVENTS = 500;
 
 function isFiniteLatLng(v) {
   return Array.isArray(v) && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1]);

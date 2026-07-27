@@ -121,6 +121,18 @@ def compute_risk_score(battery_pct: float, fuel_pct: float) -> float:
     return round(min(100.0, max(fuel_ratio, battery_ratio) * 100.0), 1)
 
 
+def _load_shared_route(utm_csv_path: str) -> tuple[np.ndarray, np.ndarray]:
+    route_xyz = pd.read_csv(utm_csv_path, usecols=["x", "y", "z"]).to_numpy(dtype=float)
+    remaining_xy_m = np.zeros(len(route_xyz), dtype=float)
+    if len(route_xyz) > 1:
+        leg_xy = np.diff(route_xyz[:, :2], axis=0)
+        leg_lengths = np.hypot(leg_xy[:, 0], leg_xy[:, 1])
+        remaining_xy_m[:-1] = np.cumsum(leg_lengths[::-1])[::-1]
+    route_xyz.setflags(write=False)
+    remaining_xy_m.setflags(write=False)
+    return route_xyz, remaining_xy_m
+
+
 class CoordinatedUAVEngine:
     # orbit_loop_start_idx: verilirse (bkz. main.py'nin orbit mission desteği,
     # _run_global_planner_in_process'in path'e eklediği dairesel kuyruk),
@@ -131,23 +143,20 @@ class CoordinatedUAVEngine:
     # SwarmEngine._fly_towards ile göreli formasyon offsetini takip ederler —
     # lider sonsuza dek dönerse takipçiler de (mevcut rotate_offset/feedforward
     # mekanizmasıyla, bkz. SwarmEngine.update) doğal olarak onunla dönmeye devam eder.
-    def __init__(self, utm_csv_path: str, orbit_loop_start_idx: int | None = None):
-        self.df_utm = pd.read_csv(utm_csv_path)
-        self.total_points = len(self.df_utm)
+    def __init__(
+        self, utm_csv_path: str, orbit_loop_start_idx: int | None = None,
+        shared_route: tuple[np.ndarray, np.ndarray] | None = None,
+    ):
+        self.route_xyz, self.remaining_xy_m = shared_route or _load_shared_route(utm_csv_path)
+        self.total_points = len(self.route_xyz)
         self.orbit_loop_start_idx = orbit_loop_start_idx
         # Rota takip döngüsü her telemetri karesinde çalışır; pandas satır
         # erişimini bu sıcak yoldan çıkarıp metrik koordinatları tek seferde
         # diziye alıyoruz (bkz. _route_lookahead_target).
-        self.route_xyz = self.df_utm[['x', 'y', 'z']].to_numpy(dtype=float)
         # Terminal formasyon/hız kararında her tick'te tüm rotayı yeniden
         # toplamamak için, her index'ten sona kalan yatay mesafeyi bir kez
         # suffix dizisi olarak hesapla (bkz. _route_lookahead_target,
         # update()'in terminal stop-distance zarfı).
-        self.remaining_xy_m = np.zeros(self.total_points, dtype=float)
-        if self.total_points > 1:
-            leg_xy = np.diff(self.route_xyz[:, :2], axis=0)
-            leg_lengths = np.hypot(leg_xy[:, 0], leg_xy[:, 1])
-            self.remaining_xy_m[:-1] = np.cumsum(leg_lengths[::-1])[::-1]
         self.route_remaining_m = float(self.remaining_xy_m[0]) if self.total_points else 0.0
         # Rotanın bakış (lookahead) mesafesi boyunca biriken mutlak yön
         # değişimi / kat edilen mesafe (rad/m) — SADECE rota geometrisine
@@ -461,9 +470,11 @@ class CoordinatedUAVEngine:
             self.status = "FLYING"
             rows.append(as_row())
             last_sample_x, last_sample_y, last_sample_z = self.x, self.y, self.z
-            xs = self.df_utm['x'].to_numpy()
-            ys = self.df_utm['y'].to_numpy()
-            horizontal_length = float(np.sum(np.hypot(np.diff(xs), np.diff(ys)))) if self.total_points > 1 else 0.0
+            route_xy = self.route_xyz[:, :2]
+            horizontal_length = (
+                float(np.sum(np.hypot(np.diff(route_xy[:, 0]), np.diff(route_xy[:, 1]))))
+                if self.total_points > 1 else 0.0
+            )
             max_steps = max(3_000, int(horizontal_length / max(self.V_max * step_seconds, 0.1) * 3.0) + 3_000)
             for _ in range(max_steps):
                 self.update(step_seconds)
@@ -524,8 +535,16 @@ class SwarmEngine:
         # SADECE lider (center_uav) döngüyü bilir — takipçiler kendi
         # .update()'lerini hiç çağırmaz (bkz. CoordinatedUAVEngine'in dosya
         # başı yorumu), o yüzden onlara orbit_loop_start_idx VERİLMEZ.
-        self.center_uav = CoordinatedUAVEngine(utm_csv_path, orbit_loop_start_idx=orbit_loop_start_idx)
-        self.uavs = [CoordinatedUAVEngine(utm_csv_path) for _ in range(N)]
+        shared_route = _load_shared_route(utm_csv_path)
+        self.center_uav = CoordinatedUAVEngine(
+            utm_csv_path,
+            orbit_loop_start_idx=orbit_loop_start_idx,
+            shared_route=shared_route,
+        )
+        self.uavs = [
+            CoordinatedUAVEngine(utm_csv_path, shared_route=shared_route)
+            for _ in range(N)
+        ]
         # ÖNEMLİ (DÜZELTME 3 — asıl kök neden): takipçiler eskiden liderle
         # AYNI V_max'a (25.0) sahipti. Lider tepe hızda seyrederken bir
         # takipçinin (formasyon slotuna göre) yanal/boyuna KONUM HATASINI
@@ -879,9 +898,9 @@ class SwarmEngine:
 
         remaining_m = 0.0
         if current_idx < total_points:
-            xs = self.center_uav.df_utm['x'].to_numpy()
-            ys = self.center_uav.df_utm['y'].to_numpy()
-            zs = self.center_uav.df_utm['z'].to_numpy()
+            xs = self.center_uav.route_xyz[:, 0]
+            ys = self.center_uav.route_xyz[:, 1]
+            zs = self.center_uav.route_xyz[:, 2]
             # Lider şu an bir sonraki waypoint'e (current_idx) doğru YOLDA —
             # önce KENDİ o anki konumundan bu hedefe olan KISMİ mesafe
             # eklenir, sonra current_idx'ten sona kadar TAM bacaklar toplanır.

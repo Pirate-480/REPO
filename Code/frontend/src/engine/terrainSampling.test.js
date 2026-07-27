@@ -40,6 +40,37 @@ describe("createTerrainSampler", () => {
     expect(await first).toEqual(await second);
   });
 
+  it("evicts old coordinate samples and rejects excess concurrent work", async () => {
+    const sample = vi.fn(async (_provider, _level, positions) => {
+      positions[0].height = 10;
+      return positions;
+    });
+    const sampler = createTerrainSampler(
+      { isRealTerrain: true },
+      { sample, maxCacheEntries: 2 },
+    );
+    await sampler.sample([1, 1]);
+    await sampler.sample([2, 2]);
+    await sampler.sample([3, 3]);
+    expect(sampler.cacheSize()).toBe(2);
+
+    let resolveSample;
+    const slowSample = vi.fn(() => new Promise(resolve => { resolveSample = resolve; }));
+    const constrained = createTerrainSampler(
+      { isRealTerrain: true },
+      { sample: slowSample, maxInFlight: 1 },
+    );
+    const first = constrained.sample([4, 4]);
+    await expect(constrained.sample([5, 5])).resolves.toMatchObject({
+      status: TERRAIN_SAMPLE_STATUS.ERROR,
+      reason: "TERRAIN_SAMPLE_BACKPRESSURE",
+    });
+    const positions = slowSample.mock.calls[0][2];
+    positions[0].height = 10;
+    resolveSample(positions);
+    await first;
+  });
+
   it("skips a fresh sample when the cursor moves within the same retained tile", async () => {
     const sample = vi.fn(async (_provider, level, positions) => {
       positions[0].height = 100;

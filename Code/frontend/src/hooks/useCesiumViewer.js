@@ -13,8 +13,20 @@ import {
 import {
   wrapTerrainProviderWithRegionFilter, wrapImageryProviderWithRegionFilter,
 } from "../engine/regionFilteredProviders.js";
-import { prewarmImageryTilesForCamera } from "../engine/imageryPrefetch.js";
+import {
+  clearImageryPrewarmCache,
+  prewarmImageryTilesForCamera,
+} from "../engine/imageryPrefetch.js";
+import { clearTerrainSampler } from "../engine/terrainSampling.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
+
+const GLOBE_TILE_CACHE_SIZE = 24000;
+
+function destroyProvider(provider) {
+  if (typeof provider?.destroy === "function" && !provider.isDestroyed?.()) {
+    provider.destroy();
+  }
+}
 
 // `terrainRegionFilter`/`customAreasById`/`zoomCeiling` are read live (via a
 // ref, not a dependency of the provider-creation effect below) so toggling
@@ -63,22 +75,10 @@ export function useCesiumViewer(
     });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
-    // Tuned for a ~16GB RAM / 4GB VRAM target device. Imagery textures
-    // dominate per-tile VRAM here (terrain geometry stays lean — vertex
-    // normals and the water mask are both disabled in cesiumProviders.js);
-    // a 256x256 tile decoded to RGBA plus mipmaps runs roughly 300-400KB
-    // resident. This is the ONE cache in the app that's genuinely VRAM- (not
-    // RAM-) bound, unlike every CPU-heap cache below — pushed to 6000 tiles
-    // (~2.2-2.4GB) on operator request, deliberately as far as this specific
-    // 4GB card should go: that leaves ~1.6GB for the OS compositor + WebGL
-    // context baseline, already a thinner margin than typical. Going further
-    // risks texture-eviction thrashing or a GPU context loss (TDR) under load
-    // — the actual FAILURE MODE past this point is worse than a cache miss
-    // (a dropped/reset WebGL context, not just a slower fetch), so this is
-    // the ceiling, not a number to keep raising. If stutter or a context-loss
-    // ever shows up, dial THIS ONE back first — check chrome://gpu and Task
-    // Manager's dedicated-GPU-memory column against the real budget.
-    v.scene.globe.tileCacheSize = Math.max(v.scene.globe.tileCacheSize ?? 100, 6000);
+    // A decoded 256px imagery tile plus mipmaps is roughly 300-400KB. Keep
+    // the globe near 240-320MB instead of the former 6000-tile, 2GB+ target
+    // that could force WebGL context loss on a 4GB adapter.
+    v.scene.globe.tileCacheSize = GLOBE_TILE_CACHE_SIZE;
     v.scene.globe.preloadAncestors = true;
     v.scene.globe.preloadSiblings = true;
     v.scene.skyAtmosphere.show = false;
@@ -163,6 +163,8 @@ export function useCesiumViewer(
     setViewer(v);
 
     return () => {
+      clearTerrainSampler(v);
+      clearImageryPrewarmCache();
       v.destroy();
       setViewer(null);
     };
@@ -180,8 +182,12 @@ export function useCesiumViewer(
     let cancelled = false;
 
     createImageryProvider(mapMode).then(({ provider, tier, prewarm }) => {
-      if (cancelled) return;
-      viewer.imageryLayers.removeAll();
+      if (cancelled) {
+        destroyProvider(provider);
+        return;
+      }
+      clearImageryPrewarmCache();
+      viewer.imageryLayers.removeAll(true);
       viewer.imageryLayers.addImageryProvider(wrapImageryProviderWithRegionFilter(provider, getRegionFilter));
       setMapSource(s => ({ ...s, imagery: tier }));
       setImageryPrewarm(prewarm ?? null);
@@ -189,8 +195,14 @@ export function useCesiumViewer(
     });
 
     createTerrainProvider(mapMode, { preferRegional: preferRegionalTerrain }).then(({ provider: terrainProvider, source }) => {
-      if (cancelled) return;
+      if (cancelled) {
+        destroyProvider(terrainProvider);
+        return;
+      }
+      clearTerrainSampler(viewer);
+      const previousTerrainProvider = viewer.terrainProvider;
       viewer.terrainProvider = wrapTerrainProviderWithRegionFilter(terrainProvider, getRegionFilter);
+      destroyProvider(previousTerrainProvider);
       setMapSource(s => ({ ...s, terrain: source }));
       viewer.scene.requestRender();
     });

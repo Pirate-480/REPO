@@ -142,11 +142,30 @@ const BLACKBOX_RECORD_MAX = 20_000;
 // pathological flapping case.
 const BLACKBOX_ALERT_MAX = 20_000;
 const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
+const MAX_RETAINED_TERMINAL_AIRCRAFT = 500;
+const POLL_REQUEST_CONCURRENCY = 4;
 const STATUS_PRIORITY = [WS_STATUS.OPEN, WS_STATUS.CONNECTING, WS_STATUS.FAILED];
 const MAVLINK_SUPPORT = Object.freeze({ protocolVersions: [2], dialects: ["common"] });
 
 function makeBlackbox() {
   return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
+}
+
+async function mapWithConcurrency(items, concurrency, mapper) {
+  const results = Array.from({ length: items.length });
+  let cursor = 0;
+  const workers = Array.from(
+    { length: Math.min(concurrency, items.length) },
+    async () => {
+      while (cursor < items.length) {
+        const index = cursor;
+        cursor += 1;
+        results[index] = await mapper(items[index]);
+      }
+    },
+  );
+  await Promise.all(workers);
+  return results;
 }
 
 // Converts a drawn zone ([[lat,lng],...], see store/drawingStore.js's header
@@ -223,6 +242,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   const missionSwarmCounterRef = useRef(0);
   const seenAlarmKeysRef = useRef(new Set());
   const lastBlackboxSampleAtRef = useRef(new Map());
+  const terminalAircraftIdsRef = useRef([]);
   const listenersRef = useRef(new Set());
   const notifyRafRef = useRef(null);
   const weatherRef = useRef(null);
@@ -344,8 +364,16 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     const meta = missionsRef.current.get(localKey);
     if (!meta) return;
     meta.dispatchedIdSet.forEach(id => {
-      if (missionOwnerRef.current.get(id) === localKey) missionOwnerRef.current.delete(id);
+      if (missionOwnerRef.current.get(id) !== localKey) return;
+      missionOwnerRef.current.delete(id);
+      terminalAircraftIdsRef.current.push(id);
     });
+    while (terminalAircraftIdsRef.current.length > MAX_RETAINED_TERMINAL_AIRCRAFT) {
+      const aircraftId = terminalAircraftIdsRef.current.shift();
+      if (missionOwnerRef.current.has(aircraftId)) continue;
+      missionByIdRef.current.delete(aircraftId);
+      lastBlackboxSampleAtRef.current.delete(aircraftId);
+    }
     missionsRef.current.delete(localKey);
     recomputeWsStatus();
     recombine();
@@ -469,7 +497,9 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   useEffect(() => {
     if (!active) return undefined;
     let cancelled = false;
-    const poll = async () => {
+    let timer = null;
+    const abortController = new AbortController();
+    const poll = async (signal) => {
       // status === OPEN (not just missionId != null) — a mission id exists as
       // soon as POST /plan resolves, but /alarms and /plan/telemetry-extra
       // 404 until the backend actually reaches READY and the mission WS is
@@ -484,49 +514,61 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         return;
       }
 
-      const alarmResults = await Promise.all(metasWithMission.map(async (meta) => {
-        try {
-          const alarms = await fetchMissionAlarms(meta.missionId, DEFAULT_API_BASE_URL);
-          return alarms.map(a => ({
-            ...a,
-            aircraftId: meta.originalAircraft[a.aircraftId - 1]?.id ?? a.aircraftId,
-          }));
-        } catch {
-          return []; // mission may have been torn down in the meantime — skip silently
-        }
-      }));
-
-      const missionSummaries = await Promise.all(metasWithMission.map(async (meta) => {
-        try {
-          const extra = await fetchMissionTelemetryExtra(meta.missionId, DEFAULT_API_BASE_URL);
-          for (const a of extra.aircraft ?? []) {
-            const realId = meta.originalAircraft[a.aircraftId - 1]?.id;
-            const ac = realId != null ? missionByIdRef.current.get(realId) : null;
-            if (!ac) continue;
-            ac.riskScore = a.riskScore;
-            ac.riskLevel = riskLevelFromScore(a.riskScore);
-            ac.batteryMinutesRemaining = a.batteryMinutesRemaining;
-            ac.fuelRangeKm = a.fuelRangeKm;
+      const alarmResults = await mapWithConcurrency(
+        metasWithMission,
+        POLL_REQUEST_CONCURRENCY,
+        async (meta) => {
+          try {
+            const alarms = await fetchMissionAlarms(meta.missionId, DEFAULT_API_BASE_URL, { signal });
+            return alarms.map(a => ({
+              ...a,
+              aircraftId: meta.originalAircraft[a.aircraftId - 1]?.id ?? a.aircraftId,
+            }));
+          } catch {
+            return []; // mission may have been torn down in the meantime — skip silently
           }
-          const commands = mapCommandAircraftIds(meta, extra.commands ?? []);
-          return {
-            id: meta.localKey,
-            target: meta.goal,
-            aircraftIds: [...meta.dispatchedIdSet],
-            aircraftCount: meta.dispatchedIdSet.size,
-            progress: extra.mission?.progress ?? 0,
-            etaSeconds: extra.mission?.etaSeconds ?? null,
-            status: extra.mission?.status ?? "ACTIVE",
-            commandStatus: null,
-            // Timeline swim-lane view (MissionTimelineView.jsx) reads this —
-            // real backend command history (bkz. state.py#record_command),
-            // already piggybacked on this SAME 2s poll, no new round trip.
-            commands,
-          };
-        } catch {
-          return null;
-        }
-      }));
+        },
+      );
+
+      const missionSummaries = await mapWithConcurrency(
+        metasWithMission,
+        POLL_REQUEST_CONCURRENCY,
+        async (meta) => {
+          try {
+            const extra = await fetchMissionTelemetryExtra(
+              meta.missionId,
+              DEFAULT_API_BASE_URL,
+              { signal },
+            );
+            for (const a of extra.aircraft ?? []) {
+              const realId = meta.originalAircraft[a.aircraftId - 1]?.id;
+              const ac = realId != null ? missionByIdRef.current.get(realId) : null;
+              if (!ac) continue;
+              ac.riskScore = a.riskScore;
+              ac.riskLevel = riskLevelFromScore(a.riskScore);
+              ac.batteryMinutesRemaining = a.batteryMinutesRemaining;
+              ac.fuelRangeKm = a.fuelRangeKm;
+            }
+            const commands = mapCommandAircraftIds(meta, extra.commands ?? []);
+            return {
+              id: meta.localKey,
+              target: meta.goal,
+              aircraftIds: [...meta.dispatchedIdSet],
+              aircraftCount: meta.dispatchedIdSet.size,
+              progress: extra.mission?.progress ?? 0,
+              etaSeconds: extra.mission?.etaSeconds ?? null,
+              status: extra.mission?.status ?? "ACTIVE",
+              commandStatus: null,
+              // Timeline swim-lane view (MissionTimelineView.jsx) reads this —
+              // real backend command history (bkz. state.py#record_command),
+              // already piggybacked on this SAME 2s poll, no new round trip.
+              commands,
+            };
+          } catch {
+            return null;
+          }
+        },
+      );
 
       if (cancelled) return;
       const flatAlarms = alarmResults.flat();
@@ -546,9 +588,16 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       notify();
     };
 
-    poll();
-    const timer = setInterval(poll, ALARM_POLL_INTERVAL_MS);
-    return () => { cancelled = true; clearInterval(timer); };
+    const runPoll = async () => {
+      await poll(abortController.signal);
+      if (!cancelled) timer = setTimeout(runPoll, ALARM_POLL_INTERVAL_MS);
+    };
+    runPoll();
+    return () => {
+      cancelled = true;
+      abortController.abort();
+      clearTimeout(timer);
+    };
   }, [active, notify, pushAlert]);
 
   // Single choke point every command dispatches through. The request object

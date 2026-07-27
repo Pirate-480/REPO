@@ -22,6 +22,12 @@ const cesiumSourceDepth = cesiumSource.split('/').length
 
 // https://vite.dev/config/
 export default defineConfig({
+  build: {
+    // Gzip-size reporting compresses every emitted chunk in memory after the
+    // real build is already complete. CI/deploy performs compression itself,
+    // so skip that duplicate peak allocation in local and CI builds.
+    reportCompressedSize: false,
+  },
   plugins: [
     react(),
     viteStaticCopy({

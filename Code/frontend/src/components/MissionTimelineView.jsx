@@ -389,26 +389,34 @@ export default function MissionTimelineView({
     return () => observer.disconnect();
   }, [open, selectedCommandId]);
 
-  const refreshTasks = useCallback(async ({ quiet = false } = {}) => {
+  const refreshTasks = useCallback(async ({ quiet = false, signal } = {}) => {
     try {
-      const tasks = await fetchTimelineTasks();
+      const tasks = await fetchTimelineTasks(undefined, { signal });
       setTaskCommands(normalizeTimelineTasks(tasks));
       setTimelineError("");
     } catch (error) {
+      if (signal?.aborted) return;
       if (!quiet) setTimelineError(error instanceof Error ? error.message : "Could not load Timeline tasks.");
     }
   }, []);
 
   useEffect(() => {
     let cancelled = false;
+    let timer = null;
+    const abortController = new AbortController();
     const poll = async () => {
-      if (!cancelled) await refreshTasks({ quiet: taskCommands.length > 0 });
+      if (cancelled) return;
+      await refreshTasks({
+        quiet: taskCommands.length > 0,
+        signal: abortController.signal,
+      });
+      if (!cancelled) timer = setTimeout(poll, 1000);
     };
     poll();
-    const timer = setInterval(poll, 1000);
     return () => {
       cancelled = true;
-      clearInterval(timer);
+      abortController.abort();
+      clearTimeout(timer);
     };
   }, [refreshTasks, taskCommands.length]);
 

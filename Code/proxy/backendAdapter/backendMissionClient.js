@@ -12,6 +12,8 @@ import { MavlinkStreamParser } from "./MavlinkStreamParser.js";
 
 export const DEFAULT_API_BASE_URL = import.meta.env.VITE_BACKEND_API_URL || "http://127.0.0.1:8000";
 export const DEFAULT_WS_BASE_URL = import.meta.env.VITE_BACKEND_WS_URL || "ws://127.0.0.1:8000";
+export const MAX_ROUTE_PACKET_BYTES = 7 + (65_535 * 12);
+export const MAX_MISSION_TELEMETRY_MESSAGE_BYTES = 4 * 1024 * 1024;
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -108,8 +110,9 @@ export async function prefetchRouteCorridor(points, apiBaseUrl = DEFAULT_API_BAS
   return res.json();
 }
 
-export async function pollMissionStatus(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/status/${missionId}`);
+export async function pollMissionStatus(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { signal } = {}) {
+  const url = `${apiBaseUrl}/plan/status/${missionId}`;
+  const res = signal ? await fetch(url, { signal }) : await fetch(url);
   if (!res.ok) throw new Error(`Could not query mission status (HTTP ${res.status}).`);
   const data = await res.json();
   return { missionId: data.mission_id, status: data.status };
@@ -122,7 +125,7 @@ export async function pollMissionStatus(missionId, apiBaseUrl = DEFAULT_API_BASE
 export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { intervalMs = 1200, onStatusChange, signal } = {}) {
   for (;;) {
     if (signal?.aborted) throw new Error("Mission wait was canceled.");
-    const { status } = await pollMissionStatus(missionId, apiBaseUrl);
+    const { status } = await pollMissionStatus(missionId, apiBaseUrl, { signal });
     onStatusChange?.(status);
     if (status === "READY") return;
     if (typeof status === "string" && status.startsWith("FAILED")) {
@@ -148,6 +151,11 @@ export function createMissionSocket(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, 
   const parser = new MavlinkStreamParser();
 
   socket.onmessage = (event) => {
+    const messageBytes = Number(event.data?.byteLength ?? event.data?.size ?? 0);
+    if (messageBytes > MAX_MISSION_TELEMETRY_MESSAGE_BYTES) {
+      onError?.(new Error("Mission telemetry message exceeded the safety limit."));
+      return;
+    }
     let result;
     try {
       result = parser.parse(event.data);
@@ -172,10 +180,16 @@ export function createMissionSocket(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, 
 // alt_msl:float32(4) — hepsi little-endian.
 export function decodeRoutePacket(arrayBuffer) {
   const bytes = arrayBuffer instanceof Uint8Array ? arrayBuffer : new Uint8Array(arrayBuffer);
+  if (bytes.byteLength < 7 || bytes.byteLength > MAX_ROUTE_PACKET_BYTES) {
+    throw new Error("Mission route packet has an invalid size.");
+  }
   const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
   const magic = String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]);
   if (magic !== "GPLN") throw new Error(`Beklenmeyen rota paketi imzası: ${magic}`);
   const count = view.getUint16(5, true);
+  if (bytes.byteLength !== 7 + count * 12) {
+    throw new Error("Mission route packet length does not match its waypoint count.");
+  }
   const waypoints = [];
   let offset = 7;
   for (let i = 0; i < count; i++) {
@@ -191,10 +205,26 @@ export function decodeRoutePacket(arrayBuffer) {
 // Dönüş: [[lat, lon, altMsl], ...] | mission henüz READY değilse/rota paketi
 // yoksa (HTTP 404) bir Error fırlatır — çağıran taraf bunu "rota çizilemedi,
 // olmasa da mission çalışmaya devam eder" şeklinde sessizce yutabilir.
-export async function fetchMissionRoute(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/path-bytes/${missionId}`);
-  if (!res.ok) throw new Error(`Could not fetch mission route (HTTP ${res.status}).`);
-  return decodeRoutePacket(await res.arrayBuffer());
+async function fetchRoutePacket(url, errorLabel, signal) {
+  const res = await fetch(url, { signal });
+  const declaredBytes = Number(res.headers?.get?.("content-length"));
+  if (Number.isFinite(declaredBytes) && declaredBytes > MAX_ROUTE_PACKET_BYTES) {
+    throw new Error(`${errorLabel} exceeded the safety limit.`);
+  }
+  if (!res.ok) throw new Error(`${errorLabel} (HTTP ${res.status}).`);
+  const packet = await res.arrayBuffer();
+  if (packet.byteLength > MAX_ROUTE_PACKET_BYTES) {
+    throw new Error(`${errorLabel} exceeded the safety limit.`);
+  }
+  return decodeRoutePacket(packet);
+}
+
+export async function fetchMissionRoute(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { signal } = {}) {
+  return fetchRoutePacket(
+    `${apiBaseUrl}/plan/path-bytes/${missionId}`,
+    "Could not fetch mission route",
+    signal,
+  );
 }
 
 // Follower-model prediction; NOT an observed telemetry trail — gerçek takipçi
@@ -204,10 +234,12 @@ export async function fetchMissionRoute(missionId, apiBaseUrl = DEFAULT_API_BASE
 // READY olduktan hemen sonra henüz hazır olmayabilir (404) — çağıran taraf
 // bunu "önizleme yok, mission yine de çalışmaya devam eder" şeklinde
 // sessizce yutabilir, tıpkı fetchMissionRoute gibi.
-export async function fetchMissionFollowedRoute(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/followed-path-bytes/${missionId}`);
-  if (!res.ok) throw new Error(`Could not fetch followed mission route (HTTP ${res.status}).`);
-  return decodeRoutePacket(await res.arrayBuffer());
+export async function fetchMissionFollowedRoute(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { signal } = {}) {
+  return fetchRoutePacket(
+    `${apiBaseUrl}/plan/followed-path-bytes/${missionId}`,
+    "Could not fetch followed mission route",
+    signal,
+  );
 }
 
 // Alarm üretimi TAMAMEN backend'de yapılır (bkz. kinematik/alarms/ paketi) —
@@ -217,8 +249,8 @@ export async function fetchMissionFollowedRoute(missionId, apiBaseUrl = DEFAULT_
 // içindeki 1-tabanlı sırası (bkz. main.py#SwarmEngine.telemetry_rows), gerçek
 // frontend uçak id'sine çevirmek çağıranın sorumluluğu (bkz.
 // useHybridEngine.js#pollMissionAlarms, meta.originalAircraft üzerinden).
-export async function fetchMissionAlarms(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/alarms/${missionId}`);
+export async function fetchMissionAlarms(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { signal } = {}) {
+  const res = await fetch(`${apiBaseUrl}/alarms/${missionId}`, { signal });
   if (!res.ok) throw new Error(`Could not fetch mission alarms (HTTP ${res.status}).`);
   const data = await res.json();
   return data.alarms ?? [];
@@ -232,14 +264,14 @@ export async function fetchMissionAlarms(missionId, apiBaseUrl = DEFAULT_API_BAS
 //   mission: { progress, etaSeconds, status } }
 // aircraftId, fetchMissionAlarms'daki İLE AYNI kuralla (mission-içi 1-tabanlı
 // sıra) gerçek frontend uçak id'sine çevrilir (bkz. useHybridEngine.js).
-export async function fetchMissionTelemetryExtra(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/telemetry-extra/${missionId}`);
+export async function fetchMissionTelemetryExtra(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { signal } = {}) {
+  const res = await fetch(`${apiBaseUrl}/plan/telemetry-extra/${missionId}`, { signal });
   if (!res.ok) throw new Error(`Could not fetch mission telemetry-extra (HTTP ${res.status}).`);
   return res.json();
 }
 
-export async function fetchMissionCommands(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/commands/${missionId}`);
+export async function fetchMissionCommands(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { signal } = {}) {
+  const res = await fetch(`${apiBaseUrl}/plan/commands/${missionId}`, { signal });
   if (!res.ok) throw new Error(`Could not fetch mission command history (HTTP ${res.status}).`);
   const payload = await res.json();
   return payload.commands ?? [];
@@ -267,8 +299,8 @@ async function timelineRequest(path, options = {}, apiBaseUrl = DEFAULT_API_BASE
   return response.json();
 }
 
-export async function fetchTimelineTasks(apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const payload = await timelineRequest("/timeline/tasks", {}, apiBaseUrl);
+export async function fetchTimelineTasks(apiBaseUrl = DEFAULT_API_BASE_URL, { signal } = {}) {
+  const payload = await timelineRequest("/timeline/tasks", { signal }, apiBaseUrl);
   return payload.tasks ?? [];
 }
 

@@ -5,6 +5,7 @@ const SAMPLE_INTERVAL_MS = 1000;
 const MAX_SNAPSHOTS_PER_MISSION = 1800;
 const MAX_AIRCRAFT_SAMPLES_PER_RECORD = 180_000;
 const MAX_EVENTS = 5000;
+const MAX_IN_MEMORY_RECORDS = 100;
 // MissionHistoryPanel only ever renders the newest 80 events per record
 // (visibleEvents.slice(0, 80)) - unlike record.snapshots (bounded by
 // trimSnapshots below), record.events had no cap and grew for the entire
@@ -73,7 +74,7 @@ function sampleIntervalMs(aircraftCount) {
 }
 
 function snapshotLimit(aircraftCount) {
-  return Math.max(360, Math.min(
+  return Math.max(1, Math.min(
     MAX_SNAPSHOTS_PER_MISSION,
     Math.floor(MAX_AIRCRAFT_SAMPLES_PER_RECORD / Math.max(1, aircraftCount)),
   ));
@@ -89,6 +90,18 @@ function pushRecordEvent(record, event) {
   const limit = eventLimit(record.aircraftIds.length);
   if (record.events.length > limit) {
     record.events.splice(0, record.events.length - limit);
+  }
+}
+
+function pruneRecordMaps(records, runtimes, maximumRecords = MAX_IN_MEMORY_RECORDS) {
+  if (records.size <= maximumRecords) return;
+  const terminal = [...records.values()]
+    .filter(record => !["ACTIVE", "PAUSED"].includes(record.status))
+    .sort((left, right) => Number(left.startedAt) - Number(right.startedAt));
+  while (records.size > maximumRecords && terminal.length > 0) {
+    const removed = terminal.shift();
+    records.delete(removed.key);
+    runtimes.delete(removed.key);
   }
 }
 
@@ -197,6 +210,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         }
         recordsRef.current.set(record.key, record);
       }
+      pruneRecordMaps(recordsRef.current, runtimeRef.current);
       if (records.length > 0) {
         scheduleMissionHistorySave([...recordsRef.current.values()]);
         setVersion(value => value + 1);
@@ -228,6 +242,12 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
       const members = mission.aircraftIds.map(id => aircraftById.get(id)).filter(Boolean);
 
       if (!record) {
+        pruneRecordMaps(
+          recordsRef.current,
+          runtimeRef.current,
+          MAX_IN_MEMORY_RECORDS - 1,
+        );
+        if (recordsRef.current.size >= MAX_IN_MEMORY_RECORDS) continue;
         record = {
           key,
           recordType: "MISSION",
@@ -257,6 +277,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
       }
 
       if (mergeCommands(record, mission.commands)) changed = true;
+      if (record.status === "DONE" && mission.status === "DONE") continue;
 
       const shouldSample = now - runtime.lastSampleAt >= sampleIntervalMs(members.length)
         || (mission.status === "DONE" && record.status !== "DONE");
@@ -320,6 +341,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         };
         pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
+        if (mission.status === "DONE") runtimeRef.current.delete(key);
       }
     }
 
@@ -336,6 +358,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         const event = { type: "MISSION_INTERRUPTED", missionKey: record.key, missionId: record.missionId, message: `MISSION-${record.missionId} recording interrupted` };
         pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
+        runtimeRef.current.delete(record.key);
       }
     }
 
@@ -347,6 +370,12 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
       const shouldRecordTrip = member.moving && !activeMissionAircraftIds.has(member.id);
 
       if (shouldRecordTrip && !record) {
+        pruneRecordMaps(
+          recordsRef.current,
+          runtimeRef.current,
+          MAX_IN_MEMORY_RECORDS - 1,
+        );
+        if (recordsRef.current.size >= MAX_IN_MEMORY_RECORDS) continue;
         const tripId = ++tripCounterRef.current;
         key = `${source}:TRIP:${tripId}:${sessionIdRef.current}`;
         const target = member.waypoints?.at(-1) ?? member.targetCoords ?? member.currentCoords;
@@ -428,6 +457,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
         tripByAircraftRef.current.delete(ownerKey);
+        runtimeRef.current.delete(key);
       }
     }
 
@@ -447,6 +477,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         const event = { type: "TRIP_INTERRUPTED", missionKey: key, aircraftId: Number(aircraftId), message: `TRIP-${record.missionId} recording interrupted` };
         pushRecordEvent(record, { ...event, timestamp: now });
         pushEvent(event);
+        runtimeRef.current.delete(key);
       }
     }
 
@@ -504,6 +535,7 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
     }
 
     if (changed) {
+      pruneRecordMaps(recordsRef.current, runtimeRef.current);
       setVersion(value => value + 1);
       scheduleMissionHistorySave([...recordsRef.current.values()]);
     }

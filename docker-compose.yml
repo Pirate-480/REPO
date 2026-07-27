@@ -32,6 +32,10 @@ services:
     environment:
       PORT: "8000"
       PLANNING_POOL_WORKERS: "2"
+      PLANNING_MAX_TASKS_PER_CHILD: "8"
+      DEBUG_PACKET_CAPTURE: "0"
+    mem_limit: 5g
+    pids_limit: 64
     volumes:
       - ./Code/backend/database:/app/database:ro
     restart: unless-stopped
@@ -44,6 +48,10 @@ services:
     environment:
       PORT: "8000"
       PLANNING_POOL_WORKERS: "2"
+      PLANNING_MAX_TASKS_PER_CHILD: "8"
+      DEBUG_PACKET_CAPTURE: "0"
+    mem_limit: 5g
+    pids_limit: 64
     volumes:
       - ./Code/backend/database:/app/database:ro
     restart: unless-stopped

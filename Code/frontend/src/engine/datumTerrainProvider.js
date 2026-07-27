@@ -142,20 +142,11 @@ function buildTerrainData(calibration) {
 // deduplication (same idiom as terrainSampling.js) so two concurrent
 // requests for the same tile don't calibrate it twice.
 //
-// Sized for a ~16GB RAM target device. This is plain JS heap, not GPU
-// memory (no vertex/texture buffers, just the typed arrays backing a
-// QuantizedMeshTerrainData — roughly 20-50KB per entry), so it's far
-// cheaper per tile than Cesium's own GPU-resident cache
-// (useCesiumViewer.js's tileCacheSize) and is deliberately sized larger
-// than it: this is the "second-level" cache behind that one, holding
-// calibration results for tiles Cesium itself has since evicted — useful
-// when the operator pans across a wide area and circles back later in the
-// same session. Unlike tileCacheSize (VRAM-bound, a real ceiling), this is
-// plain CPU heap with a lot of slack on a 16GB machine — pushed further on
-// operator request: 60000 entries is still ~2.4GB at the documented
-// 20-50KB/entry ceiling, leaving well over half the machine's RAM for the
-// rest of the tab/backend/OS.
-export const MAX_CALIBRATED_TILE_CACHE = 60000;
+// This second-level cache is CPU heap. At the measured 20-50KB per entry,
+// 4,000 tiles retain roughly 80-200MB while still covering a large revisit
+// window behind Cesium's smaller GPU cache. The previous 60,000-entry bound
+// permitted roughly 1.2-3GB in this provider alone.
+export const MAX_CALIBRATED_TILE_CACHE = 96000;
 
 export class DatumTerrainProvider {
   constructor(source, options = {}) {
@@ -166,6 +157,7 @@ export class DatumTerrainProvider {
     this.isRealTerrain = options.isRealTerrain ?? true;
     this._calibratedCache = new Map();
     this._calibratingRequests = new Map();
+    this._destroyed = false;
   }
 
   get errorEvent() { return this.source.errorEvent; }
@@ -189,6 +181,23 @@ export class DatumTerrainProvider {
 
   loadTileDataAvailability(x, y, level) {
     return this.source.loadTileDataAvailability(x, y, level);
+  }
+
+  clearCache() {
+    this._calibratedCache.clear();
+    this._calibratingRequests.clear();
+  }
+
+  destroy() {
+    this._destroyed = true;
+    this.clearCache();
+    if (typeof this.source.destroy === "function" && !this.source.isDestroyed?.()) {
+      this.source.destroy();
+    }
+  }
+
+  isDestroyed() {
+    return this._destroyed;
   }
 
   hasRealElevationAt(latitude, longitude) {
@@ -217,7 +226,7 @@ export class DatumTerrainProvider {
     this._calibratingRequests.set(cacheKey, calibrating);
 
     return calibrating.then(entry => {
-      if (entry.calibration) {
+      if (entry.calibration && !this._destroyed) {
         this._calibratedCache.delete(cacheKey);
         this._calibratedCache.set(cacheKey, entry.calibration);
         if (this._calibratedCache.size > MAX_CALIBRATED_TILE_CACHE) {

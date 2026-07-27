@@ -140,3 +140,15 @@ def test_graph_cache_evicts_oldest_entry_once_budget_is_exceeded():
     # for a single-tile request, not the bare (3, 3) coordinate pair.
     assert ((1, 1),) not in provider._graph_cache
     assert ((3, 3),) in provider._graph_cache
+
+
+def test_graph_larger_than_budget_is_returned_but_never_cached():
+    provider = _make_provider(graph_cache_budget_bytes=1)
+    coords = [(1, 2)]
+
+    provider._graph_for_coords(coords, bbox=(0, 0, 10, 10))
+    provider._graph_for_coords(coords, bbox=(0, 0, 10, 10))
+
+    assert provider.store.merge_calls == 2
+    assert provider._graph_cache == {}
+    assert provider._graph_cache_bytes == 0

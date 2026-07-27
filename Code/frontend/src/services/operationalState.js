@@ -5,6 +5,7 @@ import { calculateRouteAdherence, ROUTE_DEVIATION_LEVEL } from "../engine/routeA
 import { mergeMavlinkMessages, STALE_TIMEOUT_MS } from "./telemetryReconciler.js";
 
 const EVENT_LIMIT = 5000;
+const MAX_COMMAND_HISTORY = 2000;
 const STALE_STATE_MS = Math.min(5000, STALE_TIMEOUT_MS - 1);
 const TERMINAL_MISSION_STATES = new Set(["COMPLETED", "CANCELLED", "FAILED", "REJECTED"]);
 
@@ -550,6 +551,9 @@ export function createOperationalState(options = {}) {
       updatedAt: receivedAt,
     };
     commandsById.set(commandId, command);
+    while (commandsById.size > MAX_COMMAND_HISTORY) {
+      commandsById.delete(commandsById.keys().next().value);
+    }
     emit(event.type, {
       ...event,
       aircraftId: event.targetSystem ?? event.aircraftId ?? null,
