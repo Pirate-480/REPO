@@ -4,10 +4,15 @@
 # GEREKMEZ — _advance_command_log SADECE mission_statuses/mission_arrived_at/
 # swarm.center_uav.status okur, test_mission_arrival.py'nin sahte (fake)
 # nesne desenini izliyoruz.
+import asyncio
+from types import SimpleNamespace
+
 import pytest
 
+import routes
 import simulation
 import state
+from models import GeoPoint, MissionPayload
 
 
 class _FakeCenterUav:
@@ -18,6 +23,11 @@ class _FakeCenterUav:
 class _FakeSwarm:
     def __init__(self, status="READY"):
         self.center_uav = _FakeCenterUav(status)
+
+
+class _FakeRequest:
+    async def body(self):
+        return b"{}"
 
 
 @pytest.fixture(autouse=True)
@@ -55,6 +65,48 @@ def test_new_command_is_recorded_as_planned():
     assert entry["started_at"] is None
     assert entry["completed_at"] is None
     assert list(state.mission_command_log["m1"]) == [entry]
+
+
+@pytest.mark.parametrize(
+    ("payload_overrides", "expected"),
+    [
+        ({}, {
+            "checkpoint_mode": "PASS_THROUGH",
+            "checkpoint_capture_radius_m": 250.0,
+            "mission_ceiling_msl": None,
+        }),
+        ({
+            "checkpoint_mode": "PASS_THROUGH",
+            "checkpoint_capture_radius_m": 425.0,
+            "mission_ceiling_msl": 1200.0,
+        }, {
+            "checkpoint_mode": "PASS_THROUGH",
+            "checkpoint_capture_radius_m": 425.0,
+            "mission_ceiling_msl": 1200.0,
+        }),
+    ],
+)
+def test_plan_command_history_preserves_effective_mission_constraints(
+    payload_overrides,
+    expected,
+):
+    payload = MissionPayload(
+        start=GeoPoint(lat=40.9, lon=28.8, alt=0),
+        goal=GeoPoint(lat=41.0, lon=29.0, alt=0),
+        formation="V",
+        N=1,
+        **payload_overrides,
+    )
+    background_tasks = SimpleNamespace(add_task=lambda *_args, **_kwargs: None)
+    response = asyncio.run(routes.api_plan(payload, _FakeRequest(), background_tasks))
+    mission_id = response["mission_id"]
+    try:
+        [entry] = state.mission_command_log[mission_id]
+        assert {key: entry["params"][key] for key in expected} == expected
+    finally:
+        state.mission_command_log.pop(mission_id, None)
+        state.mission_requests.pop(mission_id, None)
+        state.mission_statuses.pop(mission_id, None)
 
 
 def test_terminal_command_records_completion_time():

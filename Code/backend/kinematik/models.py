@@ -1,6 +1,6 @@
 # kinematik/models.py
 # API veri modelleri (Frontend Sözleşmesi) — main.py'den taşındı.
-from typing import List, Optional, Dict, Any
+from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
 # Timeline swim-lane komut turleri (bkz. MissionPayload.command_type,
@@ -23,7 +23,7 @@ class GeoPoint(BaseModel):
     # uyusmazligi hic devreye girmez). "Ucaklar zeminde/alcaktayken daha
     # dogru hesap" istegi icin — bkz. o hesabin zaten yaptigi guvenlik
     # clamp'i (zemin+clearance altina asla inmez) AGL icin de aynen gecerli.
-    alt_reference: str = "MSL"
+    alt_reference: Literal["MSL", "AGL"] = "MSL"
 
 
 class MissionPayload(BaseModel):
@@ -55,10 +55,10 @@ class MissionPayload(BaseModel):
     # guvenli degilse (terrain/zone), reddetmek yerine guvenli rota irtifasina
     # yumusak bir tirmanis gecisi ekler (bkz. uav_adapter.py#plan_uav_mission).
     hold_altitude_msl: Optional[float] = None
-    # Checkpoint (ara nokta) yumusatma ayarlari — su an icin backend'in kendi
-    # varsayilanlarina (PASS_THROUGH, 250.0 m) guveniliyor, frontend'de henuz
-    # bunlar icin bir kontrol yok; adapter dogrudan gonderilebilir hale
-    # gelmesi icin burada tanimli.
+    # Checkpoint (ara nokta) yumusatma ayarlari. Frontend'in route editoru
+    # PASS_THROUGH ve capture radius degerini acikca gonderebilir; eski
+    # istemciler icin None adapter'in guvenli varsayilanlarini (PASS_THROUGH,
+    # 250.0 m) korur.
     checkpoint_mode: Optional[str] = None
     checkpoint_capture_radius_m: Optional[float] = None
     # Formasyon merkezini (lider yerine) rota eksenine ankore eder — canli
@@ -68,7 +68,9 @@ class MissionPayload(BaseModel):
     # bu mission'a ozel alarms.AltitudeLimitRule esigini DEGISTIRIR (diger tum
     # kurallar varsayilan haliyle korunur). None ise alarms/config.py#
     # DEFAULT_MAX_ALTITUDE_M kullanilmaya devam eder.
-    mission_ceiling_msl: Optional[float] = None
+    mission_ceiling_msl: Optional[float] = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
     # Timeline swim-lane goruntusu (bkz. state.py#record_command) icin — bu
     # /plan cagrisinin HANGI kullanici komutundan geldigini frontend zaten
     # biliyor (Go to Point mi, Go to Target mi, RTB mi...), backend bunu

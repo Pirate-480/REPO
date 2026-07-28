@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import time
 import uuid
+from dataclasses import replace
 
 import numpy as np
 from shapely.geometry import LineString
@@ -320,12 +321,21 @@ class PlannerService:
 
     # ---------- S3-Lite hizli yol ----------
 
-    def _tile_native_points(self, start, goal, half_width_m, timings, incoming_heading=None,
-                            guide_points=None):
+    def _tile_native_points(
+        self,
+        start,
+        goal,
+        half_width_m,
+        timings,
+        incoming_heading=None,
+        guide_points=None,
+        cfg: PlannerConfig | None = None,
+    ):
         """Merge'siz arama: hafif dugum-grafi + attach + derlenmis tile-native
         kernel. Donus (pts, cost, expanded) ya da None (uygulanamaz). Zone'lu
         gorevler caller'da elendi; istisnalar caller'da merged'e duser."""
         from .resident import tile_native_search_compiled
+        cfg = cfg or self.cfg
         get_coords = getattr(self.provider, "corridor_tile_coords", None)
         node_graph_fn = getattr(self.provider, "node_graph_for_coords", None)
         if get_coords is None or node_graph_fn is None:
@@ -357,21 +367,21 @@ class PlannerService:
             sel = sorted(tile_set)
             node_graph = node_graph_fn(sel, bbox)
             terrain = self.terrain_fn(bbox)
-            validator = Validator(terrain, self.cfg)
             tree = build_kdtree(node_graph, self.cfg) if node_graph.n_nodes else None
             ctx = {"tiles": tile_set, "bbox": bbox, "graph": node_graph,
-                   "terrain": terrain, "validator": validator, "tree": tree,
+                   "terrain": terrain, "tree": tree,
                    "coords": sel}
             self._tn_ctx = ctx
         # postprocess/gate ayni validator/terrain'i kullansin
-        self.graph, self.terrain, self.validator = ctx["graph"], ctx["terrain"], ctx["validator"]
+        self.graph, self.terrain = ctx["graph"], ctx["terrain"]
+        self.validator = Validator(ctx["terrain"], cfg)
         self.tree = ctx["tree"]
         self.region = ctx["bbox"]
         self._corridor_tiles = ctx["tiles"]
         # node-only graf (invariant 5): ZoneMaskManager burada yalniz attach/KDTree
         # icin dugum maskesi uretir; statik kenar maskesi ayri (zone_masks_for_tile_native,
         # derlenmis cekirdegin dogrudan okudugu tile-yerel CSR uzerinde).
-        self.zones = ZoneMaskManager(ctx["graph"], self.cfg)
+        self.zones = ZoneMaskManager(ctx["graph"], cfg)
         for zone in self._pending_zones.values():
             self.zones.add(zone)
         active = self.zones.active_zones
@@ -383,7 +393,11 @@ class PlannerService:
             z.bounds[2] < bx0 or z.bounds[0] > bx1
             or z.bounds[3] < by0 or z.bounds[1] > by1
         )]
-        blocked = self.zones.blocked_nodes if active else None
+        blocked = np.array(self.zones.blocked_nodes, copy=True)
+        if cfg.ceiling_m < self.cfg.ceiling_m - 1e-9:
+            blocked |= ctx["graph"].xyz[:, 2] > cfg.ceiling_m + 1e-9
+        if not np.any(blocked):
+            blocked = None
         timings["cold_load_s"] = 0.0 if reused else (time.time() - t0)
         self.last_load_breakdown = {"tile_native": True, "reused_superset": reused,
                                     "tiles": len(ctx["tiles"]),
@@ -393,7 +407,7 @@ class PlannerService:
 
         t0 = time.time()
         extra, override, sid, gid = attach_endpoints(
-            ctx["graph"], ctx["tree"], ctx["validator"], self.cfg,
+            ctx["graph"], ctx["tree"], self.validator, cfg,
             start, goal, zones=active, blocked=blocked,
             incoming_heading=incoming_heading,
         )
@@ -442,7 +456,7 @@ class PlannerService:
         )
         try:
             path_g, cost, expanded, _ = tile_native_search_compiled(
-                self.provider, self.cfg, ctx["coords"], int(sid), int(gid),
+                self.provider, cfg, ctx["coords"], int(sid), int(gid),
                 guide_points_xy=points, guide_half_width_m=guide_band_m,
                 **search_kwargs,
             )
@@ -451,7 +465,7 @@ class PlannerService:
                 raise
             timings["guide_band_fallback_s"] = time.time() - t0
             path_g, cost, expanded, _ = tile_native_search_compiled(
-                self.provider, self.cfg, ctx["coords"], int(sid), int(gid),
+                self.provider, cfg, ctx["coords"], int(sid), int(gid),
                 **search_kwargs,
             )
         timings["astar_s"] = time.time() - t0
@@ -468,14 +482,28 @@ class PlannerService:
     def plan(
         self, start, goal, mission_id: str | None = None,
         incoming_heading: np.ndarray | None = None,
+        mission_ceiling_m: float | None = None,
     ) -> dict:
         plan_id = mission_id or str(uuid.uuid4())
         start_point = np.asarray(start, np.float64)
         goal_point = np.asarray(goal, np.float64)
+        cfg = self.cfg
+        if mission_ceiling_m is not None:
+            cap = float(mission_ceiling_m)
+            if not np.isfinite(cap) or cap <= 0.0:
+                raise NoPathError("mission_ceiling_m pozitif ve sonlu olmali")
+            if cap > self.cfg.ceiling_m + 1e-9:
+                raise NoPathError(
+                    f"mission ceiling {cap:.1f} m aircraft service ceiling "
+                    f"{self.cfg.ceiling_m:.1f} m ustunde"
+                )
+            if start_point[2] > cap or goal_point[2] > cap:
+                raise NoPathError("baslangic veya hedef mission irtifa tavaninin ustunde")
+            cfg = replace(self.cfg, ceiling_m=cap)
         for widening_count in range(self.cfg.corridor_max_expansions + 1):
             try:
                 return self._plan_once(
-                    start_point, goal_point, plan_id, widening_count, incoming_heading,
+                    start_point, goal_point, plan_id, widening_count, incoming_heading, cfg,
                 )
             except NoPathError:
                 continue
@@ -484,6 +512,7 @@ class PlannerService:
     def _plan_once(
         self, start, goal, mission_id: str, widening_count: int,
         incoming_heading: np.ndarray | None,
+        cfg: PlannerConfig,
     ) -> dict:
         """Tam hat: cold-load(gerekirse) -> attach -> A* -> gate -> shortcut ->
         fillet -> final validation -> JSON-uyumlu sonuc.
@@ -508,12 +537,12 @@ class PlannerService:
             if self.search_mode == "tile_native":
                 try:
                     t0 = time.time()
-                    guide_zones = [z.inflated(self.cfg) for z in self._pending_zones.values()]
+                    guide_zones = [z.inflated(cfg) for z in self._pending_zones.values()]
                     guide_points = self._nfz_detour_guide(start, goal, guide_zones)
                     timings["nfz_guide_s"] = time.time() - t0
                     tn_result = self._tile_native_points(
                         start, goal, corridor_width, timings, incoming_heading=incoming_heading,
-                        guide_points=guide_points,
+                        guide_points=guide_points, cfg=cfg,
                     )
                 except Exception as exc:  # v4 fallback sarti: SESSIZ degil, loglu
                     print(f"[UAV] tile-native yol basarisiz ({type(exc).__name__}: {exc}) — merged'e dusuluyor")
@@ -530,14 +559,14 @@ class PlannerService:
                 pts = shortcut_multipass(pts, self.validator, active)
                 timings["shortcut_s"] = time.time() - t0
                 t0 = time.time()
-                route = fillet_path(pts, self.validator, self.cfg, active)
+                route = fillet_path(pts, self.validator, cfg, active)
                 timings["fillet_s"] = time.time() - t0
                 t0 = time.time()
                 final_validate(route, self.validator, active)
                 timings["final_validation_s"] = time.time() - t0
                 direct = float(np.linalg.norm(goal - start))
                 length = route_length(route)
-                energy = _route_energy(route, self.cfg)
+                energy = _route_energy(route, cfg)
                 return {
                     "mission_id": mission_id,
                     "state": "READY",
@@ -555,6 +584,7 @@ class PlannerService:
                         "corridor_width_m": corridor_width,
                         "corridor_widening_count": widening_count,
                         "search_mode": "tile_native",
+                        "mission_ceiling_m": cfg.ceiling_m,
                     },
                 }
 
@@ -567,12 +597,16 @@ class PlannerService:
 
             zm = self.zones
             active = zm.active_zones
-            blocked = zm.blocked_nodes
+            blocked = np.array(zm.blocked_nodes, copy=True)
+            if cfg.ceiling_m < self.cfg.ceiling_m - 1e-9:
+                blocked |= self.graph.xyz[:, 2] > cfg.ceiling_m + 1e-9
             eblocked = zm.blocked_edges
+            validator = Validator(self.terrain, cfg)
+            self.validator = validator
 
             t0 = time.time()
             extra, override, sid, gid = attach_endpoints(
-                self.graph, self.tree, self.validator, self.cfg,
+                self.graph, self.tree, validator, cfg,
                 start, goal, zones=active, blocked=blocked,
                 incoming_heading=incoming_heading,
             )
@@ -620,7 +654,7 @@ class PlannerService:
 
             t0 = time.time()
             ids, cost, expanded = astar(
-                self.graph, self.cfg, sid, gid,
+                self.graph, cfg, sid, gid,
                 extra_edges=extra, blocked=blocked, edge_blocked=eblocked,
                 xyz_override=override, disk_alt=disk_alt_ctx,
             )
@@ -632,24 +666,24 @@ class PlannerService:
 
             # RAW-PATH GATE (invariant 3) — smoothing bunu maskeleyemez
             t0 = time.time()
-            raw_path_gate(pts, self.validator, active)
+            raw_path_gate(pts, validator, active)
             timings["gate_s"] = time.time() - t0
 
             t0 = time.time()
-            pts = shortcut_multipass(pts, self.validator, active)
+            pts = shortcut_multipass(pts, validator, active)
             timings["shortcut_s"] = time.time() - t0
 
             t0 = time.time()
-            route = fillet_path(pts, self.validator, self.cfg, active)
+            route = fillet_path(pts, validator, cfg, active)
             timings["fillet_s"] = time.time() - t0
 
             t0 = time.time()
-            final_validate(route, self.validator, active)
+            final_validate(route, validator, active)
             timings["final_validation_s"] = time.time() - t0
 
             direct = float(np.linalg.norm(goal - start))
             length = route_length(route)
-            energy = _route_energy(route, self.cfg)
+            energy = _route_energy(route, cfg)
             return {
                 "mission_id": mission_id,
                 "state": "READY",
@@ -666,6 +700,7 @@ class PlannerService:
                     "n_segments": len(route),
                     "corridor_width_m": corridor_width,
                     "corridor_widening_count": widening_count,
+                    "mission_ceiling_m": cfg.ceiling_m,
                     "tile_cache": self.graph.meta.get("tile_cache", {}),
                 },
             }
@@ -691,6 +726,7 @@ class PlannerService:
                     "timings": {k: round(v, 4) for k, v in timings.items()},
                     "corridor_width_m": corridor_width,
                     "corridor_widening_count": widening_count,
+                    "mission_ceiling_m": cfg.ceiling_m,
                 },
             }
 

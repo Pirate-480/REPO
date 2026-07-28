@@ -29,7 +29,16 @@ describe("planMission", () => {
 
   it("başarılı yanıtta {missionId,status} döner ve doğru URL/gövdeyle POST atar", async () => {
     global.fetch = vi.fn().mockResolvedValue(jsonResponse({ mission_id: "abc123", status: "ACCEPTED" }));
-    const payload = { start: { lat: 1, lon: 2, alt: 3 }, goal: { lat: 4, lon: 5, alt: 6 }, formation: "V", N: 5, restricted_areas: null };
+    const payload = {
+      start: { lat: 1, lon: 2, alt: 3 },
+      goal: { lat: 4, lon: 5, alt: 6 },
+      formation: "V",
+      N: 5,
+      restricted_areas: null,
+      checkpoint_mode: "PASS_THROUGH",
+      checkpoint_capture_radius_m: 375,
+      mission_ceiling_msl: 1200,
+    };
     const result = await planMission(payload, API);
 
     expect(result).toEqual({ missionId: "abc123", status: "ACCEPTED" });

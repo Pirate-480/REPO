@@ -16,6 +16,12 @@
 // altitude fields are cosmetic for this exact reason). Exposing an altitude
 // control here would silently do nothing, so it's left off (showAltitude=false).
 import { useState } from "react";
+import {
+  DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+  DEFAULT_CHECKPOINT_MODE,
+  checkpointCaptureRadiusError,
+} from "../config/missionConstraints.js";
+import CheckpointConstraintFields from "./CheckpointConstraintFields.jsx";
 import PointCoordinateList from "./PointCoordinateList.jsx";
 import SidebarPopup from "./SidebarPopup.jsx";
 import Icon from "./icons/Icon.jsx";
@@ -30,14 +36,24 @@ function pointsFromMission(rawPoints) {
 }
 
 export default function MissionRouteEditPanel({
-  mission, // { localKey, aircraftIds: Set<number>, formationMode, points: [[lat,lon], ...] }
-  onApply, // (points: [[lat,lon], ...]) => Promise<{ok, error?}>
+  mission, // { localKey, aircraftIds, formationMode, points, missionConstraints }
+  onApply, // (points: [[lat,lon], ...], missionConstraints) => Promise<{ok, error?}>
   onClose,
   sidebarWidth = 208,
 }) {
   const [points, setPoints] = useState(() => pointsFromMission(mission.points));
+  const [checkpointMode, setCheckpointMode] = useState(
+    mission.missionConstraints?.checkpointMode ?? DEFAULT_CHECKPOINT_MODE,
+  );
+  const [checkpointCaptureRadius, setCheckpointCaptureRadius] = useState(
+    String(
+      mission.missionConstraints?.checkpointCaptureRadiusM
+      ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+    ),
+  );
   const [pinned, setPinned] = useState(true);
   const [applying, setApplying] = useState(false);
+  const checkpointRadiusError = checkpointCaptureRadiusError(checkpointCaptureRadius);
 
   const commitPoint = (index, next) => {
     setPoints(current => current.map((p, i) => (i === index ? { ...p, lat: next.lat, lng: next.lng } : p)));
@@ -72,11 +88,24 @@ export default function MissionRouteEditPanel({
       const original = mission.points[i];
       return !original || p.lat !== original[0] || p.lng !== original[1];
     });
+  const constraintsDirty = checkpointMode !== (
+    mission.missionConstraints?.checkpointMode ?? DEFAULT_CHECKPOINT_MODE
+  ) || Number(checkpointCaptureRadius) !== (
+    mission.missionConstraints?.checkpointCaptureRadiusM
+    ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M
+  );
 
   const handleApply = async () => {
-    if (points.length === 0 || applying) return;
+    if (points.length === 0 || applying || checkpointRadiusError) return;
     setApplying(true);
-    const result = await onApply(points.map(p => [p.lat, p.lng]));
+    const result = await onApply(
+      points.map(p => [p.lat, p.lng]),
+      {
+        ...mission.missionConstraints,
+        checkpointMode,
+        checkpointCaptureRadiusM: Number(checkpointCaptureRadius),
+      },
+    );
     setApplying(false);
     if (result?.ok !== false) onClose();
   };
@@ -109,6 +138,16 @@ export default function MissionRouteEditPanel({
           showAltitude={false}
         />
 
+        <div style={{ marginTop: 12 }}>
+          <CheckpointConstraintFields
+            mode={checkpointMode}
+            radius={checkpointCaptureRadius}
+            radiusError={checkpointRadiusError}
+            onModeChange={setCheckpointMode}
+            onRadiusChange={setCheckpointCaptureRadius}
+          />
+        </div>
+
         <button
           type="button"
           className="btn"
@@ -116,8 +155,8 @@ export default function MissionRouteEditPanel({
             ? { width: "100%", marginTop: 8, background: "rgba(0,230,118,.12)", borderColor: "rgba(0,230,118,.4)", color: "var(--c-success)" }
             : { width: "100%", marginTop: 8 }}
           onClick={handleApply}
-          disabled={!dirty || applying || points.length === 0}
-          title={!dirty ? "No changes to apply" : "Re-dispatch the mission with this edited route"}
+          disabled={(!dirty && !constraintsDirty) || applying || points.length === 0 || Boolean(checkpointRadiusError)}
+          title={checkpointRadiusError || (!dirty && !constraintsDirty ? "No route or checkpoint changes to apply" : "Re-dispatch the mission with this edited route")}
         >
           <Icon name="plane-send" size={14}/> {applying ? "Applying…" : "Apply to Mission"}
         </button>

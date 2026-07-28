@@ -41,6 +41,11 @@ import { collectSnapCandidates } from "../engine/snapGeometry.js";
 import { analyzeRoutePreflightWithTerrain } from "../engine/routePreflight.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../config/hudConfig.js";
+import {
+  DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+  DEFAULT_CHECKPOINT_MODE,
+  missionConstraintsFromRecord,
+} from "../config/missionConstraints.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
@@ -145,6 +150,12 @@ const useActiveTelemetryEngine = BACKEND_ENGINE_ACTIVE ? useBackendTelemetryEngi
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
   const fleetStore = useFleetStore();
+  const [missionCeilingMsl, setMissionCeilingMsl] = useState(null);
+  const missionConstraints = useMemo(() => ({
+    checkpointMode: DEFAULT_CHECKPOINT_MODE,
+    checkpointCaptureRadiusM: DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+    missionCeilingMsl,
+  }), [missionCeilingMsl]);
   // Every silent action log in the app, merged into one chronological feed —
   // fleetStore.history (aircraft/swarm/GCS/zone-assignment CRUD) and
   // drawingStore.history (zone/route/target/marker/measurement CRUD) are
@@ -154,7 +165,12 @@ export default function MapWindow() {
     () => [...fleetStore.history, ...drawingStore.history].sort((a, b) => a.timestamp - b.timestamp),
     [fleetStore.history, drawingStore.history],
   );
-  const rawEngine = useActiveTelemetryEngine(true, fleetStore, drawingStore.drawingsRef);
+  const rawEngine = useActiveTelemetryEngine(
+    true,
+    fleetStore,
+    drawingStore.drawingsRef,
+    missionConstraints,
+  );
   // Wraps the raw telemetry engine with the Fleet-configured-aircraft merge
   // (see hooks/useFleetAwareEngine.js) and real local swarm operations —
   // every existing consumer below keeps reading `engine.acRef`/`engine.subscribe`
@@ -292,6 +308,7 @@ export default function MapWindow() {
     drawingStore, interactionMode, toggle, setInteractionMode,
     engine, selection, formationRef, notify: mapNotice.show,
     geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
   });
 
   // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
@@ -721,6 +738,10 @@ export default function MapWindow() {
 
   const handleTimelineDispatch = useCallback(async command => {
     const aircraftIds = new Set(command.aircraftIds);
+    const commandMissionConstraints = missionConstraintsFromRecord(
+      command.params,
+      missionConstraints,
+    );
     let result;
     if (command.commandType === "GOTO_POINT" || command.commandType === "GOTO_TARGET") {
       result = await engine.sendToTarget(
@@ -728,17 +749,23 @@ export default function MapWindow() {
         aircraftIds,
         formationRef.current,
         command.commandType,
+        commandMissionConstraints,
       );
     } else if (command.commandType === "FOLLOW_ROUTE") {
-      result = await engine.sendRoute(command.params.waypoints, aircraftIds, formationRef.current);
+      result = await engine.sendRoute(
+        command.params.waypoints,
+        aircraftIds,
+        formationRef.current,
+        commandMissionConstraints,
+      );
     } else if (command.commandType === "LOITER") {
       result = await engine.sendLoiter({
         mode: "CIRCULAR",
         radiusMeters: command.params.radiusMeters,
         center: command.params.center,
-      }, aircraftIds, formationRef.current);
+      }, aircraftIds, formationRef.current, commandMissionConstraints);
     } else if (command.commandType === "RTB") {
-      result = await engine.sendRTB(aircraftIds);
+      result = await engine.sendRTB(aircraftIds, commandMissionConstraints);
     } else {
       result = { ok: false, acknowledged: false, error: `Unsupported timeline command: ${command.commandType}` };
     }
@@ -746,7 +773,7 @@ export default function MapWindow() {
     if (result?.ok === false) mapNotice.show(result.error);
     else mapNotice.show(`${command.label} dispatched from Timeline`);
     return result;
-  }, [engine, mapNotice]);
+  }, [engine, mapNotice, missionConstraints]);
 
   const handleRTB = async () => {
     if (selection.selectedRef.current.size === 0) return;
@@ -771,9 +798,14 @@ export default function MapWindow() {
     setEditingMissionRoute(resolved);
   };
 
-  const handleApplyMissionRoute = async (points) => {
+  const handleApplyMissionRoute = async (points, updatedMissionConstraints) => {
     if (!editingMissionRoute) return { ok: false };
-    const result = await engine.sendRoute(points, editingMissionRoute.aircraftIds, editingMissionRoute.formationMode);
+    const result = await engine.sendRoute(
+      points,
+      editingMissionRoute.aircraftIds,
+      editingMissionRoute.formationMode,
+      updatedMissionConstraints,
+    );
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return result;
@@ -1070,6 +1102,8 @@ export default function MapWindow() {
         onToggleDive={handleToggleDive}
         showHint={hudConfig.showCommandHint}
         commandCapabilities={engine.commandCapabilities}
+        missionCeilingMsl={missionCeilingMsl}
+        onMissionCeilingChange={setMissionCeilingMsl}
       />
 
       <SidePanel
@@ -1649,6 +1683,7 @@ export default function MapWindow() {
         timeline={timeline}
         selectedIds={selection.selectedIds}
         commandCapabilities={engine.commandCapabilities}
+        missionConstraints={missionConstraints}
         onDispatchCommand={handleTimelineDispatch}
         onClose={() => setMissionTimelineOpen(false)}
       />

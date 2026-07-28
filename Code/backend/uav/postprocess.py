@@ -42,21 +42,35 @@ def shortcut_multipass(
     zones: list[InflatedZone] | None = None,
     max_passes: int = 32,
 ) -> np.ndarray:
-    """Ara waypoint'leri LoS+gamma guvenliyse sil; fixed-point'e kadar tekrarla."""
-    pts = [np.asarray(p, np.float64) for p in np.asarray(pts, np.float64)]
+    """Ara waypoint'leri LoS+gamma guvenliyse sil; fixed-point'e kadar tekrarla.
+
+    A next-index list makes removals O(1), avoiding repeated Python-list
+    shifting on long raw paths while preserving the original removal order.
+    """
+    points = np.asarray(pts, np.float64)
+    n = len(points)
+    if n < 3:
+        return points.copy()
+    nxt = list(range(1, n)) + [-1]
     for _ in range(max_passes):
         changed = False
-        i = 0
-        while i + 2 < len(pts):
-            if validator.segment_ok(pts[i], pts[i + 2], zones):
-                del pts[i + 1]
+        current = 0
+        while nxt[current] != -1 and nxt[nxt[current]] != -1:
+            middle = nxt[current]
+            after_middle = nxt[middle]
+            if validator.segment_ok(points[current], points[after_middle], zones):
+                nxt[current] = after_middle
                 changed = True
-                # ayni i'de kal: yeni p[i]->p[i+2] de dusebilir
             else:
-                i += 1
+                current = middle
         if not changed:
-            return np.asarray(pts)
-    return np.asarray(pts)
+            break
+    kept = []
+    current = 0
+    while current != -1:
+        kept.append(points[current])
+        current = nxt[current]
+    return np.asarray(kept)
 
 
 # ---------- 3. kose-bazli fillet-arc smoothing ----------

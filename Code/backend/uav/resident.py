@@ -1223,11 +1223,18 @@ def tile_native_search_compiled(
 
     profile_t0 = time.perf_counter()
     node_blocked = np.zeros(ntot, dtype=np.bool_)
+    if float(cfg.ceiling_m) < float(layers.max()) - 1e-9:
+        for ordinal in range(len(inputs.keys)):
+            layer_indices = inputs.keys[ordinal][:, 2]
+            too_high = layers[layer_indices] > cfg.ceiling_m + 1e-9
+            if np.any(too_high):
+                base = int(inputs.node_offsets[ordinal])
+                node_blocked[base:base + len(layer_indices)] |= too_high
     guide_blocked = guide_corridor_node_mask(
         provider, inputs, guide_points_xy, guide_half_width_m,
     )
     if guide_blocked is not None:
-        node_blocked[:n_real] = guide_blocked
+        node_blocked[:n_real] |= guide_blocked
     guide_mask_s = time.perf_counter() - profile_t0
     profile_t0 = time.perf_counter()
     edge_blocked = zone_masks_for_tile_native(

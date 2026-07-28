@@ -98,6 +98,10 @@ import { DroneStateManager } from "@proxy/DroneStateManager.js";
 import { MAVLINK_MSG_ID } from "@proxy/telemetryTypes.js";
 import { degToCompass, riskLevelFromScore } from "../services/TelemetryData.js";
 import { zonesNearRoute } from "../engine/geometry.js";
+import {
+  missionConstraintsPayload,
+  normalizeMissionConstraints,
+} from "../config/missionConstraints.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 
 const FEET_PER_METER = 3.280839895;
@@ -114,6 +118,7 @@ const MAX_BACKEND_N = 50;
 // instead (see sendHold).
 const HOLD_RADIUS_M = 150;
 const ALARM_POLL_INTERVAL_MS = 2000;
+const DEFAULT_MISSION_CONSTRAINT_OVERRIDES = Object.freeze({});
 
 function mapCommandAircraftIds(meta, commands) {
   return commands.map(command => ({
@@ -229,7 +234,12 @@ function recordBlackboxSamples(blackboxRef, lastSampleAtRef, missionByIdRef, dro
   }
 }
 
-export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
+export function useBackendTelemetryEngine(
+  active,
+  fleetStore,
+  drawingsRef,
+  defaultMissionConstraints = DEFAULT_MISSION_CONSTRAINT_OVERRIDES,
+) {
   const acRef = useRef([]); // LIVE/dispatched aircraft only — idle aircraft come from fleetStore via useFleetAwareEngine
   const blackboxRef = useRef(makeBlackbox());
   const alertLogRef = useRef([]);
@@ -615,7 +625,20 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     formationMode,
     orbitOptions = null,
     commandType = "GOTO_POINT",
+    missionConstraints = null,
   }) => {
+    let effectiveMissionConstraints;
+    try {
+      effectiveMissionConstraints = normalizeMissionConstraints({
+        ...defaultMissionConstraints,
+        ...missionConstraints,
+      });
+    } catch (constraintError) {
+      const error = `Mission constraints are invalid: ${constraintError.message}`;
+      pushAlert(error, "warning");
+      return { ok: false, acknowledged: false, error };
+    }
+
     const pendingIds = allPendingIds();
     const liveRedirectSources = new Map(); // aircraftId -> ownerMeta
     const idleSelected = [];
@@ -757,6 +780,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       // something meaningful to show/mutate instead of hundreds of
       // resampled points (see resolveSelectionMission/getMissionRouteForEdit).
       goal, viaPoints, formationMode, orbitCenter, entrancePoint,
+      missionConstraints: effectiveMissionConstraints,
     };
     missionsRef.current.set(localKey, meta);
     recomputeWsStatus();
@@ -773,6 +797,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         orbit_center: orbitCenter ? { lat: orbitCenter[0], lon: orbitCenter[1], ...orbitAltSpec } : null,
         orbit_radius_m: orbitCenter ? radiusMeters : null,
         command_type: commandType,
+        ...missionConstraintsPayload(effectiveMissionConstraints),
         ...liveKinematics,
       }, DEFAULT_API_BASE_URL);
 
@@ -871,25 +896,46 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       pushAlert(error, "danger");
       return { ok: false, acknowledged: false, error };
     }
-  }, [allPendingIds, pushAlert, recomputeWsStatus, recombine, handleMavlinkMessages, handleMissionSocketClosed]);
+  }, [
+    allPendingIds, pushAlert, recomputeWsStatus, recombine,
+    handleMavlinkMessages, handleMissionSocketClosed, defaultMissionConstraints,
+  ]);
 
-  const sendToTarget = useCallback((coordinate, selectedIds, formationMode, commandType = "GOTO_POINT") => {
+  const sendToTarget = useCallback((
+    coordinate,
+    selectedIds,
+    formationMode,
+    commandType = "GOTO_POINT",
+    missionConstraints = null,
+  ) => {
     const lat = Number(coordinate?.[0]);
     const lon = Number(coordinate?.[1]);
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "Go to target requires a valid coordinate." });
     }
-    return dispatchToBackend({ points: [[lat, lon]], selectedIds, formationMode, commandType });
+    return dispatchToBackend({
+      points: [[lat, lon]],
+      selectedIds,
+      formationMode,
+      commandType,
+      missionConstraints,
+    });
   }, [dispatchToBackend]);
 
-  const sendRoute = useCallback((waypoints, selectedIds, formationMode) => {
+  const sendRoute = useCallback((waypoints, selectedIds, formationMode, missionConstraints = null) => {
     if (!Array.isArray(waypoints) || waypoints.length === 0) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "Route assignment requires at least one waypoint." });
     }
-    return dispatchToBackend({ points: waypoints, selectedIds, formationMode, commandType: "FOLLOW_ROUTE" });
+    return dispatchToBackend({
+      points: waypoints,
+      selectedIds,
+      formationMode,
+      commandType: "FOLLOW_ROUTE",
+      missionConstraints,
+    });
   }, [dispatchToBackend]);
 
-  const sendLoiter = useCallback((options, selectedIds, formationMode) => {
+  const sendLoiter = useCallback((options, selectedIds, formationMode, missionConstraints = null) => {
     if (options?.mode === "FREEFORM") {
       const waypoints = options.waypoints;
       if (!Array.isArray(waypoints) || waypoints.length < 2) {
@@ -902,6 +948,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         selectedIds,
         formationMode,
         commandType: "LOITER",
+        missionConstraints,
       });
     }
     const radiusMeters = Number(options?.radiusMeters);
@@ -917,6 +964,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       selectedIds,
       formationMode,
       commandType: "LOITER",
+      missionConstraints,
       orbitOptions: {
         radiusMeters,
         center: Array.isArray(options?.center) ? options.center : null,
@@ -935,10 +983,13 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     // batched into a single shared-goal mission.
     return Promise.all(liveIds.map(id => {
       const ac = missionByIdRef.current.get(id);
+      const ownerKey = missionOwnerRef.current.get(id);
+      const ownerConstraints = missionsRef.current.get(ownerKey)?.missionConstraints ?? null;
       return dispatchToBackend({
         points: [ac.currentCoords],
         selectedIds: new Set([id]),
         formationMode: "NONE",
+        missionConstraints: ownerConstraints,
       });
     })).then(results => {
       const failed = results.filter(r => r?.ok === false);
@@ -947,7 +998,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     });
   }, [dispatchToBackend]);
 
-  const sendRTB = useCallback((selectedIds) => {
+  const sendRTB = useCallback((selectedIds, missionConstraints = null) => {
     const groups = new Map(); // assignedGcsId -> Set(rawId)
     let rejectedCount = 0;
     for (const rawId of selectedIds ?? []) {
@@ -977,6 +1028,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         selectedIds: ids,
         formationMode: "NONE",
         commandType: "RTB",
+        missionConstraints,
       });
     })).then(results => {
       const failed = results.filter(r => r?.ok === false);
@@ -1028,6 +1080,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       aircraftIds: resolved.aircraftIds,
       formationMode: resolved.meta.formationMode,
       points: [...(resolved.meta.viaPoints ?? []), resolved.meta.goal],
+      missionConstraints: { ...resolved.meta.missionConstraints },
     };
   }, [resolveSelectionMission, pushAlert]);
 
@@ -1058,6 +1111,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         altitude,
         altitudeReference: "MSL",
       },
+      missionConstraints: resolved.meta.missionConstraints,
     });
   }, [dispatchToBackend, resolveSelectionMission]);
 

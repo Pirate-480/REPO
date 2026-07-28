@@ -24,9 +24,15 @@ import { useState, useEffect } from "react";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { PINPOINT_CAMERA_MODE } from "../config/hudConfig.js";
+import {
+  DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+  DEFAULT_CHECKPOINT_MODE,
+  checkpointCaptureRadiusError,
+} from "../config/missionConstraints.js";
 import { polylineLengthMeters } from "../engine/geometry.js";
 import { formatDistanceMeters } from "../engine/formatters.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
+import CheckpointConstraintFields from "./CheckpointConstraintFields.jsx";
 import SidebarPopup from "./SidebarPopup.jsx";
 import PointCoordinateList from "./PointCoordinateList.jsx";
 import EditReviewControls from "./EditReviewControls.jsx";
@@ -50,13 +56,28 @@ export default function RouteDetailsPanel({
   showElevation = true,
 }) {
   const [name, setName] = useState(route.properties.name || "");
+  const [checkpointMode, setCheckpointMode] = useState(
+    route.properties.checkpointMode ?? DEFAULT_CHECKPOINT_MODE,
+  );
+  const [checkpointCaptureRadius, setCheckpointCaptureRadius] = useState(
+    String(route.properties.checkpointCaptureRadiusM ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M),
+  );
   const [pinned, setPinned] = useState(true);
 
   useEffect(() => {
     setName(route.properties.name || "");
+    setCheckpointMode(route.properties.checkpointMode ?? DEFAULT_CHECKPOINT_MODE);
+    setCheckpointCaptureRadius(
+      String(route.properties.checkpointCaptureRadiusM ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M),
+    );
   }, [route.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const points = toPoints(route);
+  const checkpointRadiusError = checkpointCaptureRadiusError(checkpointCaptureRadius);
+  const checkpointConstraints = {
+    checkpointMode,
+    checkpointCaptureRadiusM: Number(checkpointCaptureRadius),
+  };
 
   const commitPoint = (index, next) => {
     onSave(route.id, {
@@ -92,15 +113,17 @@ export default function RouteDetailsPanel({
   };
 
   const handleSave = () => {
-    onSave(route.id, { properties: { name } });
+    if (checkpointRadiusError) return;
+    onSave(route.id, { properties: { name, ...checkpointConstraints } });
     onClose();
   };
 
   // Seçili İHA'ları BU ANKİ rotayla (waypoint'leri her zaman canlı/kaydedilmiş
   // hâliyle — artık paneldeki bekleyen/kaydedilmemiş bir kopya yok) gönderir.
   const handleSendToSelection = () => {
-    if (selCount === 0) return;
-    onSendToSelection(route.coordinates);
+    if (selCount === 0 || checkpointRadiusError) return;
+    onSave(route.id, { properties: checkpointConstraints });
+    onSendToSelection(route.coordinates, checkpointConstraints);
   };
 
   // onDelete (see MapWindow.jsx's deleteReviewed) already closes the editor
@@ -138,6 +161,16 @@ export default function RouteDetailsPanel({
             <div style={{ fontFamily:"var(--font-mono)", fontSize:13, fontWeight:700, color:"var(--c-accent)" }}>
               {formatDistanceMeters(totalLength)}
             </div>
+          </FormRow>
+
+          <FormRow label="Checkpoint constraints">
+            <CheckpointConstraintFields
+              mode={checkpointMode}
+              radius={checkpointCaptureRadius}
+              radiusError={checkpointRadiusError}
+              onModeChange={setCheckpointMode}
+              onRadiusChange={setCheckpointCaptureRadius}
+            />
           </FormRow>
 
           <FormRow>
@@ -193,9 +226,10 @@ export default function RouteDetailsPanel({
               ? { width:"100%", marginTop:8, background:"rgba(255,59,48,.12)", borderColor:"var(--c-danger)", color:"var(--c-danger)" }
               : { width:"100%", marginTop:8, background:"rgba(0,230,118,.12)", borderColor:"rgba(0,230,118,.4)", color:"var(--c-success)" }}
             onClick={handleSendToSelection}
-            disabled={selCount === 0}
+            disabled={selCount === 0 || Boolean(checkpointRadiusError)}
             title={
               selCount === 0 ? "Select a unit/swarm on the map first"
+              : checkpointRadiusError ? checkpointRadiusError
               : preflight && !preflight.ok ? `Send anyway — this route has ${preflight.warnings.filter(w => w.severity === "danger").length} unresolved warning(s)`
               : `Send the selected ${selCount} UAV(s) to this route`
             }
@@ -204,7 +238,7 @@ export default function RouteDetailsPanel({
           </button>
 
           <div style={{ display:"flex", gap:8, marginTop:8 }}>
-            <button className="btn" style={{ flex:1 }} onClick={handleSave}>Save</button>
+            <button className="btn" style={{ flex:1 }} onClick={handleSave} disabled={Boolean(checkpointRadiusError)}>Save</button>
             <button className="btn danger" style={{ flex:1 }} onClick={triggerDelete}>{confirmingDelete ? "Confirm Delete?" : "Delete"}</button>
           </div>
         </div>

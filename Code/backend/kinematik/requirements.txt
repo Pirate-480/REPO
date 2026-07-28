@@ -8,6 +8,7 @@ python-dotenv
 pydantic>=2
 pymavlink
 numpy
+numba
 pandas
 shapely
 pyproj

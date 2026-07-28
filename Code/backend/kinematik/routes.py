@@ -205,6 +205,17 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
         {
             "goal": payload.goal.model_dump(), "formation": payload.formation,
             "orbit_radius_m": payload.orbit_radius_m,
+            # Store effective defaults, not raw None, so replaying a command
+            # received from an older client cannot silently adopt newer UI
+            # settings.
+            "checkpoint_mode": payload.checkpoint_mode or "PASS_THROUGH",
+            "checkpoint_capture_radius_m": (
+                payload.checkpoint_capture_radius_m
+                if payload.checkpoint_capture_radius_m is not None else 250.0
+            ),
+            # Keep explicit None so timeline duplication can preserve the
+            # original "no mission ceiling" choice.
+            "mission_ceiling_msl": payload.mission_ceiling_msl,
         },
         status="PLANNED",
     )
@@ -270,6 +281,7 @@ async def api_health():
         "planner_max_tasks_per_child": state.PLANNING_MAX_TASKS_PER_CHILD,
         "route_core": {
             "engine": "uav",
+            "planner_profile": uav_adapter.PLANNER_PROFILE,
             "dem_dir": str(uav_adapter.DEM_DIR),
             "dem_dir_exists": uav_adapter.DEM_DIR.exists(),
             "store": str(uav_adapter.STORE_PATH),
@@ -575,6 +587,10 @@ def _build_mission_debug_row(mission_id: str, entry: dict) -> dict:
     hatasi) sessizce farkli veriler dönebilirdi."""
     payload = entry["payload"]
     alarm_count, alarm_max_severity = _mission_alarm_summary(mission_id)
+    planning_duration_seconds = (
+        round(state.mission_completed_at[mission_id] - entry["received_at"], 2)
+        if mission_id in state.mission_completed_at else None
+    )
     return {
         "mission_id": mission_id,
         "status": state.mission_statuses.get(mission_id, "?"),
@@ -589,6 +605,12 @@ def _build_mission_debug_row(mission_id: str, entry: dict) -> dict:
         "restricted_areas": entry.get("restricted_areas_summary"),
         "orbit_center": payload.get("orbit_center"),
         "orbit_radius_m": payload.get("orbit_radius_m"),
+        # Echo the effective mission-constraint request values in the existing
+        # diagnostic row so operators can verify what a frontend dispatch
+        # actually sent without exposing or duplicating the complete payload.
+        "checkpoint_mode": payload.get("checkpoint_mode"),
+        "checkpoint_capture_radius_m": payload.get("checkpoint_capture_radius_m"),
+        "mission_ceiling_msl": payload.get("mission_ceiling_msl"),
         "failure_geometry": state.mission_failure_geometry.get(mission_id),
         "request_bytes": entry.get("request_bytes"),
         "route_packet_bytes": (
@@ -599,10 +621,10 @@ def _build_mission_debug_row(mission_id: str, entry: dict) -> dict:
         # arasındaki fark — "yolu kaç saniyede bulup gönderdi" sorusuna
         # cevap. Mission hâlâ planlanıyorsa (henüz terminal duruma
         # ulaşmadıysa) None.
-        "planning_duration_seconds": (
-            round(state.mission_completed_at[mission_id] - entry["received_at"], 2)
-            if mission_id in state.mission_completed_at else None
-        ),
+        "planning_duration_seconds": planning_duration_seconds,
+        # Backward-compatible name used by the older stable dashboard.
+        # Keep the richer current field above as the canonical spelling.
+        "planning_seconds": planning_duration_seconds,
         # O worker surecinin (bkz. state.py#mission_route_cache_stats yorumu)
         # tile-blob + assembled-graph LRU cache anlik goruntusu — bu mission
         # icin cache-hit'lerin gercekten planlama suresini kisaltip

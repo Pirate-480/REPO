@@ -5,7 +5,7 @@
 # kendisi bu repoya OZGU degil (vendor edilmis, upstream ile birebir), bu
 # yuzden repoya ozgu adaptasyon burada tutulur — route_core_bridge.py'nin
 # (eski_yol/, artik kullanilmiyor) BIREBIR ayni desenidir.
-from uav_adapter import plan_uav_mission, route_cache_stats, UAVError, NoPathError  # noqa: F401
+from uav_adapter import plan_uav_mission_auto, route_cache_stats, UAVError, NoPathError  # noqa: F401
 from mavlink_codec import encode_route_packet, make_display_route_rows
 from models import MissionPayload
 
@@ -30,9 +30,10 @@ def plan(mission_id: str, payload: MissionPayload, csv_path: str, formation_enve
         "orbit_center": payload.orbit_center.model_dump() if payload.orbit_center is not None else None,
         "orbit_radius_m": payload.orbit_radius_m,
         "formation_envelope": formation_envelope,
+        "mission_ceiling_msl": payload.mission_ceiling_msl,
         **{k: v for k, v in extra.items() if v is not None},
     }
-    meta = plan_uav_mission(mission_id, request, csv_path)
+    meta = plan_uav_mission_auto(mission_id, request, csv_path)
     # Bu WORKER surecinin (bkz. state.planning_process_pool) kendi izole
     # uav_adapter._service onbellek anlik goruntusu — ana surece geri donen
     # meta'ya ucretsiz (ek IPC/kilit YOK) biner, /debug/missions'ta bu

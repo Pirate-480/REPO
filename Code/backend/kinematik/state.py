@@ -158,7 +158,7 @@ mission_packet_log: dict = {}
 # /health ile çalışan sürecin hangi kodu yüklediğini ayırt etmek için sabit
 # sürüm işareti — planlayıcı kodu değiştiğinde eski uvicorn sürecinin bellekte
 # kalması, UI'da eski hata davranışının görünmesine yol açabiliyordu.
-BACKEND_BUILD = "kinematik-timeline-durable-2026-07-24-r1"
+BACKEND_BUILD = "kinematik-stabil-integrated-2026-07-28-r1"
 
 DEBUG_PACKET_CAPTURE_ENABLED = os.environ.get("DEBUG_PACKET_CAPTURE", "0") != "0"
 

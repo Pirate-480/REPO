@@ -64,6 +64,33 @@ def test_returns_the_same_shape_as_a_row_in_the_full_mission_list():
     assert single_res.json() == row
 
 
+def test_planning_seconds_alias_matches_canonical_duration_and_preserves_diagnostics():
+    _seed_mission_request(
+        "m-compatible",
+        checkpoint_mode="PASS_THROUGH",
+        checkpoint_capture_radius_m=400.0,
+        mission_ceiling_msl=3000.0,
+    )
+    state.mission_statuses["m-compatible"] = "READY"
+    state.mission_completed_at["m-compatible"] = 1_700_000_002.345
+    state.mission_route_cache_stats["m-compatible"] = {"assembled_graph_cache": {"hits_total": 2}}
+    state.mission_corridor_widening["m-compatible"] = {"legs_widened": 0, "total_legs": 1}
+
+    with TestClient(app) as client:
+        response = client.get("/debug/missions/m-compatible/data")
+
+    row = response.json()
+    assert row["planning_duration_seconds"] == 2.35
+    assert row["planning_seconds"] == row["planning_duration_seconds"]
+    assert row["route_cache_stats"] == {"assembled_graph_cache": {"hits_total": 2}}
+    assert row["corridor_widening"] == {"legs_widened": 0, "total_legs": 1}
+    assert "alarm_count" in row
+    assert "alarm_max_severity" in row
+    assert row["checkpoint_mode"] == "PASS_THROUGH"
+    assert row["checkpoint_capture_radius_m"] == 400.0
+    assert row["mission_ceiling_msl"] == 3000.0
+
+
 def test_route_cache_stats_is_null_until_the_workers_snapshot_arrives():
     _seed_mission_request("m-nocache")
     state.mission_statuses["m-nocache"] = "READY"

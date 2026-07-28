@@ -6,6 +6,12 @@
 
 import { useCallback, useRef, useState } from "react";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
+import {
+  DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+  DEFAULT_CHECKPOINT_MODE,
+  missionConstraintsPayload,
+  normalizeMissionConstraints,
+} from "../config/missionConstraints.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
 import { buildAvoidingRoute, zonesNearRoute } from "../engine/geometry.js";
 import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
@@ -89,7 +95,7 @@ function zoneToRestrictedFeature(zone) {
 // value it can raise but not lower.
 // Returns [[lat,lng,alt],...] on success; throws on any failure (network,
 // rejection, timeout) — the caller falls back to client-side avoidance.
-async function planRouteWithBackend(waypoints, drawings, aircraftCount, formationMode) {
+async function planRouteWithBackend(waypoints, drawings, planningContext) {
   const restrictedZones = drawings.filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
   const nearbyZones = zonesNearRoute(waypoints, restrictedZones);
   const restrictedAreas = nearbyZones.length > 0 ? nearbyZones.map(zoneToRestrictedFeature) : null;
@@ -105,9 +111,10 @@ async function planRouteWithBackend(waypoints, drawings, aircraftCount, formatio
       start: { lat: start[0], lon: start[1], alt: 0 },
       goal: { lat: goal[0], lon: goal[1], alt: 0 },
       waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, alt: 0 })) : null,
-      formation: toBackendFormationName(formationMode),
-      N: Math.max(1, aircraftCount),
+      formation: toBackendFormationName(planningContext.formationMode),
+      N: Math.max(1, planningContext.aircraftCount),
       restricted_areas: restrictedAreas,
+      ...missionConstraintsPayload(planningContext.missionConstraints),
     });
     await waitForMissionReady(missionId, undefined, { signal: abortController.signal });
     const planned = await fetchMissionRoute(missionId);
@@ -144,10 +151,16 @@ function avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundary
 // client-side algorithm targets) and falls back to the client-side
 // avoidance above on any failure — the backend isn't guaranteed to be
 // running, so route sending must keep working without it.
-async function planSafeRoute(waypoints, drawings, geometryMode, enforceBoundaryRules, aircraftCount, formationMode) {
+async function planSafeRoute(
+  waypoints,
+  drawings,
+  geometryMode,
+  enforceBoundaryRules,
+  planningContext,
+) {
   if (!Array.isArray(waypoints) || waypoints.length < 2) return { waypoints, blocked: false };
   try {
-    const backendWaypoints = await planRouteWithBackend(waypoints, drawings, aircraftCount, formationMode);
+    const backendWaypoints = await planRouteWithBackend(waypoints, drawings, planningContext);
     if (Array.isArray(backendWaypoints) && backendWaypoints.length >= 2) {
       return { waypoints: backendWaypoints, blocked: false };
     }
@@ -159,7 +172,7 @@ async function planSafeRoute(waypoints, drawings, geometryMode, enforceBoundaryR
 
 export function useRouteTool({
   drawingStore, interactionMode, toggle, setInteractionMode, engine, selection, formationRef, notify,
-  geometryMode, enforceBoundaryRules,
+  geometryMode, enforceBoundaryRules, missionConstraints = {},
 }) {
   const [editingId, setEditingId] = useState(null);
   // Guards onFinish (auto-send-on-draw, when a fleet is already selected) and
@@ -194,6 +207,9 @@ export function useRouteTool({
         name: "",
         altitudesM: waypoints.map(() => 0),
         altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
+        checkpointMode: missionConstraints.checkpointMode ?? DEFAULT_CHECKPOINT_MODE,
+        checkpointCaptureRadiusM: missionConstraints.checkpointCaptureRadiusM
+          ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
       });
       // Fire-and-forget the instant the route is drawn (before "Send Route"
       // is even pressed) — warms the backend's tile/terrain cache for this
@@ -209,15 +225,25 @@ export function useRouteTool({
       }
       routeSendInFlightRef.current = true;
       try {
+        const effectiveMissionConstraints = normalizeMissionConstraints(missionConstraints);
         const safe = await planSafeRoute(
           waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
-          selection.selectedRef.current.size, formationRef.current,
+          {
+            aircraftCount: selection.selectedRef.current.size,
+            formationMode: formationRef.current,
+            missionConstraints: effectiveMissionConstraints,
+          },
         );
         if (safe.blocked) {
           notify("Route saved but not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
           return;
         }
-        const result = await engine.sendRoute(safe.waypoints, selection.selectedRef.current, formationRef.current);
+        const result = await engine.sendRoute(
+          safe.waypoints,
+          selection.selectedRef.current,
+          formationRef.current,
+          effectiveMissionConstraints,
+        );
         if (result?.ok === false) notify(result.error);
         else selection.clearSelection();
       } finally {
@@ -229,13 +255,16 @@ export function useRouteTool({
       // hiçbir İHA'ya gönderilmediğini açıkça bildir.
       notify("Route saved but not sent to any UAV (nothing was selected) — open it from the Routes list and use \"Send Selected UAVs to This Route\" to assign it later.");
     }
-  }, [drawingStore, setInteractionMode, selection, geometryMode, enforceBoundaryRules, engine, formationRef, notify]);
+  }, [
+    drawingStore, setInteractionMode, selection, geometryMode, enforceBoundaryRules,
+    engine, formationRef, missionConstraints, notify,
+  ]);
 
   // Kayıtlı/düzenlenen bir rotayı (RouteDetailsPanel — ters çevrilmiş veya
   // waypoint'leri elle değiştirilmiş hâliyle) seçili İHA'lara GÖNDERİR.
   // Kaydetme (drawingStore.update) sadece kalıcılığı sağlar, uçan filoya
   // hiçbir komut basmaz.
-  const sendToSelection = useCallback(async (waypoints) => {
+  const sendToSelection = useCallback(async (waypoints, routeConstraints = null) => {
     if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 2) return;
     if (routeSendInFlightRef.current) {
       notify("Not sent — a route-send is already being planned (this can take up to several minutes with restricted zones). Wait for it to finish before sending another.");
@@ -243,21 +272,37 @@ export function useRouteTool({
     }
     routeSendInFlightRef.current = true;
     try {
+      const effectiveMissionConstraints = normalizeMissionConstraints({
+        ...missionConstraints,
+        ...routeConstraints,
+      });
       const safe = await planSafeRoute(
         waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
-        selection.selectedRef.current.size, formationRef.current,
+        {
+          aircraftCount: selection.selectedRef.current.size,
+          formationMode: formationRef.current,
+          missionConstraints: effectiveMissionConstraints,
+        },
       );
       if (safe.blocked) {
         notify("Route not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
         return;
       }
-      const result = await engine.sendRoute(safe.waypoints, selection.selectedRef.current, formationRef.current);
+      const result = await engine.sendRoute(
+        safe.waypoints,
+        selection.selectedRef.current,
+        formationRef.current,
+        effectiveMissionConstraints,
+      );
       if (result?.ok === false) notify(result.error);
       else selection.clearSelection();
     } finally {
       routeSendInFlightRef.current = false;
     }
-  }, [selection, drawingStore, geometryMode, enforceBoundaryRules, engine, formationRef, notify]);
+  }, [
+    selection, drawingStore, geometryMode, enforceBoundaryRules,
+    engine, formationRef, missionConstraints, notify,
+  ]);
 
   const toggleDraw = useCallback(() => toggle("DRAW_ROUTE"), [toggle]);
   const onCancel = useCallback(() => setInteractionMode("NORMAL"), [setInteractionMode]);

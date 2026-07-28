@@ -78,6 +78,23 @@ DEBUG_DASHBOARD_HTML = """<!doctype html>
   .inject-result { font-size:12px; margin-top:8px; color:#8a94a6; }
   .inject-result.ok { color:#4ade80; }
   .inject-result.err { color:#f87171; }
+  .ops-grid { display:grid; grid-template-columns:minmax(280px, .75fr) minmax(480px, 1.25fr); gap:12px; margin-bottom:16px; }
+  .ops-panel { border:1px solid #2a3040; border-radius:6px; padding:10px 14px; background:#12151d; }
+  .ops-panel h2 { font-size:13px; color:#8ab4f8; margin:0 0 10px; }
+  .ops-controls { display:flex; gap:8px; align-items:center; flex-wrap:wrap; }
+  .ops-controls label { display:flex; flex-direction:column; gap:2px; color:#8a94a6; font-size:11px; }
+  .ops-controls select, .ops-controls button { background:#1a1f2b; color:#d7dde5; border:1px solid #2a3040; border-radius:4px; padding:5px 10px; font-family:inherit; font-size:12px; }
+  .ops-controls select { min-width:150px; }
+  .ops-controls button { cursor:pointer; }
+  .ops-controls button:disabled { opacity:.4; cursor:default; }
+  .ops-controls button.active { color:#4ade80; border-color:#4ade80; background:#1e3a2a; }
+  .ops-controls button.danger { color:#f87171; border-color:#5a2a2a; }
+  .sim-state { display:inline-flex; align-items:center; gap:6px; min-width:130px; color:#4ade80; font-size:12px; font-weight:700; }
+  .sim-state::before { content:""; width:8px; height:8px; border-radius:50%; background:#4ade80; }
+  .sim-state.paused { color:#facc15; }
+  .sim-state.paused::before { background:#facc15; }
+  .fault-alarms { max-height:130px; overflow:auto; margin-top:8px; padding-top:6px; border-top:1px dashed #232838; }
+  @media (max-width:900px) { .ops-grid { grid-template-columns:1fr; } }
   .latency-sparkline { display:block; margin-top:8px; }
   .nav-link { color:#8ab4f8; font-size:12px; text-decoration:none; border:1px solid #2a3040; border-radius:4px; padding:4px 10px; }
   .nav-link:hover { background:#1a1f2b; }
@@ -104,6 +121,38 @@ DEBUG_DASHBOARD_HTML = """<!doctype html>
     <button id="inj-send">Send</button>
   </div>
   <div class="inject-result" id="inj-result"></div>
+</div>
+<div class="ops-grid">
+  <section class="ops-panel" aria-labelledby="sim-controls-title">
+    <h2 id="sim-controls-title">Simulation Time</h2>
+    <div class="ops-controls">
+      <span id="sim-state" class="sim-state">Loading…</span>
+      <button type="button" class="sim-speed" data-scale="0.5">0.5x</button>
+      <button type="button" class="sim-speed" data-scale="1">1x</button>
+      <button type="button" class="sim-speed" data-scale="5">5x</button>
+      <button type="button" class="sim-speed" data-scale="20">20x</button>
+      <button type="button" id="sim-pause">Pause</button>
+      <button type="button" id="sim-resume">Resume</button>
+    </div>
+    <div class="inject-result" id="sim-result"></div>
+  </section>
+  <section class="ops-panel" aria-labelledby="fault-controls-title">
+    <h2 id="fault-controls-title">Fault Injection</h2>
+    <div class="ops-controls">
+      <label>Eligible mission
+        <select id="fault-mission"><option value="">Select mission…</option></select>
+      </label>
+      <label>Aircraft
+        <select id="fault-aircraft"><option value="">Select aircraft…</option></select>
+      </label>
+      <button type="button" class="fault-action danger" data-failure="MOTOR_FAILURE">Motor failure</button>
+      <button type="button" class="fault-action danger" data-failure="GPS_LOSS">GPS loss</button>
+      <button type="button" class="fault-action danger" data-failure="BATTERY_DROP">Battery drop</button>
+      <button type="button" class="fault-action" data-failure="CLEAR">Clear</button>
+    </div>
+    <div class="inject-result" id="fault-result"></div>
+    <div class="fault-alarms" id="fault-alarms"><div id="empty">Select a mission and aircraft to monitor alarms.</div></div>
+  </section>
 </div>
 <div class="pv">
   <h2>Packet Inspector — raw MAVLink fields and processed wire row sent over WS</h2>
@@ -423,6 +472,150 @@ document.getElementById("inj-send").addEventListener("click", async () => {
   }
 });
 
+// --- Simulation-time controls. GET /sim/time is authoritative; button state
+// is always rendered from its response rather than optimistically assumed.
+function simRender(clock) {
+  const scale = Number(clock.scale);
+  const paused = Boolean(clock.paused);
+  const scaleLabel = Number.isInteger(scale) ? scale.toFixed(0) : String(scale);
+  const stateEl = document.getElementById("sim-state");
+  stateEl.textContent = paused ? `Paused at ${scaleLabel}x` : `Running at ${scaleLabel}x`;
+  stateEl.classList.toggle("paused", paused);
+  document.querySelectorAll(".sim-speed").forEach(button => {
+    button.classList.toggle("active", !paused && Number(button.dataset.scale) === scale);
+  });
+  document.getElementById("sim-pause").classList.toggle("active", paused);
+  document.getElementById("sim-resume").classList.toggle("active", !paused);
+}
+
+async function simRequest(payload = null) {
+  const result = document.getElementById("sim-result");
+  try {
+    const response = await fetch("/sim/time", payload == null ? undefined : {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    simRender(data);
+    result.textContent = payload == null ? "" : "Simulation time updated.";
+    result.className = "inject-result ok";
+  } catch (error) {
+    result.textContent = `Error: ${error.message}`;
+    result.className = "inject-result err";
+  }
+}
+document.querySelectorAll(".sim-speed").forEach(button => {
+  button.addEventListener("click", () => simRequest({
+    scale: Number(button.dataset.scale),
+    paused: false,
+  }));
+});
+document.getElementById("sim-pause").addEventListener("click", () => simRequest({ paused: true }));
+document.getElementById("sim-resume").addEventListener("click", () => simRequest({ paused: false }));
+
+// --- Fault controls. Eligibility is intentionally separate from the general
+// mission-list filters: rejected/failed records remain visible in the main
+// inspector but are never offered as fault-injection targets.
+let faultMissions = [];
+function isFaultEligible(mission) {
+  const status = String(mission.status || "").toUpperCase();
+  return !status.startsWith("FAILED") && !status.startsWith("REJECTED");
+}
+function faultSyncAircraftOptions() {
+  const missionId = document.getElementById("fault-mission").value;
+  const aircraftSelect = document.getElementById("fault-aircraft");
+  const mission = faultMissions.find(item => item.mission_id === missionId);
+  const aircraftIds = mission
+    ? Array.from({ length: Math.max(0, Number(mission.N) || 0) }, (_, index) => String(index + 1))
+    : [];
+  const optionsKey = `${missionId}|${aircraftIds.join("|")}`;
+  if (aircraftSelect.dataset.optKey !== optionsKey) {
+    const current = aircraftSelect.value;
+    aircraftSelect.dataset.optKey = optionsKey;
+    aircraftSelect.innerHTML = '<option value="">Select aircraft…</option>'
+      + aircraftIds.map(id => `<option value="${id}">UAV #${id}</option>`).join("");
+    if (aircraftIds.includes(current)) aircraftSelect.value = current;
+  }
+  document.querySelectorAll(".fault-action").forEach(button => {
+    button.disabled = !missionId || !aircraftSelect.value;
+  });
+}
+function faultSyncMissionOptions(missions) {
+  faultMissions = missions.filter(isFaultEligible);
+  const select = document.getElementById("fault-mission");
+  const ids = faultMissions.map(mission => mission.mission_id);
+  const optionsKey = faultMissions
+    .map(mission => `${mission.mission_id}:${mission.status}:${mission.N}`)
+    .join("|");
+  if (select.dataset.optKey !== optionsKey) {
+    const current = select.value;
+    select.dataset.optKey = optionsKey;
+    select.innerHTML = '<option value="">Select mission…</option>'
+      + faultMissions.map(mission => `<option value="${mission.mission_id}">${mission.mission_id} · ${mission.status}</option>`).join("");
+    if (ids.includes(current)) select.value = current;
+  }
+  faultSyncAircraftOptions();
+}
+function faultRenderAlarms(alarms) {
+  const selectedAircraft = Number(document.getElementById("fault-aircraft").value);
+  const relevant = (alarms || []).filter(alarm => Number(alarm.aircraftId) === selectedAircraft);
+  document.getElementById("fault-alarms").innerHTML = relevant.length
+    ? relevant.map(alarm => `<div class="am-alarm-row"><span class="am-alarm-ac">#${alarm.aircraftId}</span><span class="alarm-badge alarm-${alarm.severity}">${alarm.severity}</span><span>${alarm.code}</span><span style="color:#8a94a6">${alarm.message}</span></div>`).join("")
+    : '<div id="empty">No active alarms for the selected aircraft.</div>';
+}
+async function faultLoadAlarms() {
+  const missionId = document.getElementById("fault-mission").value;
+  const aircraftId = document.getElementById("fault-aircraft").value;
+  if (!missionId || !aircraftId) {
+    document.getElementById("fault-alarms").innerHTML = '<div id="empty">Select a mission and aircraft to monitor alarms.</div>';
+    return;
+  }
+  try {
+    const response = await fetch(`/alarms/${missionId}`);
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    faultRenderAlarms(data.alarms);
+  } catch (error) {
+    document.getElementById("fault-alarms").innerHTML = `<div class="inject-result err">Alarm refresh failed: ${error.message}</div>`;
+  }
+}
+async function faultInject(failure) {
+  const missionId = document.getElementById("fault-mission").value;
+  const aircraftId = Number(document.getElementById("fault-aircraft").value);
+  const result = document.getElementById("fault-result");
+  if (!missionId || !aircraftId) return;
+  result.textContent = "Injecting…";
+  result.className = "inject-result";
+  try {
+    const response = await fetch(`/debug/inject/${missionId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ aircraft_id: aircraftId, failure }),
+    });
+    const data = await response.json();
+    if (!response.ok) throw new Error(data.detail || `HTTP ${response.status}`);
+    result.textContent = `${failure} applied to UAV #${aircraftId}.`;
+    result.className = "inject-result ok";
+    await faultLoadAlarms();
+  } catch (error) {
+    result.textContent = `Error: ${error.message}`;
+    result.className = "inject-result err";
+  }
+}
+document.getElementById("fault-mission").addEventListener("change", () => {
+  faultSyncAircraftOptions();
+  faultLoadAlarms();
+});
+document.getElementById("fault-aircraft").addEventListener("change", () => {
+  faultSyncAircraftOptions();
+  faultLoadAlarms();
+});
+document.querySelectorAll(".fault-action").forEach(button => {
+  button.addEventListener("click", () => faultInject(button.dataset.failure));
+});
+
 function missionSelectOptions(sel, missions) {
   const current = sel.value;
   const ids = missions.map(m => m.mission_id);
@@ -527,6 +720,7 @@ async function refresh() {
   const data = await res.json();
   pvSyncMissionOptions(data.missions);
   amSyncMissionOptions(data.missions);
+  faultSyncMissionOptions(data.missions);
   syncFilterOptions(data.missions);
   const list = document.getElementById("list");
   const filtered = applyFilters(data.missions);
@@ -578,8 +772,11 @@ document.getElementById("f-formation").addEventListener("change", refresh);
 document.getElementById("f-alarms-only").addEventListener("change", refresh);
 refresh();
 refreshCaptureBadge();
+simRequest();
 setInterval(refresh, 1500);
 setInterval(refreshCaptureBadge, 5000);
+setInterval(simRequest, 5000);
+setInterval(faultLoadAlarms, 2000);
 </script>
 </body></html>"""
 

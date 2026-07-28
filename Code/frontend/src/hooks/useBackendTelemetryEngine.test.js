@@ -147,6 +147,59 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.acRef.current[0].id).toBe(1); // the auto-assigned systemId, not the fleetStore string id
   });
 
+  it("adds checkpoint defaults and an optional MSL ceiling to every central dispatch payload", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] }),
+    ]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const constraints = {
+      checkpointMode: "PASS_THROUGH",
+      checkpointCaptureRadiusM: 325,
+      missionCeilingMsl: 1200,
+    };
+    const { result } = renderHook(() => (
+      useBackendTelemetryEngine(true, fleetStore, drawingsRef, constraints)
+    ));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+    });
+
+    expect(plannedPayloads[0]).toMatchObject({
+      checkpoint_mode: "PASS_THROUGH",
+      checkpoint_capture_radius_m: 325,
+      mission_ceiling_msl: 1200,
+      command_type: "GOTO_POINT",
+      N: 1,
+      formation: "V",
+    });
+  });
+
+  it("omits a cleared mission ceiling while retaining valid checkpoint defaults", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] }),
+    ]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(
+      true,
+      fleetStore,
+      drawingsRef,
+      { missionCeilingMsl: null },
+    ));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+    });
+
+    expect(plannedPayloads[0].checkpoint_mode).toBe("PASS_THROUGH");
+    expect(plannedPayloads[0].checkpoint_capture_radius_m).toBe(250);
+    expect(plannedPayloads[0]).not.toHaveProperty("mission_ceiling_msl");
+  });
+
   it("keeps centerOfMassRef as a live whole-fleet average of positioned aircraft", async () => {
     const fleetStore = makeFleetStore([
       makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
@@ -497,14 +550,23 @@ describe("useBackendTelemetryEngine", () => {
       makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
       makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
     ]);
-    const { fetchMock } = makeFetchMock();
+    const { fetchMock, plannedPayloads } = makeFetchMock();
     global.fetch = fetchMock;
     const drawingsRef = { current: [] };
 
     const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
 
     await act(async () => {
-      await result.current.sendRoute([[41.0, 29.0], [41.2, 29.3]], new Set([1, 2]), "V");
+      await result.current.sendRoute(
+        [[41.0, 29.0], [41.2, 29.3]],
+        new Set([1, 2]),
+        "V",
+        {
+          checkpointMode: "PASS_THROUGH",
+          checkpointCaptureRadiusM: 375,
+          missionCeilingMsl: 1300,
+        },
+      );
     });
     // missionOwnerRef (which resolveSelectionMission reads) only flips to the
     // new mission once its first real telemetry frame arrives — see
@@ -529,6 +591,21 @@ describe("useBackendTelemetryEngine", () => {
     expect(edit.formationMode).toBe("V");
     expect([...edit.aircraftIds].sort()).toEqual([1, 2]);
     expect(edit.points).toEqual([[41.0, 29.0], [41.2, 29.3]]);
+    expect(edit.missionConstraints).toEqual({
+      checkpointMode: "PASS_THROUGH",
+      checkpointCaptureRadiusM: 375,
+      missionCeilingMsl: 1300,
+    });
+
+    await act(async () => {
+      await result.current.sendRoute(edit.points, edit.aircraftIds, edit.formationMode, edit.missionConstraints);
+    });
+    expect(plannedPayloads.at(-1)).toMatchObject({
+      checkpoint_mode: "PASS_THROUGH",
+      checkpoint_capture_radius_m: 375,
+      mission_ceiling_msl: 1300,
+      command_type: "FOLLOW_ROUTE",
+    });
   });
 
   it("getMissionRouteForEdit returns null and alerts when the selection spans two different missions", async () => {

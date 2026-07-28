@@ -11,7 +11,7 @@ import pandas as pd
 import shapely
 from pyproj import Transformer
 
-from formation import FORMATIONS, rotate_offset, formation_bounding_radius
+from formation import FORMATIONS, rotate_offset
 from alarms import AlarmManager, AltitudeLimitRule, DEFAULT_RULES, TelemetrySnapshot
 
 # Pil/yakıt azalma hızı — CoordinatedUAVEngine.update()/_fly_towards() HER
@@ -503,7 +503,10 @@ class SwarmEngine:
         self, utm_csv_path: str, N: int, formation_name: str, d: float, crs,
         orbit_loop_start_idx: int | None = None, restricted_geometry=None,
         initial_heading_deg: float | None = None, initial_speed_mps: float | None = None,
-        center_formation_on_route: bool = False, max_altitude_m: float | None = None,
+        center_formation_on_route: bool = False,
+        takeoff_line_switch_m: float | None = None,
+        terminal_line_switch_m: float | None = None,
+        max_altitude_m: float | None = None,
     ):
         self.N = N
         self.d = d
@@ -512,6 +515,10 @@ class SwarmEngine:
         # tasir — canli split/redirect'te cizilen rota grubun ORTASINDAN
         # gecmeli (bkz. set_formation).
         self.center_formation_on_route = center_formation_on_route
+        self.cruise_formation_name = formation_name
+        self.terminal_formation_name = "LINE"
+        self.terminal_formation_engaged = False
+        self.takeoff_line_active = N > 1 and formation_name != "LINE"
         # Kullanıcının bu mission için çizdiği yasak bölge(ler) — terrain'in
         # dst_crs'ine (yani self.uavs[i].x/y ile AYNI UTM izdüşümüne) zaten
         # reprojekte edilmiş bir shapely geometrisi (bkz.
@@ -587,7 +594,22 @@ class SwarmEngine:
                 uav.speed = min(uav.V_max, initial_speed_mps)
 
         self.center_uav.yaw_rate = 0.0
-        self.set_formation(formation_name)
+        default_span_switch = 4.0 * max(0, N - 1) * d
+        self.takeoff_line_switch_m = self._validated_switch_distance(
+            takeoff_line_switch_m, max(1_000.0, default_span_switch), "takeoff"
+        )
+        self.terminal_formation_switch_m = self._validated_switch_distance(
+            terminal_line_switch_m, max(3_000.0, default_span_switch), "terminal"
+        )
+        initial_formation = "LINE" if self.takeoff_line_active else formation_name
+        self.set_formation(initial_formation)
+
+    @staticmethod
+    def _validated_switch_distance(value: float | None, default: float, label: str) -> float:
+        distance = default if value is None else float(value)
+        if not math.isfinite(distance) or distance < 0.0:
+            raise ValueError(f"{label} formation switch distance sonlu ve negatif olmayan olmali")
+        return distance
 
     def set_formation(self, formation_name: str, aircraft_indices: list[int] | None = None,
                       reposition: bool = True):
@@ -613,7 +635,7 @@ class SwarmEngine:
             mean_z = sum(o[2] for o in offsets) / len(offsets)
             offsets = [(x - mean_x, y - mean_y, z - mean_z) for x, y, z in offsets]
         self.offsets = offsets
-        self.max_offset = formation_bounding_radius(formation_name, len(indices), self.d)
+        self.max_offset = max(math.hypot(offset[0], offset[1]) for offset in offsets)
 
         if reposition:
             for slot, uav_index in enumerate(indices):
@@ -635,6 +657,8 @@ class SwarmEngine:
             allowed = ", ".join(sorted(FORMATIONS))
             raise ValueError(f"Gecersiz formasyon: {formation_name}. Izin verilenler: {allowed}")
         indices = [int(aircraft_id) - 1 for aircraft_id in aircraft_ids]
+        self.cruise_formation_name = formation_name
+        self.takeoff_line_active = False
         self.set_formation(formation_name, indices, reposition=False)
 
     def start_flight(self):
@@ -661,9 +685,31 @@ class SwarmEngine:
             and self.center_uav.current_idx >= self.center_uav.total_points
         )
 
+    def _update_formation_phase(self) -> None:
+        remaining_m = self.center_uav.route_remaining_m
+        total_m = float(self.center_uav.remaining_xy_m[0])
+        distance_flown_m = max(0.0, total_m - remaining_m)
+        if (
+            self.takeoff_line_active
+            and not self.terminal_formation_engaged
+            and remaining_m > self.terminal_formation_switch_m
+            and distance_flown_m >= self.takeoff_line_switch_m
+        ):
+            self.set_formation(self.cruise_formation_name, reposition=False)
+            self.takeoff_line_active = False
+        if (
+            not self.terminal_formation_engaged
+            and self.center_uav.orbit_loop_start_idx is None
+            and remaining_m <= self.terminal_formation_switch_m
+        ):
+            self.set_formation(self.terminal_formation_name, reposition=False)
+            self.terminal_formation_engaged = True
+
     def update(self, dt: float):
         if self.center_uav.status != "FLYING":
             return
+
+        self._update_formation_phase()
 
         original_v_max = self.center_uav.V_max
         if abs(self.center_uav.yaw_rate) > 1e-3:

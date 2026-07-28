@@ -616,8 +616,16 @@ def _to_metric_point(p: dict) -> tuple[float, float, float]:
     return x, y, float(p["alt"])
 
 
-def _clamp_alt(svc: PlannerService, x: float, y: float, requested: float, label: str,
-               is_via: bool = False, alt_reference: str = "MSL") -> float:
+def _clamp_alt(
+    svc: PlannerService,
+    x: float,
+    y: float,
+    requested: float,
+    label: str,
+    is_via: bool = False,
+    alt_reference: str = "MSL",
+    ceiling_m: float | None = None,
+) -> float:
     """alt_reference "AGL" ise `requested` bu noktanin zemininden itibaren bir
     yukseklik sayilir (backend'in KENDI terrain modeliyle cozulur — frontend'in
     ayri Cesium terrain kaynagiyla olasi datum uyusmazligini onler); "MSL"
@@ -625,24 +633,31 @@ def _clamp_alt(svc: PlannerService, x: float, y: float, requested: float, label:
     deger sayilir. Her iki durumda da ayni guvenlik clamp'i (zemin+clearance
     altina asla inme) sonradan uygulanir — AGL bir istek bile zemine cok
     yakinsa hala yukari kirpilir."""
+    if not bool(svc.terrain.in_bounds(np.array([x]), np.array([y]))[0]):
+        raise ValueError(f"{label}: koordinat DEM kapsami disinda")
     ground = float(svc.terrain.sample(np.array([x]), np.array([y]))[0])
     if not math.isfinite(ground):
         raise ValueError(f"{label}: zemin yuksekligi okunamadi (DEM kapsami disi?)")
     requested = ground + float(requested) if alt_reference == "AGL" else float(requested)
-    min_alt = ground + CFG.vertical_clearance_m + 5.0
+    cfg = svc.cfg
+    effective_ceiling = min(cfg.ceiling_m, ceiling_m) if ceiling_m is not None else cfg.ceiling_m
+    min_alt = ground + cfg.vertical_clearance_m + 5.0
     alt = max(float(requested), min_alt)
     if is_via:
         # Ara nokta: en yakin guvenli grid katmanina yukselt — aksi halde
         # (frontend alt=0 gonderir) rota her ara noktada seyir katmanindan
         # yere inip tekrar tirmanir (yo-yo). Start/goal'de dokunulmaz
         # (kalkis/inis noktasi gercekten alcak olabilir).
-        for layer in CFG.alt_layers_m:
+        for layer in cfg.alt_layers_m:
             if layer >= min_alt:
                 alt = max(alt, layer)
                 break
-    alt = min(alt, CFG.ceiling_m - 1.0)
+    alt = min(alt, effective_ceiling - 1.0)
     if alt < min_alt:
-        raise ValueError(f"{label}: guvenli irtifa araligi bos (zemin={ground:.0f}m, tavan={CFG.ceiling_m:.0f}m)")
+        raise ValueError(
+            f"{label}: guvenli irtifa araligi bos "
+            f"(zemin={ground:.0f}m, tavan={effective_ceiling:.0f}m)"
+        )
     return alt
 
 
@@ -799,6 +814,52 @@ def _formation_slot_paths(points: list[np.ndarray], offsets: np.ndarray) -> tupl
     return path, np.column_stack((xs.ravel(), ys.ravel(), zs.ravel()))
 
 
+def _formation_offsets_from_request(
+    request: dict,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Normalize the shared single- and multi-region formation envelope."""
+    envelope = request.get("formation_envelope") or {}
+    formation_offsets = np.asarray(
+        envelope.get("active_offsets_m")
+        or envelope.get("centered_offsets_m")
+        or [[0.0, 0.0, 0.0]],
+        dtype=np.float64,
+    )
+    if (
+        formation_offsets.ndim != 2
+        or formation_offsets.shape[1] != 3
+        or not np.all(np.isfinite(formation_offsets))
+    ):
+        raise ValueError("formation_envelope.centered_offsets_m Nx3 sonlu sayilardan olusmali")
+    declared_zone_radius_m = float(
+        envelope.get(
+            "zone_radius_m",
+            envelope.get("lateral_radius_m", request.get("formation_radius_m") or 0.0),
+        )
+    )
+    declared_turn_radius_m = float(envelope.get("turn_radius_m", 0.0))
+    if (
+        not math.isfinite(declared_zone_radius_m)
+        or declared_zone_radius_m < 0
+        or not math.isfinite(declared_turn_radius_m)
+        or declared_turn_radius_m < 0
+    ):
+        raise ValueError("formation_envelope yaricaplari negatif olmayan sonlu sayilar olmali")
+    offset_turn_radius_m = float(
+        np.max(np.hypot(formation_offsets[:, 0], formation_offsets[:, 1]))
+    )
+    line_offsets = np.asarray(
+        line_formation(len(formation_offsets), 15.0), dtype=np.float64
+    )
+    if request.get("center_formation_on_route"):
+        line_offsets -= np.mean(line_offsets, axis=0, keepdims=True)
+    return (
+        formation_offsets,
+        line_offsets,
+        max(declared_zone_radius_m, declared_turn_radius_m, offset_turn_radius_m),
+    )
+
+
 def _formation_altitude_raise(points: list[np.ndarray], offsets: np.ndarray, svc: PlannerService) -> float:
     """Tum slotlar icin gereken tekdüze MSL yukselme payini bul.
 
@@ -814,7 +875,10 @@ def _formation_altitude_raise(points: list[np.ndarray], offsets: np.ndarray, svc
     for start in range(0, len(slots), 50_000):
         chunk = slots[start:start + 50_000]
         terrain = svc.terrain.sample(chunk[:, 0], chunk[:, 1])
-        required_raise = max(required_raise, float(np.max(terrain + CFG.vertical_clearance_m - chunk[:, 2])))
+        required_raise = max(
+            required_raise,
+            float(np.max(terrain + svc.validator.cfg.vertical_clearance_m - chunk[:, 2])),
+        )
     return max(0.0, required_raise)
 
 
@@ -839,7 +903,9 @@ def _validate_formation_sweep(
     for start in range(0, len(slots), 50_000):
         chunk = slots[start:start + 50_000]
         terrain = svc.terrain.sample(chunk[:, 0], chunk[:, 1])
-        unsafe = np.nonzero(chunk[:, 2] < terrain + CFG.vertical_clearance_m - 1e-9)[0]
+        unsafe = np.nonzero(
+            chunk[:, 2] < terrain + svc.validator.cfg.vertical_clearance_m - 1e-9
+        )[0]
         if len(unsafe):
             flat_idx = start + int(unsafe[0])
             route_idx, slot_idx = divmod(flat_idx, slot_count)
@@ -847,7 +913,7 @@ def _validate_formation_sweep(
                 f"formasyon zarfı araziye guvenli degil: rota noktasi {route_idx}, "
                 f"UAV slotu {slot_idx + 1}"
             )
-        if np.any(chunk[:, 2] > CFG.ceiling_m):
+        if np.any(chunk[:, 2] > svc.validator.cfg.ceiling_m):
             raise NoPathError("formasyon zarfı servis tavanini asiyor")
 
         for zone in sweep_zones:
@@ -882,7 +948,7 @@ def _validate_formation_sweep(
         max_gamma_deg = math.degrees(float(svc.validator.cfg.max_gamma_rad))
         if gamma_deg > max_gamma_deg + 1e-9:
             detail = f"tirmanis/alis acisi {gamma_deg:.1f}° > {max_gamma_deg:.1f}°"
-        elif max(float(p0_bad[2]), float(p1_bad[2])) > CFG.ceiling_m + 1e-9:
+        elif max(float(p0_bad[2]), float(p1_bad[2])) > svc.validator.cfg.ceiling_m + 1e-9:
             detail = f"servis tavani asildi ({max(float(p0_bad[2]), float(p1_bad[2])):.1f} m MSL)"
         else:
             detail = "iki rota noktasi arasinda arazi acikligi yetersiz"
@@ -1130,11 +1196,27 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
     checkpoint_capture_radius_m = float(request.get("checkpoint_capture_radius_m", 250.0))
     if not math.isfinite(checkpoint_capture_radius_m) or checkpoint_capture_radius_m < 0:
         raise ValueError("checkpoint_capture_radius_m negatif olmayan sonlu bir sayi olmali")
+    mission_ceiling_msl = request.get("mission_ceiling_msl")
+    if mission_ceiling_msl is not None:
+        mission_ceiling_msl = float(mission_ceiling_msl)
+        if not math.isfinite(mission_ceiling_msl) or mission_ceiling_msl <= 0.0:
+            raise ValueError("mission_ceiling_msl pozitif ve sonlu bir sayi olmali")
+        if mission_ceiling_msl > CFG.ceiling_m + 1e-9:
+            raise ValueError(
+                f"mission ceiling {mission_ceiling_msl:.1f} m aircraft service ceiling "
+                f"{CFG.ceiling_m:.1f} m ustunde"
+            )
+    effective_ceiling_m = min(CFG.ceiling_m, mission_ceiling_msl or CFG.ceiling_m)
     hold_altitude_msl = request.get("hold_altitude_msl")
     if hold_altitude_msl is not None:
         hold_altitude_msl = float(hold_altitude_msl)
         if not math.isfinite(hold_altitude_msl):
             raise ValueError("hold_altitude_msl sonlu bir sayi olmali")
+        if hold_altitude_msl > effective_ceiling_m + 1e-9:
+            raise NoPathError(
+                "mevcut irtifa mission irtifa tavaninin ustunde; "
+                "tavan havadaki araca aniden uygulanamaz"
+            )
     metric_pts = [_to_metric_point(p) for p in leg_points]
     orbit_center = request.get("orbit_center")
     if orbit_center is not None:
@@ -1159,32 +1241,12 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
     # Gorev bazli no-fly zone'lari ekle (finally'de kaldirilir — refcount idempotent)
     # Yeni istemci, formasyon tipine gore merkezlenmis enine zarfi gonderir.
     # Eski artefaktlar icin eski yari-cap anahtari daha tutucu fallback'tir.
-    envelope = request.get("formation_envelope") or {}
-    formation_offsets = np.asarray(
-        envelope.get("active_offsets_m")
-        or envelope.get("centered_offsets_m")
-        or [[0.0, 0.0, 0.0]],
-        dtype=np.float64,
-    )
-    if formation_offsets.ndim != 2 or formation_offsets.shape[1] != 3 or not np.all(np.isfinite(formation_offsets)):
-        raise ValueError("formation_envelope.centered_offsets_m Nx3 sonlu sayilardan olusmali")
-    declared_zone_radius_m = float(envelope.get(
-        "zone_radius_m", envelope.get("lateral_radius_m", request.get("formation_radius_m") or 0.0),
-    ))
-    declared_turn_radius_m = float(envelope.get("turn_radius_m", 0.0))
-    if (not math.isfinite(declared_zone_radius_m) or declared_zone_radius_m < 0
-            or not math.isfinite(declared_turn_radius_m) or declared_turn_radius_m < 0):
-        raise ValueError("formation_envelope yaricaplari negatif olmayan sonlu sayilar olmali")
+    formation_offsets, line_offsets, zone_radius_m = _formation_offsets_from_request(request)
     # Duz bacakta lateral yaricap yeterli gorunse de formasyon donuste hem
     # boyuna hem enine acilir. Planlayici zone'u gerçek slot donus yaricapiyla
     # inflate etmezse merkez rota guvenli olup sweep'te formasyon reddedilir.
     # Aktif slotlardan tekrar hesaplama, eski/eksik frontend payload'larinda da
     # guvenli alt siniri korur.
-    offset_turn_radius_m = float(np.max(np.hypot(formation_offsets[:, 0], formation_offsets[:, 1])))
-    zone_radius_m = max(declared_zone_radius_m, declared_turn_radius_m, offset_turn_radius_m)
-    line_offsets = np.asarray(line_formation(len(formation_offsets), 15.0), dtype=np.float64)
-    if request.get("center_formation_on_route"):
-        line_offsets -= np.mean(line_offsets, axis=0, keepdims=True)
     restricted_features = request.get("restricted_features") or []
     # Arama, formasyonun enine zarfiyla genisletilmis zone'larda yapilir.
     # Sonraki sweep denetimi ise yalniz temel emniyet tamponlu ham zone'lara
@@ -1223,7 +1285,9 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         last_i = len(leg_points) - 1
         for i, (p, (x, y, alt_req)) in enumerate(zip(leg_points, metric_pts[: len(leg_points)])):
             alt = _clamp_alt(svc, x, y, alt_req, f"({p['lat']:.4f},{p['lon']:.4f})",
-                             is_via=(0 < i < last_i), alt_reference=p.get("alt_reference") or "MSL")
+                             is_via=(0 < i < last_i),
+                             alt_reference=p.get("alt_reference") or "MSL",
+                             ceiling_m=effective_ceiling_m)
             coords.append((x, y, alt))
 
         # "Cember At": cemberin ALTINDAKI araziye gore guvenli orbit irtifasini
@@ -1241,8 +1305,10 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             # Sabit irtifa istegi ancak tum rota dogrulandiktan sonra uygulanir.
             # Burada once UAV'nin guvenli orbit irtifasiyla planla; sabit irtifa
             # uygunsa asagida circle da o irtifada ayrica dogrulanir.
-            z_orbit = min(max(galt, ground_max + CFG.vertical_clearance_m + 5.0),
-                          CFG.ceiling_m - 1.0)
+            z_orbit = min(
+                max(galt, ground_max + CFG.vertical_clearance_m + 5.0),
+                effective_ceiling_m - 1.0,
+            )
             coords[-1] = (gx, gy, z_orbit)
 
         # Bacak bacak planla, tek polyline'da birlestir. incoming_heading: bir
@@ -1286,7 +1352,8 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             ], dtype=np.float64)
         for i in range(len(coords) - 1):
             r = svc.plan(coords[i], coords[i + 1], mission_id=f"{mission_id}-leg{i}",
-                        incoming_heading=incoming_heading)
+                        incoming_heading=incoming_heading,
+                        mission_ceiling_m=mission_ceiling_msl)
             print(f"[UAV-FAZ] {mission_id}-leg{i}: timings={r['stats'].get('timings')} "
                   f"load={r['stats'].get('load_breakdown')}", flush=True)
             leg_widening = r["stats"].get("corridor_widening_count") or 0
@@ -1382,7 +1449,7 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                     )
                 elevated = np.asarray(smoothed, np.float64).copy()
                 elevated[:, 2] += formation_altitude_raise_m
-                if float(np.max(elevated[:, 2])) > CFG.ceiling_m:
+                if float(np.max(elevated[:, 2])) > effective_ceiling_m:
                     raise NoPathError(
                         f"formasyon zarfi icin gereken +{formation_altitude_raise_m:.1f} m "
                         "irtifa servis tavanini asiyor"
@@ -1465,6 +1532,7 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         "hold_altitude_msl": hold_altitude_msl,
         "hold_altitude_applied": hold_altitude_applied,
         "hold_altitude_reason": hold_altitude_reason,
+        "mission_ceiling_msl": mission_ceiling_msl,
         "formation_altitude_raise_m": round(float(formation_altitude_raise_m), 3),
         "takeoff_line_switch_m": TAKEOFF_LINE_SWITCH_M,
         "terminal_line_switch_m": TERMINAL_LINE_SWITCH_M,
@@ -1490,4 +1558,122 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
     return result
 
 
-__all__ = ["plan_uav_mission", "UAVError", "NoPathError", "STORE_PATH", "DEM_DIR", "CFG", "PLANNER_PROFILE"]
+_region_catalog = None
+_region_pool = None
+
+
+def _global_catalog_and_pool():
+    global _region_catalog, _region_pool
+    if _region_catalog is None:
+        from uav.region_catalog import RegionCatalog
+        from uav.region_pool import RegionServicePool
+
+        artifact_dir = Path(
+            os.environ.get("UAV_ARTIFACT_DIR", UAV_ROOT / "artifacts")
+        )
+        _region_catalog = RegionCatalog(artifact_dir)
+        max_open = int(os.environ.get("UAV_REGION_POOL_MAX_OPEN", "4"))
+        _region_pool = RegionServicePool(_region_catalog, max_open=max_open)
+    return _region_catalog, _region_pool
+
+
+def _activate_region_runtime(runtime) -> None:
+    global CFG, _TO_METRIC, _TO_WGS84, _service, _cfg_resolved
+    CFG = runtime.cfg
+    _TO_METRIC = runtime.to_metric
+    _TO_WGS84 = runtime.to_wgs84
+    _service = runtime.service
+    _cfg_resolved = True
+
+
+def global_routing_status() -> dict:
+    if PLANNER_PROFILE != "global":
+        return {"enabled": False, "profile": PLANNER_PROFILE}
+    catalog, pool = _global_catalog_and_pool()
+    return {
+        "enabled": True,
+        "regions": len(catalog),
+        "load_errors": catalog.load_errors(),
+        "open_regions": pool.open_region_ids(),
+    }
+
+
+def plan_uav_mission_auto(mission_id: str, request: dict, csv_path: str) -> dict:
+    """Dispatch to one regional runtime or the cross-region coordinator.
+
+    Existing profiles remain on the established single-region path. Global
+    routing is explicitly opt-in through ``UAV_PROFILE=global``.
+    """
+    if PLANNER_PROFILE != "global":
+        return plan_uav_mission(mission_id, request, csv_path)
+
+    catalog, pool = _global_catalog_and_pool()
+    start = request["start"]
+    goal = request["goal"]
+    start_region = catalog.best_region_for_point(
+        float(start["lon"]), float(start["lat"])
+    )
+    goal_region = catalog.best_region_for_point(
+        float(goal["lon"]), float(goal["lat"])
+    )
+    if start_region.region_id == goal_region.region_id:
+        runtime = pool.acquire(start_region.region_id)
+        try:
+            _activate_region_runtime(runtime)
+            result = plan_uav_mission(mission_id, request, csv_path)
+            result["planner_profile"] = start_region.region_id
+            result["store"] = str(runtime.manifest.artifact_dir / "store_v2.db")
+            result["global"] = {
+                "planner_mode": "GLOBAL_SINGLE_REGION",
+                "regions": [start_region.region_id],
+                "hops": 0,
+                "portals_wgs84": [],
+            }
+            return result
+        finally:
+            pool.release(start_region.region_id)
+
+    unsupported = []
+    if request.get("waypoints"):
+        unsupported.append("waypoints")
+    if request.get("restricted_features"):
+        unsupported.append("restricted_features (NFZ)")
+    if request.get("orbit_center") is not None:
+        unsupported.append("orbit_center")
+    if request.get("hold_altitude_msl") is not None:
+        unsupported.append("hold_altitude_msl")
+    for label in ("start", "goal"):
+        if str(request[label].get("alt_reference") or "MSL").upper() != "MSL":
+            unsupported.append(f"{label}.alt_reference")
+    if unsupported:
+        raise ValueError(
+            "sinir gecisli rotalar simdilik su alanlari desteklemiyor: "
+            + ", ".join(unsupported)
+        )
+
+    formation_offsets, line_offsets, _ = _formation_offsets_from_request(request)
+    from global_route import GlobalRegionCoordinator
+
+    return GlobalRegionCoordinator(catalog, pool).plan(
+        mission_id,
+        start,
+        goal,
+        csv_path,
+        mission_ceiling_msl=request.get("mission_ceiling_msl"),
+        formation_offsets=formation_offsets,
+        line_offsets=line_offsets,
+    )
+
+
+__all__ = [
+    "plan_uav_mission",
+    "plan_uav_mission_auto",
+    "global_routing_status",
+    "route_cache_stats",
+    "UAVError",
+    "NoPathError",
+    "STORE_PATH",
+    "DEM_DIR",
+    "CFG",
+    "PLANNER_PROFILE",
+]

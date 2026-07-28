@@ -236,6 +236,8 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             initial_heading_deg=payload.initial_heading_deg,
             initial_speed_mps=payload.initial_speed_mps,
             center_formation_on_route=payload.center_formation_on_route,
+            takeoff_line_switch_m=meta.get("takeoff_line_switch_m"),
+            terminal_line_switch_m=meta.get("terminal_line_switch_m"),
             max_altitude_m=payload.mission_ceiling_msl,
         )
         state.mission_statuses[mission_id] = "READY"

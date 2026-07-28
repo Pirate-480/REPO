@@ -834,6 +834,61 @@ button.fleet-validation-item { cursor:pointer; }
 .formation-btn.active { border-color: var(--c-accent); color: #eafcff; background: color-mix(in srgb, var(--c-accent) 22%, transparent); font-weight:800; box-shadow: inset 0 0 12px color-mix(in srgb, var(--c-accent) 25%, transparent); }
 .formation-btn__icon { font-size:13px; display:flex; }
 .command-bar__actions { display:flex; align-items:center; gap:6px; padding-left:10px; flex-shrink:0; }
+.mission-ceiling-control { position:relative; }
+.mission-ceiling-popover {
+  position:absolute;
+  top:calc(100% + 9px);
+  right:0;
+  z-index:1200;
+  width:245px;
+  padding:10px;
+  border:1px solid var(--c-border);
+  border-radius:6px;
+  background:rgba(4,16,32,.98);
+  box-shadow:0 12px 30px rgba(0,0,0,.45);
+}
+.mission-ceiling-popover__toggle {
+  display:flex;
+  align-items:center;
+  gap:7px;
+  color:var(--c-text);
+  font-size:10px;
+  font-weight:700;
+}
+.mission-ceiling-popover__field {
+  display:flex;
+  flex-direction:column;
+  gap:4px;
+  margin-top:9px;
+  color:var(--c-muted);
+  font-size:9px;
+  font-weight:700;
+  letter-spacing:.05em;
+  text-transform:uppercase;
+}
+.mission-ceiling-popover__field input {
+  width:100%;
+  padding:6px 8px;
+  border:1px solid var(--c-border);
+  border-radius:4px;
+  background:rgba(0,15,40,.8);
+  color:var(--c-text);
+  font:12px var(--font-ui);
+}
+.mission-ceiling-popover__field input:disabled { opacity:.45; }
+.mission-ceiling-popover__help {
+  min-height:24px;
+  margin-top:5px;
+  color:var(--c-muted);
+  font-size:9px;
+  line-height:1.35;
+}
+.mission-ceiling-popover__help.error { color:var(--c-danger); }
+.mission-ceiling-popover__actions {
+  display:flex;
+  justify-content:flex-end;
+  gap:6px;
+}
 .cmd-btn {
   display:flex; align-items:center; gap:5px; padding:5px 10px; border:1px solid var(--c-border);
   background: rgba(0,0,0,.2); font-size:10.5px; font-weight:700; letter-spacing:.04em; cursor:pointer;

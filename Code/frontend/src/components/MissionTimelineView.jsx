@@ -5,6 +5,7 @@ import {
   normalizeBackendCommands,
   normalizeTimelineTasks,
 } from "../engine/timelineCommands.js";
+import { missionConstraintsRecord } from "../config/missionConstraints.js";
 import {
   cancelTimelineTask,
   claimTimelineTask,
@@ -311,6 +312,7 @@ export default function MissionTimelineView({
   timeline,
   selectedIds = new Set(),
   commandCapabilities,
+  missionConstraints = {},
   onDispatchCommand,
   onClose,
 }) {
@@ -471,7 +473,13 @@ export default function MissionTimelineView({
         command_type: input.commandType,
         aircraft_ids: input.aircraftIds,
         swarm_id: input.swarmId ?? null,
-        params: input.params,
+        // Existing params win so a duplicated/retried task preserves the
+        // constraints recorded with that command instead of adopting newer
+        // operator defaults.
+        params: {
+          ...missionConstraintsRecord(missionConstraints),
+          ...input.params,
+        },
         scheduled_at: input.dispatchAt / 1000,
         duration_seconds: (input.durationMs ?? DEFAULT_COMMAND_DURATION_MS) / 1000,
       });
@@ -482,7 +490,7 @@ export default function MissionTimelineView({
     } catch (error) {
       setTimelineError(error instanceof Error ? error.message : "Could not create Timeline task.");
     }
-  }, []);
+  }, [missionConstraints]);
 
   const duplicateCommand = useCallback(command => {
     queueCommand({

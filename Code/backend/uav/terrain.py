@@ -68,6 +68,24 @@ class TerrainGrid:
     def sample_one(self, x: float, y: float) -> float:
         return float(self.sample(np.array([x]), np.array([y]))[0])
 
+    def in_bounds(self, xs, ys, tol_cells: float = 1.0) -> np.ndarray:
+        """Return whether coordinates are covered by the source heightmap.
+
+        ``sample`` deliberately clamps numerical edge spillover. Safety
+        validation must check coverage separately so that genuinely unknown
+        terrain is never treated as the nearest known edge elevation.
+        """
+        xs = np.asarray(xs, dtype=np.float64)
+        ys = np.asarray(ys, dtype=np.float64)
+        fx = (xs - self.x0) / self.res
+        fy = (ys - self.y0) / self.res
+        return (
+            (fx >= -tol_cells)
+            & (fx <= (self.nx - 1) + tol_cells)
+            & (fy >= -tol_cells)
+            & (fy <= (self.ny - 1) + tol_cells)
+        )
+
 
 class CanonicalTerrainGrid:
     """Onceden uretilmis canonical terrain mosaic'ini kopyasiz okuyan grid.
@@ -119,6 +137,19 @@ class CanonicalTerrainGrid:
 
     def sample_one(self, x: float, y: float) -> float:
         return float(self.sample(np.array([x]), np.array([y]))[0])
+
+    def in_bounds(self, xs, ys, tol_cells: float = 1.0) -> np.ndarray:
+        """Use the same coverage contract as :class:`TerrainGrid`."""
+        xs = np.asarray(xs, dtype=np.float64)
+        ys = np.asarray(ys, dtype=np.float64)
+        fx = (xs - self.x0) / self.res
+        fy = (ys - self.y0) / self.res
+        return (
+            (fx >= -tol_cells)
+            & (fx <= (self.nx - 1) + tol_cells)
+            & (fy >= -tol_cells)
+            & (fy <= (self.ny - 1) + tol_cells)
+        )
 
 
 def make_canonical_terrain_fn(binary_path: str | Path, manifest_path: str | Path):

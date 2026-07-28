@@ -26,6 +26,8 @@ class Validator:
         x, y, z = float(p[0]), float(p[1]), float(p[2])
         if z > self.cfg.ceiling_m:
             return False
+        if not bool(self.terrain.in_bounds(np.array([x]), np.array([y]))[0]):
+            return False
         if z < self.terrain.sample_one(x, y) + self.cfg.vertical_clearance_m:
             return False
         if zones:
@@ -56,6 +58,8 @@ class Validator:
         xs = p0[0] + t * d[0]
         ys = p0[1] + t * d[1]
         zs = p0[2] + t * d[2]
+        if not np.all(self.terrain.in_bounds(xs, ys)):
+            return False
         tz = self.terrain.sample(xs, ys)
         if np.any(zs < tz + self.cfg.vertical_clearance_m - 1e-9):
             return False
@@ -93,8 +97,12 @@ class Validator:
         xs = p0[:, 0:1] + t[None, :] * d[:, 0:1]
         ys = p0[:, 1:2] + t[None, :] * d[:, 1:2]
         zs = p0[:, 2:3] + t[None, :] * d[:, 2:3]
+        in_bounds = self.terrain.in_bounds(xs.ravel(), ys.ravel()).reshape(xs.shape)
         tz = self.terrain.sample(xs.ravel(), ys.ravel()).reshape(xs.shape)
-        los_ok = np.all(zs >= tz + self.cfg.vertical_clearance_m - 1e-9, axis=1)
+        los_ok = np.all(
+            (zs >= tz + self.cfg.vertical_clearance_m - 1e-9) & in_bounds,
+            axis=1,
+        )
         ok[idx] = los_ok
         return ok
 
@@ -124,6 +132,8 @@ class Validator:
         ornek noktalarini nokta-bazli + ardisik-cift LoS ile denetler.
         """
         pts = np.asarray(pts, dtype=np.float64)
+        if not np.all(self.terrain.in_bounds(pts[:, 0], pts[:, 1])):
+            return False
         tz = self.terrain.sample(pts[:, 0], pts[:, 1])
         if np.any(pts[:, 2] < tz + self.cfg.vertical_clearance_m - 1e-9):
             return False
