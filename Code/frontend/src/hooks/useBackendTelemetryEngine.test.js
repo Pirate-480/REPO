@@ -136,6 +136,7 @@ describe("useBackendTelemetryEngine", () => {
     expect(response.ok).toBe(true);
     expect(fleetStore.update).toHaveBeenCalledWith("aircraft-1", { properties: { systemId: 1 } });
     expect(plannedPayloads[0].N).toBe(1);
+    expect(plannedPayloads[0].client_aircraft_ids).toEqual(["aircraft-1"]);
     expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" });
 
     const ws = FakeWebSocket.instances.at(-1);
@@ -605,6 +606,7 @@ describe("useBackendTelemetryEngine", () => {
       checkpoint_capture_radius_m: 375,
       mission_ceiling_msl: 1300,
       command_type: "FOLLOW_ROUTE",
+      client_aircraft_ids: ["aircraft-a", "aircraft-b"],
     });
   });
 

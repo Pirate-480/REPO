@@ -28,8 +28,9 @@ VALID_COMMAND_TYPES = {
     "JOIN_SWARM", "LEAVE_SWARM", "GOTO_POINT", "GOTO_TARGET",
     "IMMEDIATE_DIVE", "RTB", "REFORM",
 }
-MAX_TASKS = 5000
+MAX_TASKS = 1000
 MAX_TASK_VALUE_BYTES = 256 * 1024
+MAX_STORE_BYTES = 32 * 1024 * 1024
 MAX_ERROR_CHARS = 4096
 CLAIM_LEASE_SECONDS = 5 * 60.0
 DEFAULT_DURATION_SECONDS = 300.0
@@ -101,6 +102,10 @@ def _assert_json_budget(value: Any, field: str) -> None:
 def _load(path: Path) -> dict[str, dict[str, Any]]:
     if not path.exists():
         return {}
+    if path.stat().st_size > MAX_STORE_BYTES * 2:
+        raise TimelineTaskError(
+            f"Timeline store exceeds the {MAX_STORE_BYTES * 2}-byte safe-load limit."
+        )
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -120,7 +125,13 @@ def _load(path: Path) -> dict[str, dict[str, Any]]:
             key=lambda row: float(row.get("updated_at") or row.get("created_at") or 0),
             reverse=True,
         )[:MAX_TASKS]
-    return {str(row["id"]): row for row in valid_rows}
+    loaded = {str(row["id"]): row for row in valid_rows}
+    _prune_terminal_tasks_to_budget(loaded)
+    if _tasks_payload_bytes(loaded) > MAX_STORE_BYTES:
+        raise TimelineTaskError(
+            f"Active timeline tasks exceed the {MAX_STORE_BYTES}-byte aggregate limit."
+        )
+    return loaded
 
 
 def _ensure_loaded(path: Path | None = None) -> Path:
@@ -138,12 +149,18 @@ _REPLACE_RETRY_DELAY_SECONDS = 0.1
 
 def _persist(path: Path) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
+    _prune_terminal_tasks_to_budget(_tasks)
     payload = {
         "version": 1,
         "tasks": sorted(_tasks.values(), key=lambda task: (task["scheduled_at"], task["created_at"])),
     }
     temporary = path.with_suffix(f"{path.suffix}.tmp")
-    serialized = json.dumps(payload, ensure_ascii=False, indent=2)
+    serialized = json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
+    serialized_bytes = len(serialized.encode("utf-8"))
+    if serialized_bytes > MAX_STORE_BYTES:
+        raise TimelineTaskConflict(
+            f"Active timeline tasks exceed the {MAX_STORE_BYTES}-byte aggregate limit."
+        )
     temporary.write_text(serialized, encoding="utf-8")
     # os.replace onto an existing timeline.json can transiently fail on
     # Windows with "PermissionError: [WinError 5] Access is denied" — this
@@ -170,6 +187,23 @@ def _persist(path: Path) -> None:
                 temporary.unlink(missing_ok=True)
                 return
             time.sleep(_REPLACE_RETRY_DELAY_SECONDS)
+
+
+def _tasks_payload_bytes(tasks: dict[str, dict[str, Any]]) -> int:
+    return len(json.dumps(
+        {"version": 1, "tasks": list(tasks.values())},
+        ensure_ascii=False,
+        separators=(",", ":"),
+    ).encode("utf-8"))
+
+
+def _prune_terminal_tasks_to_budget(tasks: dict[str, dict[str, Any]]) -> None:
+    terminal = sorted(
+        (row for row in tasks.values() if row.get("status") in TERMINAL_STATUSES),
+        key=lambda row: float(row.get("updated_at") or row.get("created_at") or 0),
+    )
+    while _tasks_payload_bytes(tasks) > MAX_STORE_BYTES and terminal:
+        tasks.pop(str(terminal.pop(0)["id"]), None)
 
 
 def _make_room_for_task() -> None:
@@ -296,7 +330,11 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
             "claim_expires_at": None,
         }
         _tasks[task_id] = task
-        _persist(resolved)
+        try:
+            _persist(resolved)
+        except Exception:
+            _tasks.pop(task_id, None)
+            raise
         return _copy(task)
 
 
@@ -323,6 +361,7 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
             raise TimelineTaskError("params must be an object.")
         _assert_json_budget(params, "params")
         _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids, exclude_id=task_id)
+        previous_task = _copy(task)
         task.update({
             "scheduled_at": scheduled_at,
             "duration_seconds": duration_seconds,
@@ -334,7 +373,11 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
             "error": "",
             "claim_expires_at": None,
         })
-        _persist(resolved)
+        try:
+            _persist(resolved)
+        except Exception:
+            _tasks[task_id] = previous_task
+            raise
         return _copy(task)
 
 
@@ -397,6 +440,7 @@ def complete_task(
             raise KeyError(task_id)
         if task["status"] in TERMINAL_STATUSES and task["status"] != normalized_status:
             raise TimelineTaskError(f"Task {task_id} is already {task['status']}.")
+        previous_task = _copy(task)
         task.update({
             "status": normalized_status,
             "mission_id": mission_id or task["mission_id"],
@@ -409,7 +453,11 @@ def complete_task(
             task["started_at"] = current
         if normalized_status in {"COMPLETED", "FAILED"}:
             task["completed_at"] = current
-        _persist(resolved)
+        try:
+            _persist(resolved)
+        except Exception:
+            _tasks[task_id] = previous_task
+            raise
         return _copy(task)
 
 

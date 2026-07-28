@@ -1,4 +1,5 @@
 import * as Cesium from "cesium";
+import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
 
 const WEB_MERCATOR_MAX_LATITUDE = 85.05112878;
 const TILE_SIZE_PX = 256;
@@ -10,10 +11,10 @@ const DEFAULT_MARGIN_TILES = 1;
 // further on operator request — a remembered URL is a short string (tens of
 // bytes), so even 9600 of them is a rounding error in RAM terms; the actual
 // limiting factor at this level is prefetch request concurrency, not memory.
-const DEFAULT_MAX_TILES_PER_LEVEL = 3200;
-const DEFAULT_MAX_TOTAL_TILES = 6400;
-const MAX_REMEMBERED_PREWARM_URLS = 96000;
-export const MAX_PENDING_PREWARM_IMAGES = 3200;
+export const DEFAULT_MAX_TILES_PER_LEVEL = FRONTEND_MEMORY_LIMITS.imageryTilesPerLevel;
+export const DEFAULT_MAX_TOTAL_TILES = FRONTEND_MEMORY_LIMITS.imageryTotalTiles;
+export const MAX_REMEMBERED_PREWARM_URLS = FRONTEND_MEMORY_LIMITS.imageryRememberedUrls;
+export const MAX_PENDING_PREWARM_IMAGES = FRONTEND_MEMORY_LIMITS.imageryPendingImages;
 const CAMERA_WIDTH_FALLBACK = 1024;
 
 const prewarmedUrls = new Map();

@@ -27,6 +27,10 @@ export default defineConfig({
     // real build is already complete. CI/deploy performs compression itself,
     // so skip that duplicate peak allocation in local and CI builds.
     reportCompressedSize: false,
+    // Vite's built-in public copier is a synchronous, one-file-at-a-time
+    // recursion. The offline map contains thousands of small files, so the
+    // build script performs an equivalent bounded concurrent copy afterward.
+    copyPublicDir: false,
   },
   plugins: [
     react(),
@@ -46,6 +50,12 @@ export default defineConfig({
     },
   },
   server: {
+    // Offline map mirrors are immutable during normal UI development. Watching
+    // their thousands of tiles consumed thousands of Windows handles and more
+    // than a gigabyte of private memory without providing useful HMR.
+    watch: {
+      ignored: ['**/public/assets/**'],
+    },
     fs: {
       // Vite's dev-server file serving otherwise refuses paths outside this
       // project root (searchForWorkspaceRoot's default only reaches as far

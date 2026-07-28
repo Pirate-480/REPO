@@ -33,6 +33,14 @@ def validate_mission_payload(payload: MissionPayload):
         raise ValueError("N en az 1 olmali.")
     if payload.N > 200:
         raise ValueError("Prototip backend icin N en fazla 200 olmali.")
+    if payload.client_aircraft_ids is not None:
+        if len(payload.client_aircraft_ids) != payload.N:
+            raise ValueError("client_aircraft_ids uzunlugu N ile ayni olmali.")
+        normalized_ids = [str(value) for value in payload.client_aircraft_ids]
+        if any(not value or len(value) > 128 for value in normalized_ids):
+            raise ValueError("client_aircraft_ids bos olamaz ve her kimlik en fazla 128 karakter olabilir.")
+        if len(set(normalized_ids)) != len(normalized_ids):
+            raise ValueError("client_aircraft_ids benzersiz olmali.")
     named_points = [("baslangic", payload.start), ("hedef", payload.goal)]
     named_points += [(f"ara nokta {i + 1}", wp) for i, wp in enumerate(payload.waypoints or [])]
     if payload.orbit_center is not None:

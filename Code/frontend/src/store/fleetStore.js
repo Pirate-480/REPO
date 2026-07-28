@@ -18,7 +18,7 @@ import { DEFAULT_FLEET_SAFETY_RULES, normalizeFleetSafetyRules } from "../config
 
 const STORAGE_KEY = "gcs.fleet-store.v1";
 const SCHEMA_VERSION = 3;
-const MAX_AUDIT_EVENTS = 3000;
+export const MAX_AUDIT_EVENTS = 500;
 const VALID_TYPES = new Set(["aircraft", "swarm", "gcs"]);
 
 function isFiniteLatLng(v) {
@@ -110,9 +110,9 @@ export function createFleetStore(initial = loadPersisted()) {
   let auditSequence = history.length;
   const listeners = new Set();
 
-  const notify = () => {
+  const notify = (source = "local") => {
     persist(entities, history, safetyRules);
-    listeners.forEach(fn => fn(entities));
+    listeners.forEach(fn => fn(entities, { source }));
   };
   const nextId = (type) => { counter += 1; return `${type}-${counter}`; };
 
@@ -311,10 +311,29 @@ export function createFleetStore(initial = loadPersisted()) {
     return { importedCount: entities.length, version: parsed.version };
   };
 
+  const replaceFromAuthority = (nextFleet) => {
+    const normalizedFleet = normalizeInitial(nextFleet);
+    validateImportedEntities(normalizedFleet.entities);
+    entities = [...normalizedFleet.entities];
+    history = [...normalizedFleet.history];
+    safetyRules = { ...normalizedFleet.safetyRules };
+    counter = computeStartCounter(entities);
+    auditSequence = history.length;
+    notify("authority");
+  };
+
+  const getSnapshot = () => ({
+    version: SCHEMA_VERSION,
+    entities,
+    history,
+    safetyRules,
+  });
+
   return {
     add, update, updateMany, remove, clear,
     getAll, getByType, getById, getHistory, getSafetyRules,
     subscribe, toJSON, validateJSON, loadJSON, updateSafetyRules, recordEvent,
+    replaceFromAuthority, getSnapshot,
   };
 }
 

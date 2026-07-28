@@ -601,6 +601,9 @@ def route_cache_stats() -> dict | None:
     if svc is None:
         return None
     provider = svc.provider
+    resident_stats = getattr(provider, "derived_cache_stats", None)
+    if resident_stats is not None:
+        return {"resident_derived_cache": resident_stats()}
     sqlite_provider = getattr(provider, "_cached", provider)
     cache_stats = getattr(sqlite_provider, "cache_stats", None)
     graph_cache_stats = getattr(sqlite_provider, "graph_cache_stats", None)

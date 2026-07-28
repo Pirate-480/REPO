@@ -61,6 +61,7 @@ describe("useRouteTool mission constraints", () => {
     });
 
     expect(backend.planMission).toHaveBeenCalledWith(expect.objectContaining({
+      client_aircraft_ids: [1, 2],
       checkpoint_mode: "PASS_THROUGH",
       checkpoint_capture_radius_m: 375,
       mission_ceiling_msl: 1400,

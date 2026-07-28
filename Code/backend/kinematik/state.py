@@ -15,6 +15,7 @@ from pathlib import Path
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
 
 active_missions: dict = {}
+mission_client_aircraft_ids: dict = {}
 mission_statuses: dict = {}
 mission_route_packets: dict = {}
 # Takip-izi onizleme paketi (bkz. physics.py#CoordinatedUAVEngine.

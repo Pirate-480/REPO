@@ -34,10 +34,13 @@ services:
       PLANNING_POOL_WORKERS: "2"
       PLANNING_MAX_TASKS_PER_CHILD: "8"
       DEBUG_PACKET_CAPTURE: "0"
+      OPERATIONAL_STORE_PATH: "/app/runtime/operational_state.db"
+      OPERATIONAL_INSTANCE_ID: "backend-a"
     mem_limit: 5g
     pids_limit: 64
     volumes:
       - ./Code/backend/database:/app/database:ro
+      - operational-state:/app/runtime
     restart: unless-stopped
 
   backend-b:
@@ -50,8 +53,14 @@ services:
       PLANNING_POOL_WORKERS: "2"
       PLANNING_MAX_TASKS_PER_CHILD: "8"
       DEBUG_PACKET_CAPTURE: "0"
+      OPERATIONAL_STORE_PATH: "/app/runtime/operational_state.db"
+      OPERATIONAL_INSTANCE_ID: "backend-b"
     mem_limit: 5g
     pids_limit: 64
     volumes:
       - ./Code/backend/database:/app/database:ro
+      - operational-state:/app/runtime
     restart: unless-stopped
+
+volumes:
+  operational-state:

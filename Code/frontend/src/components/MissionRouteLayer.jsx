@@ -87,8 +87,11 @@ function toPositions(waypoints) {
   return simplifyRoute(waypoints).map(p => latLngToCartesian(p, p[2], HEIGHT_DATUM.EGM96_MSL));
 }
 
-export default function MissionRouteLayer({ viewer, engine, visible = true }) {
+export default function MissionRouteLayer({ viewer, engine, visible = true, routes = null }) {
   const entitiesByKeyRef = useRef(new Map()); // localKey -> { planned: Entity[], followed: Entity[] }
+  const routeOverrideRef = useRef(routes);
+  const applyFrameRef = useRef(() => {});
+  routeOverrideRef.current = routes;
 
   useEffect(() => {
     if (!viewer) return undefined;
@@ -106,10 +109,10 @@ export default function MissionRouteLayer({ viewer, engine, visible = true }) {
     }
 
     const applyFrame = () => {
-      const routes = engine.missionRoutesRef?.current ?? [];
+      const activeRoutes = routeOverrideRef.current ?? engine.missionRoutesRef?.current ?? [];
       const seenKeys = new Set();
 
-      for (const route of routes) {
+      for (const route of activeRoutes) {
         seenKeys.add(route.key);
         let group = entitiesByKeyRef.current.get(route.key);
         if (!group) {
@@ -123,12 +126,13 @@ export default function MissionRouteLayer({ viewer, engine, visible = true }) {
         // Waypoint count is a cheap-enough signature to avoid rebuilding a
         // (possibly hundreds-of-points) polyline every tick when nothing
         // about this mission's route has actually changed.
-        const plannedSignature = route.waypoints?.length ?? 0;
+        const plannedCount = route.waypoints?.length ?? 0;
+        const plannedSignature = route.routeSignature ?? plannedCount;
         if (plannedSignature !== group.plannedSignature) {
           removeCesiumEntities(viewer, group.planned);
           group.planned = [];
           group.plannedSignature = plannedSignature;
-          if (plannedSignature > 1) {
+          if (plannedCount > 1) {
             const positions = toPositions(route.waypoints);
             group.planned.push(viewer.entities.add({
               id: `missionroute-${route.key}-planned`,
@@ -137,12 +141,13 @@ export default function MissionRouteLayer({ viewer, engine, visible = true }) {
           }
         }
 
-        const followedSignature = route.followedWaypoints?.length ?? 0;
+        const followedCount = route.followedWaypoints?.length ?? 0;
+        const followedSignature = route.followedRouteSignature ?? followedCount;
         if (followedSignature !== group.followedSignature) {
           removeCesiumEntities(viewer, group.followed);
           group.followed = [];
           group.followedSignature = followedSignature;
-          if (followedSignature > 1) {
+          if (followedCount > 1) {
             const positions = toPositions(route.followedWaypoints);
             group.followed.push(viewer.entities.add({
               id: `missionroute-${route.key}-followed`,
@@ -186,13 +191,19 @@ export default function MissionRouteLayer({ viewer, engine, visible = true }) {
       });
     };
 
+    applyFrameRef.current = applyFrame;
     const unsub = engine.subscribe(applyFrame);
     applyFrame();
     return () => {
+      applyFrameRef.current = () => {};
       unsub();
       Array.from(entitiesByKeyRef.current.keys()).forEach(removeFor);
     };
   }, [viewer, engine, visible]);
+
+  useEffect(() => {
+    applyFrameRef.current();
+  }, [routes]);
 
   return null;
 }

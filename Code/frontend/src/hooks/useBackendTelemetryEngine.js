@@ -645,14 +645,20 @@ export function useBackendTelemetryEngine(
     const liveSelected = [];
 
     for (const rawId of selectedIds ?? []) {
-      const numericId = Number(rawId);
+      const configured = resolveConfiguredAircraft(rawId, fleetStoreRef.current);
+      const parsedId = Number(rawId);
+      const numericId = Number.isFinite(parsedId)
+        ? parsedId
+        : configured?.properties?.systemId;
       if (Number.isFinite(numericId) && pendingIds.has(numericId)) {
         const ownerKey = missionOwnerRef.current.get(numericId);
         const ownerMeta = ownerKey != null ? missionsRef.current.get(ownerKey) : null;
         const liveAc = missionByIdRef.current.get(numericId);
         if (!ownerMeta || !liveAc) continue; // owning mission hasn't handed off yet — neither idle nor redirectable
         liveSelected.push({
-          id: numericId, name: liveAc.name, tailNumber: liveAc.tailNumber,
+          id: numericId,
+          clientId: configured?.id ?? numericId,
+          name: liveAc.name, tailNumber: liveAc.tailNumber,
           assignedGcsId: liveAc.assignedGcsId ?? null, startPosition: liveAc.currentCoords,
           heading: liveAc.heading, speed: liveAc.speed, altitudeMslFt: liveAc.altitudeMslFt,
         });
@@ -660,7 +666,6 @@ export function useBackendTelemetryEngine(
         continue;
       }
 
-      const configured = resolveConfiguredAircraft(rawId, fleetStoreRef.current);
       if (!configured) { pushAlert(`Aircraft ${rawId} is not configured in the Fleet.`, "warning"); continue; }
       if (configured.properties?.enabled === false) {
         pushAlert(`${configured.properties?.name || rawId} is disabled.`, "warning");
@@ -678,6 +683,8 @@ export function useBackendTelemetryEngine(
       }
       idleSelected.push({
         id: systemId,
+        clientId: configured.id,
+        systemId,
         name: configured.properties?.name || configured.id,
         tailNumber: configured.properties?.callsign || configured.id,
         assignedGcsId: configured.properties?.assignedGcsId ?? null,
@@ -797,6 +804,7 @@ export function useBackendTelemetryEngine(
         orbit_center: orbitCenter ? { lat: orbitCenter[0], lon: orbitCenter[1], ...orbitAltSpec } : null,
         orbit_radius_m: orbitCenter ? radiusMeters : null,
         command_type: commandType,
+        client_aircraft_ids: selected.map(aircraft => aircraft.clientId ?? aircraft.id),
         ...missionConstraintsPayload(effectiveMissionConstraints),
         ...liveKinematics,
       }, DEFAULT_API_BASE_URL);

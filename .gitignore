@@ -53,6 +53,7 @@ kinematik/restricted_*.geojson
 kinematik/missions/
 Code/backend/kinematik/.env
 Code/backend/kinematik/missions/
+Code/backend/kinematik/runtime/operational_state.db*
 Code/gateway/.env
 Code/gateway/.venv/
 Code/gateway/.pytest_cache/

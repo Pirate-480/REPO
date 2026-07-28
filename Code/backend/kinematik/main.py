@@ -69,8 +69,14 @@ from fastapi.responses import JSONResponse
 
 import state
 from mission_tasks import _worker_noop, cancel_background_futures
+from operational_hub import OperationalHub
+from operational_routes import router as operational_router
+from operational_runtime import operational_runtime_loop
+from operational_store import OperationalStore
+from operational_watch import operational_database_watch_loop
 from routes import router
 from simulation import simulation_loop
+from worker_lifecycle import install_parent_death_watch
 
 app = FastAPI(title="UAV Swarm Orchestrator")
 MAX_REQUEST_BODY_BYTES = max(
@@ -105,6 +111,7 @@ app.add_middleware(
 )
 
 app.include_router(router)
+app.include_router(operational_router)
 
 _runtime_tasks: set[asyncio.Task] = set()
 
@@ -156,19 +163,35 @@ async def start_simulation():
     state.planning_process_pool = ProcessPoolExecutor(
         max_workers=state.PLANNING_POOL_WORKERS,
         max_tasks_per_child=state.PLANNING_MAX_TASKS_PER_CHILD,
+        initializer=install_parent_death_watch,
+        initargs=(os.getpid(),),
     )
     state.followed_route_pool = ThreadPoolExecutor(
         max_workers=state.FOLLOWED_ROUTE_WORKERS,
         thread_name_prefix="followed-route",
     )
+    app.state.operational_store = OperationalStore()
+    app.state.operational_hub = OperationalHub()
     _start_runtime_task(_prime_planning_pool(), "planning-pool-prime")
     _start_runtime_task(simulation_loop(), "simulation-loop")
+    _start_runtime_task(
+        operational_runtime_loop(app.state.operational_store, app.state.operational_hub),
+        "operational-runtime",
+    )
+    _start_runtime_task(
+        operational_database_watch_loop(app.state.operational_store, app.state.operational_hub),
+        "operational-database-watch",
+    )
 
 
 @app.on_event("shutdown")
 async def stop_planning_pool():
     await _stop_runtime_tasks()
     cancel_background_futures()
+    operational_store = getattr(app.state, "operational_store", None)
+    if operational_store is not None:
+        operational_store.close()
+        del app.state.operational_store
     if state.followed_route_pool is not None:
         state.followed_route_pool.shutdown(wait=True, cancel_futures=True)
         state.followed_route_pool = None

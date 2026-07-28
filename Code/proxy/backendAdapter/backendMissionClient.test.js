@@ -34,6 +34,7 @@ describe("planMission", () => {
       goal: { lat: 4, lon: 5, alt: 6 },
       formation: "V",
       N: 5,
+      client_aircraft_ids: ["aircraft-1", "aircraft-2", "aircraft-3", "aircraft-4", "aircraft-5"],
       restricted_areas: null,
       checkpoint_mode: "PASS_THROUGH",
       checkpoint_capture_radius_m: 375,

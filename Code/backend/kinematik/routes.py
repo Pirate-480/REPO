@@ -167,6 +167,7 @@ def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_b
         state.mission_failure_geometry.pop(oldest_id, None)
         state.mission_route_cache_stats.pop(oldest_id, None)
         state.mission_corridor_widening.pop(oldest_id, None)
+        state.mission_client_aircraft_ids.pop(oldest_id, None)
 
 
 def _infer_command_type(payload: MissionPayload) -> str:
@@ -195,6 +196,9 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
         state.mission_statuses[mission_id] = f"REJECTED: {e}"
         raise HTTPException(status_code=400, detail=str(e))
     state.mission_statuses[mission_id] = "ACCEPTED"
+    state.mission_client_aircraft_ids[mission_id] = list(
+        payload.client_aircraft_ids or range(1, payload.N + 1)
+    )
     # Timeline swim-lane komut kaydi — bkz. state.py#record_command notu.
     # aircraft_ids: bu YENI mission'in kendi 1-tabanli sysid'leri (1..N); bu
     # /plan cagrisinin GERCEK frontend UAV id'leriyle bir eslemesi yok, tipki

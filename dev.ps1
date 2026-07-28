@@ -126,6 +126,31 @@ function Stop-ProcessOnPort {
     }
 }
 
+# Port cleanup cannot discover a worker after its parent has already vanished.
+# The worker-side parent watcher prevents new occurrences; this preflight
+# removes legacy orphans left by older builds. Matching is deliberately narrow:
+# only Python multiprocessing spawn workers whose recorded parent PID is absent.
+function Stop-OrphanedPlanningWorkers {
+    try {
+        $allProcesses = Get-CimInstance Win32_Process
+        $processIds = [System.Collections.Generic.HashSet[uint32]]::new()
+        foreach ($process in $allProcesses) {
+            [void]$processIds.Add([uint32]$process.ProcessId)
+        }
+        $orphans = @($allProcesses | Where-Object {
+            $_.Name -eq "python.exe" -and
+            $_.CommandLine -match "multiprocessing\.spawn.*spawn_main\(parent_pid=" -and
+            -not $processIds.Contains([uint32]$_.ParentProcessId)
+        })
+        foreach ($orphan in $orphans) {
+            Write-Host "  Stopping orphan planning worker PID $($orphan.ProcessId) (missing parent $($orphan.ParentProcessId))."
+            Stop-Process -Id $orphan.ProcessId -Force -Confirm:$false -ErrorAction Stop
+        }
+    } catch {
+        Write-Warning "Could not inspect orphan planning workers: $($_.Exception.Message)"
+    }
+}
+
 # UDP counterpart - the gateway's default GATEWAY_VEHICLES=udpin:127.0.0.1:14550
 # binds a UDP socket, which a leftover gateway process (or a stray
 # fake_vehicle.py test run) can hold onto the same way a TCP listener can.
@@ -170,6 +195,7 @@ if ($Gateway) {
 
 foreach ($port in $BackendPorts) {
     Write-Host "Starting kinematik backend on http://127.0.0.1:$port ..."
+    Stop-OrphanedPlanningWorkers
     Stop-ProcessOnPort -Port $port
     $title = if ($BackendPorts.Count -gt 1) { "kinematik backend ($port)" } else { "kinematik backend" }
     $reloadArg = if ($ReloadBackend) { " --reload" } else { "" }

@@ -35,6 +35,7 @@ def cleanup_orphaned_missions(now: float | None = None) -> list[str]:
             continue
         state.mission_orphaned_at.pop(mission_id, None)
         state.active_missions.pop(mission_id, None)
+        state.mission_client_aircraft_ids.pop(mission_id, None)
         state.mission_route_packets.pop(mission_id, None)
         state.mission_followed_route_packets.pop(mission_id, None)
         state.mission_packet_log.pop(mission_id, None)

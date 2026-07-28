@@ -19,7 +19,7 @@ const STORAGE_VERSION = 1;
 // an already-required notify(), no extra timers/writes/renders of its own —
 // see fleetStore.js's recordAudit for the sibling implementation this
 // mirrors (same shape) so a caller can merge both into one activity feed.
-const MAX_DRAWING_AUDIT_EVENTS = 500;
+export const MAX_DRAWING_AUDIT_EVENTS = 100;
 
 function isFiniteLatLng(v) {
   return Array.isArray(v) && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1]);
@@ -86,9 +86,9 @@ export function createDrawingStore(initial, options = {}) {
   let auditSequence = 0;
   const listeners = new Set();
 
-  const notify = () => {
+  const notify = (source = "local") => {
     if (persist) persistDrawings(drawings);
-    listeners.forEach(fn => fn(drawings));
+    listeners.forEach(fn => fn(drawings, { source }));
   };
   const nextId = (type) => { counter += 1; return `${type}-${counter}`; };
 
@@ -174,5 +174,14 @@ export function createDrawingStore(initial, options = {}) {
     notify();
   };
 
-  return { add, update, remove, clear, getAll, getByType, getHistory, subscribe, toJSON, validateJSON, loadJSON };
+  const replaceFromAuthority = (nextDrawings) => {
+    drawings = [...validateJSON(nextDrawings)];
+    counter = computeStartCounter(drawings);
+    notify("authority");
+  };
+
+  return {
+    add, update, remove, clear, getAll, getByType, getHistory, subscribe,
+    toJSON, validateJSON, loadJSON, replaceFromAuthority,
+  };
 }

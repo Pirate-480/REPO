@@ -19,8 +19,9 @@ import {
 } from "../engine/imageryPrefetch.js";
 import { clearTerrainSampler } from "../engine/terrainSampling.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
+import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
 
-const GLOBE_TILE_CACHE_SIZE = 24000;
+export const GLOBE_TILE_CACHE_SIZE = FRONTEND_MEMORY_LIMITS.globeTileCache;
 
 function destroyProvider(provider) {
   if (typeof provider?.destroy === "function" && !provider.isDestroyed?.()) {
@@ -75,9 +76,9 @@ export function useCesiumViewer(
     });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
-    // A decoded 256px imagery tile plus mipmaps is roughly 300-400KB. Keep
-    // the globe near 240-320MB instead of the former 6000-tile, 2GB+ target
-    // that could force WebGL context loss on a 4GB adapter.
+    // At the measured 300-400KB decoded/GPU footprint per tile, the default
+    // 800-tile capacity targets roughly 240-320MB. The validated config helper
+    // prevents a build override from restoring the former multi-GB envelope.
     v.scene.globe.tileCacheSize = GLOBE_TILE_CACHE_SIZE;
     v.scene.globe.preloadAncestors = true;
     v.scene.globe.preloadSiblings = true;

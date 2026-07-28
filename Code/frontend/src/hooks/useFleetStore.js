@@ -40,5 +40,8 @@ export function useFleetStore() {
     toJSON: store.toJSON,
     validateJSON: store.validateJSON,
     loadJSON: store.loadJSON,
+    replaceFromAuthority: store.replaceFromAuthority,
+    getSnapshot: store.getSnapshot,
+    subscribe: store.subscribe,
   }), [entities, history, safetyRules, store]);
 }

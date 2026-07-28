@@ -3,9 +3,11 @@ import { loadMissionHistory, scheduleMissionHistorySave } from "../services/miss
 
 const SAMPLE_INTERVAL_MS = 1000;
 const MAX_SNAPSHOTS_PER_MISSION = 1800;
-const MAX_AIRCRAFT_SAMPLES_PER_RECORD = 180_000;
+export const MAX_AIRCRAFT_SAMPLES_PER_RECORD = 50_000;
+export const MAX_TOTAL_AIRCRAFT_SAMPLES = 500_000;
+export const MAX_TOTAL_RECORD_EVENTS = 100_000;
 const MAX_EVENTS = 5000;
-const MAX_IN_MEMORY_RECORDS = 100;
+export const MAX_IN_MEMORY_RECORDS = 50;
 // MissionHistoryPanel only ever renders the newest 80 events per record
 // (visibleEvents.slice(0, 80)) - unlike record.snapshots (bounded by
 // trimSnapshots below), record.events had no cap and grew for the entire
@@ -94,7 +96,6 @@ function pushRecordEvent(record, event) {
 }
 
 function pruneRecordMaps(records, runtimes, maximumRecords = MAX_IN_MEMORY_RECORDS) {
-  if (records.size <= maximumRecords) return;
   const terminal = [...records.values()]
     .filter(record => !["ACTIVE", "PAUSED"].includes(record.status))
     .sort((left, right) => Number(left.startedAt) - Number(right.startedAt));
@@ -102,6 +103,29 @@ function pruneRecordMaps(records, runtimes, maximumRecords = MAX_IN_MEMORY_RECOR
     const removed = terminal.shift();
     records.delete(removed.key);
     runtimes.delete(removed.key);
+  }
+  trimAggregateArrayBudget(records, "snapshots", MAX_TOTAL_AIRCRAFT_SAMPLES, snapshot =>
+    Array.isArray(snapshot.aircraft) ? snapshot.aircraft.length : 0);
+  trimAggregateArrayBudget(records, "events", MAX_TOTAL_RECORD_EVENTS, () => 1);
+}
+
+function trimAggregateArrayBudget(records, field, maximum, weight) {
+  let total = 0;
+  for (const record of records.values()) {
+    total += (record[field] ?? []).reduce((sum, entry) => sum + weight(entry), 0);
+  }
+  if (total <= maximum) return;
+  const ordered = [...records.values()]
+    .filter(record => record[field]?.length)
+    .sort((left, right) => Number(left[field][0]?.timestamp ?? 0) - Number(right[field][0]?.timestamp ?? 0));
+  for (const record of ordered) {
+    const entries = record[field];
+    while (entries.length > 1 && total > maximum) {
+      const batchSize = Math.min(entries.length - 1, Math.max(1, Math.ceil((total - maximum) / Math.max(1, weight(entries[0])))));
+      const removed = entries.splice(0, batchSize);
+      total -= removed.reduce((sum, entry) => sum + weight(entry), 0);
+    }
+    if (total <= maximum) return;
   }
 }
 

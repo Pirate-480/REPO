@@ -38,5 +38,7 @@ export function useDrawingStore(initial) {
     toJSON: store.toJSON,
     validateJSON: store.validateJSON,
     loadJSON: store.loadJSON,
+    replaceFromAuthority: store.replaceFromAuthority,
+    subscribe: store.subscribe,
   }), [drawings, history, store]);
 }

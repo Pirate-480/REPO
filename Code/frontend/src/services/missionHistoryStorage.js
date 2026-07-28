@@ -1,7 +1,9 @@
 const DATABASE_NAME = "gcs-mission-history";
 const DATABASE_VERSION = 1;
 const STORE_NAME = "records";
-const MAX_STORED_RECORDS = 100;
+export const MAX_STORED_RECORDS = 50;
+export const MAX_PERSISTED_HISTORY_BYTES = 32 * 1024 * 1024;
+export const MAX_PERSISTED_RECORD_BYTES = 8 * 1024 * 1024;
 const SAVE_DEBOUNCE_MS = 750;
 
 let databasePromise = null;
@@ -51,9 +53,7 @@ export async function loadMissionHistory() {
 async function saveNow(records) {
   const database = await openDatabase();
   if (!database) return;
-  const retained = [...records]
-    .sort((a, b) => Number(b.startedAt) - Number(a.startedAt))
-    .slice(0, MAX_STORED_RECORDS);
+  const retained = selectRecordsForPersistence(records);
   await new Promise((resolve, reject) => {
     const transaction = database.transaction(STORE_NAME, "readwrite");
     const store = transaction.objectStore(STORE_NAME);
@@ -63,6 +63,26 @@ async function saveNow(records) {
     transaction.onerror = () => reject(transaction.error);
     transaction.onabort = () => reject(transaction.error);
   });
+}
+
+export function selectRecordsForPersistence(records) {
+  const retained = [];
+  let retainedBytes = 0;
+  for (const record of [...records]
+    .sort((a, b) => Number(b.startedAt) - Number(a.startedAt))
+    .slice(0, MAX_STORED_RECORDS)) {
+    let recordBytes;
+    try {
+      recordBytes = new TextEncoder().encode(JSON.stringify(record)).byteLength;
+    } catch {
+      continue;
+    }
+    if (recordBytes > MAX_PERSISTED_RECORD_BYTES) continue;
+    if (retainedBytes + recordBytes > MAX_PERSISTED_HISTORY_BYTES) continue;
+    retained.push(record);
+    retainedBytes += recordBytes;
+  }
+  return retained;
 }
 
 function flushPendingSaves() {

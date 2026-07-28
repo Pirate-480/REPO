@@ -79,6 +79,12 @@ class MissionPayload(BaseModel):
     # geometriye-dayali tahminine duser (orbit_center varsa LOITER, waypoints
     # varsa FOLLOW_ROUTE, aksi halde GOTO_POINT).
     command_type: Optional[str] = None
+    # Stable frontend fleet identifiers in the exact order used to assign
+    # mission-local MAVLink sysids (1..N).  Older clients may omit this; the
+    # backend then falls back to the mission-local ids.  Persisting the mapping
+    # lets a refreshed or separately connected browser reconstruct the same
+    # aircraft identities from authoritative mission state.
+    client_aircraft_ids: Optional[List[int | str]] = Field(default=None, max_length=200)
 
 
 class ReformPayload(BaseModel):

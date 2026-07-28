@@ -1,4 +1,5 @@
 import * as Cesium from "cesium";
+import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { convertHeightMeters } from "./verticalDatum.js";
 
@@ -146,7 +147,7 @@ function buildTerrainData(calibration) {
 // 4,000 tiles retain roughly 80-200MB while still covering a large revisit
 // window behind Cesium's smaller GPU cache. The previous 60,000-entry bound
 // permitted roughly 1.2-3GB in this provider alone.
-export const MAX_CALIBRATED_TILE_CACHE = 96000;
+export const MAX_CALIBRATED_TILE_CACHE = FRONTEND_MEMORY_LIMITS.calibratedTerrainTiles;
 
 export class DatumTerrainProvider {
   constructor(source, options = {}) {

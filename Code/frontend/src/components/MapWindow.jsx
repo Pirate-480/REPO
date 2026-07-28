@@ -37,6 +37,7 @@ import { useDraftEditSession } from "../hooks/useDraftEditSession.js";
 import { useStableFilteredList } from "../hooks/useStableFilteredList.js";
 import { useVerticalDatum } from "../hooks/useVerticalDatum.js";
 import { useMissionTimeline } from "../hooks/useMissionTimeline.js";
+import { useOperationalSync } from "../hooks/useOperationalSync.js";
 import { collectSnapCandidates } from "../engine/snapGeometry.js";
 import { analyzeRoutePreflightWithTerrain } from "../engine/routePreflight.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
@@ -103,6 +104,62 @@ const isMarker = (d) => d.type === "marker";
 // prop change for consumers memoized against snapCandidates' identity.
 const EMPTY_SNAP_CANDIDATES = [];
 
+function projectSynchronizedAircraft(sharedAircraft, sharedTrails, fleetEntities, selectedIds) {
+  const configuredById = new Map((fleetEntities ?? []).map(entity => [String(entity.id), entity]));
+  return (sharedAircraft ?? []).map(aircraft => {
+    const configured = configuredById.get(String(aircraft.id));
+    const altitudeFt = Number(aircraft.altitudeMslM) * 3.28084;
+    return {
+      id: aircraft.id,
+      name: configured?.properties?.name ?? configured?.properties?.callsign ?? `UAV-${aircraft.id}`,
+      tailNumber: configured?.properties?.tailNumber ?? null,
+      currentCoords: aircraft.currentCoords,
+      trail: (sharedTrails?.[String(aircraft.id)] ?? []).map(
+        ([lat, lon, altitudeMslM]) => [lat, lon, Number(altitudeMslM) * 3.28084],
+      ),
+      altitude: Number.isFinite(altitudeFt) ? altitudeFt : null,
+      altitudeMslFt: Number.isFinite(altitudeFt) ? altitudeFt : null,
+      heading: aircraft.headingDeg,
+      speed: Number(aircraft.speedMps) * 3.6,
+      moving: Number(aircraft.speedMps) > 0.1,
+      rtb: false,
+      selected: selectedIds.has(aircraft.id) || selectedIds.has(String(aircraft.id)),
+      swarmId: configured?.properties?.swarmId ?? null,
+      assignedGcsId: configured?.properties?.assignedGcsId ?? null,
+      missionId: aircraft.missionId,
+      synchronizedProjection: true,
+    };
+  });
+}
+
+function projectSynchronizedMissions(sharedMissions, sharedCommands) {
+  const commandsByMission = new Map();
+  for (const command of sharedCommands ?? []) {
+    const list = commandsByMission.get(command.mission_id) ?? [];
+    list.push(command);
+    commandsByMission.set(command.mission_id, list);
+  }
+  return (sharedMissions ?? []).map(mission => ({
+    ...mission,
+    commands: commandsByMission.get(mission.id) ?? [],
+  }));
+}
+
+function projectSynchronizedMissionRoutes(sharedMissions) {
+  return (sharedMissions ?? [])
+    .filter(mission => Array.isArray(mission.routeWaypoints) && mission.routeWaypoints.length > 1)
+    .map(mission => ({
+      key: mission.id,
+      swarmId: mission.id,
+      waypoints: mission.routeWaypoints,
+      followedWaypoints: mission.followedWaypoints ?? null,
+      routeSignature: mission.routeSignature,
+      followedRouteSignature: mission.followedRouteSignature,
+      orbitCenter: null,
+      entrancePoint: null,
+    }));
+}
+
 function nextPopupSlot(popups) {
   const usedSlots = new Set(popups.map(popup => popup.slot));
   let slot = 0;
@@ -150,6 +207,7 @@ const useActiveTelemetryEngine = BACKEND_ENGINE_ACTIVE ? useBackendTelemetryEngi
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
   const fleetStore = useFleetStore();
+  const operationalSync = useOperationalSync(fleetStore, drawingStore);
   const [missionCeilingMsl, setMissionCeilingMsl] = useState(null);
   const missionConstraints = useMemo(() => ({
     checkpointMode: DEFAULT_CHECKPOINT_MODE,
@@ -197,7 +255,40 @@ export default function MapWindow() {
     }
   }, [selection.selectedIds, engine, fleetStore]);
 
-  const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
+  const localSnapshot = useThrottledSnapshot(engine, selection, 200);
+  const hasLocalTelemetry = localSnapshot.acs.some(aircraft => !aircraft.synchronizedProjection);
+  const synchronizedAircraft = useMemo(
+    () => projectSynchronizedAircraft(
+      operationalSync.state?.aircraft,
+      operationalSync.state?.trails,
+      fleetStore.entities,
+      selection.selectedIds,
+    ),
+    [
+      operationalSync.state?.aircraft,
+      operationalSync.state?.trails,
+      fleetStore.entities,
+      selection.selectedIds,
+    ],
+  );
+  const synchronizedMissions = useMemo(
+    () => projectSynchronizedMissions(
+      operationalSync.state?.missions,
+      operationalSync.state?.commands,
+    ),
+    [operationalSync.state?.missions, operationalSync.state?.commands],
+  );
+  const synchronizedMissionRoutes = useMemo(
+    () => projectSynchronizedMissionRoutes(operationalSync.state?.missions),
+    [operationalSync.state?.missions],
+  );
+  const acs = hasLocalTelemetry ? localSnapshot.acs : synchronizedAircraft;
+  const missions = localSnapshot.missions.length > 0 ? localSnapshot.missions : synchronizedMissions;
+
+  useEffect(() => {
+    if (hasLocalTelemetry) return;
+    engine.acRef.current = synchronizedAircraft;
+  }, [engine, hasLocalTelemetry, synchronizedAircraft]);
   const timeline = useMissionTimeline({
     aircraft: acs,
     missions,
@@ -1417,6 +1508,7 @@ export default function MapWindow() {
               viewer={viewer}
               engine={engine}
               visible={layerVisibility.routes}
+              routes={hasLocalTelemetry ? null : synchronizedMissionRoutes}
             />
             <TargetLayer
               viewer={viewer}
@@ -1577,6 +1669,12 @@ export default function MapWindow() {
           <div className="bottom-bar__live-dot"/> LIVE
         </div>
         <div className="bottom-bar__item">TIME: <span>{clock.toLocaleTimeString("en-GB", { hour12: false })}</span></div>
+        <div
+          className={`bottom-bar__item ${operationalSync.status === "OPEN" ? "" : "bottom-bar__item--warning"}`}
+          title={operationalSync.lastError ?? "Backend-authoritative fleet, route, mission, command, simulation, and trail synchronization"}
+        >
+          SYNC: <span>{operationalSync.status} · r{operationalSync.revision}</span>
+        </div>
         <div className={`bottom-bar__item ${rtbCount > 0 ? "bottom-bar__item--warning" : ""}`}>
           RTB: <span style={{color:rtbCount>0?"#f5a623":undefined}}>{rtbCount}</span>
         </div>

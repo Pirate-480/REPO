@@ -113,6 +113,7 @@ async function planRouteWithBackend(waypoints, drawings, planningContext) {
       waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, alt: 0 })) : null,
       formation: toBackendFormationName(planningContext.formationMode),
       N: Math.max(1, planningContext.aircraftCount),
+      client_aircraft_ids: planningContext.aircraftIds,
       restricted_areas: restrictedAreas,
       ...missionConstraintsPayload(planningContext.missionConstraints),
     });
@@ -230,6 +231,7 @@ export function useRouteTool({
           waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
           {
             aircraftCount: selection.selectedRef.current.size,
+            aircraftIds: [...selection.selectedRef.current],
             formationMode: formationRef.current,
             missionConstraints: effectiveMissionConstraints,
           },
@@ -280,6 +282,7 @@ export function useRouteTool({
         waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
         {
           aircraftCount: selection.selectedRef.current.size,
+          aircraftIds: [...selection.selectedRef.current],
           formationMode: formationRef.current,
           missionConstraints: effectiveMissionConstraints,
         },
