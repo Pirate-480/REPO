@@ -1,14 +1,32 @@
+"""Sürü formasyon geometrisi — İHA'ların lidere göre yerel (x_sağ, y_ileri,
+z_aşağı) offsetlerini üreten fonksiyonlar ve bunları rota yönüne çeviren
+yardımcılar.
+
+`main.py#SwarmEngine` ve `skypath_adapter.py` (formasyonun yatay tampon
+olarak yasak bölgelere eklenmesi, arazi/zone sweep doğrulaması için) bu
+modülü ORTAK kullanır — offset üretimi tek bir yerde tanımlıdır. Her
+formasyon fonksiyonu ``(N, d) -> [(x, y, z), ...]`` imzasındadır: N uçak
+sayısı, d formasyona özgü temel aralık (metre); dönen liste N adet yerel
+offset içerir (bkz. `rotate_offset`'in bunları global koordinata çevirmesi,
+`formation_envelope`'ın da güvenlik zarfı ölçülerini türetmesi).
+"""
 import math
 
 def right_echelon(N, d):
+    """Sağ eşkiya (echelon) — her araç bir öncekinin sağ-gerisinde art arda
+    dizilir (çapraz bir hat)."""
     # Her araç bir öncekinin sağ-gerisinde
     return [(i*d, -i*d, 0.0) for i in range(N)]
 
 def line(N, d):
+    """Tek hat — tüm araçlar lider ekseninde art arda (kalkış/iniş ve
+    terminal yaklaşım formasyonu olarak da kullanılır, bkz. SwarmEngine)."""
     # Arka arkaya tek hat
     return [(0.0, -i*d, 0.0) for i in range(N)]
 
 def v_formation(N, d):
+    """Klasik V formasyonu — lider en önde/merkezde, kalan uçaklar sırayla
+    sağa/sola açılan çiftler halinde geriye doğru dizilir."""
     # Lider merkezde, çiftler sağa, tekler sola açılır
     offsets = [(0.0, 0.0, 0.0)]
     for i in range(1, N):
@@ -18,6 +36,8 @@ def v_formation(N, d):
     return offsets
 
 def wall(N, d):
+    """Duvar (WALL) — tüm araçlar lider ekseninde yan yana, tek geniş bir
+    sırada (merkez ortalanmış) dizilir."""
     # Yan yana geniş tek sıra
     offsets = []
     center_idx = (N - 1) / 2.0
@@ -26,6 +46,8 @@ def wall(N, d):
     return offsets
 
 def turan(N, d):
+    """Hilal (TURAN) — 1 öncü uçak en önde, kalan uçaklar onun gerisinde
+    ±60° açılan bir yay (hilal) üzerinde dizilir."""
     # 1 öncü, kalanlar arkada hilal şeklinde
     if N == 1: return [(0.0, 0.0, 0.0)]
     offsets = [(0.0, d, 0.0)] # Lider önde
@@ -55,8 +77,11 @@ FORMATIONS = {
 }
 
 def formation_bounding_radius(formation_name, N, d):
+    """Formasyonun (merkezlenmemiş, ham) offsetlerinden lidere göre en uzak
+    yatay mesafe — basit bir sınırlayıcı yarıçap tahmini."""
     offsets = FORMATIONS[formation_name](N, d)
     return max(math.hypot(x, y) for x, y, z in offsets)
+
 
 def formation_envelope(formation_name, N, d):
     """Formasyonun rota-yonlu emniyet zarfini dondur.
@@ -88,6 +113,11 @@ def formation_envelope(formation_name, N, d):
     }
 
 def rotate_offset(offset, yaw):
+    """Lidere göre yerel bir formasyon offsetini (x_sağ, y_ileri, z_aşağı),
+    liderin o anki yaw'ına (matematik açısı, atan2 kuralı) göre global
+    (UTM/metrik) x/y offsetine döndürür — her tick liderin yönü değiştikçe
+    yeniden çağrılır (bkz. `SwarmEngine.update`/`set_formation`), böylece
+    formasyon şekli lider dönerken de korunur."""
     # offset formati: (x_local_sag, y_local_ileri, z_local_asagi)
     x_local, y_local, z_local = offset
     

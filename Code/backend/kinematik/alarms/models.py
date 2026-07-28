@@ -1,7 +1,6 @@
-# alarms/models.py
-# Alarm sisteminin veri modelleri — telemetri kaynagindan (gercek veya
-# simulasyon) tamamen bagimsiz. Sadece bir alarmin ne oldugunu tanimlar,
-# NASIL uretildigini bilmez (bkz. rules.py/manager.py).
+"""Alarm sisteminin veri modelleri — telemetri kaynağından (gerçek veya
+simülasyon) tamamen bağımsız. Sadece bir alarmın NE olduğunu tanımlar,
+NASIL üretildiğini bilmez (bkz. `rules.py`/`manager.py`)."""
 
 from __future__ import annotations
 
@@ -10,6 +9,8 @@ from enum import Enum
 
 
 class AlarmSeverity(str, Enum):
+    """Alarmın önem derecesi — frontend'in gösterim rengini/önceliğini
+    belirlemek için kullanılır."""
     INFO = "INFO"
     WARNING = "WARNING"
     ERROR = "ERROR"
@@ -17,6 +18,9 @@ class AlarmSeverity(str, Enum):
 
 
 class AlarmCode(str, Enum):
+    """Dokuz alarm kuralının (bkz. `rules.py#DEFAULT_RULES`) sabit kimlik
+    kodları — `Alarm.code` ve `AlarmManager`'ın iç sözlük anahtarı olarak
+    kullanılır."""
     LOW_BATTERY = "LOW_BATTERY"
     CRITICAL_BATTERY = "CRITICAL_BATTERY"
     GPS_LOST = "GPS_LOST"
@@ -30,6 +34,8 @@ class AlarmCode(str, Enum):
 
 @dataclass
 class Alarm:
+    """Tek bir alarm oluşumu — `AlarmManager` tarafından üretilir/güncellenir,
+    `to_dict()` ile `/alarms/{mission_id}` yanıtına serileştirilir."""
     id: str
     code: AlarmCode
     message: str

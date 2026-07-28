@@ -22,6 +22,7 @@ import { useDrawingStore } from "../hooks/useDrawingStore.js";
 import { useFleetStore } from "../hooks/useFleetStore.js";
 import { useMapInteractions } from "../hooks/useMapInteractions.js";
 import { useCesiumViewer } from "../hooks/useCesiumViewer.js";
+import { useCesiumFramePerformance } from "../hooks/useCesiumFramePerformance.js";
 import { useInteractionMode } from "../hooks/useInteractionMode.js";
 import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
@@ -77,6 +78,7 @@ import MeasureLayer   from "./MeasureLayer.jsx";
 import MarkerLayer    from "./MarkerLayer.jsx";
 import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
+import { submitCommand } from "@proxy/backendMissionClient.js";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
@@ -240,7 +242,7 @@ export default function MapWindow() {
   const [mainView, setMainView] = useState("MAP");
   const [expanderOpen, setExpanderOpen] = useState(false);
   // "Takip Et" (auto-follow) — açıkken kamera bu id'deki uçağı her karede
-  // DEĞİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
+  // DEÄİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
   // ortalar; null ise takip kapalı. UnitDetailsPanel'deki "Ortala" butonunun
   // yanına eklenen toggle bunu besler.
   const [followAircraftId, setFollowAircraftId] = useState(null);
@@ -623,6 +625,7 @@ export default function MapWindow() {
     mapDivRef, hudConfig.mapMode, hudConfig.terrainRegionFilter, zonesById,
     hudConfig.zoomCeiling, hudConfig.preferRegionalTerrain,
   );
+  useCesiumFramePerformance(viewer);
   const verticalDatum = useVerticalDatum();
   const [routePreflightById, setRoutePreflightById] = useState({});
   useEffect(() => {
@@ -751,9 +754,9 @@ export default function MapWindow() {
     mapNotice.show("Holding at current position");
   };
 
-  const handleDisbandSwarm = () => {
+  const handleDisbandSwarm = async () => {
     if (selection.selectedRef.current.size === 0) return;
-    const result = engine.disbandSwarm(selection.selectedRef.current);
+    const result = await engine.disbandSwarm(selection.selectedRef.current);
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return;
@@ -761,9 +764,9 @@ export default function MapWindow() {
     selection.clearSelection();
   };
 
-  const handleConfirmSwarmCreate = (name) => {
+  const handleConfirmSwarmCreate = async (name) => {
     if (selection.selectedRef.current.size < 2) return;
-    const result = engine.formSwarm(selection.selectedRef.current, name);
+    const result = await engine.formSwarm(selection.selectedRef.current, name);
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return;
@@ -1187,8 +1190,10 @@ export default function MapWindow() {
               onRename={(name) => {
                 if (swarmEntity) fleetStore.update(swarmEntity.id, { properties: { name } });
               }}
-              onSetLeader={(aircraftId, backup) => {
-                if (swarmEntity) engine.setSwarmLeader(swarmEntity.id, aircraftId, backup);
+              onSetLeader={async (aircraftId, backup) => {
+                if (!swarmEntity) return;
+                const result = await engine.setSwarmLeader(swarmEntity.id, aircraftId, backup);
+                if (result?.ok === false) mapNotice.show(result.error);
               }}
               onSave={(properties) => {
                 if (swarmEntity) fleetStore.update(swarmEntity.id, { properties });
@@ -1196,8 +1201,8 @@ export default function MapWindow() {
               gcsStations={gcsTool.items}
               startZones={renderedZones.filter(zone => zoneKindOf(zone) === ZONE_KIND.GROUND_START)}
               conflicts={swarmEntity ? (fleetValidation.conflictsBySubjectId[swarmEntity.id] ?? []) : []}
-              onRemoveMember={(aircraftId) => engine.disbandSwarm([aircraftId])}
-              onDisbandAll={(aircraftIds) => engine.disbandSwarm(aircraftIds)}
+              onRemoveMember={async (aircraftId) => { const result = await engine.removeSwarmMember(aircraftId); if (result?.ok === false) mapNotice.show(result.error); }}
+              onDisbandAll={async (aircraftIds) => { const result = await engine.disbandSwarm(aircraftIds); if (result?.ok === false) mapNotice.show(result.error); }}
             />
           </SidebarPopup>
         );
@@ -1571,7 +1576,31 @@ export default function MapWindow() {
       </div>
 
       {expanderOpen && (
-        <ExpanderPanel acs={acs} routes={drawingStore.drawings.filter(drawing => drawing.type === "route")} timeline={timeline} onDispatch={async command => { const members = acs.filter(aircraft => String(aircraft.id) === String(command.targetId) || String(aircraft.swarmId) === String(command.targetId)); const ids = new Set(members.map(aircraft => aircraft.id)); if (!ids.size) return { ok:false, error:"Timeline target has no active UAV." }; if (command.type === "return") return engine.sendRTB(ids, formationRef.current); if (command.type === "orbit") return engine.sendLoiter({ mode:"CIRCULAR", radiusMeters:command.parameters.radiusMeters }, ids, formationRef.current); if (command.type === "route") { const route = drawingStore.drawings.find(drawing => drawing.id === command.parameters.routeId); return route ? engine.sendRoute(route.coordinates, ids, formationRef.current) : { ok:false, error:"Selected route no longer exists." }; } return { ok:false, error:`${command.type} dispatch adapter is not available yet.` }; }} onClose={() => setExpanderOpen(false)}/>
+        <ExpanderPanel acs={acs} routes={drawingStore.drawings.filter(drawing => drawing.type === "route")} timeline={timeline} onDispatch={async command => {
+  const members = acs.filter(aircraft => String(aircraft.id) === String(command.targetId) || String(aircraft.swarmId) === String(command.targetId));
+  const aircraftIds = members.map(aircraft => String(aircraft.id));
+  if (!aircraftIds.length) return { ok: false, error: "Timeline target has no active UAV." };
+  const typeMap = { taxi: "TAXI", takeoff: "TAKEOFF", orbit: "LOITER", return: "RETURN_TO_BASE", "join-swarm": "JOIN_SWARM", "leave-swarm": "LEAVE_SWARM" };
+  const backendType = typeMap[command.type];
+  if (!backendType) return { ok: false, error: `${command.type} needs a concrete route/target handler before it can be scheduled.` };
+  try {
+    let parameters = command.parameters;
+    if (backendType === "LOITER") {
+      const leader = members.find(aircraft => Array.isArray(aircraft.currentCoords));
+      const [lat, lon] = leader?.currentCoords ?? [];
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+        return { ok: false, error: "LOITER requires live position telemetry for at least one selected UAV." };
+      }
+      const start = { lat, lon, alt: Number.isFinite(leader.altitudeMslFt) ? leader.altitudeMslFt / 3.280839895 : 1000 };
+      parameters = { ...parameters, start, point: start, orbit_center: start, orbit_radius_m: Number(parameters.radiusMeters) || 250 };
+    }
+    const record = await submitCommand({ client_command_id: `timeline-${crypto.randomUUID()}`, aircraft_ids: aircraftIds, type: backendType, execute_at: command.executeAt ?? undefined, parameters });
+    return { ok: true, commandId: record.command_id, status: record.status };
+  } catch (error) {
+    mapNotice.show(error.message);
+    return { ok: false, error: error.message };
+  }
+}} onClose={() => setExpanderOpen(false)}/>
       )}
 
       {targetTool.editing && (
@@ -1841,3 +1870,8 @@ export default function MapWindow() {
     </div>
   );
 }
+
+
+
+
+

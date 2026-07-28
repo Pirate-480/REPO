@@ -1,4 +1,4 @@
-// engine/aircraftImport.js
+﻿// engine/aircraftImport.js
 // Bulk aircraft-only JSON import — deliberately a separate, much smaller
 // schema from the whole-workspace Export/Import (useFleetFileIO.js's
 // gcs-fleet-workspace format, which round-trips every Fleet entity type plus
@@ -100,7 +100,9 @@ export function aircraftAddArgsFromImportRecord(record) {
     maxAltitudeM: record.maxAltitudeM != null ? Number(record.maxAltitudeM) || null : null,
     assignedGcsId: record.assignedGcsId || null,
     assignedStartZoneId: record.assignedStartZoneId || null,
-    swarmId: record.swarmId != null ? Number(record.swarmId) : null,
+    // Aircraft-only imports cannot create or join swarms. Legacy swarmId values
+    // are intentionally ignored; backend-authoritative swarm operations own membership.
+    swarmId: null,
     operationalState: record.operationalState || DEFAULT_OPERATIONAL_STATE,
     enabled: record.enabled !== false,
     notes: record.notes || "",
@@ -109,3 +111,5 @@ export function aircraftAddArgsFromImportRecord(record) {
   const position = [Number(record.position[0]), Number(record.position[1])];
   return { properties, position };
 }
+
+

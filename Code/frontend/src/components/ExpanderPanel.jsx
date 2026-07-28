@@ -1,6 +1,7 @@
 import { useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "./icons/Icon.jsx";
+import { fetchCommand } from "@proxy/backendMissionClient.js";
 
 const COMMANDS = [
   { type: "taxi", label: "Taxi", tone: "ground" },
@@ -30,6 +31,7 @@ function groupsFor(acs) {
 export default function ExpanderPanel({ acs = [], routes = [], onDispatch = null, onClose }) {
   const [openGroups, setOpenGroups] = useState(() => new Set());
   const [commands, setCommands] = useState([]);
+  const [backendStatus, setBackendStatus] = useState({ tone: "idle", text: "BACKEND: waiting for a command" });
   const [menu, setMenu] = useState(null);
   const [editor, setEditor] = useState(null);
   const [filter, setFilter] = useState("");
@@ -45,26 +47,30 @@ export default function ExpanderPanel({ acs = [], routes = [], onDispatch = null
   const alerts = acs.filter(item => item.geofenceAlert || item.collisionAlert).length;
   const startResize = event => { event.preventDefault(); const startY = event.clientY; const startHeight = panelHeight; const move = moveEvent => setPanelHeight(Math.max(210, Math.min(window.innerHeight - 70, startHeight + startY - moveEvent.clientY))); const stop = () => { window.removeEventListener("pointermove", move); window.removeEventListener("pointerup", stop); }; window.addEventListener("pointermove", move); window.addEventListener("pointerup", stop); };
   const showGroup = group => !filter || group.label.toLowerCase().includes(filter.toLowerCase()) || group.members.some(member => String(member.name ?? member.id).toLowerCase().includes(filter.toLowerCase()));
-  const addCommand = (type, target, parameters = {}) => {
+  const addCommand = async (type, target, parameters = {}, executeAt = null) => {
     const definition = commandFor(type);
-    setCommands(previous => [...previous, {
-      id: `${Date.now()}-${type}`, type, targetId: target.id, label: definition.label,
-      start: menu?.time ?? 3, duration: commandDuration(type), tone: definition.tone,
-      status: "planned", parameters,
-    }]);
-    setEditor(null); setMenu(null);
-    if (onDispatch) Promise.resolve(onDispatch({ type, targetId: target.id, parameters })).then(result => { if (result?.ok === false) setCommands(items => items.map(item => item.id === `${Date.now()}-${type}` ? { ...item, status: "failed" } : item)); });
-  };
-  const moveCommand = (id, targetId, start) => setCommands(previous => previous.map(command => command.id === id ? { ...command, targetId, start } : command));
+    try {
+      const result = await onDispatch?.({ type, targetId: target.id, parameters, executeAt });
+      if (!result?.ok) { setBackendStatus({ tone: "error", text: `BACKEND: command was not accepted${result?.error ? ` · ${result.error}` : ""}` }); return; }
+      setBackendStatus({ tone: "ok", text: `BACKEND: ${result.status} · ${result.commandId}` });
+      setCommands(previous => [...previous, {
+        id: result.commandId, type, targetId: target.id, label: definition.label,
+        start: menu?.time ?? 3, duration: commandDuration(type), tone: definition.tone,
+        status: result.status?.toLowerCase() ?? "accepted", parameters,
+      }]);
+    } finally {
+      setEditor(null); setMenu(null);
+    }
+  };  const moveCommand = (id, targetId, start) => setCommands(previous => previous.map(command => command.id === id ? { ...command, targetId, start } : command));
   const deleteCommand = id => setCommands(previous => previous.filter(command => command.id !== id));
   const chooseCommand = definition => {
     if (definition.needsTarget || definition.needsOrbit || definition.needsRoute || definition.needsSwarm) { setEditor({ ...menu, definition }); setMenu(null); }
-    else addCommand(definition.type, menu.target);
+    else addCommand(definition.type, menu.target, {}, menu.executeAt);
   };
 
   return <section className="expander-panel expander-panel--timeline" style={{ height: panelHeight }}><div className="timeline-resize-handle" onPointerDown={startResize} title="Drag to resize timeline"/>
     <header className="timeline-header">
-      <div className="timeline-header__title"><Icon name="expander" size={14}/> TIMELINE</div><div className="timeline-usage-hint">RIGHT-CLICK: ASSIGN COMMAND · DRAG: RESCHEDULE</div>
+      <div className="timeline-header__title"><Icon name="expander" size={14}/> TIMELINE</div><div className="timeline-usage-hint">RIGHT-CLICK: ASSIGN COMMAND · DRAG: RESCHEDULE</div><div role="status" title="Backend command acknowledgement" style={{ color: backendStatus.tone === "error" ? "#ff7777" : backendStatus.tone === "ok" ? "#74e2a3" : "#aab5c6", fontSize: 10, whiteSpace: "nowrap" }}>{backendStatus.text}</div>
       <div className="timeline-summary"><b><span>LIVE UAVs</span>{live}</b><b><span>MOVING</span>{moving}</b><b><span>ACTIVE</span>{commands.filter(command => command.status === "running").length}</b><b className={alerts ? "is-alert" : ""}><span>ALERTS</span>{alerts}</b></div>
       <div className="timeline-header__actions">{["MINUTE", "HOUR", "DAY"].map(option => <button key={option} className={zoom === option ? "is-active" : ""} onClick={() => setZoom(option)}>{option}</button>) }<label><Icon name="search" size={12}/><input value={filter} onChange={event => setFilter(event.target.value)} placeholder="Search"/></label><button onClick={onClose} title="Close timeline"><Icon name="close" size={13}/></button></div>
     </header>
@@ -73,13 +79,13 @@ export default function ExpanderPanel({ acs = [], routes = [], onDispatch = null
       <main className="timeline-track"><div className="timeline-scale">{slots.map((slot, index) => <span key={index}>{timeLabel(slot)}</span>)}</div>{groups.filter(showGroup).map(group => <div key={group.id} className="timeline-lane-set"><TimelineLane target={group} kind="swarm" commands={commands} onOpenMenu={setMenu} onMoveCommand={moveCommand} onDeleteCommand={deleteCommand}/>{openGroups.has(group.id) && group.members.map(member => <TimelineLane key={member.id} target={member} commands={commands} onOpenMenu={setMenu} onMoveCommand={moveCommand} onDeleteCommand={deleteCommand}/>)}</div>)}{groups.filter(showGroup).length === 0 && <div className="timeline-no-results">No matching aircraft or swarm.</div>}</main>
     </div>
     {menu && typeof document !== "undefined" && createPortal(<CommandMenu menu={menu} onChoose={chooseCommand}/>, document.body)} 
-    {editor && <CommandEditor editor={editor} onCancel={() => setEditor(null)} onConfirm={(parameters) => addCommand(editor.definition.type, editor.target, parameters)} groups={groups} routes={routes}/>} 
+    {editor && <CommandEditor editor={editor} onCancel={() => setEditor(null)} onConfirm={(parameters) => addCommand(editor.definition.type, editor.target, parameters, editor.executeAt)} groups={groups} routes={routes}/>} 
   </section>;
 }
 
-function TimelineLane({ target, kind, commands, onOpenMenu, onMoveCommand, onDeleteCommand }) {
+function TimelineLane({ target, kind, commands, slotMs = 60000, onOpenMenu, onMoveCommand, onDeleteCommand }) {
   const relevant = commands.filter(command => String(command.targetId) === String(target.id));
-  const openMenu = event => { event.preventDefault(); event.stopPropagation(); const bounds = event.currentTarget.getBoundingClientRect(); onOpenMenu({ x: event.clientX, y: event.clientY, target, time: Math.max(0, Math.min(6, Math.floor((event.clientX - bounds.left) / bounds.width * 7))) }); };
+  const openMenu = event => { event.preventDefault(); event.stopPropagation(); const bounds = event.currentTarget.getBoundingClientRect(); const time = Math.max(0, Math.min(6, Math.floor((event.clientX - bounds.left) / bounds.width * 7))); onOpenMenu({ x: event.clientX, y: event.clientY, target, time, executeAt: Math.max(Date.now() / 1000, (Date.now() + (time - 2) * slotMs) / 1000) }); };
   const dropCommand = event => { event.preventDefault(); const id = event.dataTransfer.getData("text/timeline-command"); if (!id) return; const bounds = event.currentTarget.getBoundingClientRect(); const start = Math.max(0, Math.min(6, Math.round((event.clientX - bounds.left) / bounds.width * 7))); onMoveCommand(id, target.id, start); };
   return <div className={`timeline-lane ${kind ? "timeline-lane--swarm" : ""}`} onContextMenu={openMenu} onDragOver={event => event.preventDefault()} onDrop={dropCommand} title="Right-click to assign a command">{Array.from({ length: 7 }, (_, time) => <button key={time} className="timeline-cell" onContextMenu={openMenu}/>)}{relevant.map(command => <div key={command.id} draggable onContextMenu={event => { event.preventDefault(); event.stopPropagation(); if (window.confirm(`Delete ${command.label}?`)) onDeleteCommand(command.id); }} onDragStart={event => { event.dataTransfer.effectAllowed = "move"; event.dataTransfer.setData("text/timeline-command", command.id); }} className={`timeline-command timeline-command--${command.tone}`} style={{ left: `${command.start / 7 * 100}%`, width: `${command.duration / 7 * 100}%` }} title={`${command.label} · Drag to reschedule`}><Icon name={command.type === "orbit" ? "orbit" : command.type === "target" ? "target" : "route"} size={10}/>{command.label}</div>)}</div>;
 }

@@ -1,6 +1,7 @@
-# alarms/config.py
-# Alarm esikleri TEK bu dosyada — kod icinde hicbir yerde "magic number" olarak
-# tekrarlanmaz, degistirilmesi gerektiginde tek nokta.
+"""Alarm eşikleri — TEK bu dosyada tanımlıdır. Kod içinde hiçbir yerde
+"magic number" olarak tekrarlanmaz; bir eşiğin değiştirilmesi gerektiğinde
+tek değişim noktası burasıdır (bkz. `rules.py`'nin bu sabitleri kullanan
+kuralları)."""
 
 # Battery (%) esikleri.
 LOW_BATTERY_THRESHOLD_PCT = 20.0
@@ -22,10 +23,8 @@ CONNECTION_LOST_TIMEOUT_S = 3.0
 DEFAULT_MAX_ALTITUDE_M = 3000.0
 DEFAULT_MAX_SPEED_MPS = 45.0
 
-# En yakin iki UAV arasi 3B mesafe (metre) bu esigin ALTINA duserse
-# SEPARATION_BREACH. Normal formasyon ucusunda slot araligi SwarmEngine'e
-# d=15.0m ile kuruluyor (bkz. mission_tasks.py#plan_mission_task) — esik bunun
-# BELIRGIN altinda tutulur, aksi halde normal/beklenen formasyon gecisleri
-# "cok yakin" diye YANLIS alarm uretir (bkz. DEFAULT_MAX_SPEED_MPS'in AYNI
-# ruhtaki yorumu).
+# Iki İHA arasindaki 3B mesafe bu esigin altina inerse SEPARATION_BREACH.
+# Formasyon slot araligi (main.py#SwarmEngine, d=15 m) esigin UZERINDE —
+# nominal formasyon ucusu ve formasyonlar arasi gecis manevrasi (slotlar
+# gecici olarak yaklasabilir) yanlis alarm uretmesin diye esik d/2 civarinda.
 SEPARATION_MIN_M = 8.0
