@@ -11,6 +11,7 @@ from collections import deque
 from uuid import uuid4
 
 import state
+from console_logging import log_event
 from operational_store import OperationalConflictError, OperationalMutationError
 
 _OPERATIONAL_CONFIG = state.CONFIG.operational
@@ -190,7 +191,15 @@ async def operational_runtime_loop(store, hub) -> None:
         except OperationalConflictError:
             continue
         except OperationalMutationError as error:
-            print(f"[HATA] Operational runtime snapshot rejected: {error}")
+            log_event(
+                "ERROR",
+                "operational_state",
+                "runtime_snapshot.rejected",
+                "The operational store rejected a generated runtime snapshot.",
+                workspace_id=RUNTIME_WORKSPACE_ID,
+                runtime_owner_id=RUNTIME_OWNER_ID,
+                error=error,
+            )
             continue
         last_payload_signature = payload_signature
         hub.broadcast("default", event)

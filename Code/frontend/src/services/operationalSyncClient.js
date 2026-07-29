@@ -80,7 +80,12 @@ function mutationDomain(type) {
 }
 
 function domainState(state, domain) {
-  if (domain === "workspace") return state;
+  if (domain === "workspace") {
+    return {
+      fleet: state?.fleet,
+      drawings: state?.drawings,
+    };
+  }
   if (domain === "runtime") {
     return {
       aircraft: state?.aircraft,

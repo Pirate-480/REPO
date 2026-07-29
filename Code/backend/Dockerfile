@@ -5,16 +5,13 @@
 # the repo root) without each one needing its own Windows dev.ps1 window.
 #
 # What this image does NOT contain, deliberately:
-#   - Code/backend/database/graph_db.db (the routing store) — it's
-#     git-ignored (see .gitignore) and can be 300MB+, so it's always
-#     bind-mounted at run time (see docker-compose.yml), never baked into
-#     the image. `docker run` WITHOUT that mount will start, but every
-#     /plan call will fail (STORE_PATH won't exist) — this is expected,
-#     not a bug to work around here.
-#   - Code/backend/uav_turkey_lazy.db / COP90_hh_subset_.../artifacts/ — the
-#     lazy-DEM and resident-mmap paths' optional inputs. Their absence is
-#     already a supported fallback (see kinematik/.env.example) — the
-#     precomputed graph_db.db is sufficient for /plan to work.
+#   - Code/backend/database/skypath_data (the active regional routing
+#     bundles) — it is git-ignored and roughly 95 GiB in the current
+#     deployment, so it is bind-mounted at run time (see docker-compose.yml),
+#     never baked into the image. Startup fails fast when UAV_PROFILE=global
+#     and that mount is missing or incomplete.
+#   - Code/backend/database/graph_db.db — retained only for an explicit
+#     UAV_PROFILE=turkey rollback.
 FROM python:3.14-slim
 
 # rasterio/shapely/pyproj pull in native GDAL/GEOS/PROJ bindings. Recent
@@ -38,9 +35,9 @@ RUN pip install --no-cache-dir -r kinematik/requirements.txt
 COPY uav/ uav/
 COPY kinematik/ kinematik/
 
-# database/ is intentionally NOT copied — see header comment. main.py's own
-# os.environ.setdefault("UAV_STORE", PROJECT_ROOT/"database"/"graph_db.db")
-# means the expected mount point is exactly /app/database/graph_db.db.
+# database/ is intentionally NOT copied — see the header comment. The
+# compose deployment mounts it at /app/database and points global mode at
+# /app/database/skypath_data.
 RUN mkdir -p database
 
 WORKDIR /app/kinematik

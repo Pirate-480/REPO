@@ -8,9 +8,9 @@
 # ad-hoc `os.environ.get(...)` calls across ~20 files — reviewing "what can
 # an operator actually tune, and what does it default to" meant reading all
 # of them. This file is the fix: every Tier-1 value gets a named, typed,
-# commented field here, with the CURRENT hardcoded value preserved as the
-# fallback default — so a process with no env vars set boots IDENTICALLY to
-# how it did before this file existed.
+# commented field here. Defaults preserve established behavior except where
+# an intentional deployment migration is documented at the field itself
+# (the regional Skypath rollout is the current example).
 #
 # Style mirrors the two configs that already existed and already got this
 # right (per the config-centralization review — they are NOT duplicated
@@ -426,8 +426,8 @@ def _load_simulation_config(env: Mapping[str, str]) -> SimulationConfig:
 @dataclass(frozen=True)
 class UavPathsConfig:
     uav_root: str
-    # WINNER of a two-file conflicting-default situation — see the long
-    # comment in _load_uav_paths_config() below before touching this.
+    # Legacy single-region store retained for an explicit UAV_PROFILE=turkey
+    # rollback. Global mode reads each region's store_v2.db from artifact_dir.
     store_path: str
     dem_dir: str
     profile: str
@@ -458,7 +458,7 @@ class UavPathsConfig:
 
 
 def _load_uav_paths_config(env: Mapping[str, str]) -> UavPathsConfig:
-    # --- UAV_STORE: resolving a pre-existing two-file conflicting default ---
+    # --- UAV_STORE: retained single-region rollback path -------------------
     # Before this file existed, TWO different files independently computed a
     # fallback for the SAME env var:
     #   - kinematik/main.py:64   os.environ.setdefault("UAV_STORE",
@@ -476,21 +476,24 @@ def _load_uav_paths_config(env: Mapping[str, str]) -> UavPathsConfig:
     # `UAV_ROOT / "uav_turkey_lazy.db"` fallback has never actually been
     # reachable in a normal app boot. main.py's default (the real,
     # precomputed, validated store at database/graph_db.db) is the one that
-    # wins today, and is the one preserved as this field's default.
+    # won before the regional-dataset rollout. It remains the explicit
+    # UAV_PROFILE=turkey rollback store, but is no longer the normal routing
+    # source: global mode selects store_v2.db from each regional bundle.
     # uav_adapter.py's dormant `uav_turkey_lazy.db` fallback is DEAD/
     # SUPERSEDED, not a second valid option — it is deliberately NOT used
     # here.
     uav_root = env.get("UAV_ROOT") or str(PROJECT_ROOT)
     uav_root_path = Path(uav_root)
     store_path_default = PROJECT_ROOT / "database" / "graph_db.db"
+    artifact_dir_default = uav_root_path / "database" / "skypath_data"
     return UavPathsConfig(
         uav_root=uav_root,
         store_path=env.get("UAV_STORE") or str(store_path_default),
         dem_dir=env.get("UAV_DEM_DIR") or str(uav_root_path / "COP90_hh_subset_34N_43N_24E_45E"),
-        profile=env.get("UAV_PROFILE", "turkey").strip().lower(),
+        profile=env.get("UAV_PROFILE", "global").strip().lower(),
         region_bbox=env.get("UAV_REGION_BBOX", "").strip(),
-        artifact_dir=env.get("UAV_ARTIFACT_DIR") or str(uav_root_path / "artifacts"),
-        region_pool_max_open=_parse_int(env, "UAV_REGION_POOL_MAX_OPEN", 4, min_value=1),
+        artifact_dir=env.get("UAV_ARTIFACT_DIR") or str(artifact_dir_default),
+        region_pool_max_open=_parse_int(env, "UAV_REGION_POOL_MAX_OPEN", 1, min_value=1),
         resident_binary=env.get("UAV_RESIDENT_BINARY") or str(uav_root_path / "artifacts" / "demo_erciyes_resident.bin"),
         resident_manifest=env.get("UAV_RESIDENT_MANIFEST") or str(
             uav_root_path / "artifacts" / "demo_erciyes_resident.manifest.json"
@@ -527,7 +530,7 @@ def _load_uav_paths_config(env: Mapping[str, str]) -> UavPathsConfig:
 
 
 # --- GlobalRoutingConfig -------------------------------------------------------
-# kinematik/global_route.py — opt-in cross-region coordinator (UAV_PROFILE=global only).
+# kinematik/global_route.py — active cross-region coordinator for UAV_PROFILE=global.
 
 @dataclass(frozen=True)
 class GlobalRoutingConfig:

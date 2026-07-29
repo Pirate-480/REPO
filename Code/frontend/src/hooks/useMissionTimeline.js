@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadMissionHistory, scheduleMissionHistorySave } from "../services/missionHistoryStorage.js";
 import { HISTORY_CONFIG, MISSION_TIMELINE_MEMORY_LIMITS } from "../config/index.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
 
 const SAMPLE_INTERVAL_MS = HISTORY_CONFIG.sampleIntervalMs;
 const MAX_SNAPSHOTS_PER_MISSION = HISTORY_CONFIG.maxSnapshotsPerMission;
@@ -23,6 +24,7 @@ export const MAX_IN_MEMORY_RECORDS = MISSION_TIMELINE_MEMORY_LIMITS.maxInMemoryR
 const BASE_EVENTS_PER_RECORD = HISTORY_CONFIG.baseEventsPerRecord;
 const EVENTS_PER_AIRCRAFT = HISTORY_CONFIG.eventsPerAircraft;
 const MAX_EVENTS_PER_RECORD = HISTORY_CONFIG.maxEventsPerRecord;
+const logger = createConsoleLogger("frontend", "mission_timeline");
 // record.commands (real backend command history, bkz. state.py#
 // record_command) is merged in by id rather than overwritten each poll —
 // telemetry-extra only ever embeds the mission's LATEST ~10 (bkz.
@@ -240,7 +242,11 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
         scheduleMissionHistorySave([...recordsRef.current.values()]);
         setVersion(value => value + 1);
       }
-    }).catch(error => console.warn("Mission history could not be restored:", error));
+    }).catch(error => logger.warning(
+      "history_restore.failed",
+      "Mission history could not be restored from browser storage.",
+      { error },
+    ));
     return () => { cancelled = true; };
   }, []);
 

@@ -13,14 +13,17 @@ import {
   normalizeMissionConstraints,
 } from "../config/missionConstraints.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
+import { canonicalizeAircraftSelection } from "../engine/aircraftIdentity.js";
 import { buildAvoidingRoute, zonesNearRoute } from "../engine/geometry.js";
 import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import { planMission, waitForMissionReady, fetchMissionRoute, prefetchRouteCorridor } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
 import { ROUTE_PLANNING_CONFIG } from "../config/index.js";
 
 const isRoute = (d) => d.type === "route";
+const logger = createConsoleLogger("frontend", "route_planning");
 
 // A route-send that can't reach the backend planner (not running, network
 // error, planning failure) shouldn't hang the UI indefinitely — this bounds
@@ -104,6 +107,10 @@ async function planRouteWithBackend(waypoints, drawings, planningContext) {
   const start = waypoints[0];
   const goal = waypoints[waypoints.length - 1];
   const viaPoints = waypoints.slice(1, -1);
+  const aircraftIds = canonicalizeAircraftSelection(
+    planningContext.aircraftIds,
+    planningContext.configuredAircraft,
+  );
 
   const abortController = new AbortController();
   const timeout = setTimeout(() => abortController.abort(), BACKEND_PLAN_TIMEOUT_MS);
@@ -113,8 +120,8 @@ async function planRouteWithBackend(waypoints, drawings, planningContext) {
       goal: { lat: goal[0], lon: goal[1], alt: 0 },
       waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, alt: 0 })) : null,
       formation: toBackendFormationName(planningContext.formationMode),
-      N: Math.max(1, planningContext.aircraftCount),
-      client_aircraft_ids: planningContext.aircraftIds,
+      N: Math.max(1, aircraftIds.length),
+      client_aircraft_ids: aircraftIds,
       restricted_areas: restrictedAreas,
       ...missionConstraintsPayload(planningContext.missionConstraints),
     });
@@ -167,7 +174,17 @@ async function planSafeRoute(
       return { waypoints: backendWaypoints, blocked: false };
     }
   } catch (error) {
-    console.warn("Backend route planning unavailable, falling back to local avoidance.", error);
+    logger.warning(
+      "backend_plan.fallback",
+      "Backend route planning is unavailable; local restricted-zone avoidance will be used.",
+      {
+        waypointCount: waypoints.length,
+        drawingCount: drawings.length,
+        geometryMode,
+        enforceBoundaryRules,
+        error,
+      },
+    );
   }
   return avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundaryRules);
 }
@@ -231,8 +248,8 @@ export function useRouteTool({
         const safe = await planSafeRoute(
           waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
           {
-            aircraftCount: selection.selectedRef.current.size,
             aircraftIds: [...selection.selectedRef.current],
+            configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
             formationMode: formationRef.current,
             missionConstraints: effectiveMissionConstraints,
           },
@@ -282,8 +299,8 @@ export function useRouteTool({
       const safe = await planSafeRoute(
         waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
         {
-          aircraftCount: selection.selectedRef.current.size,
           aircraftIds: [...selection.selectedRef.current],
+          configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
           formationMode: formationRef.current,
           missionConstraints: effectiveMissionConstraints,
         },

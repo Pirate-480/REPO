@@ -1,4 +1,4 @@
-"""Opt-in multi-region route coordination for ``UAV_PROFILE=global``.
+"""Multi-region route coordination for ``UAV_PROFILE=global``.
 
 Each regional leg is planned and validated by its own PlannerService. Legs are
 then transformed into the first region's metric CRS, joined inside manifest
@@ -14,6 +14,7 @@ from types import SimpleNamespace
 
 import numpy as np
 
+from console_logging import log_event
 from uav.errors import NoPathError, UAVError
 from uav.region_catalog import RegionCatalog
 from uav.region_manifest import RegionManifest
@@ -30,7 +31,7 @@ from config import get_backend_config
 
 # Safe to import config here (unlike uav_adapter.py's own bootstrap): this
 # module is only ever imported lazily, from inside plan_uav_mission_auto()
-# (opt-in UAV_PROFILE=global path) or directly by its own tests — never at
+# (the UAV_PROFILE=global path) or directly by its own tests — never at
 # the top of the module-import chain a freshly spawned planning worker runs
 # through, so Code/backend is always already on sys.path by the time this
 # executes (see uav_adapter.py's own comment on that ordering hazard).
@@ -290,6 +291,20 @@ class GlobalRegionCoordinator:
                 f"NO_PATH: {start_region.region_id!r} -> {goal_region.region_id!r} "
                 f"arasinda en fazla {max_hops} sicramali region zinciri yok"
             )
+        database_paths = [
+            self.catalog.get(region_id).artifact_dir / "store_v2.db"
+            for region_id in chain
+        ]
+        log_event(
+            "INFO",
+            "routing",
+            "mission.region_chain_selected",
+            "A cross-region database chain was selected for mission planning.",
+            mission_id=mission_id,
+            routing_mode="GLOBAL_CROSS_REGION",
+            region_chain=chain,
+            metadata_database_paths=database_paths,
+        )
 
         runtimes: list[RegionRuntime] = []
         acquired_ids: list[str] = []

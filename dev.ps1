@@ -10,8 +10,8 @@
     that one service without affecting the others.
 
     Backend  (Code/backend/kinematik): FastAPI mission-planning/simulation
-             service. No .env needed - main.py defaults UAV_STORE to the
-             repo-relative database/graph_db.db automatically.
+             service. No .env needed when the regional bundles are installed
+             under database/skypath_data; global routing is the default.
     Frontend (Code/frontend): the Vite/React/Cesium app.
     Gateway  (Code/gateway, -Gateway only): bridges the frontend's real
              MAVLink command channel to a real vehicle/SITL. Needs its own
@@ -36,10 +36,10 @@
 .PARAMETER BackendPorts
     One kinematik backend window per port listed (default: just 8000, the
     single-instance behavior this script has always had). Every instance
-    shares the same repo-relative database/graph_db.db - the tile store is
-    read-only at request time (writes only ever happen from the offline
-    build script), so several instances reading it concurrently is safe,
-    no per-instance copy needed. Each instance still spawns its own
+    shares the same repo-relative database/skypath_data directory. Regional
+    stores and binary sidecars are read-only at request time, so several
+    instances can memory-map them concurrently without per-instance copies.
+    Each instance still spawns its own
     ProcessPoolExecutor worker pool (PLANNING_POOL_WORKERS, default 2), so
     running N instances multiplies worker RAM - this is meant for process
     isolation between fleets (one fleet's backend crashing/restarting

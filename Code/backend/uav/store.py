@@ -15,6 +15,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+from console_logging import log_event
 try:
     from compression import zstd  # stdlib (Python 3.14+)
 except ImportError:
@@ -66,9 +67,24 @@ class TileBlob:
 class CSRStore:
     def __init__(self, db_path: str | Path):
         self.db_path = str(db_path)
+        console_path = (
+            self.db_path
+            if self.db_path == ":memory:"
+            else str(Path(self.db_path).expanduser().resolve())
+        )
         # Backend planlama lock'u sorgulari serilestirir; FastAPI threadpool'u ise
         # ayni store'u farkli worker'dan kullanabilir.
         self.conn = sqlite3.connect(self.db_path, check_same_thread=False)
+        self._console_path = console_path
+        log_event(
+            "INFO",
+            "database",
+            "connection.opened",
+            "A planner tile-store SQLite connection was opened.",
+            role="planner_tile_store",
+            engine="sqlite",
+            path=self._console_path,
+        )
 
     # ---------- schema / metadata ----------
 
@@ -507,3 +523,12 @@ class CSRStore:
 
     def close(self):
         self.conn.close()
+        log_event(
+            "INFO",
+            "database",
+            "connection.closed",
+            "A planner tile-store SQLite connection was closed.",
+            role="planner_tile_store",
+            engine="sqlite",
+            path=self._console_path,
+        )

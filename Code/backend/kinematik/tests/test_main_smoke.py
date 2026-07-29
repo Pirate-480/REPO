@@ -5,6 +5,7 @@
 # app` main.py'nin sys.path bootstrap'ını tetikler — `uvicorn main:app`'in
 # güvendiği AYNI mekanizma (bkz. conftest.py).
 import time
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -20,9 +21,14 @@ from main import app
 START = {"lat": 40.9769, "lon": 28.8136, "alt": 0.0}
 GOAL = {"lat": 40.9775, "lon": 28.8049, "alt": 0.0}
 
+ROUTING_DATA_AVAILABLE = (
+    uav_adapter.PLANNER_PROFILE == "global"
+    and Path(uav_adapter.UAV_PATHS.artifact_dir).is_dir()
+) or uav_adapter.DEM_DIR.exists()
+
 pytestmark = pytest.mark.skipif(
-    not uav_adapter.DEM_DIR.exists(),
-    reason="route_core DEM klasoru bulunamadi (buyuk COP90_hh verisi bu checkout'ta yok)",
+    not ROUTING_DATA_AVAILABLE,
+    reason="route planner deployment data is not installed",
 )
 
 
@@ -32,7 +38,13 @@ def test_health():
         assert res.status_code == 200
         body = res.json()
         assert body["status"] == "ok"
-        assert body["route_core"]["dem_dir_exists"] is True
+        route_core = body["route_core"]
+        assert route_core["planner_profile"] == "global"
+        assert route_core["store_role"] == "legacy_fallback"
+        assert route_core["artifact_dir_exists"] is True
+        assert route_core["regional_catalog"]["regions"] == 7
+        assert route_core["regional_catalog"]["load_errors"] == {}
+        assert route_core["regional_catalog"]["missing_artifacts"] == {}
 
 
 def test_plan_to_ready_and_ws_telemetry():
@@ -53,6 +65,8 @@ def test_plan_to_ready_and_ws_telemetry():
             time.sleep(0.5)
 
         assert status == "READY", f"Mission READY olmadi: {status}"
+        cache_stats = state.mission_route_cache_stats[mission_id]
+        assert "resident_derived_cache" in cache_stats
 
         with client.websocket_connect(f"/ws/telemetry-json/{mission_id}") as ws:
             frame = ws.receive_json()

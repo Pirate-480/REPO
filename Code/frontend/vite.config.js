@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
+import { frontendTerminalLogger } from './plugins/frontendTerminalLogger.js'
 
 // Code/proxy (sibling of this project, NOT under src/) is the self-contained
 // backend<->frontend bridge module — REST mission-planning client, MAVLink
@@ -34,6 +35,7 @@ export default defineConfig({
   },
   plugins: [
     react(),
+    frontendTerminalLogger(),
     viteStaticCopy({
       targets: [
         { src: `${cesiumSource}/Assets`, dest: 'cesium', rename: { stripBase: cesiumSourceDepth } },
@@ -50,6 +52,13 @@ export default defineConfig({
     },
   },
   server: {
+    // Mirror application diagnostics into the Vite terminal while preserving
+    // their original browser-console output. Vite installs this bridge only
+    // for the development server; preview and production builds are unchanged.
+    forwardConsole: {
+      unhandledErrors: true,
+      logLevels: [],
+    },
     // Offline map mirrors are immutable during normal UI development. Watching
     // their thousands of tiles consumed thousands of Windows handles and more
     // than a gigabyte of private memory without providing useful HMR.

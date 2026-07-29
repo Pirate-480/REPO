@@ -20,6 +20,7 @@ import time
 
 from pyproj import Transformer
 
+from console_logging import log_event
 import uav_bridge
 import uav_adapter
 import state
@@ -163,8 +164,15 @@ def _build_followed_route_packet_async(mission_id: str, csv_path: str, crs,
         if followed_rows:
             display_rows, _ = make_display_route_rows(followed_rows)
             state.mission_followed_route_packets[mission_id] = encode_route_packet(display_rows)
-    except Exception as e:  # best-effort onizleme: hata mission akisini etkilemez
-        print(f"[UYARI] Takip-izi onizlemesi uretilmedi ({mission_id}): {e}")
+    except Exception as error:  # best-effort onizleme: hata mission akisini etkilemez
+        log_event(
+            "WARNING",
+            "mission",
+            "followed_route_preview.failed",
+            "The followed-route preview could not be generated; mission execution continues.",
+            mission_id=mission_id,
+            error=error,
+        )
 
 
 async def plan_mission_task(mission_id: str, payload: MissionPayload):
@@ -255,22 +263,50 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             leader.yaw, leader.speed,
         )
         if not submit_followed_route_preview(preview_request):
-            print(f"[UYARI] Takip-izi onizlemesi kuyruk dolu oldugu icin atlandi ({mission_id}).")
-        print(
-            f"[BASARILI] Gorev {mission_id} planlandi: "
-            f"{meta.get('waypoints')} waypoint, packet={len(route_packet)} byte."
+            log_event(
+                "WARNING",
+                "mission",
+                "followed_route_preview.queue_full",
+                "The followed-route preview was skipped because its worker queue is full.",
+                mission_id=mission_id,
+            )
+        log_event(
+            "INFO",
+            "mission",
+            "plan.ready",
+            "Mission planning completed and the route packet is ready.",
+            mission_id=mission_id,
+            waypoint_count=meta.get("waypoints"),
+            route_packet_bytes=len(route_packet),
+            planner_profile=meta.get("planner_profile"),
+            aircraft_count=payload.N,
+            formation=payload.formation,
         )
 
-    except UAVError as e:
+    except UAVError as error:
         # uav paketinin hata mesaji duz string (e.details gibi yapili
         # ornek-nokta bilgisi YOK) — bu yuzden mission_failure_geometry
         # BURADA doldurulmaz (eski fast_create_path.NoSafeRawPathError
         # dalinin yaptigi gibi); /debug/missions'in hata-noktasi
         # gorsellestirmesi bu akista bos kalir, bilinen/kabul edilen kayip.
-        state.mission_statuses[mission_id] = f"FAILED: {e}"
+        state.mission_statuses[mission_id] = f"FAILED: {error}"
         state.mission_completed_at[mission_id] = time.time()
-        print(f"[HATA] Gorev planlama basarisiz (uav): {e}")
-    except Exception as e:
-        state.mission_statuses[mission_id] = f"FAILED: {str(e)}"
+        log_event(
+            "ERROR",
+            "mission",
+            "plan.rejected_by_planner",
+            "Mission planning failed in the UAV routing engine.",
+            mission_id=mission_id,
+            error=error,
+        )
+    except Exception as error:
+        state.mission_statuses[mission_id] = f"FAILED: {str(error)}"
         state.mission_completed_at[mission_id] = time.time()
-        print(f"[HATA] Görev planlama yarıda kaldı: {e}")
+        log_event(
+            "ERROR",
+            "mission",
+            "plan.failed",
+            "Mission planning terminated unexpectedly.",
+            mission_id=mission_id,
+            error=error,
+        )

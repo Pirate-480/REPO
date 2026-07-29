@@ -3,9 +3,11 @@ from __future__ import annotations
 
 from collections import OrderedDict
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from pyproj import Transformer
 
+from console_logging import log_event
 from .alt_disk import DiskALT
 from .config import PlannerConfig
 from .errors import UAVError
@@ -20,6 +22,25 @@ class RegionArtifactMissingError(UAVError):
     """A region does not have the complete prebuilt runtime artifact set."""
 
 
+_REGION_ARTIFACT_FILENAMES = {
+    "resident_bin": "resident.bin",
+    "resident_manifest": "resident.manifest.json",
+    "resident_lower_bound": "resident_c_shaped.json",
+    "store": "store_v2.db",
+    "terrain_bin": "canonical_terrain.bin",
+    "terrain_manifest": "canonical_terrain.manifest.json",
+    "alt_table": "alt_landmarks.npy",
+    "alt_manifest": "alt_landmarks.manifest.json",
+}
+_REQUIRED_RUNTIME_ARTIFACTS = (
+    "resident_bin",
+    "resident_manifest",
+    "store",
+    "terrain_bin",
+    "terrain_manifest",
+)
+
+
 @dataclass
 class RegionRuntime:
     manifest: RegionManifest
@@ -28,6 +49,21 @@ class RegionRuntime:
     to_wgs84: Transformer
     provider: ResidentTileProvider
     service: PlannerService
+
+
+def region_artifact_paths(manifest: RegionManifest) -> dict[str, Path]:
+    return {
+        name: manifest.artifact_dir / filename
+        for name, filename in _REGION_ARTIFACT_FILENAMES.items()
+    }
+
+
+def missing_bundle_artifacts(manifest: RegionManifest) -> list[str]:
+    return [
+        str(path)
+        for path in region_artifact_paths(manifest).values()
+        if not path.is_file()
+    ]
 
 
 def _region_cfg(
@@ -46,28 +82,16 @@ def _region_cfg(
 def build_region_runtime(
     manifest: RegionManifest, base_cfg: PlannerConfig | None = None
 ) -> RegionRuntime:
-    region_dir = manifest.artifact_dir
-    paths = {
-        "resident_bin": region_dir / "resident.bin",
-        "resident_manifest": region_dir / "resident.manifest.json",
-        "resident_lower_bound": region_dir / "resident_c_shaped.json",
-        "store": region_dir / "store_v2.db",
-        "terrain_bin": region_dir / "canonical_terrain.bin",
-        "terrain_manifest": region_dir / "canonical_terrain.manifest.json",
-        "alt_table": region_dir / "alt_landmarks.npy",
-        "alt_manifest": region_dir / "alt_landmarks.manifest.json",
-    }
-    required = (
-        "resident_bin",
-        "resident_manifest",
-        "store",
-        "terrain_bin",
-        "terrain_manifest",
-    )
-    missing = [str(paths[name]) for name in required if not paths[name].is_file()]
-    if missing:
+    paths = region_artifact_paths(manifest)
+    missing_required_paths = [
+        str(paths[name])
+        for name in _REQUIRED_RUNTIME_ARTIFACTS
+        if not paths[name].is_file()
+    ]
+    if missing_required_paths:
         raise RegionArtifactMissingError(
-            f"region {manifest.region_id!r}: prebuilt artifact eksik: {', '.join(missing)}"
+            f"region {manifest.region_id!r}: prebuilt artifact eksik: "
+            f"{', '.join(missing_required_paths)}"
         )
 
     cfg = _region_cfg(manifest, base_cfg)
@@ -85,10 +109,15 @@ def build_region_runtime(
         try:
             provider.disk_alt = DiskALT(paths["alt_table"], paths["alt_manifest"])
         except (OSError, ValueError, KeyError) as exc:
-            print(
-                f"[UAV] region {manifest.region_id!r}: disk-ALT yuklenemedi "
-                f"({type(exc).__name__}: {exc}); ALT'siz devam",
-                flush=True,
+            log_event(
+                "WARNING",
+                "routing",
+                "alt_landmarks.load_failed",
+                "Disk-backed ALT landmarks could not be loaded; routing continues without ALT acceleration.",
+                region_id=manifest.region_id,
+                landmark_table=paths["alt_table"],
+                landmark_manifest=paths["alt_manifest"],
+                error=exc,
             )
     terrain_fn = make_canonical_terrain_fn(
         paths["terrain_bin"], paths["terrain_manifest"]
@@ -118,13 +147,45 @@ class RegionServicePool:
         self._open: OrderedDict[str, RegionRuntime] = OrderedDict()
         self._pin_counts: dict[str, int] = {}
 
+    def _log_runtime_event(
+        self,
+        event: str,
+        region_id: str,
+        runtime: RegionRuntime,
+        **context,
+    ) -> None:
+        log_event(
+            "INFO",
+            "routing",
+            event,
+            "Regional resident routing runtime state changed.",
+            region_id=region_id,
+            metadata_database=runtime.manifest.artifact_dir / "store_v2.db",
+            graph_source=runtime.manifest.artifact_dir / "resident.bin",
+            **context,
+        )
+
     def acquire(self, region_id: str) -> RegionRuntime:
         runtime = self._open.get(region_id)
         if runtime is None:
             runtime = build_region_runtime(self.catalog.get(region_id), self.base_cfg)
             self._open[region_id] = runtime
+            self._log_runtime_event(
+                "resident_runtime.activated",
+                region_id,
+                runtime,
+                open_runtime_count=len(self._open),
+                runtime_limit=self.max_open,
+            )
         else:
             self._open.move_to_end(region_id)
+            self._log_runtime_event(
+                "resident_runtime.reused",
+                region_id,
+                runtime,
+                open_runtime_count=len(self._open),
+                runtime_limit=self.max_open,
+            )
         self._pin_counts[region_id] = self._pin_counts.get(region_id, 0) + 1
         self._evict_to_budget()
         return runtime
@@ -140,8 +201,14 @@ class RegionServicePool:
     def close(self) -> None:
         if self._pin_counts:
             raise RuntimeError("aktif region runtime'lari varken pool kapatilamaz")
-        for runtime in self._open.values():
+        for region_id, runtime in self._open.items():
             runtime.service.close()
+            self._log_runtime_event(
+                "resident_runtime.deactivated",
+                region_id,
+                runtime,
+                reason="pool_shutdown",
+            )
         self._open.clear()
 
     def _evict_to_budget(self) -> None:
@@ -152,6 +219,14 @@ class RegionServicePool:
                 continue
             runtime = self._open.pop(region_id)
             runtime.service.close()
+            self._log_runtime_event(
+                "resident_runtime.deactivated",
+                region_id,
+                runtime,
+                reason="lru_eviction",
+                open_runtime_count=len(self._open),
+                runtime_limit=self.max_open,
+            )
 
     def open_region_ids(self) -> list[str]:
         return list(self._open)

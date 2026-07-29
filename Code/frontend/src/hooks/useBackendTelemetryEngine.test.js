@@ -148,6 +148,27 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.acRef.current[0].id).toBe(1); // the auto-assigned systemId, not the fleetStore string id
   });
 
+  it("sends one planner slot when Fleet and MAVLink aliases select the same aircraft", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] }),
+    ]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget(
+        [41.0, 29.0],
+        new Set(["aircraft-1", 1]),
+        "NONE",
+      );
+    });
+
+    expect(plannedPayloads[0].N).toBe(1);
+    expect(plannedPayloads[0].client_aircraft_ids).toEqual(["aircraft-1"]);
+  });
+
   it("adds checkpoint defaults and an optional MSL ceiling to every central dispatch payload", async () => {
     const fleetStore = makeFleetStore([
       makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] }),

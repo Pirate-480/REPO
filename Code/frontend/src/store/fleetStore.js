@@ -47,7 +47,7 @@ function normalizeInitial(initialValue) {
   };
 }
 
-function validateImportedEntities(entities) {
+function validateEntities(entities) {
   if (!entities.every(isValidEntity)) {
     throw new Error("Invalid Fleet file: one or more records have missing or invalid id, type, or position fields.");
   }
@@ -58,6 +58,9 @@ function validateImportedEntities(entities) {
   for (const entity of entities) {
     if (ids.has(entity.id)) throw new Error(`Invalid Fleet file: duplicate entity id ${entity.id}.`);
     ids.add(entity.id);
+    if (entity.properties?.assignedGcsId && !gcsIds.has(entity.properties.assignedGcsId)) {
+      throw new Error(`Invalid Fleet file: ${entity.id} references a missing GCS.`);
+    }
     if (entity.type !== "aircraft") continue;
     const systemId = entity.properties?.systemId;
     if (systemId != null) {
@@ -70,9 +73,6 @@ function validateImportedEntities(entities) {
     if (entity.properties?.swarmId != null && !swarmIds.has(Number(entity.properties.swarmId))) {
       throw new Error(`Invalid Fleet file: ${entity.id} references a missing swarm.`);
     }
-    if (entity.properties?.assignedGcsId && !gcsIds.has(entity.properties.assignedGcsId)) {
-      throw new Error(`Invalid Fleet file: ${entity.id} references a missing GCS.`);
-    }
   }
 }
 
@@ -81,6 +81,78 @@ function computeStartCounter(entities) {
     const n = parseInt(String(e.id).split("-").pop(), 10);
     return Number.isFinite(n) ? Math.max(max, n) : max;
   }, 0);
+}
+
+function mergeEntityPatch(entity, patch, updatedAt) {
+  return {
+    ...entity,
+    ...patch,
+    properties: { ...entity.properties, ...patch.properties },
+    updatedAt,
+  };
+}
+
+function aircraftAliases(entity) {
+  return [entity.id, entity.properties?.systemId]
+    .filter(value => value != null)
+    .map(String);
+}
+
+function buildRemovalContext(removed) {
+  return {
+    gcsIds: new Set(removed.filter(entity => entity.type === "gcs").map(entity => entity.id)),
+    swarmIds: new Set(removed
+      .filter(entity => entity.type === "swarm")
+      .map(entity => Number(String(entity.id).split("-").at(-1)))
+      .filter(Number.isFinite)),
+    aircraftIds: new Set(removed.filter(entity => entity.type === "aircraft").flatMap(aircraftAliases)),
+  };
+}
+
+function cleanRemovedRelationships(entity, context, updatedAt) {
+  const properties = { ...entity.properties };
+  let changed = false;
+  if (context.gcsIds.has(properties.assignedGcsId)) {
+    properties.assignedGcsId = null;
+    changed = true;
+  }
+  if (entity.type === "aircraft" && context.swarmIds.has(Number(properties.swarmId))) {
+    properties.swarmId = null;
+    changed = true;
+  }
+  if (entity.type === "swarm" && context.aircraftIds.size > 0) {
+    const members = properties.memberIds ?? [];
+    const nextMembers = members.filter(memberId => !context.aircraftIds.has(String(memberId)));
+    if (nextMembers.length !== members.length) {
+      properties.memberIds = nextMembers;
+      changed = true;
+    }
+    if (context.aircraftIds.has(String(properties.leaderId))) {
+      properties.leaderId = null;
+      changed = true;
+    }
+    if (context.aircraftIds.has(String(properties.backupLeaderId))) {
+      properties.backupLeaderId = null;
+      changed = true;
+    }
+  }
+  return changed ? { entity: { ...entity, properties, updatedAt }, changed: true } : { entity, changed: false };
+}
+
+function removeEntities(current, ids, updatedAt) {
+  const requestedIds = new Set(ids);
+  const removed = current.filter(entity => requestedIds.has(entity.id));
+  if (removed.length === 0) return { entities: current, removed, relationshipUpdates: 0 };
+  const context = buildRemovalContext(removed);
+  let relationshipUpdates = 0;
+  const remaining = current
+    .filter(entity => !requestedIds.has(entity.id))
+    .map(entity => {
+      const result = cleanRemovedRelationships(entity, context, updatedAt);
+      if (result.changed) relationshipUpdates += 1;
+      return result.entity;
+    });
+  return { entities: remaining, removed, relationshipUpdates };
 }
 
 function loadPersisted() {
@@ -155,29 +227,65 @@ export function createFleetStore(initial = loadPersisted()) {
       updatedAt: now,
     };
     delete entity.properties.id;
-    entities = [...entities, entity];
+    const nextEntities = [...entities, entity];
+    validateEntities(nextEntities);
+    entities = nextEntities;
     recordAudit("CREATED", type, entity.id, null, entity);
     notify();
     return entity.id;
   };
 
+  const addMany = (records) => {
+    const candidates = Array.isArray(records) ? records : [];
+    if (candidates.length === 0) return { createdCount: 0, createdIds: [] };
+    const now = Date.now();
+    let stagedCounter = counter;
+    const existingIds = new Set(entities.map(entity => entity.id));
+    const created = candidates.map(record => {
+      const type = record?.type;
+      if (!VALID_TYPES.has(type)) throw new Error(`Unsupported Fleet entity type: ${type}.`);
+      if (record.position != null && !isFiniteLatLng(record.position)) {
+        throw new Error("Fleet entity position must be a finite [latitude, longitude] pair.");
+      }
+      stagedCounter += 1;
+      const id = record.id || record.properties?.id || `${type}-${stagedCounter}`;
+      if (existingIds.has(id)) throw new Error(`Fleet entity id ${id} already exists.`);
+      existingIds.add(id);
+      const properties = { ...record.properties };
+      delete properties.id;
+      return { id, type, position: record.position ?? null, properties, createdAt: now, updatedAt: now };
+    });
+    const nextEntities = [...entities, ...created];
+    validateEntities(nextEntities);
+    entities = nextEntities;
+    counter = Math.max(stagedCounter, computeStartCounter(entities));
+    const createdIds = created.map(entity => entity.id);
+    recordAudit("BULK_CREATED", "mixed", "bulk", null, {
+      count: created.length,
+      ids: createdIds,
+      typeCounts: Object.fromEntries([...VALID_TYPES].map(type => [
+        type,
+        created.filter(entity => entity.type === type).length,
+      ])),
+    }, { batch: true });
+    notify();
+    return { createdCount: created.length, createdIds };
+  };
+
   const update = (id, patch) => {
     const previous = entities.find(entity => entity.id === id);
     if (!previous) return false;
-    entities = entities.map(e => e.id === id
-      ? {
-        ...e,
-        ...patch,
-        properties: { ...e.properties, ...patch.properties },
-        updatedAt: Date.now(),
-      }
-      : e);
+    const nextEntities = entities.map(entity => entity.id === id
+      ? mergeEntityPatch(entity, patch, Date.now())
+      : entity);
+    validateEntities(nextEntities);
+    entities = nextEntities;
     recordAudit("UPDATED", previous.type, id, previous, entities.find(entity => entity.id === id));
     notify();
     return true;
   };
 
-  const updateMany = (updates) => {
+  const updateMany = (updates, options = {}) => {
     const patchesById = new Map((updates ?? [])
       .filter(batchUpdate => batchUpdate?.id && batchUpdate.patch)
       .map(batchUpdate => [batchUpdate.id, batchUpdate.patch]));
@@ -185,70 +293,72 @@ export function createFleetStore(initial = loadPersisted()) {
 
     const now = Date.now();
     const previousById = new Map();
-    const updatedById = new Map();
-    entities = entities.map(entity => {
+    const nextEntities = entities.map(entity => {
       const patch = patchesById.get(entity.id);
       if (!patch) return entity;
       previousById.set(entity.id, entity);
-      const updated = {
-        ...entity,
-        ...patch,
-        properties: { ...entity.properties, ...patch.properties },
-        updatedAt: now,
-      };
-      updatedById.set(entity.id, updated);
-      return updated;
+      return mergeEntityPatch(entity, patch, now);
     });
 
-    for (const [id, previous] of previousById) {
-      recordAudit("UPDATED", previous.type, id, previous, updatedById.get(id), { batch: true });
-    }
-    if (previousById.size > 0) notify();
+    const missingIds = [...patchesById.keys()].filter(id => !previousById.has(id));
+    if (previousById.size === 0) return { updatedCount: 0, missingIds };
+    validateEntities(nextEntities);
+    entities = nextEntities;
+    const updatedIds = [...previousById.keys()];
+    recordAudit("BULK_UPDATED", "mixed", "bulk", {
+      count: updatedIds.length,
+      ids: updatedIds,
+    }, null, { batch: true });
+    notify(options.source ?? "local");
     return {
       updatedCount: previousById.size,
-      missingIds: [...patchesById.keys()].filter(id => !previousById.has(id)),
+      missingIds,
     };
   };
 
   const remove = (id) => {
-    const removed = entities.find(entity => entity.id === id);
+    const result = removeEntities(entities, [id], Date.now());
+    const [removed] = result.removed;
     if (!removed) return false;
-    const numericSwarmId = removed.type === "swarm" ? Number(String(removed.id).split("-").at(-1)) : null;
-    entities = entities
-      .filter(entity => entity.id !== id)
-      .map(entity => {
-        const properties = { ...entity.properties };
-        let changed = false;
-        if (removed.type === "gcs" && properties.assignedGcsId === id) {
-          properties.assignedGcsId = null;
-          changed = true;
-        }
-        if (removed.type === "swarm" && entity.type === "aircraft" && Number(properties.swarmId) === numericSwarmId) {
-          properties.swarmId = null;
-          changed = true;
-        }
-        if (removed.type === "aircraft" && entity.type === "swarm") {
-          const removedAircraftIds = new Set([removed.id, removed.properties?.systemId].filter(value => value != null));
-          const nextMembers = (properties.memberIds ?? []).filter(memberId => !removedAircraftIds.has(memberId));
-          if (nextMembers.length !== (properties.memberIds ?? []).length) {
-            properties.memberIds = nextMembers;
-            changed = true;
-          }
-          if (removedAircraftIds.has(properties.leaderId)) { properties.leaderId = null; changed = true; }
-          if (removedAircraftIds.has(properties.backupLeaderId)) { properties.backupLeaderId = null; changed = true; }
-        }
-        return changed ? { ...entity, properties, updatedAt: Date.now() } : entity;
-      });
+    entities = result.entities;
     recordAudit("DELETED", removed.type, id, removed, null, { relationshipsCleaned: true });
     notify();
     return true;
   };
 
-  const clear = (type) => {
-    const removed = type ? entities.filter(e => e.type === type) : [...entities];
-    entities = type ? entities.filter(e => e.type !== type) : [];
-    recordAudit("CLEARED", type ?? "all", type ?? "all", removed, []);
-    notify();
+  const removeMany = (ids, options = {}) => {
+    const requestedIds = [...new Set((ids ?? []).filter(id => typeof id === "string"))];
+    if (requestedIds.length === 0) {
+      return { removedCount: 0, removedIds: [], missingIds: [], relationshipUpdates: 0 };
+    }
+    const result = removeEntities(entities, requestedIds, Date.now());
+    const removedIds = result.removed.map(entity => entity.id);
+    const removedIdSet = new Set(removedIds);
+    if (result.removed.length > 0) {
+      entities = result.entities;
+      recordAudit("BULK_DELETED", "mixed", "bulk", {
+        count: result.removed.length,
+        ids: removedIds,
+      }, null, {
+        batch: true,
+        relationshipUpdates: result.relationshipUpdates,
+      });
+      notify(options.source ?? "local");
+    }
+    return {
+      removedCount: result.removed.length,
+      removedIds,
+      missingIds: requestedIds.filter(id => !removedIdSet.has(id)),
+      relationshipUpdates: result.relationshipUpdates,
+    };
+  };
+
+  const clear = (type, options = {}) => {
+    if (type && !VALID_TYPES.has(type)) throw new Error(`Unsupported Fleet entity type: ${type}.`);
+    return removeMany(
+      (type ? entities.filter(entity => entity.type === type) : entities).map(entity => entity.id),
+      options,
+    );
   };
 
   const getAll = () => entities;
@@ -291,7 +401,7 @@ export function createFleetStore(initial = loadPersisted()) {
     if (!Array.isArray(list)) {
       throw new Error("Invalid Fleet file: expected an array of entities (or {version, entities}).");
     }
-    validateImportedEntities(list);
+    validateEntities(list);
     return {
       version: parsed?.version ?? 1,
       entities: list,
@@ -314,7 +424,7 @@ export function createFleetStore(initial = loadPersisted()) {
 
   const replaceFromAuthority = (nextFleet) => {
     const normalizedFleet = normalizeInitial(nextFleet);
-    validateImportedEntities(normalizedFleet.entities);
+    validateEntities(normalizedFleet.entities);
     entities = [...normalizedFleet.entities];
     history = [...normalizedFleet.history];
     safetyRules = { ...normalizedFleet.safetyRules };
@@ -331,7 +441,7 @@ export function createFleetStore(initial = loadPersisted()) {
   });
 
   return {
-    add, update, updateMany, remove, clear,
+    add, addMany, update, updateMany, remove, removeMany, clear,
     getAll, getByType, getById, getHistory, getSafetyRules,
     subscribe, toJSON, validateJSON, loadJSON, updateSafetyRules, recordEvent,
     replaceFromAuthority, getSnapshot,

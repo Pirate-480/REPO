@@ -62,24 +62,25 @@ os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [
 from dotenv import load_dotenv
 load_dotenv(PROJECT_ROOT / "kinematik" / ".env")
 
-# config.py resolves UAV_STORE's default the SAME way this line always has
-# (env var else <repo>/database/graph_db.db — see config.py's
-# _load_uav_paths_config() for the full two-file-conflicting-default note).
-# Loading it here, before the `from routes import router` chain below, keeps
-# this env var set in os.environ for that whole import chain (see this
-# file's own header comment on import ordering) AND guarantees every later
-# get_backend_config() call in this process returns the exact same cached
-# BackendConfig.
+# Resolve routing defaults before importing the route/worker chain. Explicit
+# environment values still win; these defaults are copied into os.environ so
+# freshly spawned planning workers inherit the same profile and artifact root.
 from config import get_backend_config
+from console_logging import configure_backend_console_logging, log_event
+
+configure_backend_console_logging()
 
 _backend_config = get_backend_config()
 os.environ.setdefault("UAV_STORE", _backend_config.uav_paths.store_path)
+os.environ.setdefault("UAV_PROFILE", _backend_config.uav_paths.profile)
+os.environ.setdefault("UAV_ARTIFACT_DIR", _backend_config.uav_paths.artifact_dir)
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 import state
+import uav_adapter
 from mission_tasks import _worker_noop, cancel_background_futures
 from operational_hub import OperationalHub
 from operational_routes import router as operational_router
@@ -133,7 +134,14 @@ _runtime_tasks: set[asyncio.Task] = set()
 def _runtime_task_finished(task: asyncio.Task) -> None:
     _runtime_tasks.discard(task)
     if not task.cancelled() and task.exception() is not None:
-        print(f"[HATA] Arka plan gorevi sonlandi ({task.get_name()}): {task.exception()}")
+        log_event(
+            "ERROR",
+            "runtime",
+            "background_task.failed",
+            "A backend background task terminated unexpectedly.",
+            task_name=task.get_name(),
+            error=task.exception(),
+        )
 
 
 def _start_runtime_task(coroutine, name: str) -> None:
@@ -168,6 +176,9 @@ async def _prime_planning_pool():
 
 @app.on_event("startup")
 async def start_simulation():
+    configure_backend_console_logging()
+    uav_adapter.ensure_global_routing_ready()
+    uav_adapter.print_routing_database_report()
     # mission_tasks.py#plan_mission_task artik agir graf/A* aramasini burada
     # kurulan havuza devrediyor (bkz. state.py#planning_process_pool notu).
     # Initializer YOK (bkz. mission_tasks.py#_worker_init'in yerindeki NOT —

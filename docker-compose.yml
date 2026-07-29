@@ -9,10 +9,9 @@
 # 2) — raising that env var costs zero extra processes/containers and is
 # worth trying first.
 #
-# Both services below share ONE read-only mount of the same routing store
-# (Code/backend/database/graph_db.db) — safe because the store is read-only
-# at request time (see Code/backend/Dockerfile's header comment); there is
-# no per-instance copy, no locking to think about.
+# Both services share the read-only regional routing bundles under
+# Code/backend/database/skypath_data. Each worker memory-maps the relevant
+# regional artifacts; no service writes to those stores.
 #
 # Usage:
 #   docker compose up --build
@@ -34,6 +33,9 @@ services:
       PLANNING_POOL_WORKERS: "2"
       PLANNING_MAX_TASKS_PER_CHILD: "8"
       DEBUG_PACKET_CAPTURE: "0"
+      UAV_PROFILE: "global"
+      UAV_ARTIFACT_DIR: "/app/database/skypath_data"
+      UAV_REGION_POOL_MAX_OPEN: "1"
       OPERATIONAL_STORE_PATH: "/app/runtime/operational_state.db"
       OPERATIONAL_INSTANCE_ID: "backend-a"
     mem_limit: 5g
@@ -53,6 +55,9 @@ services:
       PLANNING_POOL_WORKERS: "2"
       PLANNING_MAX_TASKS_PER_CHILD: "8"
       DEBUG_PACKET_CAPTURE: "0"
+      UAV_PROFILE: "global"
+      UAV_ARTIFACT_DIR: "/app/database/skypath_data"
+      UAV_REGION_POOL_MAX_OPEN: "1"
       OPERATIONAL_STORE_PATH: "/app/runtime/operational_state.db"
       OPERATIONAL_INSTANCE_ID: "backend-b"
     mem_limit: 5g

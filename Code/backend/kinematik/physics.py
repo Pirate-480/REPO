@@ -11,6 +11,7 @@ import pandas as pd
 import shapely
 from pyproj import Transformer
 
+from console_logging import log_event
 from formation import FORMATIONS, rotate_offset
 from alarms import AlarmManager, AltitudeLimitRule, DEFAULT_RULES, TelemetrySnapshot
 
@@ -724,8 +725,16 @@ class SwarmEngine:
         # kadar yükselip HERKESİN telemetrisini kalıcı olarak dondururdu.
         try:
             self.center_uav.update(dt)
-        except Exception as e:
-            print(f"[HATA] Lider UAV güncellemesi başarısız — SADECE bu uçak durduruldu: {e}")
+        except Exception as error:
+            log_event(
+                "ERROR",
+                "simulation",
+                "aircraft_update.failed",
+                "Leader aircraft update failed; only the leader was stopped.",
+                aircraft_role="leader",
+                simulation_dt_seconds=dt,
+                error=error,
+            )
             self.center_uav.status = "ERROR"
         self.center_uav.V_max = original_v_max
 
@@ -770,8 +779,17 @@ class SwarmEngine:
                     self.uavs[i].glide_without_thrust(dt)
                 else:
                     self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt, ff_vx, ff_vy)
-            except Exception as e:
-                print(f"[HATA] Takipçi UAV #{i} güncellemesi başarısız — SADECE bu uçak durduruldu: {e}")
+            except Exception as error:
+                log_event(
+                    "ERROR",
+                    "simulation",
+                    "aircraft_update.failed",
+                    "Follower aircraft update failed; only this aircraft was stopped.",
+                    aircraft_role="follower",
+                    follower_index=i,
+                    simulation_dt_seconds=dt,
+                    error=error,
+                )
                 # status="ERROR" — alarms/rules.py#MotorFailureRule'un GERÇEK
                 # bir arızayı (uydurma değil) MOTOR_FAILURE alarmı olarak
                 # görebilmesi için (bkz. _evaluate_alarms/telemetry adapter).

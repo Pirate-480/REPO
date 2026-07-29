@@ -146,12 +146,12 @@ entries could otherwise expire between publishes).
 | Key | Env var | Type/Unit | Default | Min | Mid | Max | Notes |
 |---|---|---|---|---|---|---|---|
 | `uav_root` | `UAV_ROOT` | dir path | `<repo>/Code/backend` | N/A | — | N/A | Root for all artifact-relative paths below. |
-| `store_path` | `UAV_STORE` | file path | `<repo>/database/graph_db.db` | N/A | — | N/A | **Resolves a pre-existing two-file conflicting default** — see the field's own long comment in `config.py`. This is the value that's actually in effect today; a second, dormant fallback (`uav_turkey_lazy.db`) inside `uav_adapter.py` is superseded/dead, not a real alternative. |
+| `store_path` | `UAV_STORE` | file path | `<repo>/database/graph_db.db` | N/A | — | N/A | Legacy single-region store used only when `UAV_PROFILE=turkey`; global mode selects each region's `store_v2.db` from `artifact_dir`. |
 | `dem_dir` | `UAV_DEM_DIR` | dir path | `<uav_root>/COP90_hh_subset_34N_43N_24E_45E` | N/A | — | N/A | Copernicus GLO-90 DEM tile directory. |
-| `profile` | `UAV_PROFILE` | enum string | `"turkey"` | N/A | — | N/A | Planner profile selector: `"turkey"` (precomputed/optimized path), `"resident_demo"`, or any other region id (generic path, requires prebuilt artifacts under `artifacts/<profile>/`). |
-| `region_bbox` | `UAV_REGION_BBOX` | `"west,south,east,north"` | `""` | N/A | — | N/A | Required only for non-`"turkey"` profiles (derives the metric CRS for that region). |
-| `artifact_dir` | `UAV_ARTIFACT_DIR` | dir path | `<uav_root>/artifacts` | N/A | — | N/A | Root for region artifacts in "global"/generic-region mode. |
-| `region_pool_max_open` | `UAV_REGION_POOL_MAX_OPEN` | int (regions) | `4` | `1` | `4` | `20` | Max open regional planner runtimes kept resident by the global-mode LRU pool. Each open region holds its own routing graph/terrain in memory — raise only with headroom to match. |
+| `profile` | `UAV_PROFILE` | enum string | `"global"` | N/A | — | N/A | `"global"` selects the regional catalog by request. `"turkey"` is the explicit legacy single-region rollback; `"resident_demo"` and custom region ids remain supported. |
+| `region_bbox` | `UAV_REGION_BBOX` | `"west,south,east,north"` | `""` | N/A | — | N/A | Required only for custom single-region profiles; unused by `global`, `turkey`, and `resident_demo`. |
+| `artifact_dir` | `UAV_ARTIFACT_DIR` | dir path | `<uav_root>/database/skypath_data` | N/A | — | N/A | Authoritative regional bundle root. Global startup fails if it contains no usable manifests or an incomplete bundle. |
+| `region_pool_max_open` | `UAV_REGION_POOL_MAX_OPEN` | int (regions) | `1` | `1` | `4` | `20` | Unpinned regional runtimes retained by the global-mode LRU pool. Active cross-region legs may temporarily exceed this count. Raise only with measured memory headroom. |
 | `resident_binary`/`resident_manifest`/`resident_lower_bound` | `UAV_RESIDENT_BINARY`/`UAV_RESIDENT_MANIFEST`/`UAV_RESIDENT_LOWER_BOUND` | file paths | `artifacts/demo_erciyes_resident.*` | N/A | — | N/A | `resident_demo` profile artifact paths. |
 | `canonical_terrain_binary`/`canonical_terrain_manifest` | `UAV_CANONICAL_TERRAIN_BINARY`/`UAV_CANONICAL_TERRAIN_MANIFEST` | file paths | `artifacts/turkey_canonical_terrain_v1.*` | N/A | — | N/A | Canonical terrain mosaic (avoids runtime GeoTIFF/reprojection cost when present). |
 | `turkey_resident_binary`/`turkey_resident_manifest`/`turkey_resident_lower_bound` | `UAV_TURKEY_RESIDENT_BINARY`/`UAV_TURKEY_RESIDENT_MANIFEST`/`UAV_TURKEY_RESIDENT_LOWER_BOUND` | file paths | `artifacts/turkey_canonical_resident.*` | N/A | — | N/A | Turkey resident-mmap bridge artifact paths (fast-path corridor merging). |
@@ -165,7 +165,7 @@ entries could otherwise expire between publishes).
 | `terminal_line_switch_m` | `UAV_TERMINAL_LINE_SWITCH_M` | m | `3,000.0` | `500` | `3,000` | `10,000` | Formation phase-transition distance, landing side. |
 | *(not centralized — see audit)* `UAV_ALT_TABLE` / `UAV_ALT_MANIFEST` | env, read directly by `uav/alt_disk.py` | file paths | unset (uses caller-supplied default) | N/A | — | N/A | One-line rollback key for the ALT landmark artifact — set to roll forward to a new table, unset to roll back. Not yet mirrored in this dataclass (flagged in the independent audit); functions correctly today, just not reviewable from `config.py` itself. |
 
-## 9. `GlobalRoutingConfig` — cross-region coordinator (`UAV_PROFILE=global`-style, opt-in path)
+## 9. `GlobalRoutingConfig` — active cross-region coordinator (`UAV_PROFILE=global`)
 
 | Key | Env var | Type/Unit | Default | Min | Mid | Max | Notes |
 |---|---|---|---|---|---|---|---|
@@ -260,6 +260,50 @@ tunables; those are marked N/A. A few are legitimate deployment-tuning knobs
 | `default_max_altitude_m` | m | `3,000.0` | `500` | `3,000` | `10,000` | Default altitude-limit alarm rule; missions can override per-aircraft. |
 | `default_max_speed_mps` | m/s | `45.0` | must stay comfortably above real cruise speed × the formation-catch-up multiplier (~1.35×, ≈33.75 m/s at default cruise) to avoid false alarms during normal formation-join maneuvers | `45.0` | `100.0` | |
 | `separation_min_m` | m | `8.0` | must stay comfortably below `formation_default_slot_spacing_m` (§10, default `15.0`) | `8.0` | `20.0` | Distance below which `SEPARATION_BREACH` fires. This and the formation slot spacing (§10) are a matched pair — don't tune one without checking the other. |
+
+---
+
+## Selecting this backend from the frontend
+
+The frontend selects its telemetry/command engine at Vite build time. These
+`VITE_*` values are **frontend settings**, not fields consumed by
+`Code/backend/config.py`; put them in `Code/frontend/.env.local`, not
+`Code/backend/kinematik/.env`.
+
+For a local frontend connected to the kinematik planner and its backend-owned
+flight simulation:
+
+```dotenv
+VITE_TELEMETRY_ENGINE=backend
+VITE_BACKEND_API_URL=http://127.0.0.1:8000
+VITE_BACKEND_WS_URL=ws://127.0.0.1:8000
+```
+
+Only `VITE_TELEMETRY_ENGINE=backend` is required when the backend uses its
+default local address. The URL overrides are shown to make the connection
+explicit and should be changed only when the backend runs elsewhere. The mode
+comparison is exact and case-sensitive. Restart the Vite process after changing
+`.env.local`; refreshing the browser does not reload `import.meta.env`.
+
+Do **not** set `VITE_MAVLINK_COMMANDS_ENABLED` to enable backend mode. That flag
+is read only by the separate MAVLink WebSocket/gateway engine
+(`useTelemetrySocket.js`). The backend engine
+(`useBackendTelemetryEngine.js`) sends mission actions through `POST /plan` and
+the backend mission WebSocket, and exposes route, RTB, hold, and loiter without
+that MAVLink authorization gate.
+
+The backend mode uses the real kinematik planning service and its backend-owned
+physics simulation; it is not a physical-aircraft command channel. To control
+real hardware or SITL, leave `VITE_TELEMETRY_ENGINE` unset, run `Code/gateway`,
+point `VITE_TELEMETRY_WS_URL` at that gateway, and explicitly set
+`VITE_MAVLINK_COMMANDS_ENABLED=true`.
+
+Operational fleet/drawing synchronization normally reuses
+`VITE_BACKEND_API_URL` and `VITE_BACKEND_WS_URL`. Set
+`VITE_OPERATIONAL_API_URL` or `VITE_OPERATIONAL_WS_URL` only when operational
+state is served from a different host. If the backend has
+`OPERATIONAL_API_TOKEN` configured, the matching frontend value is
+`VITE_OPERATIONAL_API_TOKEN`.
 
 ---
 

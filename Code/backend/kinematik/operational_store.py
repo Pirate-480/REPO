@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 from config import get_backend_config
+from console_logging import log_event
 
 _OPERATIONAL_CONFIG = get_backend_config().operational
 
@@ -142,6 +143,12 @@ def _replace_drawings(snapshot: dict[str, Any], payload: dict[str, Any]) -> str:
     return "drawings"
 
 
+def _replace_workspace(snapshot: dict[str, Any], payload: dict[str, Any]) -> str:
+    _replace_fleet(snapshot, {"fleet": payload.get("fleet")})
+    _replace_drawings(snapshot, {"drawings": payload.get("drawings")})
+    return "workspace"
+
+
 def _replace_aircraft(snapshot: dict[str, Any], payload: dict[str, Any]) -> str:
     snapshot["aircraft"] = _require_list(payload, "aircraft", MAX_RUNTIME_ENTITIES)
     return "aircraft"
@@ -231,13 +238,15 @@ def _replace_configuration(snapshot: dict[str, Any], payload: dict[str, Any]) ->
 def _bootstrap(snapshot: dict[str, Any], payload: dict[str, Any]) -> str:
     if snapshot != default_snapshot():
         raise OperationalMutationError("Operational state has already been initialized.")
-    _replace_fleet(snapshot, {"fleet": payload.get("fleet")})
-    _replace_drawings(snapshot, {"drawings": payload.get("drawings", [])})
-    return "workspace"
+    return _replace_workspace(snapshot, {
+        "fleet": payload.get("fleet"),
+        "drawings": payload.get("drawings", []),
+    })
 
 
 MUTATION_HANDLERS: dict[str, Callable[[dict[str, Any], dict[str, Any]], str]] = {
     "bootstrap": _bootstrap,
+    "workspace.replace": _replace_workspace,
     "fleet.replace": _replace_fleet,
     "drawings.replace": _replace_drawings,
     "aircraft.replace": _replace_aircraft,
@@ -259,6 +268,40 @@ class OperationalStore:
         self._connection.row_factory = sqlite3.Row
         self._configure()
         self._create_schema()
+        size_bytes = self.path.stat().st_size
+        journal_mode = str(
+            self._connection.execute("PRAGMA journal_mode").fetchone()[0]
+        ).upper()
+        synchronous_level = int(
+            self._connection.execute("PRAGMA synchronous").fetchone()[0]
+        )
+        synchronous_mode = {
+            0: "OFF",
+            1: "NORMAL",
+            2: "FULL",
+            3: "EXTRA",
+        }.get(synchronous_level, f"UNKNOWN({synchronous_level})")
+        foreign_keys_enabled = bool(
+            self._connection.execute("PRAGMA foreign_keys").fetchone()[0]
+        )
+        busy_timeout_ms = int(
+            self._connection.execute("PRAGMA busy_timeout").fetchone()[0]
+        )
+        log_event(
+            "INFO",
+            "database",
+            "connection.opened",
+            "The authoritative operational-state SQLite connection was opened.",
+            role="operational_state",
+            engine="sqlite",
+            path=self.path,
+            size_bytes=size_bytes,
+            journal_mode=journal_mode,
+            synchronous_mode=synchronous_mode,
+            foreign_keys_enabled=foreign_keys_enabled,
+            busy_timeout_ms=busy_timeout_ms,
+            workspace_id=_OPERATIONAL_CONFIG.workspace_id,
+        )
 
     def _configure(self) -> None:
         self._connection.execute("PRAGMA journal_mode=WAL")
@@ -501,3 +544,13 @@ class OperationalStore:
     def close(self) -> None:
         with self._lock:
             self._connection.close()
+        log_event(
+            "INFO",
+            "database",
+            "connection.closed",
+            "The authoritative operational-state SQLite connection was closed.",
+            role="operational_state",
+            engine="sqlite",
+            path=self.path,
+            workspace_id=_OPERATIONAL_CONFIG.workspace_id,
+        )

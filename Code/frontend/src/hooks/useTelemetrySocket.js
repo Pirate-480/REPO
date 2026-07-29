@@ -6,6 +6,7 @@ import { createMavlinkCommandClient } from "../services/mavlinkCommandClient.js"
 import { createOperationalState } from "../services/operationalState.js";
 import { degToCompass } from "../services/TelemetryData.js";
 import { TELEMETRY_CONFIG } from "../config/index.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
 import {
   MavCmd,
   MavDoRepositionFlags,
@@ -25,6 +26,40 @@ const COMMANDS_CONFIGURED = import.meta.env.VITE_MAVLINK_COMMANDS_ENABLED === "t
 const GCS_SYSTEM_ID = Number(import.meta.env.VITE_GCS_SYSTEM_ID) || 254;
 const GCS_COMPONENT_ID = Number(import.meta.env.VITE_GCS_COMPONENT_ID) || 190;
 const FEET_PER_METER = 3.280839895;
+const logger = createConsoleLogger("frontend", "telemetry");
+const CONNECTION_LOGS = Object.freeze({
+  [WS_STATUS.CONNECTING]: Object.freeze({
+    level: "info",
+    event: "connection.connecting",
+    message: "The MAVLink telemetry connection is opening.",
+  }),
+  [WS_STATUS.OPEN]: Object.freeze({
+    level: "info",
+    event: "connection.opened",
+    message: "The MAVLink telemetry connection is open.",
+  }),
+  [WS_STATUS.RECONNECTING]: Object.freeze({
+    level: "warning",
+    event: "connection.reconnecting",
+    message: "The MAVLink telemetry connection was interrupted and will retry.",
+  }),
+  [WS_STATUS.CLOSED]: Object.freeze({
+    level: "info",
+    event: "connection.closed",
+    message: "The MAVLink telemetry connection is closed.",
+  }),
+  [WS_STATUS.FAILED]: Object.freeze({
+    level: "error",
+    event: "connection.failed",
+    message: "The MAVLink telemetry connection failed.",
+  }),
+});
+
+function logConnectionStatus(status) {
+  const diagnostic = CONNECTION_LOGS[status];
+  if (!diagnostic) return;
+  logger[diagnostic.level](diagnostic.event, diagnostic.message, { status });
+}
 
 function commandUnavailableReason(wsStatus) {
   if (!COMMANDS_CONFIGURED) {
@@ -232,11 +267,21 @@ export function useTelemetrySocket(active = true) {
 
           publishOperationalSnapshot("telemetry");
         } catch (error) {
-          console.error("MAVLink telemetry batch rejected:", error);
+          logger.error(
+            "batch.rejected",
+            "A MAVLink telemetry batch was rejected.",
+            {
+              frameCount: Array.isArray(frames) ? frames.length : null,
+              receivedType: frames === null ? "null" : typeof frames,
+              websocketUrl: DEFAULT_WS_URL,
+              error,
+            },
+          );
           safeAlert("MAVLINK_BATCH_REJECTED", `MAVLink batch rejected: ${error.message}`, "danger");
         }
       },
       onStatusChange: status => {
+        logConnectionStatus(status);
         state.setConnectionState(status);
         setWsStatus(status);
         publishOperationalSnapshot("connection-state");

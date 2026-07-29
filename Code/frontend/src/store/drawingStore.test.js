@@ -47,6 +47,39 @@ describe("createDrawingStore — add/update/remove/clear", () => {
     expect(store.getAll()).toHaveLength(0);
   });
 
+  it("updates and removes drawing batches with one notification per batch", () => {
+    const store = createDrawingStore();
+    const first = store.add("marker", [40, 29], { name: "A" });
+    const second = store.add("marker", [41, 30], { name: "B" });
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(store.updateMany([
+      { id: first, patch: { properties: { name: "Updated" } } },
+      { id: "marker-missing", patch: { properties: { name: "Missing" } } },
+    ])).toEqual({ updatedCount: 1, missingIds: ["marker-missing"] });
+    expect(store.getAll().find(drawing => drawing.id === first).properties.name).toBe("Updated");
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    expect(store.removeMany([first, second, "marker-missing", first])).toEqual({
+      removedCount: 2,
+      removedIds: [first, second],
+      missingIds: ["marker-missing"],
+    });
+    expect(store.getAll()).toEqual([]);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not notify for empty or missing-only drawing batches", () => {
+    const store = createDrawingStore();
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(store.updateMany([])).toEqual({ updatedCount: 0, missingIds: [] });
+    expect(store.removeMany(["zone-missing"]).removedCount).toBe(0);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
   it("subscribe her değişiklikte dinleyicileri bilgilendirir", () => {
     const store = createDrawingStore();
     const listener = vi.fn();

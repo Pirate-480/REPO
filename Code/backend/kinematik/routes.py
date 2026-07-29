@@ -7,6 +7,7 @@ import json
 import math
 import time
 import uuid
+from pathlib import Path
 
 try:
     import psutil
@@ -20,6 +21,7 @@ from fastapi import (
 
 import state
 import timeline_store
+from console_logging import log_event
 from debug_dashboard import DEBUG_ARCHITECTURE_HTML, DEBUG_DASHBOARD_HTML, DEBUG_MISSION_DETAIL_HTML
 from mavlink_codec import capture_swarm_packet_snapshot, encode_swarm_mavlink_batch
 from mission_tasks import (
@@ -274,6 +276,7 @@ def _process_memory_stats() -> dict | None:
 
 @router.get("/health")
 async def api_health():
+    global_routing = uav_adapter.global_routing_status()
     return {
         "status": "ok",
         "build": state.BACKEND_BUILD,
@@ -291,6 +294,14 @@ async def api_health():
             "dem_dir_exists": uav_adapter.DEM_DIR.exists(),
             "store": str(uav_adapter.STORE_PATH),
             "store_exists": uav_adapter.STORE_PATH.exists(),
+            "store_role": (
+                "legacy_fallback"
+                if uav_adapter.PLANNER_PROFILE == "global"
+                else "active"
+            ),
+            "artifact_dir": str(uav_adapter.UAV_PATHS.artifact_dir),
+            "artifact_dir_exists": Path(uav_adapter.UAV_PATHS.artifact_dir).is_dir(),
+            "regional_catalog": global_routing,
             "cache_note": (
                 "Each planning worker process (see PLANNING_POOL_WORKERS) holds its "
                 "own independent tile-blob/assembled-graph LRU cache, so there is no "
@@ -727,10 +738,20 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
         await websocket.close(code=1008)
         return
 
-    print(f"[SOKET] Sürü istemcisi {mission_id} icin baglandi. Ucus basliyor!")
     swarm = state.active_missions[mission_id]
     swarm.start_flight()
     _ws_client_attached(mission_id)
+    log_event(
+        "INFO",
+        "telemetry",
+        "websocket.connected",
+        "A MAVLink telemetry client connected and mission flight started.",
+        mission_id=mission_id,
+        protocol="mavlink_v2",
+        aircraft_count=len(swarm.uavs),
+        telemetry_interval_seconds=TELEMETRY_TICK_S,
+        connected_clients=state.mission_ws_clients.get(mission_id, 0),
+    )
 
     try:
         tick = 0
@@ -770,7 +791,15 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
             # aynı temizliği yapıyor zaten — bu sadece o temizliği GECİKMESİZ
             # tetikleyen temiz bir yol).
             if swarm.is_finished:
-                print(f"[SOKET] {mission_id} hedefe vardi — WS temiz kapatiliyor.")
+                log_event(
+                    "INFO",
+                    "telemetry",
+                    "websocket.mission_completed",
+                    "The mission reached its destination; the telemetry socket is closing cleanly.",
+                    mission_id=mission_id,
+                    protocol="mavlink_v2",
+                    close_code=1000,
+                )
                 await websocket.close(code=1000, reason="mission_completed")
                 break
 
@@ -781,8 +810,16 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
             else:
                 next_tick_at = time.perf_counter()
 
-    except WebSocketDisconnect:
-        print(f"[SOKET] {mission_id} istemcisi ayrildi.")
+    except WebSocketDisconnect as disconnect:
+        log_event(
+            "INFO",
+            "telemetry",
+            "websocket.disconnected",
+            "A MAVLink telemetry client disconnected.",
+            mission_id=mission_id,
+            protocol="mavlink_v2",
+            close_code=disconnect.code,
+        )
     finally:
         # Öksüz temizliği ayrılma NEDENİNDEN bağımsız işlemeli — normal
         # disconnect da beklenmedik bir send hatası da sayacı düşürmeli,
@@ -797,10 +834,20 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
         await websocket.close(code=1008)
         return
 
-    print(f"[SOKET] JSON istemcisi {mission_id} icin baglandi. Ucus basliyor!")
     swarm = state.active_missions[mission_id]
     swarm.start_flight()
     _ws_client_attached(mission_id)
+    log_event(
+        "INFO",
+        "telemetry",
+        "websocket.connected",
+        "A JSON telemetry client connected and mission flight started.",
+        mission_id=mission_id,
+        protocol="json",
+        aircraft_count=len(swarm.uavs),
+        telemetry_interval_seconds=TELEMETRY_TICK_S,
+        connected_clients=state.mission_ws_clients.get(mission_id, 0),
+    )
 
     try:
         next_tick_at = time.perf_counter()
@@ -819,7 +866,15 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
                 await asyncio.sleep(sleep_for)
             else:
                 next_tick_at = time.perf_counter()
-    except WebSocketDisconnect:
-        print(f"[SOKET] JSON {mission_id} istemcisi ayrildi.")
+    except WebSocketDisconnect as disconnect:
+        log_event(
+            "INFO",
+            "telemetry",
+            "websocket.disconnected",
+            "A JSON telemetry client disconnected.",
+            mission_id=mission_id,
+            protocol="json",
+            close_code=disconnect.code,
+        )
     finally:
         _ws_client_detached(mission_id)

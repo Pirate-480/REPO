@@ -4,6 +4,7 @@ import asyncio
 import math
 import time
 
+from console_logging import log_event
 import state
 
 
@@ -41,7 +42,15 @@ def cleanup_orphaned_missions(now: float | None = None) -> list[str]:
         state.mission_packet_log.pop(mission_id, None)
         state.mission_command_log.pop(mission_id, None)
         removed.append(mission_id)
-        print(f"[TEMIZLIK] Oksuz mission {mission_id} kaldirildi (istemcisiz {state.MISSION_ORPHAN_GRACE_S:.0f}s).")
+        log_event(
+            "INFO",
+            "simulation",
+            "orphaned_mission.removed",
+            "An orphaned mission and its large runtime buffers were removed.",
+            mission_id=mission_id,
+            disconnected_seconds=round(now - orphaned_at, 3),
+            grace_period_seconds=state.MISSION_ORPHAN_GRACE_S,
+        )
     return removed
 
 
@@ -116,7 +125,14 @@ async def simulation_loop():
             try:
                 cleanup_orphaned_missions()
             except Exception as error:
-                print(f"[HATA] Oksuz mission temizligi basarisiz (atlandi): {error}")
+                log_event(
+                    "ERROR",
+                    "simulation",
+                    "orphan_cleanup.failed",
+                    "Orphaned mission cleanup failed while the simulation was paused; this cycle was skipped.",
+                    simulation_paused=True,
+                    error=error,
+                )
         failed_missions.intersection_update(state.active_missions)
         if state.sim_clock["paused"] or elapsed <= 0.0:
             # Duraklatma "telemetri kesintisi" DEĞİLDİR — last_ok_update_ts
@@ -144,22 +160,49 @@ async def simulation_loop():
             try:
                 for _ in range(steps):
                     swarm.update(h)
-            except Exception as e:
+            except Exception as error:
                 failed_missions.add(mission_id)
-                state.mission_statuses[mission_id] = f"FAILED: simulation update: {e}"
+                state.mission_statuses[mission_id] = f"FAILED: simulation update: {error}"
                 state.mission_orphaned_at.setdefault(mission_id, time.time())
-                print(f"[HATA] Mission {mission_id} güncellemesi başarısız — SADECE bu mission durduruldu: {e}")
+                log_event(
+                    "ERROR",
+                    "simulation",
+                    "mission_update.failed",
+                    "Mission simulation update failed; only this mission was stopped.",
+                    mission_id=mission_id,
+                    simulation_dt_seconds=h,
+                    error=error,
+                )
         try:
             _mark_arrived_missions()
-        except Exception as e:
-            print(f"[HATA] Varis tespiti basarisiz (atlandi): {e}")
+        except Exception as error:
+            log_event(
+                "ERROR",
+                "simulation",
+                "arrival_detection.failed",
+                "Mission arrival detection failed; this cycle was skipped.",
+                error=error,
+            )
         try:
             _advance_command_log()
-        except Exception as e:
-            print(f"[HATA] Komut gecmisi ilerletme basarisiz (atlandi): {e}")
+        except Exception as error:
+            log_event(
+                "ERROR",
+                "simulation",
+                "command_history_update.failed",
+                "Command-history progression failed; this cycle was skipped.",
+                error=error,
+            )
         try:
             cleanup_orphaned_missions()
-        except Exception as e:
+        except Exception as error:
             # Temizlik asla ana simülasyonu düşürmesin — bir sonraki tick'te
             # yeniden denenir.
-            print(f"[HATA] Oksuz mission temizligi basarisiz (atlandi): {e}")
+            log_event(
+                "ERROR",
+                "simulation",
+                "orphan_cleanup.failed",
+                "Orphaned mission cleanup failed; this cycle was skipped.",
+                simulation_paused=False,
+                error=error,
+            )

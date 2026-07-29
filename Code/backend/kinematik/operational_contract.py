@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field
 
 MutationType = Literal[
     "bootstrap",
+    "workspace.replace",
     "fleet.replace",
     "drawings.replace",
     "aircraft.replace",

@@ -26,6 +26,7 @@ import { TRAIL_CAPACITY, TRAIL_MAX_AGE_MS, TRAIL_MAX_DISTANCE_M } from "../engin
 import { IDLE_TASK, makeAircraftName, makeTailNumber } from "../services/TelemetryData.js";
 import { STALE_TIMEOUT_MS } from "./telemetryTypes.js";
 import { TRAIL_RESET_JUMP_METERS } from "./proxyConfig.js";
+import { createConsoleLogger } from "./consoleLogger.js";
 
 // DroneStateManager.js writes drone.altitude in METERS (message.alt / 1000) —
 // the frontend's own meters->feet conversion (useBackendTelemetryEngine.js)
@@ -35,6 +36,7 @@ import { TRAIL_RESET_JUMP_METERS } from "./proxyConfig.js";
 // package (see Code/proxy's own package.json) with no reach into the
 // frontend's engine/units.js.
 const FEET_PER_METER = 3.280839895;
+const logger = createConsoleLogger("proxy", "telemetry_reconciliation");
 
 // Geriye dönük uyumluluk için burada da yeniden dışa aktarılır (mevcut
 // testler/tüketiciler `telemetryReconciler.js`'den import ediyor) — tek
@@ -193,7 +195,14 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
 
   for (const drone of droneStates) {
     if (!isValidDroneState(drone)) {
-      console.warn("Geçersiz telemetri kaydı atlandı:", drone);
+      logger.warning(
+        "record.invalid",
+        "An invalid telemetry record was skipped.",
+        {
+          aircraftId: drone?.aircraftId ?? null,
+          record: drone,
+        },
+      );
       continue;
     }
     // fuel/battery — ikisi de GERÇEK backend verisi (kinematik/mavlink_codec.py#

@@ -14,9 +14,11 @@
 
 import { isRegionFilterEnabled, rectangleAllowedByFilter } from "./regionFilter.js";
 import { AIRPORTS_CONFIG } from "../config/index.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
 
 const AIRPORTS_CSV_URL = "assets/airports.csv";
 const AIRPORT_TILE_ROOT = import.meta.env?.VITE_AIRPORT_TILE_URL?.trim() || AIRPORTS_CONFIG.tileRootUrlDefault;
+const logger = createConsoleLogger("frontend", "airport_data");
 // The airport tile pyramid only goes to zoom 4 (see
 // airportTileZoomForCameraHeight below), so the total possible tile count
 // across the whole globe at every level is fixed: summing 2^(2z+1) tiles
@@ -202,7 +204,15 @@ async function loadAirportManifest() {
         return manifest;
       })
       .catch(error => {
-        console.warn("Tiled airport catalogue unavailable; using the real CSV fallback.", error);
+        logger.warning(
+          "tile_catalog.fallback",
+          "The tiled airport catalog is unavailable; the CSV catalog will be used.",
+          {
+            manifestUrl: `${AIRPORT_TILE_ROOT}/manifest.json`,
+            fallbackUrl: AIRPORTS_CSV_URL,
+            error,
+          },
+        );
         return null;
       });
   }
@@ -309,7 +319,11 @@ export async function loadAirports() {
       return cachedAirports;
     })
     .catch(err => {
-      console.warn(`Airport data unavailable ("${AIRPORTS_CSV_URL}") — airport layer will be empty.`, err);
+      logger.warning(
+        "csv_catalog.unavailable",
+        "The airport catalog is unavailable; the airport layer will be empty.",
+        { catalogUrl: AIRPORTS_CSV_URL, error: err },
+      );
       cachedAirports = [];
       return cachedAirports;
     })

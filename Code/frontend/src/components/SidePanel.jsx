@@ -19,6 +19,7 @@ import { UI_CONFIG } from "../config/index.js";
 import DisclosureSection from "./DisclosureSection.jsx";
 import RegionFilterPicker from "./RegionFilterPicker.jsx";
 import Icon from "./icons/Icon.jsx";
+import FleetBulkControls from "./FleetBulkControls.jsx";
 
 // Raw tile-pyramid zoom levels (0-20) mean nothing to an operator who isn't
 // fluent in Cesium/slippy-map internals — this maps the HUD CFG zoom ceiling
@@ -218,8 +219,9 @@ export default function SidePanel({
   onSelectAircraft = () => {},
   selectedIds = new Set(),
   onToggleAircraftSelection = () => {},
-  onBulkUpdateSelected = () => {},
-  onBulkDeleteSelected = () => {},
+  onBulkUpdateFleet = () => {},
+  onBulkDeleteFleet = () => {},
+  onAllocateAircraftSystemIds = () => {},
   safetyRules = {},
   onSafetyRulesChange = () => {},
 }) {
@@ -886,8 +888,9 @@ export default function SidePanel({
               onEditZone={onEditZoneFleet ?? onEditZone}
               selectedIds={selectedIds}
               onToggleAircraftSelection={onToggleAircraftSelection}
-              onBulkUpdateSelected={onBulkUpdateSelected}
-              onBulkDeleteSelected={onBulkDeleteSelected}
+              onBulkUpdateFleet={onBulkUpdateFleet}
+              onBulkDeleteFleet={onBulkDeleteFleet}
+              onAllocateAircraftSystemIds={onAllocateAircraftSystemIds}
               safetyRules={safetyRules}
               onSafetyRulesChange={onSafetyRulesChange}
             />
@@ -2051,15 +2054,18 @@ function FleetHubSection({
   history = [], onSaveFleet = () => {}, onLoadFleet = () => {},
   onImportAircraftJSON = () => {}, onDownloadAircraftTemplate = () => {},
   selectedIds = new Set(), onToggleAircraftSelection = () => {},
-  onBulkUpdateSelected = () => {}, onBulkDeleteSelected = () => {},
+  onBulkUpdateFleet = () => {}, onBulkDeleteFleet = () => {}, onAllocateAircraftSystemIds = () => {},
   safetyRules = {}, onSafetyRulesChange = () => {},
 }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [sortMode, setSortMode] = useState("NAME");
-  const [bulkGcsId, setBulkGcsId] = useState("");
-  const [bulkStartZoneId, setBulkStartZoneId] = useState("");
-  const [deleteArmed, setDeleteArmed] = useState(false);
+  const [managementSelection, setManagementSelection] = useState({
+    AIRCRAFT: new Set(),
+    SWARMS: new Set(),
+    GCS: new Set(),
+    START_ZONES: new Set(),
+  });
   const [viewMode, setViewMode] = useState(loadFleetViewMode);
   const [activeTab, setActiveTab] = useState("AIRCRAFT");
   const q = query.trim().toLowerCase();
@@ -2086,6 +2092,48 @@ function FleetHubSection({
   const conflictCount = validation.conflicts.length;
   const subjectSeverity = id => validation.severityBySubjectId[id] ?? null;
   const showPage = page => viewMode === "SINGLE" || activeTab === page;
+  const allIdsByType = {
+    AIRCRAFT: acs.flatMap(aircraft => aircraft.fleetEntityId ? [aircraft.fleetEntityId] : []),
+    SWARMS: swarmEntities.map(swarm => swarm.id),
+    GCS: stations.map(station => station.id),
+    START_ZONES: startZones.map(zone => zone.id),
+  };
+  const filteredIdsByType = {
+    AIRCRAFT: filteredAircraft.flatMap(aircraft => aircraft.fleetEntityId ? [aircraft.fleetEntityId] : []),
+    SWARMS: filteredSwarms.map(swarm => swarm.id),
+    GCS: filteredGcs.map(station => station.id),
+    START_ZONES: filteredStartZones.map(zone => zone.id),
+  };
+  const managementSelectedByType = Object.fromEntries(Object.entries(allIdsByType).map(([entityType, ids]) => {
+    const validIds = new Set(ids);
+    return [entityType, new Set([...managementSelection[entityType]].filter(id => validIds.has(id)))];
+  }));
+  const selectedForManagement = entityType => managementSelectedByType[entityType];
+  const replaceManagementSelection = (entityType, ids) => {
+    setManagementSelection(current => ({ ...current, [entityType]: new Set(ids) }));
+  };
+  const toggleManagementSelection = (entityType, id) => {
+    setManagementSelection(current => {
+      const next = new Set(current[entityType]);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return { ...current, [entityType]: next };
+    });
+  };
+  const bulkControlProps = entityType => ({
+    entityType,
+    selectedIds: selectedForManagement(entityType),
+    filteredIds: filteredIdsByType[entityType],
+    allIds: allIdsByType[entityType],
+    stations,
+    startZones,
+    swarms: swarmEntities.map(swarm => ({ ...swarm, numericId: parseFleetNumericId(swarm.id) })),
+    onSelectFiltered: () => replaceManagementSelection(entityType, filteredIdsByType[entityType]),
+    onSelectAll: () => replaceManagementSelection(entityType, allIdsByType[entityType]),
+    onClearSelection: () => replaceManagementSelection(entityType, []),
+    onApply: onBulkUpdateFleet,
+    onDelete: onBulkDeleteFleet,
+    onAllocateSystemIds: onAllocateAircraftSystemIds,
+  });
 
   useEffect(() => {
     try {
@@ -2148,41 +2196,6 @@ function FleetHubSection({
 
       <div className="sidebar-popup__divider"/>
 
-      {selCount > 0 && showPage("AIRCRAFT") && (
-        <DisclosureSection title={`Bulk Operations (${selCount})`} defaultOpen>
-          <div className="fleet-bulk-grid">
-            <select value={bulkGcsId} onChange={event => setBulkGcsId(event.target.value)} aria-label="Bulk GCS assignment">
-              <option value="">Choose GCS</option>
-              <option value="__CLEAR__">Remove GCS assignment</option>
-              {stations.map(station => <option key={station.id} value={station.id}>{station.properties.callsign || station.properties.name || station.id}</option>)}
-            </select>
-            <button type="button" className="cmd-btn ghost" disabled={!bulkGcsId} onClick={() => onBulkUpdateSelected({ assignedGcsId: bulkGcsId === "__CLEAR__" ? null : bulkGcsId })}>Apply GCS</button>
-            <select value={bulkStartZoneId} onChange={event => setBulkStartZoneId(event.target.value)} aria-label="Bulk Staging Zone assignment">
-              <option value="">Choose Staging Zone</option>
-              <option value="__CLEAR__">Remove staging assignment</option>
-              {startZones.map(zone => <option key={zone.id} value={zone.id}>{zone.properties.name || zone.id}</option>)}
-            </select>
-            <button type="button" className="cmd-btn ghost" disabled={!bulkStartZoneId} onClick={() => onBulkUpdateSelected({ assignedStartZoneId: bulkStartZoneId === "__CLEAR__" ? null : bulkStartZoneId })}>Apply Staging</button>
-            <button type="button" className="cmd-btn ghost" onClick={() => onBulkUpdateSelected({ enabled: true })}>Enable</button>
-            <button type="button" className="cmd-btn ghost" onClick={() => onBulkUpdateSelected({ enabled: false })}>Disable</button>
-            <button
-              type="button"
-              className={`cmd-btn ${deleteArmed ? "danger" : "ghost"}`}
-              onClick={() => {
-                if (!deleteArmed) {
-                  setDeleteArmed(true);
-                  return;
-                }
-                onBulkDeleteSelected();
-                setDeleteArmed(false);
-              }}
-            >
-              {deleteArmed ? "Confirm Delete Configs" : "Delete Configs"}
-            </button>
-          </div>
-        </DisclosureSection>
-      )}
-
       {showPage("SAFETY") && <DisclosureSection title="Safety Rules" defaultOpen={viewMode === "TABBED"}>
         <div className="fleet-safety-grid">
           {[
@@ -2213,6 +2226,7 @@ function FleetHubSection({
           </button>
         </>}
       >
+        <FleetBulkControls {...bulkControlProps("AIRCRAFT")}/>
         {filteredAircraft.length === 0 && <div className="flyout-empty">No aircraft configured or connected.</div>}
         {filteredAircraft.map(ac => {
           const meta = FLEET_STATUS_META[ac.fleetStatus] || FLEET_STATUS_META.UNCONFIGURED;
@@ -2221,14 +2235,20 @@ function FleetHubSection({
               title={ac.name}
               meta={`${meta.label}${ac.swarmId != null ? ` · SWARM-${ac.swarmId}` : ""}${ac.assignedGcsId ? " · GCS-assigned" : ""}`}
               severity={subjectSeverity(ac.fleetEntityId ?? ac.id)}
-              selected={selectedIds.has(ac.id)}
+              selected={ac.fleetEntityId ? selectedForManagement("AIRCRAFT").has(ac.fleetEntityId) : false}
               onClick={() => {
                 onSelectAircraft(ac.id);
                 if (ac.currentCoords) onGoToLocation(ac.currentCoords);
                 onEditAircraft(ac.id);
               }}
               actions={[
-                { icon: "check", active: selectedIds.has(ac.id), title: selectedIds.has(ac.id) ? "Remove from selection" : "Add to selection", onClick: () => onToggleAircraftSelection(ac.id) },
+                ac.fleetEntityId && {
+                  icon: "settings",
+                  active: selectedForManagement("AIRCRAFT").has(ac.fleetEntityId),
+                  title: selectedForManagement("AIRCRAFT").has(ac.fleetEntityId) ? "Remove from Fleet management selection" : "Add to Fleet management selection",
+                  onClick: () => toggleManagementSelection("AIRCRAFT", ac.fleetEntityId),
+                },
+                { icon: "check", active: selectedIds.has(ac.id), title: selectedIds.has(ac.id) ? "Remove from flight selection" : "Add to flight selection", onClick: () => onToggleAircraftSelection(ac.id) },
                 ac.currentCoords && { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(ac.currentCoords) },
               ].filter(Boolean)}
             />
@@ -2241,6 +2261,7 @@ function FleetHubSection({
         onCreate={selCount >= 2 ? onOpenSwarmCreate : null}
         createTitle={selCount >= 2 ? "Create swarm from selection" : "Select 2+ aircraft on the map first"}
       >
+        <FleetBulkControls {...bulkControlProps("SWARMS")}/>
         {filteredSwarms.length === 0 && <div className="flyout-empty">No swarms. Select 2+ aircraft on the map, then Create Swarm.</div>}
         {filteredSwarms.map(s => {
           const numericId = parseFleetNumericId(s.id);
@@ -2250,7 +2271,14 @@ function FleetHubSection({
               title={s.properties.name || `SWARM-${numericId}`}
               meta={`${memberCount} aircraft${s.properties.leaderId != null ? " · has leader" : " · no leader"}`}
               severity={subjectSeverity(s.id)}
+              selected={selectedForManagement("SWARMS").has(s.id)}
               onClick={() => onInspectSwarm(numericId)}
+              actions={[{
+                icon: "settings",
+                active: selectedForManagement("SWARMS").has(s.id),
+                title: selectedForManagement("SWARMS").has(s.id) ? "Remove from Fleet management selection" : "Add to Fleet management selection",
+                onClick: () => toggleManagementSelection("SWARMS", s.id),
+              }]}
             />
           );
         })}
@@ -2261,14 +2289,22 @@ function FleetHubSection({
         onCreate={onToggleGcsDraw}
         createTitle="Click a point on the map to place a GCS"
       >
+        <FleetBulkControls {...bulkControlProps("GCS")}/>
         {filteredGcs.length === 0 && <div className="flyout-empty">No GCS locations placed yet.</div>}
         {filteredGcs.map(g => (
           <AssetRow key={g.id}
             title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
             meta={`${g.properties.operationalState || "ACTIVE"} · ${g.properties.designation || "PRIMARY"}`}
             severity={subjectSeverity(g.id)}
+            selected={selectedForManagement("GCS").has(g.id)}
             onClick={() => { onGoToLocation(g.position); onEditGcs(g.id); }}
             onDelete={() => onRemoveGcs(g.id)}
+            actions={[{
+              icon: "settings",
+              active: selectedForManagement("GCS").has(g.id),
+              title: selectedForManagement("GCS").has(g.id) ? "Remove from Fleet management selection" : "Add to Fleet management selection",
+              onClick: () => toggleManagementSelection("GCS", g.id),
+            }]}
           />
         ))}
       </FleetHubSubsection>}
@@ -2278,6 +2314,7 @@ function FleetHubSection({
         onCreate={onToggleStartZoneDraw}
         createTitle="Draw a Staging Zone on the map"
       >
+        <FleetBulkControls {...bulkControlProps("START_ZONES")}/>
         {filteredStartZones.length === 0 && <div className="flyout-empty">No Staging Zones drawn yet.</div>}
         {filteredStartZones.map(z => {
           const assignedCount = acs.filter(ac => ac.assignedStartZoneId === z.id).length;
@@ -2288,7 +2325,14 @@ function FleetHubSection({
               title={z.properties.name || z.id.replace("zone-", "ZONE-")}
               meta={`${assignedCount}${capacity ? `/${capacity}` : ""} aircraft assigned`}
               severity={subjectSeverity(z.id)}
+              selected={selectedForManagement("START_ZONES").has(z.id)}
               onClick={() => { onGoToLocation(z.coordinates); onEditZone(z.id); }}
+              actions={[{
+                icon: "settings",
+                active: selectedForManagement("START_ZONES").has(z.id),
+                title: selectedForManagement("START_ZONES").has(z.id) ? "Remove from Fleet management selection" : "Add to Fleet management selection",
+                onClick: () => toggleManagementSelection("START_ZONES", z.id),
+              }]}
             />
           );
         })}

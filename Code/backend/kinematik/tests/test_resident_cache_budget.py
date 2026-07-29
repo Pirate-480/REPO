@@ -1,7 +1,9 @@
+import json
 from collections import OrderedDict
 
 import numpy as np
 
+from uav.alt_disk import DiskALT
 from uav.resident import ResidentTileProvider
 
 
@@ -64,3 +66,27 @@ def test_derived_cache_hit_updates_stats_without_reallocating():
         "misses_total": 1,
         "evictions_total": 0,
     }
+
+
+def test_close_releases_resident_and_alt_memory_maps(tmp_path):
+    resident_path = tmp_path / "resident.bin"
+    resident_path.write_bytes(b"\x00" * 16)
+    alt_path = tmp_path / "alt.npy"
+    np.save(alt_path, np.zeros((4, 2), dtype=np.float32))
+    alt_manifest_path = tmp_path / "alt.manifest.json"
+    alt_manifest_path.write_text(
+        json.dumps({"n_landmarks": 2, "encoding": "float32_down"}),
+        encoding="utf-8",
+    )
+
+    provider = _provider_with_budget(1_000)
+    provider._tile_cache = {}
+    provider._mapped_file = np.memmap(resident_path, mode="r", dtype=np.uint8)
+    provider.disk_alt = DiskALT(alt_path, alt_manifest_path)
+
+    provider.close()
+
+    resident_path.unlink()
+    alt_path.unlink()
+    assert not resident_path.exists()
+    assert not alt_path.exists()

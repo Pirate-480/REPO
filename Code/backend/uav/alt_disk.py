@@ -122,6 +122,14 @@ class DiskALT:
     def n_nodes(self) -> int:
         return int(self.table.shape[0])
 
+    def close(self) -> None:
+        table = getattr(self, "table", None)
+        mmap_handle = getattr(table, "_mmap", None)
+        if mmap_handle is not None:
+            mmap_handle.close()
+        if hasattr(self, "table"):
+            del self.table
+
     def distances(self, gids: np.ndarray) -> np.ndarray:
         """Global dugum id'leri icin float64, conservatively decoded mesafeler."""
         rows = self.table[gids, :]

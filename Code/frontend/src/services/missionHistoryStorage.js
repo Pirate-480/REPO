@@ -1,4 +1,5 @@
 import { HISTORY_CONFIG } from "../config/index.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
 
 const DATABASE_NAME = "gcs-mission-history";
 const DATABASE_VERSION = 1;
@@ -7,6 +8,7 @@ export const MAX_STORED_RECORDS = HISTORY_CONFIG.maxStoredRecords;
 export const MAX_PERSISTED_HISTORY_BYTES = HISTORY_CONFIG.maxPersistedHistoryBytes;
 export const MAX_PERSISTED_RECORD_BYTES = HISTORY_CONFIG.maxPersistedRecordBytes;
 const SAVE_DEBOUNCE_MS = HISTORY_CONFIG.saveDebounceMs;
+const logger = createConsoleLogger("frontend", "mission_history_storage");
 
 let databasePromise = null;
 let saveTimer = null;
@@ -96,7 +98,11 @@ function flushPendingSaves() {
       await saveNow(next);
     }
   })().catch(error => {
-    console.warn("Mission history persistence failed:", error);
+    logger.warning(
+      "history_persist.failed",
+      "Mission history could not be persisted to browser storage.",
+      { pendingRecordCount: pendingRecords?.length ?? 0, error },
+    );
   }).finally(() => {
     saveInProgress = null;
     if (pendingRecords) flushPendingSaves();

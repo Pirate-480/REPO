@@ -77,4 +77,51 @@ describe("useRouteTool mission constraints", () => {
       },
     );
   });
+
+  it("deduplicates Fleet and MAVLink aliases before preliminary planning", async () => {
+    const sendRoute = vi.fn().mockResolvedValue({ ok: true });
+    const selection = {
+      selectedRef: { current: new Set(["aircraft-1", 1, 2]) },
+      clearSelection: vi.fn(),
+    };
+    const drawingStore = {
+      drawings: [],
+      add: vi.fn(),
+      update: vi.fn(),
+      remove: vi.fn(),
+    };
+    const configuredAircraft = [
+      { id: "aircraft-1", properties: { systemId: 1 } },
+      { id: "aircraft-2", properties: { systemId: 2 } },
+    ];
+    const { result } = renderHook(() => useRouteTool({
+      drawingStore,
+      interactionMode: "NORMAL",
+      toggle: vi.fn(),
+      setInteractionMode: vi.fn(),
+      engine: {
+        sendRoute,
+        fleetStore: { getByType: () => configuredAircraft },
+      },
+      selection,
+      formationRef: { current: "V" },
+      notify: vi.fn(),
+      geometryMode: "GEODESIC",
+      enforceBoundaryRules: false,
+      missionConstraints: {
+        checkpointMode: "PASS_THROUGH",
+        checkpointCaptureRadiusM: 250,
+        missionCeilingMsl: null,
+      },
+    }));
+
+    await act(async () => {
+      await result.current.sendToSelection([[40.9, 28.8], [41.0, 29.0]]);
+    });
+
+    expect(backend.planMission).toHaveBeenCalledWith(expect.objectContaining({
+      N: 2,
+      client_aircraft_ids: ["aircraft-1", "aircraft-2"],
+    }));
+  });
 });

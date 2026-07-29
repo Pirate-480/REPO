@@ -53,6 +53,12 @@ import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { validateFleetConfiguration } from "../engine/fleetValidation.js";
 import { planStartZonePlacement } from "../engine/startZonePlacement.js";
+import {
+  allocateMissingAircraftSystemIds,
+  deleteFleetRecords,
+  updateFleetRecords,
+} from "../engine/fleetBulkOperations.js";
+import { COORDINATED_MUTATION_SOURCE } from "../services/operationalMutationCoordinator.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 
@@ -575,25 +581,82 @@ export default function MapWindow() {
     return { ...placementPlan, terrainSamples };
   };
 
-  const bulkUpdateSelectedAircraft = (properties) => {
-    const updates = [...selection.selectedRef.current].map(aircraftId => {
-      const configured = engine.ensureConfiguredAircraft(aircraftId);
-      return { id: configured.id, patch: { properties } };
-    });
-    const result = fleetStore.updateMany(updates);
-    mapNotice.show(`Updated ${result.updatedCount} selected aircraft configuration${result.updatedCount === 1 ? "" : "s"}.`);
-    return result;
+  const bulkUpdateFleet = async ({ entityType, ids, properties }) => {
+    try {
+      const result = updateFleetRecords({
+        entityType,
+        ids,
+        properties,
+        fleetStore,
+        drawingStore,
+        source: COORDINATED_MUTATION_SOURCE,
+      });
+      const label = {
+        AIRCRAFT: "aircraft configuration",
+        SWARMS: "swarm",
+        GCS: "GCS",
+        START_ZONES: "staging zone",
+      }[entityType] ?? "Fleet record";
+      mapNotice.show(`Saving ${result.updatedCount} ${label}${result.updatedCount === 1 ? "" : "s"}…`);
+      const syncResult = entityType === "START_ZONES"
+        ? await operationalSync.commitDrawings()
+        : await operationalSync.commitFleet();
+      if (!syncResult.ok) {
+        mapNotice.show(`The ${label} update was not saved: ${syncResult.error ?? "backend synchronization failed."}`);
+        return { ...result, ok: false, error: syncResult.error };
+      }
+      mapNotice.show(`Updated ${result.updatedCount} ${label}${result.updatedCount === 1 ? "" : "s"}.`);
+      return { ...result, ok: true };
+    } catch (error) {
+      mapNotice.show(error instanceof Error ? error.message : "Bulk Fleet update failed.");
+      return { ok: false, updatedCount: 0, missingIds: ids, error };
+    }
   };
 
-  const bulkDeleteSelectedAircraft = () => {
-    const selected = selection.selectedRef.current;
-    const configuredIds = acs
-      .filter(aircraft => selected.has(aircraft.id) && aircraft.fleetEntityId)
-      .map(aircraft => aircraft.fleetEntityId);
-    configuredIds.forEach(fleetStore.remove);
-    selection.clearSelection();
-    mapNotice.show(`Deleted ${configuredIds.length} selected Fleet configuration${configuredIds.length === 1 ? "" : "s"}. Live telemetry remains visible if still connected.`);
-    return configuredIds.length;
+  const bulkDeleteFleet = async ({ entityType, ids }) => {
+    const result = deleteFleetRecords({
+      entityType,
+      ids,
+      fleetStore,
+      drawingStore,
+      source: COORDINATED_MUTATION_SOURCE,
+    });
+    mapNotice.show(`Deleting ${result.removedCount} record${result.removedCount === 1 ? "" : "s"}…`);
+    const syncResult = entityType === "START_ZONES"
+      ? await operationalSync.commitWorkspace()
+      : await operationalSync.commitFleet();
+    if (!syncResult.ok) {
+      mapNotice.show(`The deletion was not saved: ${syncResult.error ?? "backend synchronization failed."}`);
+      return { ...result, ok: false, error: syncResult.error };
+    }
+    if (entityType === "START_ZONES") {
+      mapNotice.show(`Deleted ${result.removedCount} staging zone${result.removedCount === 1 ? "" : "s"} and cleared ${result.relationshipUpdates} assignment${result.relationshipUpdates === 1 ? "" : "s"}.`);
+      return { ...result, ok: true };
+    }
+    const label = { AIRCRAFT: "aircraft configuration", SWARMS: "swarm", GCS: "GCS" }[entityType] ?? "Fleet record";
+    const retainedMessage = entityType === "AIRCRAFT"
+      ? " Connected telemetry remains visible."
+      : ` Related aircraft and ${entityType === "SWARMS" ? "their configurations" : "swarms"} were retained.`;
+    mapNotice.show(`Deleted ${result.removedCount} ${label}${result.removedCount === 1 ? "" : "s"}.${retainedMessage}`);
+    return { ...result, ok: true };
+  };
+
+  const allocateAircraftSystemIds = async (ids) => {
+    const result = allocateMissingAircraftSystemIds({
+      ids,
+      fleetStore,
+      source: COORDINATED_MUTATION_SOURCE,
+    });
+    mapNotice.show(`Saving ${result.updatedCount} MAVLink system ID allocation${result.updatedCount === 1 ? "" : "s"}…`);
+    const syncResult = await operationalSync.commitFleet();
+    if (!syncResult.ok) {
+      mapNotice.show(`The system ID allocation was not saved: ${syncResult.error ?? "backend synchronization failed."}`);
+      return { ...result, ok: false, error: syncResult.error };
+    }
+    mapNotice.show(result.unavailableCount > 0
+      ? `Allocated ${result.updatedCount} MAVLink system ID${result.updatedCount === 1 ? "" : "s"}; ${result.unavailableCount} aircraft remain unassigned because the 1-255 range is exhausted.`
+      : `Allocated ${result.updatedCount} MAVLink system ID${result.updatedCount === 1 ? "" : "s"}.`);
+    return { ...result, ok: true };
   };
 
   // Edit Review Mode (HUD CFG → Editing) — see useDraftEditSession.js. When
@@ -1242,8 +1305,9 @@ export default function MapWindow() {
         onSelectAircraft={selection.selectAircraft}
         selectedIds={selection.selectedIds}
         onToggleAircraftSelection={selection.toggleAircraft}
-        onBulkUpdateSelected={bulkUpdateSelectedAircraft}
-        onBulkDeleteSelected={bulkDeleteSelectedAircraft}
+        onBulkUpdateFleet={bulkUpdateFleet}
+        onBulkDeleteFleet={bulkDeleteFleet}
+        onAllocateAircraftSystemIds={allocateAircraftSystemIds}
         safetyRules={fleetStore.safetyRules}
         onSafetyRulesChange={fleetStore.updateSafetyRules}
         expanderOpen={expanderOpen}
@@ -2023,9 +2087,7 @@ export default function MapWindow() {
       {fleetFileIO.lastImport && (
         <div className="error-toast error-toast--info">
           <span className="error-toast__msg">
-            Imported {fleetFileIO.lastImport.importedCount} Fleet entities
-            {fleetFileIO.lastImport.drawingCount != null ? ` and ${fleetFileIO.lastImport.drawingCount} map drawings` : ""}
-            {` from ${fleetFileIO.lastImport.fileName}`}
+            {fleetFileIO.lastImport.message}
           </span>
           <button className="error-toast__close" onClick={fleetFileIO.clearLastImport}>CLOSE</button>
         </div>

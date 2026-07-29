@@ -265,6 +265,10 @@ class ResidentTileProvider:
         self._derived_cache.clear()
         self._derived_cache_bytes = 0
         self._tile_cache.clear()
+        disk_alt = getattr(self, "disk_alt", None)
+        if disk_alt is not None:
+            disk_alt.close()
+            del self.disk_alt
         for attribute in (
             "_zero_edge_masks",
             "_zone_edge_mask_cache",

@@ -1,3 +1,4 @@
+import json
 from pathlib import Path
 from uuid import uuid4
 
@@ -29,6 +30,22 @@ def mutation(expected_revision: int, mutation_type: str, payload: dict, command_
     }
 
 
+def test_open_and_close_report_the_active_operational_database(tmp_path, capsys):
+    database_path = tmp_path / "operational.db"
+
+    instance = OperationalStore(database_path)
+    open_output = capsys.readouterr().out
+    instance.close()
+    close_output = capsys.readouterr().out
+
+    assert " | INFO     | backend | database | connection.opened | " in open_output
+    assert 'role="operational_state"' in open_output
+    assert f"path={json.dumps(str(database_path))}" in open_output
+    assert 'journal_mode="WAL"' in open_output
+    assert " | INFO     | backend | database | connection.closed | " in close_output
+    assert f"path={json.dumps(str(database_path))}" in close_output
+
+
 def test_state_survives_database_reopen(tmp_path):
     database_path = tmp_path / "operational.db"
     first = OperationalStore(database_path)
@@ -48,6 +65,31 @@ def test_state_survives_database_reopen(tmp_path):
 
     assert snapshot["revision"] == 1
     assert snapshot["state"]["fleet"]["entities"][0]["id"] == "aircraft-1"
+
+
+def test_workspace_replace_atomically_updates_fleet_and_drawings(store):
+    fleet = {
+        "version": 3,
+        "entities": [{"id": "gcs-1", "type": "gcs"}],
+        "history": [],
+        "safetyRules": {},
+    }
+    drawings = [{
+        "id": "staging-1",
+        "type": "zone",
+        "coordinates": [[41.0, 29.0], [41.1, 29.0], [41.0, 29.1]],
+    }]
+
+    event = store.mutate(mutation(0, "workspace.replace", {
+        "fleet": fleet,
+        "drawings": drawings,
+    }))
+
+    assert event["domain"] == "workspace"
+    assert event["state"]["fleet"] == fleet
+    assert event["state"]["drawings"] == drawings
+    assert store.snapshot("test")["state"]["fleet"] == fleet
+    assert store.snapshot("test")["state"]["drawings"] == drawings
 
 
 def test_stale_mutation_is_rejected_without_overwriting_state(store):

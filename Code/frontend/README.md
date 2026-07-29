@@ -9,17 +9,19 @@ npm install
 npm run dev
 ```
 
-Optional runtime configuration:
+Recommended local kinematik-backend configuration:
 
 ```dotenv
-VITE_TELEMETRY_WS_URL=ws://127.0.0.1:8765
-VITE_MAVLINK_COMMANDS_ENABLED=false
-VITE_TRAIL_POINT_LIMIT=600
+VITE_TELEMETRY_ENGINE=backend
+VITE_BACKEND_API_URL=http://127.0.0.1:8000
+VITE_BACKEND_WS_URL=ws://127.0.0.1:8000
 ```
 
-The telemetry endpoint must carry complete MAVLink byte frames. MAVLink 2 is preferred and MAVLink 1 is accepted as a fallback. The decoder validates frame CRCs and supports the minimal, common, and ArduPilotMega dialects included with `mavlink-mappings`.
+Place these values in `.env.local` and restart the Vite process. The URL overrides can be omitted when the backend runs on its default local address.
 
-Command controls remain visible when no acknowledged command transport is configured. In that state they are disabled with an explicit reason and never mutate aircraft locally. A real command implementation must use vehicle acknowledgements before the corresponding capability is enabled.
+When `VITE_TELEMETRY_ENGINE` is unset, the frontend instead uses its MAVLink WebSocket engine. In that mode `VITE_TELEMETRY_WS_URL` must point to `Code/gateway` or another MAVLink-over-WebSocket bridge, and `VITE_MAVLINK_COMMANDS_ENABLED=true` explicitly authorizes acknowledged commands. The telemetry endpoint must carry complete MAVLink byte frames. MAVLink 2 is preferred and MAVLink 1 is accepted as a fallback. The decoder validates frame CRCs and supports the minimal, common, and ArduPilotMega dialects included with `mavlink-mappings`.
+
+In MAVLink gateway mode, command controls remain visible when no acknowledged command transport is configured. In that state they are disabled with an explicit reason and never mutate aircraft locally. Backend mode uses the planning API and mission WebSocket instead, so it does not use the MAVLink command-authorization flag.
 
 ## Geodesy
 

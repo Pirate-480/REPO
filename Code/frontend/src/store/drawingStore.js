@@ -94,7 +94,7 @@ export function createDrawingStore(initial, options = {}) {
   };
   const nextId = (type) => { counter += 1; return `${type}-${counter}`; };
 
-  const recordAudit = (action, entityType, entityId, previousValue, newValue) => {
+  const recordAudit = (action, entityType, entityId, previousValue, newValue, detail = {}) => {
     const timestamp = Date.now();
     history.push({
       id: `DRAWING-${timestamp}-${++auditSequence}`,
@@ -106,6 +106,7 @@ export function createDrawingStore(initial, options = {}) {
       entityId,
       previousValue,
       newValue,
+      ...detail,
     });
     if (history.length > MAX_DRAWING_AUDIT_EVENTS) history.splice(0, history.length - MAX_DRAWING_AUDIT_EVENTS);
   };
@@ -127,6 +128,29 @@ export function createDrawingStore(initial, options = {}) {
     notify();
   };
 
+  const updateMany = (updates, options = {}) => {
+    const patchesById = new Map((updates ?? [])
+      .filter(batchUpdate => batchUpdate?.id && batchUpdate.patch)
+      .map(batchUpdate => [batchUpdate.id, batchUpdate.patch]));
+    if (patchesById.size === 0) return { updatedCount: 0, missingIds: [] };
+    const previousById = new Map();
+    const nextDrawings = drawings.map(drawing => {
+      const patch = patchesById.get(drawing.id);
+      if (!patch) return drawing;
+      previousById.set(drawing.id, drawing);
+      return { ...drawing, ...patch, properties: { ...drawing.properties, ...patch.properties } };
+    });
+    const missingIds = [...patchesById.keys()].filter(id => !previousById.has(id));
+    if (previousById.size === 0) return { updatedCount: 0, missingIds };
+    drawings = nextDrawings;
+    recordAudit("BULK_UPDATED", "mixed", "bulk", null, { count: previousById.size }, { batch: true });
+    notify(options.source ?? "local");
+    return {
+      updatedCount: previousById.size,
+      missingIds,
+    };
+  };
+
   const remove = (id) => {
     const removed = drawings.find(d => d.id === id);
     drawings = drawings.filter(d => d.id !== id);
@@ -134,12 +158,34 @@ export function createDrawingStore(initial, options = {}) {
     notify();
   };
 
+  const removeMany = (ids, options = {}) => {
+    const requestedIds = [...new Set(ids ?? [])];
+    if (requestedIds.length === 0) return { removedCount: 0, removedIds: [], missingIds: [] };
+    const requestedSet = new Set(requestedIds);
+    const removed = drawings.filter(drawing => requestedSet.has(drawing.id));
+    const removedIds = removed.map(drawing => drawing.id);
+    const removedSet = new Set(removedIds);
+    if (removed.length > 0) {
+      drawings = drawings.filter(drawing => !requestedSet.has(drawing.id));
+      recordAudit("BULK_DELETED", "mixed", "bulk", {
+        count: removed.length,
+        ids: removedIds,
+      }, null, { batch: true });
+      notify(options.source ?? "local");
+    }
+    return {
+      removedCount: removed.length,
+      removedIds,
+      missingIds: requestedIds.filter(id => !removedSet.has(id)),
+    };
+  };
+
   // type verilmezse tüm çizimleri temizler (örn. Yükle öncesi sıfırlama)
-  const clear = (type) => {
-    const cleared = type ? drawings.filter(d => d.type === type) : drawings;
-    drawings = type ? drawings.filter(d => d.type !== type) : [];
-    cleared.forEach(d => recordAudit("DELETED", d.type, d.id, d, null));
-    notify();
+  const clear = (type, options = {}) => {
+    return removeMany(
+      (type ? drawings.filter(drawing => drawing.type === type) : drawings).map(drawing => drawing.id),
+      options,
+    );
   };
 
   const getAll = () => drawings;
@@ -183,7 +229,7 @@ export function createDrawingStore(initial, options = {}) {
   };
 
   return {
-    add, update, remove, clear, getAll, getByType, getHistory, subscribe,
+    add, update, updateMany, remove, removeMany, clear, getAll, getByType, getHistory, subscribe,
     toJSON, validateJSON, loadJSON, replaceFromAuthority,
   };
 }

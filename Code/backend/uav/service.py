@@ -22,6 +22,7 @@ from dataclasses import replace
 import numpy as np
 from shapely.geometry import LineString
 
+from console_logging import log_event
 from .attach import attach_endpoints, build_kdtree
 from .config import PlannerConfig
 from .energy import edge_costs
@@ -548,7 +549,16 @@ class PlannerService:
                         guide_points=guide_points, cfg=cfg,
                     )
                 except Exception as exc:  # v4 fallback sarti: SESSIZ degil, loglu
-                    print(f"[UAV] tile-native yol basarisiz ({type(exc).__name__}: {exc}) — merged'e dusuluyor")
+                    log_event(
+                        "WARNING",
+                        "routing",
+                        "tile_native.fallback",
+                        "Tile-native routing failed; the planner is falling back to the merged graph path.",
+                        start=start,
+                        goal=goal,
+                        corridor_width_m=corridor_width,
+                        error=exc,
+                    )
                     tn_result = None
             if tn_result is not None:
                 pts, cost, expanded = tn_result

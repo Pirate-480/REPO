@@ -20,10 +20,11 @@ Ortam degiskenleri:
                     .parent YOK).
   UAV_STORE        — lazy CSR store yolu (vars: <UAV_ROOT>/uav_turkey_lazy.db)
   UAV_DEM_DIR      — Copernicus GeoTIFF klasoru (vars: <UAV_ROOT>/COP90_hh_subset_34N_43N_24E_45E)
-  UAV_PROFILE      — "turkey" (vars.), "resident_demo", ya da HERHANGI bir bolge
+  UAV_PROFILE      — "global" (vars.), "turkey" (eski tek-bolge geri donusu),
+                    "resident_demo", ya da HERHANGI bir bolge
                     id'si. "turkey" disindaki bir profil icin CRS, UAV_REGION_BBOX'tan
                     turetilir; prebuild edilmis artifact'lar varsa
-                    artifacts/<UAV_PROFILE>/ altindan otomatik yuklenir, yoksa
+                    <UAV_ARTIFACT_DIR>/<UAV_PROFILE>/ altindan otomatik yuklenir, yoksa
                     (hata VERMEDEN) SQLite + lazy-DEM yoluna dusulur — bkz.
                     scripts/prebuild_area.py.
   UAV_REGION_BBOX  — "west,south,east,north" (WGS84) — yalniz UAV_PROFILE
@@ -75,6 +76,7 @@ from uav.tileprovider import SQLiteTileProvider           # noqa: E402
 from uav.zones import NoFlyZone                           # noqa: E402
 from formation import line as line_formation              # noqa: E402
 from config import get_backend_config                      # noqa: E402 - safe here, see note above
+from console_logging import console_event_line, emit_console_line, log_event  # noqa: E402
 
 _CONFIG = get_backend_config()
 UAV_PATHS = _CONFIG.uav_paths
@@ -162,13 +164,30 @@ class LazyDEMTileProvider:
                     if (tx, ty) in have:
                         continue
                     core = (tx * T, ty * T, (tx + 1) * T, (ty + 1) * T)
-                    print(f"[UAV] tile ({tx},{ty}) DEM'den insa ediliyor (bir kez)...")
+                    log_event(
+                        "INFO",
+                        "routing",
+                        "tile_build.started",
+                        "A missing routing tile is being built from the DEM.",
+                        tile_x=tx,
+                        tile_y=ty,
+                        database_path=self.db_path,
+                        bounds_metric=core,
+                    )
                     # build_store tek tile'lik bbox ile cagrildiginda tam o
                     # tile'i insa edip ayni db'ye INSERT OR REPLACE eder.
                     build_store(
                         core, self.cfg, self.db_path,
                         terrain_fn=self.terrain_fn, origin_xy=(0.0, 0.0),
-                        progress=lambda m: print(f"[UAV] {m}"), format_version=1,
+                        progress=lambda progress_message: log_event(
+                            "INFO",
+                            "routing",
+                            "tile_build.progress",
+                            "Routing tile build progress was reported.",
+                            progress=progress_message,
+                            database_path=self.db_path,
+                        ),
+                        format_version=1,
                     )
 
     def get_tiles(self, bbox):
@@ -249,34 +268,104 @@ def _new_service() -> PlannerService:
                 from uav.alt_disk import DiskALT
                 try:
                     provider.disk_alt = DiskALT(alt_tab, alt_man)
-                    print(f"[UAV] disk-ALT: {provider.disk_alt.manifest['n_landmarks']} landmark (mmap)")
-                except Exception as e:
-                    print(f"[UAV] disk-ALT yuklenemedi ({e}) — ALT'siz devam")
+                    log_event(
+                        "INFO",
+                        "routing",
+                        "alt_landmarks.loaded",
+                        "Disk-backed ALT landmarks were memory-mapped.",
+                        planner_profile=PLANNER_PROFILE,
+                        landmark_count=provider.disk_alt.manifest["n_landmarks"],
+                        landmark_table=alt_tab,
+                    )
+                except Exception as error:
+                    log_event(
+                        "WARNING",
+                        "routing",
+                        "alt_landmarks.load_failed",
+                        "Disk-backed ALT landmarks could not be loaded; routing continues without ALT acceleration.",
+                        planner_profile=PLANNER_PROFILE,
+                        landmark_table=alt_tab,
+                        error=error,
+                    )
             else:
-                print("[UAV] disk-ALT tablosu yok — ALT'siz devam")
+                log_event(
+                    "WARNING",
+                    "routing",
+                    "alt_landmarks.unavailable",
+                    "No disk-backed ALT landmark table is available; routing continues without ALT acceleration.",
+                    planner_profile=PLANNER_PROFILE,
+                    landmark_table=alt_tab,
+                )
             precomputed_dir = UAV_PATHS.precomputed_csr_dir
             if precomputed_dir:
                 catalog = PrecomputedCSRCatalog(
                     precomputed_dir, max_open_artifacts=UAV_PATHS.precomputed_csr_max_open_artifacts,
                 )
                 provider = PrecomputedCSRProvider(catalog, provider)
-                print(f"[UAV] precomputed CSR katalog: {len(catalog.entries)} artifact")
-            print(f"[UAV] graf: resident mmap koprusu ({tk_bin.name}, "
-                  f"c_shaped={'sidecar' if tk_lb.exists() else 'yok'})")
-        except Exception as e:
-            print(f"[UAV] resident kopru acilamadi ({e}) — SQLite yoluna dusuluyor")
+                log_event(
+                    "INFO",
+                    "routing",
+                    "precomputed_csr.loaded",
+                    "The precomputed CSR artifact catalog was loaded.",
+                    planner_profile=PLANNER_PROFILE,
+                    artifact_directory=precomputed_dir,
+                    artifact_count=len(catalog.entries),
+                )
+            log_event(
+                "INFO",
+                "routing",
+                "graph_source.selected",
+                "The resident memory-mapped graph source was selected.",
+                planner_profile=PLANNER_PROFILE,
+                graph_source=tk_bin,
+                lower_bound_source="sidecar" if tk_lb.exists() else "unavailable",
+            )
+        except Exception as error:
+            log_event(
+                "WARNING",
+                "routing",
+                "resident_graph.fallback",
+                "The resident graph could not be opened; routing is falling back to SQLite.",
+                planner_profile=PLANNER_PROFILE,
+                graph_source=tk_bin,
+                fallback_database=STORE_PATH,
+                error=error,
+            )
             provider = None
     if provider is None:
-        print("[UAV] graf: SQLite + lazy DEM yolu")
+        log_event(
+            "INFO",
+            "routing",
+            "graph_source.selected",
+            "The SQLite graph with lazy DEM tile construction was selected.",
+            planner_profile=PLANNER_PROFILE,
+            database_path=STORE_PATH,
+            dem_directory=DEM_DIR,
+        )
         provider = LazyDEMTileProvider(STORE_PATH, CFG, DEM_DIR)
     # Canonical terrain mozaigi varsa runtime GeoTIFF/reproject maliyeti sifir
     # (S2 kabulu: canonical chunk'larla fark ~1e-10 m). Artifact yoksa eski
     # chunk'li DEM yolu — sessiz degil, loglu dusus.
     if CANONICAL_TERRAIN_BINARY.exists() and CANONICAL_TERRAIN_MANIFEST.exists():
-        print(f"[UAV] terrain: canonical mozaik ({CANONICAL_TERRAIN_BINARY.name})")
+        log_event(
+            "INFO",
+            "routing",
+            "terrain_source.selected",
+            "The canonical terrain mosaic was selected.",
+            planner_profile=PLANNER_PROFILE,
+            terrain_binary=CANONICAL_TERRAIN_BINARY,
+            terrain_manifest=CANONICAL_TERRAIN_MANIFEST,
+        )
         terrain_fn = make_canonical_terrain_fn(CANONICAL_TERRAIN_BINARY, CANONICAL_TERRAIN_MANIFEST)
     else:
-        print("[UAV] terrain: canonical mozaik yok — runtime DEM chunk yolu kullaniliyor")
+        log_event(
+            "WARNING",
+            "routing",
+            "terrain_source.fallback",
+            "The canonical terrain mosaic is unavailable; runtime DEM chunks will be used.",
+            planner_profile=PLANNER_PROFILE,
+            dem_directory=DEM_DIR,
+        )
         terrain_fn = make_dem_terrain_fn(DEM_DIR, CFG)
     return PlannerService(provider, terrain_fn, CFG)
 
@@ -311,22 +400,78 @@ def _new_generic_region_service() -> PlannerService:
                 from uav.alt_disk import DiskALT
                 try:
                     provider.disk_alt = DiskALT(alt_tab, alt_man)
-                    print(f"[UAV] disk-ALT ({PLANNER_PROFILE}): {provider.disk_alt.manifest['n_landmarks']} landmark (mmap)")
-                except Exception as e:
-                    print(f"[UAV] disk-ALT yuklenemedi ({e}) — ALT'siz devam")
-            print(f"[UAV] graf ({PLANNER_PROFILE}): resident mmap koprusu ({resident_bin.name})")
-        except Exception as e:
-            print(f"[UAV] resident kopru acilamadi ({e}) — SQLite/lazy-DEM yoluna dusuluyor")
+                    log_event(
+                        "INFO",
+                        "routing",
+                        "alt_landmarks.loaded",
+                        "Disk-backed ALT landmarks were memory-mapped.",
+                        planner_profile=PLANNER_PROFILE,
+                        landmark_count=provider.disk_alt.manifest["n_landmarks"],
+                        landmark_table=alt_tab,
+                    )
+                except Exception as error:
+                    log_event(
+                        "WARNING",
+                        "routing",
+                        "alt_landmarks.load_failed",
+                        "Disk-backed ALT landmarks could not be loaded; routing continues without ALT acceleration.",
+                        planner_profile=PLANNER_PROFILE,
+                        landmark_table=alt_tab,
+                        error=error,
+                    )
+            log_event(
+                "INFO",
+                "routing",
+                "graph_source.selected",
+                "The resident memory-mapped graph source was selected.",
+                planner_profile=PLANNER_PROFILE,
+                graph_source=resident_bin,
+                lower_bound_source=resident_lb if resident_lb.exists() else None,
+            )
+        except Exception as error:
+            log_event(
+                "WARNING",
+                "routing",
+                "resident_graph.fallback",
+                "The resident graph could not be opened; routing is falling back to SQLite with lazy DEM loading.",
+                planner_profile=PLANNER_PROFILE,
+                graph_source=resident_bin,
+                fallback_database=STORE_PATH,
+                error=error,
+            )
             provider = None
     if provider is None:
-        print(f"[UAV] graf ({PLANNER_PROFILE}): prebuilt artifact yok — SQLite + lazy DEM yolu")
+        log_event(
+            "INFO",
+            "routing",
+            "graph_source.selected",
+            "No prebuilt resident graph is available; SQLite with lazy DEM tile construction was selected.",
+            planner_profile=PLANNER_PROFILE,
+            database_path=STORE_PATH,
+            dem_directory=DEM_DIR,
+        )
         provider = LazyDEMTileProvider(STORE_PATH, CFG, DEM_DIR)
 
     if terrain_bin.exists() and terrain_man.exists():
-        print(f"[UAV] terrain ({PLANNER_PROFILE}): canonical mozaik ({terrain_bin.name})")
+        log_event(
+            "INFO",
+            "routing",
+            "terrain_source.selected",
+            "The canonical terrain mosaic was selected.",
+            planner_profile=PLANNER_PROFILE,
+            terrain_binary=terrain_bin,
+            terrain_manifest=terrain_man,
+        )
         terrain_fn = make_canonical_terrain_fn(terrain_bin, terrain_man)
     else:
-        print(f"[UAV] terrain ({PLANNER_PROFILE}): canonical mozaik yok — runtime DEM chunk yolu kullaniliyor")
+        log_event(
+            "WARNING",
+            "routing",
+            "terrain_source.fallback",
+            "The canonical terrain mosaic is unavailable; runtime DEM chunks will be used.",
+            planner_profile=PLANNER_PROFILE,
+            dem_directory=DEM_DIR,
+        )
         terrain_fn = make_dem_terrain_fn(DEM_DIR, CFG)
     return PlannerService(provider, terrain_fn, CFG)
 
@@ -395,7 +540,14 @@ def warm_region(lock) -> None:
     try:
         lat0, lon0, lat1, lon1 = (float(x) for x in spec.split(","))
     except ValueError:
-        print(f"[UAV] isitma: gecersiz UAV_WARM_BBOX={spec!r} — atlandi")
+        log_event(
+            "WARNING",
+            "routing",
+            "warmup.skipped",
+            "Planner warmup was skipped because the configured bounding box is invalid.",
+            configured_bbox=spec,
+            expected_format="lat_min,lon_min,lat_max,lon_max",
+        )
         WARM_STATE.update(state="SKIPPED", bbox=spec)
         return
     WARM_STATE.update(state="WARMING", bbox=spec)
@@ -414,7 +566,14 @@ def warm_region(lock) -> None:
             keys=np.zeros((2, 3), np.int32),
         )
         _astar(_g, CFG, 0, 1)
-        print(f"[UAV] JIT isinmasi tamam ({_t.time() - t0:.1f} sn)")
+        log_event(
+            "INFO",
+            "routing",
+            "warmup.jit_ready",
+            "The planner JIT search kernel was compiled.",
+            elapsed_seconds=round(_t.time() - t0, 3),
+            planner_profile=PLANNER_PROFILE,
+        )
         with lock:
             svc = _service_for(None)
             x0, y0 = _TO_METRIC.transform(lon0, lat0)
@@ -451,10 +610,28 @@ def warm_region(lock) -> None:
                         pass
                     break
             WARM_STATE.update(state="READY", tiles=tiles, seconds=round(_t.time() - t0, 2))
-        print(f"[UAV] isitma tamam: {tiles} karo, {WARM_STATE['seconds']} sn ({spec})")
-    except Exception as e:  # isitma best-effort: hata gorev akisini etkilemez
-        WARM_STATE.update(state=f"FAILED: {e}", seconds=round(_t.time() - t0, 2))
-        print(f"[UAV] isitma basarisiz: {e}")
+        log_event(
+            "INFO",
+            "routing",
+            "warmup.completed",
+            "Planner warmup completed.",
+            planner_profile=PLANNER_PROFILE,
+            warmed_tile_count=tiles,
+            elapsed_seconds=WARM_STATE["seconds"],
+            configured_bbox=spec,
+        )
+    except Exception as error:  # isitma best-effort: hata gorev akisini etkilemez
+        WARM_STATE.update(state=f"FAILED: {error}", seconds=round(_t.time() - t0, 2))
+        log_event(
+            "WARNING",
+            "routing",
+            "warmup.failed",
+            "Planner warmup failed; mission planning remains available on the cold path.",
+            planner_profile=PLANNER_PROFILE,
+            configured_bbox=spec,
+            elapsed_seconds=WARM_STATE["seconds"],
+            error=error,
+        )
 
 
 # P5 prefetch tekillestirmesi: ayni ~1 km'lik hucreye ust uste istek no-op
@@ -485,8 +662,16 @@ def prefetch_point(lat: float, lon: float, lock) -> None:
                 np.array([x, y, 0.0]), np.array([x + 1_000.0, y + 1_000.0, 0.0]),
                 CFG.corridor_half_width_m,
             )
-    except Exception as e:
-        print(f"[UAV] prefetch atlandi ({e})")
+    except Exception as error:
+        log_event(
+            "WARNING",
+            "routing",
+            "point_prefetch.failed",
+            "Point prefetch failed; normal mission planning will load the required data.",
+            latitude=lat,
+            longitude=lon,
+            error=error,
+        )
 
 
 def prefetch_restricted_areas(features: list[dict], lock) -> None:
@@ -512,12 +697,27 @@ def prefetch_restricted_areas(features: list[dict], lock) -> None:
         bounds = unary_union([z.polygon for z in zones]).bounds
         width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
         if width * height > _ZONE_PREFETCH_MAX_AREA_M2:
-            print("[UAV] NFZ prefetch atlandi: bolge arka plan butcesi icin cok buyuk")
+            log_event(
+                "INFO",
+                "routing",
+                "restricted_area_prefetch.skipped",
+                "Restricted-area prefetch was skipped because the area exceeds the background budget.",
+                area_square_meters=width * height,
+                area_limit_square_meters=_ZONE_PREFETCH_MAX_AREA_M2,
+                restricted_area_count=len(zones),
+            )
             return
         # Prefetch ASLA gercek planlamayi kuyrukta bekletmez. Kilit mesgulse
         # sessizce atlanir; normal plan yine kendi guvenli maskesini kurar.
         if not lock.acquire(blocking=False):
-            print("[UAV] NFZ prefetch atlandi: planlama kilidi mesgul")
+            log_event(
+                "INFO",
+                "routing",
+                "restricted_area_prefetch.skipped",
+                "Restricted-area prefetch was skipped because the planner is busy.",
+                reason="planner_lock_busy",
+                restricted_area_count=len(zones),
+            )
             return
         try:
             svc = _service_for(None)
@@ -535,9 +735,23 @@ def prefetch_restricted_areas(features: list[dict], lock) -> None:
                 svc.remove_zone(zone_id)
         finally:
             lock.release()
-        print(f"[UAV] NFZ prefetch hazir: {len(zones)} bolge", flush=True)
-    except Exception as e:
-        print(f"[UAV] NFZ prefetch atlandi ({e})")
+        log_event(
+            "INFO",
+            "routing",
+            "restricted_area_prefetch.completed",
+            "Restricted-area planner data was prefetched.",
+            restricted_area_count=len(zones),
+            bounds_metric=bounds,
+        )
+    except Exception as error:
+        log_event(
+            "WARNING",
+            "routing",
+            "restricted_area_prefetch.failed",
+            "Restricted-area prefetch failed; normal mission planning will load the required data.",
+            restricted_feature_count=len(features),
+            error=error,
+        )
 
 
 def prefetch_route(points_latlon: list[tuple[float, float]], lock) -> None:
@@ -571,10 +785,25 @@ def prefetch_route(points_latlon: list[tuple[float, float]], lock) -> None:
         minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
         width, height = maxx - minx, maxy - miny
         if width * height > _ROUTE_PREFETCH_MAX_AREA_M2:
-            print("[UAV] rota prefetch atlandi: bolge arka plan butcesi icin cok buyuk")
+            log_event(
+                "INFO",
+                "routing",
+                "route_prefetch.skipped",
+                "Route prefetch was skipped because the area exceeds the background budget.",
+                area_square_meters=width * height,
+                area_limit_square_meters=_ROUTE_PREFETCH_MAX_AREA_M2,
+                route_point_count=len(pts),
+            )
             return
         if not lock.acquire(blocking=False):
-            print("[UAV] rota prefetch atlandi: planlama kilidi mesgul")
+            log_event(
+                "INFO",
+                "routing",
+                "route_prefetch.skipped",
+                "Route prefetch was skipped because the planner is busy.",
+                reason="planner_lock_busy",
+                route_point_count=len(pts),
+            )
             return
         try:
             svc = _service_for(None)
@@ -586,9 +815,23 @@ def prefetch_route(points_latlon: list[tuple[float, float]], lock) -> None:
             )
         finally:
             lock.release()
-        print(f"[UAV] rota prefetch hazir: {len(pts)} nokta", flush=True)
-    except Exception as e:
-        print(f"[UAV] rota prefetch atlandi ({e})")
+        log_event(
+            "INFO",
+            "routing",
+            "route_prefetch.completed",
+            "Route planner data was prefetched.",
+            route_point_count=len(pts),
+            bounds_metric=(minx, miny, maxx, maxy),
+        )
+    except Exception as error:
+        log_event(
+            "WARNING",
+            "routing",
+            "route_prefetch.failed",
+            "Route prefetch failed; normal mission planning will load the required data.",
+            route_point_count=len(pts),
+            error=error,
+        )
 
 
 def _service_for(bbox) -> PlannerService:
@@ -1078,6 +1321,9 @@ def _build_checkpoint_fillet(p_prev, p, p_next, r, step_m=_ARC_SAMPLE_M):
     ])
 
 
+_STRAIGHT_JUNCTION_TOLERANCE_DEG = 2.0
+
+
 def _soften_waypoint_junctions(
     points: np.ndarray,
     junction_indices: list[int],
@@ -1134,7 +1380,7 @@ def _soften_waypoint_junctions(
             continue
         straight_angle = math.degrees(math.acos(float(np.clip(np.dot(u, w) / (nu * nw), -1.0, 1.0))))
         detail.update(straight_angle_deg=round(straight_angle, 3), turn_angle_deg=round(180.0 - straight_angle, 3))
-        if straight_angle < 1.0:
+        if straight_angle < _STRAIGHT_JUNCTION_TOLERANCE_DEG:
             detail.update(status="STRAIGHT", achieved_capture_m=0.0)
             details.append(detail)
             continue
@@ -1294,7 +1540,16 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             "restricted_geometry": unary_union([z.polygon for z in zones]) if zones else None,
             "cache_hit": True,
         })
-        print(f"[UAV] {mission_id}: rota cache hit ({len(arr)} nokta)", flush=True)
+        log_event(
+            "INFO",
+            "routing",
+            "route_cache.hit",
+            "Mission planning reused a cached route.",
+            mission_id=mission_id,
+            route_point_count=len(arr),
+            cache_entry_count=len(_ROUTE_CACHE),
+            cache_bytes=_ROUTE_CACHE_BYTES,
+        )
         return cached_meta
     added_ids = []
     hold_altitude_applied = False
@@ -1379,15 +1634,34 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             r = svc.plan(coords[i], coords[i + 1], mission_id=f"{mission_id}-leg{i}",
                         incoming_heading=incoming_heading,
                         mission_ceiling_m=mission_ceiling_msl)
-            print(f"[UAV-FAZ] {mission_id}-leg{i}: timings={r['stats'].get('timings')} "
-                  f"load={r['stats'].get('load_breakdown')}", flush=True)
+            log_event(
+                "INFO",
+                "routing",
+                "mission_leg.completed",
+                "A mission route leg completed planner processing.",
+                mission_id=mission_id,
+                leg_index=i,
+                leg_count=len(coords) - 1,
+                planner_state=r["state"],
+                timings_seconds=r["stats"].get("timings"),
+                graph_load=r["stats"].get("load_breakdown"),
+                expanded_nodes=r["stats"].get("expanded_nodes"),
+            )
             leg_widening = r["stats"].get("corridor_widening_count") or 0
             if leg_widening:
                 widening_legs += 1
                 widening_steps_total += leg_widening
                 widening_max = max(widening_max, leg_widening)
-                print(f"[UAV] {mission_id}-leg{i}: corridor widened {leg_widening}x "
-                      f"(width={r['stats'].get('corridor_width_m')}m) before a path was found", flush=True)
+                log_event(
+                    "INFO",
+                    "routing",
+                    "mission_leg.corridor_widened",
+                    "The route corridor was widened before a path was found.",
+                    mission_id=mission_id,
+                    leg_index=i,
+                    widening_count=leg_widening,
+                    final_corridor_width_m=r["stats"].get("corridor_width_m"),
+                )
             if r["state"] != "READY":
                 # corridor_widening_count HALA burada bulunur (bkz. service.py'nin
                 # FAILED dalina eklenen alan) — genisletme tukendigi icin mi yoksa
@@ -1425,11 +1699,16 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         # etmez) bundan CIDDI olarak daha kotu.
         rejected = [j for j in checkpoint_junctions if j["status"] == "SKIPPED"]
         if rejected:
-            summary = "; ".join(
-                f"checkpoint {j['checkpoint']} ({j.get('reason', 'bilinmeyen neden')})" for j in rejected
+            log_event(
+                "WARNING",
+                "routing",
+                "checkpoint_fillet.skipped",
+                "Some checkpoint turns could not be filleted; their original hard corners were preserved.",
+                mission_id=mission_id,
+                skipped_checkpoint_count=len(rejected),
+                checkpoint_indices=[junction["checkpoint"] for junction in rejected],
+                capture_radius_m=checkpoint_capture_radius_m,
             )
-            print(f"[UAV] {mission_id}: {len(rejected)} checkpoint fillet'lenemedi, sert kose "
-                  f"korunarak devam ediliyor: {summary}", flush=True)
         smoothed = list(smoothed_arr)
 
         # Canli yeniden hedeflemede once mevcut MSL irtifasini korumayi dene.
@@ -1449,10 +1728,14 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                 live_start = np.asarray([metric_pts[0][0], metric_pts[0][1], hold_altitude_msl], np.float64)
                 if np.linalg.norm(np.asarray(smoothed[0]) - live_start) > 1e-6:
                     smoothed.insert(0, live_start)
-                print(
-                    f"[UAV] {mission_id}: mevcut irtifa {hold_altitude_msl:.1f} m MSL koridor boyunca "
-                    f"guvenli degil ({why}); guvenli rota irtifasina yumusak tirmanis gecisi eklendi.",
-                    flush=True,
+                log_event(
+                    "WARNING",
+                    "routing",
+                    "altitude_hold.transition_added",
+                    "The current MSL altitude was unsafe across the corridor; a gradual transition to the safe route altitude was added.",
+                    mission_id=mission_id,
+                    requested_hold_altitude_msl=hold_altitude_msl,
+                    transition_inserted=True,
                 )
 
         # Enine acilimi olan formasyonlarda dis slotlar, merkez hattindan
@@ -1481,10 +1764,14 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                     )
                 smoothed = list(elevated)
                 phase_offsets = _formation_phase_offsets(smoothed, formation_offsets, line_offsets)
-                print(
-                    f"[UAV] {mission_id}: formasyon zarfı icin rota "
-                    f"+{formation_altitude_raise_m:.1f} m yukseltilerek guvenli hale getirildi.",
-                    flush=True,
+                log_event(
+                    "INFO",
+                    "routing",
+                    "formation_clearance.route_elevated",
+                    "The route altitude was raised to provide terrain clearance for the formation envelope.",
+                    mission_id=mission_id,
+                    altitude_raise_m=formation_altitude_raise_m,
+                    mission_ceiling_msl=mission_ceiling_msl,
                 )
 
         # "Cember At": goal'e varistan sonra sonsuz dairesel kuyruk
@@ -1613,21 +1900,165 @@ def global_routing_status() -> dict:
     if PLANNER_PROFILE != "global":
         return {"enabled": False, "profile": PLANNER_PROFILE}
     catalog, pool = _global_catalog_and_pool()
+    from uav.region_pool import missing_bundle_artifacts
+
+    missing_artifacts = {}
+    for manifest in catalog.all_regions():
+        missing_paths = missing_bundle_artifacts(manifest)
+        if missing_paths:
+            missing_artifacts[manifest.region_id] = missing_paths
     return {
         "enabled": True,
+        "artifact_dir": str(Path(UAV_PATHS.artifact_dir)),
         "regions": len(catalog),
         "load_errors": catalog.load_errors(),
+        "missing_artifacts": missing_artifacts,
         "open_regions": pool.open_region_ids(),
     }
+
+
+def ensure_global_routing_ready() -> None:
+    routing_status = global_routing_status()
+    if not routing_status["enabled"]:
+        return
+    readiness_failures = []
+    if routing_status["regions"] == 0:
+        readiness_failures.append(
+            f"no regional manifests found under {routing_status['artifact_dir']}"
+        )
+    if routing_status["load_errors"]:
+        readiness_failures.append(f"invalid manifests: {routing_status['load_errors']}")
+    if routing_status["missing_artifacts"]:
+        readiness_failures.append(
+            f"incomplete regional bundles: {routing_status['missing_artifacts']}"
+        )
+    if readiness_failures:
+        raise RuntimeError(
+            "Global routing data is not ready: " + "; ".join(readiness_failures)
+        )
+
+
+def _database_file_context(database_path: Path) -> dict:
+    resolved_path = database_path.expanduser().resolve()
+    try:
+        size_bytes = resolved_path.stat().st_size
+    except OSError as exc:
+        return {"path": resolved_path, "available": False, "error": exc}
+    return {
+        "path": resolved_path,
+        "available": True,
+        "size_bytes": size_bytes,
+        "size_mib": round(size_bytes / (1024 * 1024), 1),
+    }
+
+
+def routing_database_report_lines() -> list[str]:
+    """Describe configured planner databases without opening their graphs."""
+    if PLANNER_PROFILE != "global":
+        return [
+            console_event_line(
+                "INFO",
+                "database",
+                "routing_profile.active",
+                "The legacy single-database routing profile is active.",
+                active_profile=PLANNER_PROFILE,
+                routing_mode="legacy_single_database",
+            ),
+            console_event_line(
+                "INFO",
+                "database",
+                "planner_database.configured",
+                "The active planner database is configured for on-demand access.",
+                status="ACTIVE_ON_DEMAND",
+                profile=PLANNER_PROFILE,
+                engine="sqlite",
+                **_database_file_context(STORE_PATH),
+            ),
+            console_event_line(
+                "INFO",
+                "database",
+                "regional_catalog.inactive",
+                "The regional routing database catalog is inactive.",
+                path=Path(UAV_PATHS.artifact_dir).expanduser().resolve(),
+            ),
+        ]
+
+    catalog, pool = _global_catalog_and_pool()
+    open_region_ids = set(pool.open_region_ids())
+    report_lines = [
+        console_event_line(
+            "INFO",
+            "database",
+            "routing_profile.active",
+            "The global regional-database routing profile is active.",
+            active_profile="global",
+            routing_mode="regional_database_catalog",
+            catalog_path=Path(UAV_PATHS.artifact_dir).expanduser().resolve(),
+            configured_region_count=len(catalog),
+            resident_runtime_limit=pool.max_open,
+        )
+    ]
+    for manifest in sorted(catalog.all_regions(), key=lambda region: region.region_id):
+        database_status = (
+            "METADATA_SOURCE_FOR_ACTIVE_RUNTIME"
+            if manifest.region_id in open_region_ids
+            else "CONFIGURED_ON_DEMAND"
+        )
+        report_lines.append(
+            console_event_line(
+                "INFO",
+                "database",
+                "planner_database.configured",
+                "A regional planner metadata database is configured.",
+                status=database_status,
+                region_id=manifest.region_id,
+                engine="sqlite",
+                usage="runtime_metadata",
+                graph_source=manifest.artifact_dir / "resident.bin",
+                graph_format_version=manifest.graph_format_version,
+                region_build_id=manifest.region_build_id or "unspecified",
+                metric_crs=manifest.metric_crs,
+                bbox_wgs84=manifest.bbox_wgs84,
+                **_database_file_context(manifest.artifact_dir / "store_v2.db"),
+            )
+        )
+    report_lines.append(
+        console_event_line(
+            "INFO",
+            "database",
+            "planner_database.inactive",
+            "The legacy Turkey planner database is available only as an explicit rollback profile.",
+            status="LEGACY_INACTIVE",
+            profile="turkey",
+            engine="sqlite",
+            **_database_file_context(STORE_PATH),
+        )
+    )
+    return report_lines
+
+
+def print_routing_database_report() -> None:
+    for report_line in routing_database_report_lines():
+        emit_console_line(report_line)
 
 
 def plan_uav_mission_auto(mission_id: str, request: dict, csv_path: str) -> dict:
     """Dispatch to one regional runtime or the cross-region coordinator.
 
-    Existing profiles remain on the established single-region path. Global
-    routing is explicitly opt-in through ``UAV_PROFILE=global``.
+    Legacy/custom profiles remain on the established single-region path.
+    The default ``UAV_PROFILE=global`` selects the regional catalog.
     """
     if PLANNER_PROFILE != "global":
+        log_event(
+            "INFO",
+            "routing",
+            "mission.database_selected",
+            "The legacy planner database was selected for mission planning.",
+            mission_id=mission_id,
+            routing_mode="legacy_single_database",
+            planner_profile=PLANNER_PROFILE,
+            database_path=STORE_PATH.expanduser().resolve(),
+        )
         return plan_uav_mission(mission_id, request, csv_path)
 
     catalog, pool = _global_catalog_and_pool()
@@ -1640,6 +2071,17 @@ def plan_uav_mission_auto(mission_id: str, request: dict, csv_path: str) -> dict
         float(goal["lon"]), float(goal["lat"])
     )
     if start_region.region_id == goal_region.region_id:
+        region_database = start_region.artifact_dir / "store_v2.db"
+        log_event(
+            "INFO",
+            "routing",
+            "mission.database_selected",
+            "A single regional planner database was selected for mission planning.",
+            mission_id=mission_id,
+            routing_mode="GLOBAL_SINGLE_REGION",
+            region_ids=[start_region.region_id],
+            metadata_database_paths=[region_database],
+        )
         runtime = pool.acquire(start_region.region_id)
         try:
             _activate_region_runtime(runtime)
@@ -1692,6 +2134,9 @@ __all__ = [
     "plan_uav_mission",
     "plan_uav_mission_auto",
     "global_routing_status",
+    "ensure_global_routing_ready",
+    "routing_database_report_lines",
+    "print_routing_database_report",
     "route_cache_stats",
     "UAVError",
     "NoPathError",

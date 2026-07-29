@@ -4,6 +4,9 @@
 // (kullanıcı kapatana kadar kalıcı) toast state'i.
 
 import { useRef, useState } from "react";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
+
+const logger = createConsoleLogger("frontend", "drawing_file_io");
 
 export function useDrawingFileIO({ drawingStore }) {
   const fileInputRef = useRef(null);
@@ -28,7 +31,11 @@ export function useDrawingFileIO({ drawingStore }) {
     reader.onload = () => {
       try { drawingStore.loadJSON(reader.result); }
       catch (err) {
-        console.error("Failed to load drawing file:", err);
+        logger.error(
+          "drawing_import.failed",
+          "The drawing file could not be imported.",
+          { fileName: file.name, fileSizeBytes: file.size, error: err },
+        );
         setLoadError(err.message || "Failed to load drawing file.");
       }
     };

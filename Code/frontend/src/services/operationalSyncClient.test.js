@@ -165,12 +165,19 @@ describe("operational synchronization ordering", () => {
     client.disconnect();
   });
 
-  it("retries once when only an unrelated runtime revision caused the conflict", async () => {
+  it("retries a workspace replacement when only runtime state caused the conflict", async () => {
+    const replacement = {
+      fleet: { entities: [{ id: "operator-change" }] },
+      drawings: [{ id: "zone-1" }],
+    };
     const acceptedEvent = {
       kind: "event",
       revision: 3,
-      domain: "fleet",
-      state: { entities: [{ id: "operator-change" }] },
+      domain: "workspace",
+      state: {
+        ...replacement,
+        aircraft: [{ id: "runtime-update" }],
+      },
     };
     const fetchRequest = vi.fn()
       .mockResolvedValueOnce(jsonResponse(409, { detail: { currentRevision: 2 } }))
@@ -202,8 +209,8 @@ describe("operational synchronization ordering", () => {
     });
 
     const result = await client.mutate(
-      "fleet.replace",
-      { fleet: { entities: [{ id: "operator-change" }] } },
+      "workspace.replace",
+      replacement,
       "00000000-0000-4000-8000-000000000003",
     );
 

@@ -5,6 +5,7 @@ import pytest
 from pydantic import ValidationError
 
 from models import GeoPoint, MissionPayload
+from uav_adapter import _soften_waypoint_junctions
 from uav.config import PlannerConfig
 from uav.errors import NoPathError
 from uav.gridgraph import build_grid
@@ -130,3 +131,29 @@ def test_mission_payload_rejects_non_finite_ceiling():
     point = GeoPoint(lat=41.0, lon=29.0, alt=100.0)
     with pytest.raises(ValidationError):
         MissionPayload(start=point, goal=point, mission_ceiling_msl=float("inf"))
+
+
+def test_nearly_straight_regional_junction_does_not_require_a_fillet():
+    planner = _flat_planner()
+    direction_change_rad = np.deg2rad(1.8)
+    points = np.array(
+        [
+            [100.0, 200.0, 100.0],
+            [200.0, 200.0, 100.0],
+            [
+                200.0 + 100.0 * np.cos(direction_change_rad),
+                200.0 + 100.0 * np.sin(direction_change_rad),
+                100.0,
+            ],
+        ]
+    )
+
+    smoothed, junctions = _soften_waypoint_junctions(
+        points,
+        [1],
+        planner,
+        capture_radius_m=250.0,
+    )
+
+    np.testing.assert_array_equal(smoothed, points)
+    assert junctions[0]["status"] == "STRAIGHT"

@@ -21,20 +21,20 @@ Code/
   backend/
     kinematik/  FastAPI: mission planning + 50Hz flight sim  (Python, port 8000)
     uav/        Vendored routing/planning engine (A*, terrain, no-fly zones)
-    database/   graph_db.db - the precomputed routing graph store (SQLite)
+    database/   skypath_data/<region>/ - active regional routing bundles
+                graph_db.db             - legacy Turkey-only rollback store
   gateway/    FastAPI byte-relay: frontend <-> real MAVLink   (Python, port 8765,
               transport (UDP/TCP/serial)                      OPTIONAL, only for real
                                                                 hardware/SITL)
 ```
 
-The frontend can drive aircraft in one of three mutually-exclusive ways, chosen entirely
+The frontend can drive aircraft through one of two mutually-exclusive engines, chosen entirely
 by `Code/frontend/.env.local` (see [§5](#5-telemetry-engine-which-drives-the-aircraft)):
 
 | Mode | What moves the aircraft | Needs |
 |---|---|---|
-| **mock** (default, unset) | A local, in-browser simulation | Nothing extra |
 | **backend** | The kinematik backend's own real 50Hz physics simulation | `Code/backend/kinematik` running |
-| **real MAVLink** | An actual vehicle or SITL, via `Code/gateway` | `Code/gateway` + a vehicle/`fake_vehicle.py` |
+| **MAVLink gateway** (default when unset) | A real vehicle, SITL, or the `fake_vehicle.py` test peer | `Code/gateway` + a MAVLink peer |
 
 For a normal development session you want **mode `backend`** — it's the one that makes
 "Go to Target" / Route / Loiter / RTB commands actually move aircraft using the real
@@ -51,7 +51,9 @@ planning engine, with no extra hardware or gateway required.
 | npm | bundled with Node (verified on 11.16.0) | `npm --version` |
 | PowerShell | Windows PowerShell 5.1 (built in) | — |
 
-No external services, databases, or accounts are required. Everything runs locally.
+No external services or accounts are required. The git-ignored regional routing
+artifacts described in [§7](#7-routing-database-regional-skypath-bundles) must be
+installed locally before the backend can start in its default global profile.
 
 ---
 
@@ -74,9 +76,10 @@ For running the backend's own test suite too:
 .venv\Scripts\pip install -r kinematik\requirements-dev.txt
 ```
 
-No `.env` file is required — `main.py` defaults the routing store to the repo-committed
-`Code/backend/database/graph_db.db` automatically. See [§7](#7-database-graph_dbdb) if
-you want to point at a different store.
+No `.env` file is required when the regional dataset is installed at
+`Code/backend/database/skypath_data`. See
+[§7](#7-routing-database-regional-skypath-bundles) for its required layout and
+the explicit Turkey-only rollback configuration.
 
 ### 3.2 Frontend
 
@@ -122,7 +125,7 @@ powershell -ExecutionPolicy Bypass -File .\dev.ps1
 scripts by default — it does not change any system-wide policy.)
 
 This starts:
-- **Backend** on `http://127.0.0.1:8000` (`uvicorn main:app --reload`)
+- **Backend** on `http://127.0.0.1:8000` (`uvicorn main:app`; reload is opt-in)
 - **Frontend** on `http://localhost:5173` (`npm run dev`)
 
 It preflight-checks that both venvs/`node_modules` exist first and fails fast with the
@@ -171,14 +174,7 @@ needs the kinematik backend running (§3.1/§4) — no gateway, no vehicle.
 `ws://127.0.0.1:8000` — only set these if you're running the backend on a different
 host/port.
 
-### Mode: mock (default if `VITE_TELEMETRY_ENGINE` is unset)
-
-A fully local, in-browser simulation — no backend needed at all. Real flight commands are
-**disabled by default** as a safety gate; every command button shows a tooltip telling you
-to set `VITE_MAVLINK_COMMANDS_ENABLED=true` before it will do anything. This mode is for
-UI/map work where you don't need real planning behavior.
-
-### Mode: real MAVLink (via the gateway)
+### Mode: MAVLink gateway (default if `VITE_TELEMETRY_ENGINE` is unset)
 
 ```env
 # VITE_TELEMETRY_ENGINE=backend   <- comment this OUT
@@ -186,8 +182,11 @@ VITE_MAVLINK_COMMANDS_ENABLED=true
 VITE_TELEMETRY_WS_URL=ws://127.0.0.1:8765
 ```
 
-Drives real MAVLink v1/v2 commands over `Code/gateway` to a real vehicle or
-`fake_vehicle.py`. See [§9](#9-real-mavlink-gateway-optional).
+This is not an in-browser simulation. `useTelemetrySocket.js` connects to the
+configured MAVLink-over-WebSocket endpoint, and commands remain disabled until
+`VITE_MAVLINK_COMMANDS_ENABLED` is exactly `true` and the transport is connected.
+Run `Code/gateway` with a real vehicle, SITL, or `fake_vehicle.py` test peer. See
+[§9](#9-real-mavlink-gateway-optional).
 
 ---
 
@@ -221,43 +220,56 @@ cd Code/gateway
 
 ---
 
-## 7. Database: `graph_db.db`
+## 7. Routing database: regional Skypath bundles
 
-The routing/planning engine (`Code/backend/uav/`) reads its precomputed graph store from
-`Code/backend/database/graph_db.db` by default (set via `main.py`'s own
-`os.environ.setdefault`, before anything else runs). This file is committed to the repo —
-**no separate download or build step is needed** for normal use.
+The default `UAV_PROFILE=global` discovers regional bundles under
+`Code/backend/database/skypath_data`. Each `<region-id>/` directory is one
+indivisible routing dataset containing `region.manifest.json`, `store_v2.db`,
+resident graph binaries, canonical terrain, and ALT landmark data. Do not copy
+or deploy a `store_v2.db` without its sidecars.
 
-Current store: **v2 format** (840 tiles covering Turkey, `format_version=2`, includes the
-newer `tile_stats` table used by the tile-native search path). `GET /health` reports the
-active store path and whether it exists:
+The current deployment contains seven regions: `balkans-01`, `eastmed-01`,
+`europe-central-01`, `europe-west-01`, `middle-east-01`, `turkey-01`, and
+`west-asia-lite-01`. These artifacts are git-ignored and total roughly 95 GiB,
+so a clean Git checkout does not contain them. Restore or mount the complete
+validated dataset at the path above before startup.
+
+Global startup fails when it finds no usable region manifests, an invalid
+manifest, or a region missing one of its expected runtime artifacts.
+`GET /health` reports the selected profile, the regional catalog, and the
+legacy store separately:
 
 ```json
 {
   "route_core": {
+    "planner_profile": "global",
+    "artifact_dir": "...\\Code\\backend\\database\\skypath_data",
+    "artifact_dir_exists": true,
     "store": "...\\Code\\backend\\database\\graph_db.db",
+    "store_role": "legacy_fallback",
     "store_exists": true,
-    "dem_dir_exists": false
+    "regional_catalog": {
+      "enabled": true,
+      "regions": 7,
+      "load_errors": {},
+      "missing_artifacts": {}
+    }
   }
 }
 ```
 
-`dem_dir_exists: false` is expected and harmless on a fresh checkout — the Copernicus DEM
-tile directory is a large, separate dataset not included in the repo. The planner falls
-back to building routing tiles on demand from the store itself, which works fine (just
-slightly slower on the very first request to a brand-new region).
+`graph_db.db` is retained as the old Turkey-only implementation. It is not
+consulted by global routing. To roll back deliberately, set the following in
+`Code/backend/kinematik/.env` and restart:
 
-To point at a **different** store file, set `UAV_STORE` in
-`Code/backend/kinematik/.env` (copy from `.env.example` — see [§8](#8-backend-env-vars-kinematikenv)).
-Restart the backend after changing it.
+```env
+UAV_PROFILE=turkey
+UAV_STORE=C:\absolute\path\to\Code\backend\database\graph_db.db
+```
 
-### If you see backup/duplicate `.db` files
-
-You may see extra files like `graph_db - Copy.db` or `graph_db.pre_v2_backup_*.db`
-alongside `graph_db.db` in `Code/backend/database/` — these are point-in-time backups made
-before a store upgrade, kept for rollback safety. Only `graph_db.db` itself is read by the
-running backend; the others are inert and safe to delete once you're confident you don't
-need to roll back.
+Remove those overrides and restart to return to the regional catalog. Keep the
+legacy store until the global deployment has completed its operational
+acceptance period; it is a rollback asset, not a second source of truth.
 
 ---
 
@@ -271,9 +283,11 @@ doesn't pick up `.env` changes).
 | Var | Default | Purpose |
 |---|---|---|
 | `UAV_ROOT` | repo's `Code/backend/` dir | Root the other paths below resolve relative to |
-| `UAV_STORE` | `database/graph_db.db` | Which routing graph store to load |
-| `UAV_DEM_DIR` | `<UAV_ROOT>/COP90_hh_subset_34N_43N_24E_45E` | Copernicus DEM tiles (not present by default — harmless, see §7) |
-| `UAV_PROFILE` | `turkey` | `turkey`, `resident_demo`, or any other region id (requires prebuilt artifacts + `UAV_REGION_BBOX`) |
+| `UAV_PROFILE` | `global` | `global` regional catalog; set `turkey` only for the legacy rollback |
+| `UAV_ARTIFACT_DIR` | `<UAV_ROOT>/database/skypath_data` | Root containing the regional bundle directories |
+| `UAV_REGION_POOL_MAX_OPEN` | `1` | Unpinned regional runtimes retained per planning worker |
+| `UAV_STORE` | `database/graph_db.db` | Legacy single-region store, used only by `UAV_PROFILE=turkey` |
+| `UAV_DEM_DIR` | `<UAV_ROOT>/COP90_hh_subset_34N_43N_24E_45E` | Copernicus DEM tiles used by legacy/lazy-building profiles |
 | `UAV_RESIDENT_BINARY` / `_MANIFEST` / `_LOWER_BOUND` | `<UAV_ROOT>/artifacts/demo_erciyes_resident.*` | Only for `resident_demo` profile |
 | `UAV_CANONICAL_TERRAIN_BINARY` / `_MANIFEST` | `<UAV_ROOT>/artifacts/turkey_canonical_terrain_v1.*` | Precomputed terrain mosaic (skips runtime DEM reprojection cost) |
 | `UAV_TURKEY_RESIDENT_BINARY` / `_MANIFEST` / `_LOWER_BOUND` | `<UAV_ROOT>/artifacts/turkey_canonical_resident.*` | Optional mmap speed bridge for the `turkey` profile — absent by default, gracefully falls back to the SQLite+lazy-DEM path |
@@ -393,8 +407,9 @@ cd Code/gateway
 
 **Aircraft don't move when I send commands.**
 `Code/frontend/.env.local` is missing or `VITE_TELEMETRY_ENGINE` isn't set to `backend`
-(mock mode's commands are disabled by default, and the mock engine has nothing listening
-on its WS target unless you've also started the gateway). Set it, restart `npm run dev`.
+(the default MAVLink engine has nothing listening on its WS target unless you've also
+started the gateway and a MAVLink peer). Set it, then restart `npm run dev`; a browser
+refresh alone does not reload Vite environment variables.
 
 **PowerShell won't run `dev.ps1`.**
 Execution policy is blocking local scripts. Use

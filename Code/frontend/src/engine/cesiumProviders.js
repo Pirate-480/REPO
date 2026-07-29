@@ -15,6 +15,7 @@ import { loadVerticalDatumModels } from "./verticalDatum.js";
 import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
 import { MAP_CONFIG, CAMERA_CONFIG } from "../config/index.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
 
 // Vite `public/` dizinini site köküne aynen kopyalar — bu yüzden yol BAŞTA
 // `/` OLMADAN göreli bırakılıyor: tarayıcı bunu sayfanın kendi origin'ine
@@ -53,6 +54,7 @@ const GLOBAL_TERRAIN_DATUM = ({
   EGM2008: HEIGHT_DATUM.EGM2008_MSL,
   EGM2008_MSL: HEIGHT_DATUM.EGM2008_MSL,
 })[import.meta.env.VITE_GLOBAL_TERRAIN_HEIGHT_DATUM?.trim()?.toUpperCase()] ?? HEIGHT_DATUM.WGS84_ELLIPSOID;
+const logger = createConsoleLogger("frontend", "cesium_providers");
 
 export const TERRAIN_SOURCES = Object.freeze({
   regional: Object.freeze({
@@ -461,9 +463,15 @@ export async function createImageryProvider(mode = "auto") {
   }
   if (mode !== "offline") {
     if (await networkImageryAvailable()) {
-      console.warn(
-        `Local map tiles were not found ("${LOCAL_TILES_URL_TEMPLATE}"); using online satellite imagery. ` +
-        "For offline or air-gapped deployments, place a real tile set under public/assets/tiles."
+      logger.warning(
+        "imagery.local_tiles_unavailable",
+        "Local map tiles were not found; online satellite imagery will be used.",
+        {
+          requestedMode: mode,
+          localTemplate: LOCAL_TILES_URL_TEMPLATE,
+          fallbackTemplate: SATELLITE_TILE_URL_TEMPLATE,
+          offlineInstallPath: "public/assets/tiles",
+        },
       );
       return {
         provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: MAP_CONFIG.onlineImageryMaxLevel }),
@@ -472,17 +480,28 @@ export async function createImageryProvider(mode = "auto") {
       };
     }
     if (mode === "online") {
-      console.warn(
-        "Online map imagery was requested (HUD map-mode control) but no network-reachable satellite " +
-        "source was found; using the bundled offline basemap instead."
+      logger.warning(
+        "imagery.online_source_unavailable",
+        "Online imagery was requested, but no satellite source is reachable; the bundled offline basemap will be used.",
+        {
+          requestedMode: mode,
+          onlineTemplate: SATELLITE_TILE_URL_TEMPLATE,
+          fallbackTier: "online-unavailable",
+        },
       );
       return { provider: await createBundledOfflineImageryProvider(), tier: "online-unavailable", prewarm: null };
     }
   }
-  console.warn(
-    "Neither local map tiles nor network imagery are available; using Cesium's low-resolution " +
-    "NaturalEarthII imagery offline. For full fidelity, place a real tile set under " +
-    "public/assets/tiles (see docs/offline-map.md)."
+  logger.warning(
+    "imagery.all_primary_sources_unavailable",
+    "Neither local map tiles nor online imagery are available; Cesium NaturalEarthII imagery will be used.",
+    {
+      requestedMode: mode,
+      localTemplate: LOCAL_TILES_URL_TEMPLATE,
+      onlineTemplate: SATELLITE_TILE_URL_TEMPLATE,
+      fallbackTier: "bundled-offline",
+      offlineInstallPath: "public/assets/tiles",
+    },
   );
   return { provider: await createBundledOfflineImageryProvider(), tier: "bundled-offline", prewarm: null };
 }
@@ -517,10 +536,14 @@ async function createRegionalTerrainProvider(globalTerrain) {
       globalSource: globalTerrain.source,
     });
   } catch (err) {
-    console.warn(
-      `Yerel arazi sunucusuna ulaşılamadı ("${LOCAL_TERRAIN_URL}") — düz zemine (EllipsoidTerrainProvider) düşülüyor. ` +
-      "Gerçek irtifa/kamera-odak davranışı için quantized-mesh arazi verisini bu yola yerleştirin.",
-      err
+    logger.warning(
+      "terrain.regional_source_unavailable",
+      "The regional terrain source is unavailable; the configured global terrain provider will be used.",
+      {
+        regionalTerrainUrl: LOCAL_TERRAIN_URL,
+        globalTerrainSource: globalTerrain.source?.id ?? "unavailable",
+        error: err,
+      },
     );
     return null;
   }
@@ -539,7 +562,17 @@ export async function createTerrainProvider(mode = "auto", { preferRegional = tr
   try {
     globalTerrain = await createGlobalTerrainProvider(mode);
   } catch (error) {
-    console.error("Configured global terrain could not be loaded; global elevation is unavailable.", error);
+    logger.error(
+      "terrain.global_source_unavailable",
+      "The configured global terrain source could not be loaded; global elevation data is unavailable.",
+      {
+        requestedMode: mode,
+        globalTerrainUrl: GLOBAL_TERRAIN_URL,
+        offlineGlobalTerrainUrl: OFFLINE_GLOBAL_TERRAIN_URL,
+        cesiumIonConfigured: Boolean(CESIUM_ION_TOKEN),
+        error,
+      },
+    );
     globalTerrain = {
       provider: annotateTerrainProvider(new Cesium.EllipsoidTerrainProvider(), TERRAIN_SOURCES.unavailable),
       source: TERRAIN_SOURCES.unavailable,

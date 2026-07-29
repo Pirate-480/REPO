@@ -96,6 +96,37 @@ def test_http_conflict_and_health_expose_current_state(tmp_path):
     assert health.json()["store"]["retained_events"] == 1
 
 
+def test_workspace_replace_is_accepted_by_the_api_contract(tmp_path):
+    app = _app(tmp_path)
+    fleet = {
+        "version": 3,
+        "entities": [{"id": "gcs-1", "type": "gcs"}],
+        "history": [],
+        "safetyRules": {},
+    }
+    drawings = [{
+        "id": "zone-1",
+        "type": "zone",
+        "coordinates": [[41.0, 29.0], [41.1, 29.0], [41.0, 29.1]],
+    }]
+    with TestClient(app) as client:
+        response = client.post("/operational/mutations", json={
+            "workspace_id": "test",
+            "command_id": str(uuid4()),
+            "client_id": "client-a",
+            "expected_revision": 0,
+            "type": "workspace.replace",
+            "payload": {"fleet": fleet, "drawings": drawings},
+        })
+        snapshot = client.get("/operational/snapshot?workspace_id=test")
+    app.state.operational_store.close()
+
+    assert response.status_code == 200
+    assert response.json()["domain"] == "workspace"
+    assert snapshot.json()["state"]["fleet"] == fleet
+    assert snapshot.json()["state"]["drawings"] == drawings
+
+
 def test_invalid_workspace_and_mutation_contract_are_rejected(tmp_path):
     app = _app(tmp_path)
     with TestClient(app) as client:

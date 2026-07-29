@@ -97,6 +97,7 @@ import { mergeFrame } from "@proxy/telemetryReconciler.js";
 import { DroneStateManager } from "@proxy/DroneStateManager.js";
 import { MAVLINK_MSG_ID } from "@proxy/telemetryTypes.js";
 import { degToCompass, riskLevelFromScore } from "../services/TelemetryData.js";
+import { canonicalizeAircraftSelection } from "../engine/aircraftIdentity.js";
 import { zonesNearRoute } from "../engine/geometry.js";
 import {
   missionConstraintsPayload,
@@ -646,8 +647,12 @@ export function useBackendTelemetryEngine(
     const liveRedirectSources = new Map(); // aircraftId -> ownerMeta
     const idleSelected = [];
     const liveSelected = [];
+    const canonicalSelectedIds = canonicalizeAircraftSelection(
+      selectedIds,
+      fleetStoreRef.current.getByType("aircraft"),
+    );
 
-    for (const rawId of selectedIds ?? []) {
+    for (const rawId of canonicalSelectedIds) {
       const configured = resolveConfiguredAircraft(rawId, fleetStoreRef.current);
       const parsedId = Number(rawId);
       const numericId = Number.isFinite(parsedId)
@@ -697,7 +702,7 @@ export function useBackendTelemetryEngine(
 
     const selected = [...idleSelected, ...liveSelected];
     if (selected.length === 0) {
-      if (selectedIds?.size > 0) {
+      if (canonicalSelectedIds.length > 0) {
         pushAlert("Selected aircraft are unavailable for dispatch (unconfigured, missing a position, or already mid-planning).", "warning");
       }
       return { ok: false, acknowledged: false, error: "No dispatchable aircraft in selection." };
