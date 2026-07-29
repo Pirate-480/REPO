@@ -26,11 +26,20 @@ from uav_adapter import (
     _route_to_polyline,
     _soften_waypoint_junctions,
 )
+from config import get_backend_config
 
-DEFAULT_MAX_PORTAL_CANDIDATES = 5
-DEFAULT_PORTAL_CAPTURE_RADIUS_M = 3_000.0
-DEFAULT_MAX_HOPS = 5
-TERRAIN_SAMPLE_PAD_M = 2_000.0
+# Safe to import config here (unlike uav_adapter.py's own bootstrap): this
+# module is only ever imported lazily, from inside plan_uav_mission_auto()
+# (opt-in UAV_PROFILE=global path) or directly by its own tests — never at
+# the top of the module-import chain a freshly spawned planning worker runs
+# through, so Code/backend is always already on sys.path by the time this
+# executes (see uav_adapter.py's own comment on that ordering hazard).
+_GLOBAL_ROUTING = get_backend_config().global_routing
+
+DEFAULT_MAX_PORTAL_CANDIDATES = _GLOBAL_ROUTING.max_portal_candidates
+DEFAULT_PORTAL_CAPTURE_RADIUS_M = _GLOBAL_ROUTING.portal_capture_radius_m
+DEFAULT_MAX_HOPS = _GLOBAL_ROUTING.max_hops
+TERRAIN_SAMPLE_PAD_M = _GLOBAL_ROUTING.terrain_sample_pad_m
 
 
 class RegionRoutingError(UAVError):

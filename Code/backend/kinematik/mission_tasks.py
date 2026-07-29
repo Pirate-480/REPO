@@ -196,7 +196,9 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
         # zone'a girmesini merkez-rota-güvenli göründüğü halde
         # yakalıyor. z bileşeni hep 0.0 — yatay güvenlik tamponu
         # (zone inflate) DİKEY clearance_margin'e değil buraya eklenir.
-        envelope = formation_envelope(payload.formation, payload.N, 15.0)
+        envelope = formation_envelope(
+            payload.formation, payload.N, state.CONFIG.validation_limits.formation_default_slot_spacing_m,
+        )
 
         state.mission_statuses[mission_id] = "PLANNING_GLOBAL_PATH"
         # initial_heading_deg/initial_speed_mps/hold_altitude_msl SADECE
@@ -229,7 +231,7 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             csv_path,
             N=payload.N,
             formation_name=payload.formation,
-            d=15.0,
+            d=state.CONFIG.validation_limits.formation_default_slot_spacing_m,
             crs=meta["dst_crs"],
             orbit_loop_start_idx=meta.get("orbit_loop_start_idx"),
             restricted_geometry=meta.get("restricted_geometry"),

@@ -4,6 +4,7 @@ import { groundRenderHeightMeters, latLngToCartesian, pickGroundLatLng, safeView
 import { drawingAreaIsValid } from "../engine/drawingGeometry.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import Icon from "./icons/Icon.jsx";
+import { INTERACTION_CONFIG } from "../config/index.js";
 
 const ROUTE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 const ZONE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#ff8a00");
@@ -14,7 +15,7 @@ const MEASUREMENT_HANDLE_COLOR = Cesium.Color.fromCssColorString("#ff9d00");
 // type it belongs to — see PointCoordinateList.jsx's "Pin on Map" action.
 const PINPOINT_TARGET_COLOR = Cesium.Color.fromCssColorString("#b56cff");
 const HANDLE_TYPES = ["route", "zone", "measurement"];
-const MOVE_COMMIT_THROTTLE_MS = 32;
+const MOVE_COMMIT_THROTTLE_MS = INTERACTION_CONFIG.moveCommitThrottleMs;
 
 // "dragging" (actively grabbed) always wins over "pinpoint" (armed, waiting
 // for a map click) — the two states can't overlap in practice since starting

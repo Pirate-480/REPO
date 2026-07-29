@@ -9,9 +9,10 @@ import {
   MissionItemInt,
 } from "mavlink-mappings/dist/lib/common.js";
 import { encodeMavlinkV2 } from "./mavlinkEncoder.js";
+import { MAVLINK_CONFIG } from "../config/index.js";
 
-const DEFAULT_ACK_TIMEOUT_MS = 1500;
-const DEFAULT_RETRIES = 2;
+const DEFAULT_ACK_TIMEOUT_MS = MAVLINK_CONFIG.ackTimeoutMs;
+const DEFAULT_RETRIES = MAVLINK_CONFIG.commandRetries;
 const MISSION_TYPE = MavMissionType.MISSION;
 
 const RESULT_NAMES = Object.fromEntries(

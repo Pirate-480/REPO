@@ -129,8 +129,8 @@ async def api_timeline_task_complete(task_id: str, payload: dict):
 # yakıt/rüzgar (SYS_STATUS/BATTERY_STATUS/WIND_COV) saniyeler mertebesinde
 # değişen YAVAŞ alanlar olduğundan TELEMETRY_TICK_S'in kendisinden AYRI bir
 # sayaçla ~1Hz'e seyreltilir (bkz. encode_swarm_mavlink_batch#include_slow_fields).
-TELEMETRY_TICK_S = 0.05  # 20Hz (önceki: 0.02 / 50Hz)
-SLOW_FIELD_EVERY_N_TICKS = round(1.0 / TELEMETRY_TICK_S)  # ~1Hz
+TELEMETRY_TICK_S = state.CONFIG.telemetry.tick_seconds  # 20Hz (önceki: 0.02 / 50Hz)
+SLOW_FIELD_EVERY_N_TICKS = state.CONFIG.telemetry.slow_field_every_n_ticks  # ~1Hz
 
 
 def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_bytes: int) -> None:
@@ -215,7 +215,8 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
             "checkpoint_mode": payload.checkpoint_mode or "PASS_THROUGH",
             "checkpoint_capture_radius_m": (
                 payload.checkpoint_capture_radius_m
-                if payload.checkpoint_capture_radius_m is not None else 250.0
+                if payload.checkpoint_capture_radius_m is not None
+                else state.CONFIG.validation_limits.default_checkpoint_capture_radius_m
             ),
             # Keep explicit None so timeline duplication can preserve the
             # original "no mission ceiling" choice.

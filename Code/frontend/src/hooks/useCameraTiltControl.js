@@ -1,7 +1,8 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
+import { CAMERA_CONFIG } from "../config/index.js";
 
-const TILT_RATE_DEG_PER_SEC = 60;
+const TILT_RATE_DEG_PER_SEC = CAMERA_CONFIG.tiltRateDegPerSec;
 const MIN_PITCH = Cesium.Math.toRadians(-90);
 const MAX_PITCH = Cesium.Math.toRadians(-5);
 

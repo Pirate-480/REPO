@@ -91,8 +91,8 @@ def _advance_command_log() -> None:
                 entry["started_at"] = now
 
 
-SIM_TICK_S = 0.02          # döngü uyanma periyodu (50 Hz)
-SIM_MAX_SUBSTEP_S = 0.05   # kontrolcü kararlılığı için tek entegrasyon adımı üst sınırı
+SIM_TICK_S = state.CONFIG.simulation.tick_seconds          # döngü uyanma periyodu (50 Hz)
+SIM_MAX_SUBSTEP_S = state.CONFIG.simulation.max_substep_seconds   # kontrolcü kararlılığı için tek entegrasyon adımı üst sınırı
 
 
 async def simulation_loop():

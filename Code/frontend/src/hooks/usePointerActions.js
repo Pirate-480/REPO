@@ -5,11 +5,14 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, classifyEntityId, pixelDistance } from "../engine/cesiumInteraction.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 
-const DOUBLE_CLICK_MS = 350;
-const DOUBLE_CLICK_PX = 12;
-const DRAG_THRESHOLD_PX = 4;
-const TARGET_HOVER_MARGIN_PX = 12;
+const DOUBLE_CLICK_MS = INTERACTION_CONFIG.doubleClickMs;
+const DOUBLE_CLICK_PX = INTERACTION_CONFIG.doubleClickPx;
+// Shared verbatim with useLeftClickTool.js's identical constant — see
+// config/index.js's INTERACTION_CONFIG comment.
+const DRAG_THRESHOLD_PX = INTERACTION_CONFIG.dragThresholdPx;
+const TARGET_HOVER_MARGIN_PX = INTERACTION_CONFIG.targetHoverMarginPx;
 
 function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
   const currentGroundPoint = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
@@ -151,7 +154,7 @@ export function usePointerActions({
       }
 
       const now = performance.now();
-      if (now - lastHoverPickAt <= 50) return;
+      if (now - lastHoverPickAt <= INTERACTION_CONFIG.hoverPickThrottleMs) return;
       lastHoverPickAt = now;
 
       let hoveredTargetId = null;

@@ -114,7 +114,10 @@ class PlannerService:
     # Birlik (union) yuklemesinin karo tavani — asilirsa eski karolar dusurulur,
     # yalniz yeni koridor yuklenir. ~60 MB/karo (cozulmus graf) varsayimiyla
     # 40 karo ~2.4 GB: HIZLANDIRMA_PLANI.md'nin ~3 GB toplam butcesinin icinde.
-    union_tile_budget: int = 40
+    # Config-centralization pass: env-driven (self-contained read, same
+    # pattern as UAV_SEARCH_MODE below); mirrored read-only in
+    # Code/backend/config.py's UavEngineConfig.service_union_tile_budget.
+    union_tile_budget: int = int(os.environ.get("UAV_SERVICE_UNION_TILE_BUDGET", "40"))
 
     def _union_tile_budget(self) -> int:
         return int(self.union_tile_budget)

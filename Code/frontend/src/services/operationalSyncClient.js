@@ -1,8 +1,10 @@
+import { WS_RECONNECT_BACKOFF, BACKEND_CONFIG } from "../config/index.js";
+
 const CACHE_KEY = "gcs.operational-state-cache.v1";
 const CLIENT_ID_KEY = "gcs.operational-client-id.v1";
-const BACKOFF_INITIAL_MS = 500;
-const BACKOFF_MAX_MS = 10_000;
-const BACKOFF_JITTER = 0.2;
+const BACKOFF_INITIAL_MS = WS_RECONNECT_BACKOFF.initialMs;
+const BACKOFF_MAX_MS = WS_RECONNECT_BACKOFF.maxMs;
+const BACKOFF_JITTER = WS_RECONNECT_BACKOFF.jitter;
 
 export const OPERATIONAL_SYNC_STATUS = Object.freeze({
   IDLE: "IDLE",
@@ -17,13 +19,13 @@ export const OPERATIONAL_SYNC_STATUS = Object.freeze({
 function apiBaseUrl() {
   return import.meta.env.VITE_OPERATIONAL_API_URL
     || import.meta.env.VITE_BACKEND_API_URL
-    || "http://127.0.0.1:8000";
+    || BACKEND_CONFIG.apiBaseUrl;
 }
 
 function wsBaseUrl() {
   return import.meta.env.VITE_OPERATIONAL_WS_URL
     || import.meta.env.VITE_BACKEND_WS_URL
-    || "ws://127.0.0.1:8000";
+    || BACKEND_CONFIG.wsBaseUrl;
 }
 
 function apiToken() {

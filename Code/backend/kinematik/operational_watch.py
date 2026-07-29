@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-WATCH_INTERVAL_SECONDS = 0.25
+from config import get_backend_config
+
+WATCH_INTERVAL_SECONDS = get_backend_config().operational.watch_poll_interval_seconds
 
 
 def publish_external_changes(store, hub, known_revisions: dict[str, int]) -> dict[str, int]:

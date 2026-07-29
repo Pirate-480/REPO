@@ -12,6 +12,7 @@ import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { worldToWindowPx, aircraftDisplayHeight, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
+import { AIRCRAFT_LAYER_CONFIG, SWARM_COLOR_CACHE_MAX } from "../config/index.js";
 
 // İz her tick'te (33ms) değil, uçak başına ~200ms'de bir güncellenir — bir iz
 // çizgisinin göze çarpır şekilde her karede değişmesi gerekmiyor. YAYILMIŞ:
@@ -20,22 +21,22 @@ import { groupByScreenGrid } from "../engine/clustering.js";
 // her uçak `frame % N === ac.id % N` olduğunda KENDİ sırası geldiğinde
 // güncellenir — aynı toplam iş 6 kareye eşit dağılır, tek bir karede yük
 // zirvesi (spike) oluşmaz.
-const TRAIL_UPDATE_EVERY_N_TICKS = 6;
-const GUIDANCE_UPDATE_EVERY_N_TICKS = 3;
+const TRAIL_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.trailUpdateEveryNTicks;
+const GUIDANCE_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.guidanceUpdateEveryNTicks;
 
 // Ekran-uzayı kümeleme — uzaklaşınca/yoğun bölgelerde çakışan billboard'ları
 // TEK bir uçak ikonu + üzerinde sayı rozetiyle değiştirir (metin etiketi
 // DEĞİL — "12 adet HA" yazısı yerine ikonun üzerine bindirilmiş "12" rozeti).
 // Throttle edilir (~6/sn @33ms tick) — worldToWindowPx her uçak için matris
 // dönüşümü gerektirir, her karede koşulsuz çağırmak gereksiz maliyet olurdu.
-const CLUSTER_UPDATE_EVERY_N_TICKS = 5;
+const CLUSTER_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.clusterUpdateEveryNTicks;
 // Hücre boyutu billboard genişliğine (34px) yakın tutulur — daha büyük bir
 // hücre, ikonlar ekranda birbirine henüz DEĞMEDEN kümelemeyi tetikliyordu
 // ("kümeleme çok erken oluyor" şikayeti). CLUSTER_MIN_COUNT de 3'ten 4'e
 // çıkarıldı — 3 uçaklık küçük gruplar artık kümeye düşmeden kendi
 // ikonlarıyla görünür kalır, kümeleme sadece gerçekten kalabalık noktalarda devreye girer.
-const CLUSTER_CELL_PX = 34;
-const CLUSTER_MIN_COUNT = 4; // 1-3'lük gruplar normal billboard olarak kalır
+const CLUSTER_CELL_PX = AIRCRAFT_LAYER_CONFIG.clusterCellPx;
+const CLUSTER_MIN_COUNT = AIRCRAFT_LAYER_CONFIG.clusterMinCount; // 1-3'lük gruplar normal billboard olarak kalır
 // Zaten kümeli bir uçak, ızgara hücre sınırında bir-iki komşusunu geçici
 // kaybetse bile kümede KALIR (CLUSTER_MIN_COUNT'a değil bu daha düşük eşiğe
 // bakılır) — Schmitt-trigger (giriş/çıkış eşiği farklı) deseni: tek bir sabit
@@ -65,7 +66,9 @@ const displayHeight = (aircraft, viewer) => aircraftDisplayHeight(aircraft, view
 // mutasyona uğratılmaz, bu yüzden paylaşım güvenli.
 // swarmId sayacı oturum boyunca hep artar (bkz. swarmColors.js'teki AYNI
 // gerekçe) — sınırsız büyümeyi önlemek için aynı FIFO üst sınır burada da uygulanır.
-const SWARM_COLOR_OBJ_CACHE_MAX = 500;
+// Shared verbatim with FleetTrailLayer.jsx's identical cache-size constant —
+// see config/index.js's SWARM_COLOR_CACHE_MAX comment.
+const SWARM_COLOR_OBJ_CACHE_MAX = SWARM_COLOR_CACHE_MAX;
 const swarmColorObjCache = new Map();
 function swarmColorObj(swarmId) {
   let color = swarmColorObjCache.get(swarmId);

@@ -12,7 +12,17 @@ import uuid
 from collections import deque
 from pathlib import Path
 
+from config import get_backend_config
+
 PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# Process-wide cached BackendConfig (see Code/backend/config.py) — state.py
+# is already the shared app-wide singleton hub other modules import as
+# `import state`, so this is the natural DI point for the rest of the
+# backend to reach a config value without each recomputing/re-validating
+# it. get_backend_config() itself caches too, so any other module that
+# instead does `from config import get_backend_config` directly gets this
+# exact same instance.
+CONFIG = get_backend_config()
 
 active_missions: dict = {}
 mission_client_aircraft_ids: dict = {}
@@ -70,7 +80,7 @@ mission_corridor_widening: dict = {}
 # mantigi buna bagli degildir. dict insertion-order (Python 3.7+)
 # sayesinde en son eklenen mission son sırada durur, view bunu ters çevirip
 # gösterir.
-MISSION_REQUEST_LOG_MAX = 200
+MISSION_REQUEST_LOG_MAX = CONFIG.simulation.mission_request_log_max_entries
 mission_requests: dict = {}
 # RoutePlannerError'ın (bkz. mission_tasks.py'nin except bloğu) örnek nokta/
 # segmentlerini lat/lon'a çevrilmiş hâliyle saklar — SADECE /debug/missions'ın
@@ -96,17 +106,11 @@ mission_failure_geometry: dict = {}
 # simdi en az 2 tanesi GERCEKTEN paralel) ama makul bir bellek tavaniyla.
 # Daha fazla RAM'i olan bir dagitim ortami PLANNING_POOL_WORKERS ortam
 # degiskeniyle bunu yukselte bilir.
-PLANNING_POOL_WORKERS = max(
-    1,
-    int(os.environ.get("PLANNING_POOL_WORKERS", str(min(2, os.cpu_count() or 1)))),
-)
-PLANNING_MAX_TASKS_PER_CHILD = max(
-    1,
-    int(os.environ.get("PLANNING_MAX_TASKS_PER_CHILD", "8")),
-)
-PLANNING_PREFETCH_MAX_PENDING = PLANNING_POOL_WORKERS
-FOLLOWED_ROUTE_WORKERS = 2
-FOLLOWED_ROUTE_MAX_PENDING = 8
+PLANNING_POOL_WORKERS = CONFIG.planning_pool.max_workers
+PLANNING_MAX_TASKS_PER_CHILD = CONFIG.planning_pool.max_tasks_per_child
+PLANNING_PREFETCH_MAX_PENDING = CONFIG.planning_pool.prefetch_max_pending
+FOLLOWED_ROUTE_WORKERS = CONFIG.planning_pool.followed_route_max_workers
+FOLLOWED_ROUTE_MAX_PENDING = CONFIG.planning_pool.followed_route_max_pending
 planning_process_pool = None
 followed_route_pool = None
 
@@ -126,7 +130,7 @@ followed_route_pool = None
 # silinir — normal akışta (READY→bağlantı ~1-2sn) temizlik hiç tetiklenmez.
 # mission_statuses/mission_requests BİLEREK korunur (küçük, üst sınırlı —
 # /debug/missions geçmişi kaybolmasın); sadece BÜYÜK kaynaklar serbest kalır.
-MISSION_ORPHAN_GRACE_S = 60.0
+MISSION_ORPHAN_GRACE_S = CONFIG.simulation.mission_orphan_grace_seconds
 mission_ws_clients: dict = {}
 mission_orphaned_at: dict = {}
 
@@ -142,7 +146,7 @@ mission_orphaned_at: dict = {}
 # kalıcı bellek demekti (canlı testte backend bu yüzden şişti, tarayıcı
 # tarafı da benzer nedenle OOM oldu — bkz. CHANGELOG). 200 giriş (50Hz'de
 # ~4 sn) Paket İzleyici'nin adım adım gezme amacı için fazlasıyla yeterli.
-MISSION_PACKET_LOG_MAX = 200  # 50Hz'de ~4 saniyelik geçmiş
+MISSION_PACKET_LOG_MAX = CONFIG.simulation.mission_packet_log_max_entries  # 50Hz'de ~4 saniyelik geçmiş
 mission_packet_log: dict = {}
 
 # capture_swarm_packet_snapshot (mavlink_codec.py), /debug/missions'ın
@@ -161,15 +165,15 @@ mission_packet_log: dict = {}
 # kalması, UI'da eski hata davranışının görünmesine yol açabiliyordu.
 BACKEND_BUILD = "kinematik-stabil-integrated-2026-07-28-r1"
 
-DEBUG_PACKET_CAPTURE_ENABLED = os.environ.get("DEBUG_PACKET_CAPTURE", "0") != "0"
+DEBUG_PACKET_CAPTURE_ENABLED = CONFIG.simulation.debug_packet_capture_enabled
 
 # ── Simülasyon saati (bkz. routes.py#/sim/time, simulation.py#simulation_loop) ──
 # scale: sim-zamanı/gerçek-zaman çarpanı (1.0 = gerçek zamanlı). Sunumda uzun
 # görevleri hızlı izlemek (20x) veya bir anı yavaşlatıp incelemek (0.5x) için.
 # paused: True iken sim zamanı akmaz ama WS telemetri akışı sürer (uçaklar
 # havada asılı görünür) — bağlantı kopmuş gibi olmaz.
-SIM_TIME_SCALE_MIN = 0.1
-SIM_TIME_SCALE_MAX = 50.0
+SIM_TIME_SCALE_MIN = CONFIG.simulation.time_scale_min
+SIM_TIME_SCALE_MAX = CONFIG.simulation.time_scale_max
 sim_clock: dict = {"scale": 1.0, "paused": False}
 
 # ── Mission komut geçmişi (Timeline swim-lane görünümü için) ────────────────
@@ -188,7 +192,7 @@ sim_clock: dict = {"scale": 1.0, "paused": False}
 # geldiğinde birikir. Bir swarm'ın TÜM ömrü boyunca (birden fazla mission_id'yi
 # kapsayan) komut geçmişini birleştirmek frontend'in işi (useMissionTimeline.js
 # zaten aircraft trip'lerini mission_id sınırları arasında bu şekilde dikiyor).
-COMMAND_LOG_MAX_PER_MISSION = 50
+COMMAND_LOG_MAX_PER_MISSION = CONFIG.simulation.command_log_max_per_mission
 mission_command_log: dict = {}
 
 

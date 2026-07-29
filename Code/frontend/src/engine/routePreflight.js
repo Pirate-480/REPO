@@ -1,8 +1,9 @@
 import { polylineLengthMeters } from "./geometry.js";
 import { drawingSegmentIntersectsPolygon } from "./drawingGeometry.js";
 import { sampleTerrainHeight } from "./terrainSampling.js";
+import { ROUTE_PREFLIGHT_CONFIG } from "../config/index.js";
 
-const MIN_CLEARANCE_M = 60;
+const MIN_CLEARANCE_M = ROUTE_PREFLIGHT_CONFIG.minClearanceMeters;
 
 function routeAltitudes(route) {
   const altitudes = route?.properties?.altitudesM;

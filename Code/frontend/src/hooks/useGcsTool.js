@@ -6,6 +6,7 @@
 // MapWindow.jsx wires it in identically to every other draw tool.
 import { useCallback, useState } from "react";
 import { useStableFilteredList } from "./useStableFilteredList.js";
+import { GCS_CONFIG } from "../config/index.js";
 
 const isGcs = (e) => e.type === "gcs";
 
@@ -25,7 +26,7 @@ export function useGcsTool({ fleetStore, interactionMode, toggle, setInteraction
     const id = fleetStore.add("gcs", {
       name: "",
       callsign: "",
-      coverageRadiusMeters: 5000,
+      coverageRadiusMeters: GCS_CONFIG.defaultCoverageRadiusMeters,
       commRangeMeters: null,
       operationalState: "ACTIVE",
       designation: "PRIMARY",

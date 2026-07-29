@@ -1,3 +1,5 @@
+import { FLEET_TRAIL_LAYER_CONFIG } from "../config/index.js";
+
 // engine/fleetTrailBuffer.js
 // Per-swarm "whole mission" trail buffer, consumed by components/
 // FleetTrailLayer.jsx. Lives here (this app's own src/engine/, not
@@ -31,8 +33,8 @@
 // of how long the mission runs — this is a per-SWARM buffer (one per swarm,
 // not one per aircraft), so even at hundreds of aircraft across a few dozen
 // swarms this stays a small, fixed total.
-export const FLEET_TRAIL_RECENT_CAPACITY = 900;
-export const FLEET_TRAIL_ARCHIVE_CAP = 2000;
+export const FLEET_TRAIL_RECENT_CAPACITY = FLEET_TRAIL_LAYER_CONFIG.recentCapacity;
+export const FLEET_TRAIL_ARCHIVE_CAP = FLEET_TRAIL_LAYER_CONFIG.archiveCap;
 
 export function createFleetTrailBuffer() {
   return {

@@ -6,6 +6,7 @@
 import { useCallback, useState } from "react";
 import { drawingAreaIsValid } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS } from "../config/zoneKinds.js";
+import { GROUND_START_ZONE_DEFAULTS } from "../config/fleetSafety.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
 import { prefetchRestrictedAreas } from "@proxy/backendMissionClient.js";
 
@@ -63,8 +64,7 @@ export function useZoneTool({
     if (drawingAreaIsValid(points, geometryMode, enforceBoundaryRules)) {
       const defaults = ZONE_KIND_DEFAULTS[pendingKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED];
       const groundStartDefaults = pendingKind === ZONE_KIND.GROUND_START ? {
-        minAircraftSeparationMeters: 25,
-        boundarySafetyMarginMeters: 10,
+        ...GROUND_START_ZONE_DEFAULTS,
         placementPattern: "GRID",
         terrainStatus: "UNVERIFIED",
       } : {};

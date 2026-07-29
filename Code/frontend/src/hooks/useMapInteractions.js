@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng } from "../engine/cesiumInteraction.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 
 export function useMapInteractions({
   viewer, engine, selection, formationRef,
@@ -46,7 +47,7 @@ export function useMapInteractions({
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     let lastReadoutAt = 0;
     let requestSequence = 0;
-    const CURSOR_READOUT_THROTTLE_MS = 200; // ≈5Hz — bkz. yukarıdaki not
+    const CURSOR_READOUT_THROTTLE_MS = INTERACTION_CONFIG.cursorReadoutThrottleMs; // ≈5Hz — bkz. yukarıdaki not
     handler.setInputAction((e) => {
       const now = performance.now();
       if (now - lastReadoutAt < CURSOR_READOUT_THROTTLE_MS) return;

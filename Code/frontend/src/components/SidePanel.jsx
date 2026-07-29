@@ -15,6 +15,7 @@ import {
 } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
+import { UI_CONFIG } from "../config/index.js";
 import DisclosureSection from "./DisclosureSection.jsx";
 import RegionFilterPicker from "./RegionFilterPicker.jsx";
 import Icon from "./icons/Icon.jsx";
@@ -1854,7 +1855,7 @@ function LayerManager({
   );
 }
 
-const MINI_PREVIEW_LIMIT = 5;
+const MINI_PREVIEW_LIMIT = UI_CONFIG.miniPreviewLimit;
 
 // Body content for a single layer's detail popup — opened by clicking a
 // LayerManager card. Shows the same toggle (kept in sync with the card), a
@@ -2391,13 +2392,13 @@ function formatEta(seconds) {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
-function AlertStrip({ logRef, full = false, max = 6, filter }) {
+function AlertStrip({ logRef, full = false, max = UI_CONFIG.alertStripMaxItems, filter }) {
   const [items, setItems] = useState([]);
   useEffect(() => {
     const t = setInterval(() => {
       const all = (logRef.current || []).filter(a => !filter || filter[a.type] !== false);
       setItems(all.slice(-max).reverse());
-    }, 500);
+    }, UI_CONFIG.alertStripPollIntervalMs);
     return () => clearInterval(t);
   }, [logRef, max, filter]);
 

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 
-MAX_CLIENT_QUEUE = 256
+from config import get_backend_config
+
+MAX_CLIENT_QUEUE = get_backend_config().operational.hub_max_client_queue
 
 
 class OperationalHub:

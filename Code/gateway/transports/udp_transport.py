@@ -32,7 +32,13 @@ class _DatagramProtocol(asyncio.DatagramProtocol):
 class UdpTransport(Transport):
     is_datagram = True
 
-    def __init__(self, host: str, port: int, mode: str) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        mode: str,
+        inbound_queue_max_size: int = INBOUND_QUEUE_MAX_SIZE,
+    ) -> None:
         """mode="listen" (udpin): binds locally, learns the peer address
         from the first received datagram — matches SITL's own
         `--out=udp:<gateway_ip>:<port>` behavior and most real-hardware
@@ -46,7 +52,7 @@ class UdpTransport(Transport):
         self._port = port
         self._mode = mode
         self._transport: asyncio.DatagramTransport | None = None
-        self._queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=INBOUND_QUEUE_MAX_SIZE)
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=inbound_queue_max_size)
         self._peer_addr: tuple[str, int] | None = None
         self._closed_exc: Exception | None = None
 

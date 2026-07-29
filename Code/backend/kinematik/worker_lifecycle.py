@@ -13,7 +13,22 @@ import os
 import threading
 import time
 
-PARENT_POLL_SECONDS = 0.5
+# NOTE: deliberately does NOT `from config import get_backend_config` here.
+# This module is installed as a ProcessPoolExecutor `initializer` (see
+# main.py's start_simulation()) and its function is invoked at the very
+# start of a freshly spawned worker process, before mission_tasks.py's own
+# `import gzip` (which must run first — see mission_tasks.py's header
+# comment) or uav_adapter.py's sys.path.insert(0, UAV_ROOT) (which is what
+# actually puts Code/backend, where config.py lives, on that fresh worker's
+# sys.path) have had a chance to run. Importing config.py here would either
+# ModuleNotFoundError (Code/backend isn't on sys.path yet in that process)
+# or, if worked around, risk re-triggering the exact
+# `Code/backend/compression/` vs stdlib `compression` shadowing bug that
+# comment describes. The env var name/default below still matches
+# config.py's PlanningPoolConfig.worker_parent_poll_seconds (see that
+# field's docstring) so both places agree; it's just read directly instead
+# of through the shared BackendConfig object.
+PARENT_POLL_SECONDS = float(os.environ.get("PLANNING_WORKER_PARENT_POLL_SECONDS", "0.5"))
 
 
 def install_parent_death_watch(parent_pid: int) -> None:

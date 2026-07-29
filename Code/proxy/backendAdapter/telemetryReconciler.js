@@ -25,6 +25,7 @@
 import { TRAIL_CAPACITY, TRAIL_MAX_AGE_MS, TRAIL_MAX_DISTANCE_M } from "../engine/telemetryConstants.js";
 import { IDLE_TASK, makeAircraftName, makeTailNumber } from "../services/TelemetryData.js";
 import { STALE_TIMEOUT_MS } from "./telemetryTypes.js";
+import { TRAIL_RESET_JUMP_METERS } from "./proxyConfig.js";
 
 // DroneStateManager.js writes drone.altitude in METERS (message.alt / 1000) —
 // the frontend's own meters->feet conversion (useBackendTelemetryEngine.js)
@@ -127,7 +128,8 @@ function seedTrailRing(existingTrail, now) {
 // gecikmesi bu kadar buyuk BIR TICK'lik bir sicramaya asla yol acmaz (STALE_
 // TIMEOUT_MS zaten 15sn'lik bir kopuklugu ayri ele aliyor) — bu yuzden esik
 // yalnizca "bu ayni ucus degil" durumunda tetiklenecek kadar yuksek secildi.
-const TRAIL_RESET_JUMP_METERS = 3000;
+// Value now owned by proxyConfig.js (imported above) — kept as a local name
+// here since the rest of this file already refers to it by this name.
 
 function haversineMeters(a, b) {
   const lat1 = a[0] * Math.PI / 180;

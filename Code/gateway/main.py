@@ -78,9 +78,17 @@ def create_app(config: GatewayConfig | None = None) -> FastAPI:
     @app.on_event("startup")
     async def startup() -> None:
         cfg = app.state.pending_config or load_gateway_config()
-        hub = BrowserHub()
+        hub = BrowserHub(max_queue_size=cfg.hub_queue_max_size)
         vehicles = [
-            VehicleConnection(spec, create_transport(spec), hub)
+            VehicleConnection(
+                spec,
+                create_transport(spec, cfg),
+                hub,
+                outbound_queue_max_size=cfg.vehicle_outbound_queue_max_size,
+                initial_backoff_s=cfg.reconnect_initial_backoff_s,
+                max_backoff_s=cfg.reconnect_max_backoff_s,
+                frame_max_buffer_bytes=cfg.frame_max_buffer_bytes,
+            )
             for spec in cfg.vehicles
         ]
         app.state.config = cfg

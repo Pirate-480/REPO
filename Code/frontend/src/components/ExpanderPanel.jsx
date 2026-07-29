@@ -3,9 +3,10 @@ import { TASK_TYPES } from "../services/TelemetryData.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { buildAircraftGroups } from "../engine/aircraftGroups.js";
 import Icon from "./icons/Icon.jsx";
+import { EXPANDER_PANEL_CONFIG } from "../config/index.js";
 
-const RECORD_LIMIT = 8;
-const EVENT_LIMIT = 60;
+const RECORD_LIMIT = EXPANDER_PANEL_CONFIG.recordLimit;
+const EVENT_LIMIT = EXPANDER_PANEL_CONFIG.eventLimit;
 const EVENT_FILTERS = [
   { id: "ALL", label: "All Events" },
   { id: "MISSIONS", label: "Missions" },

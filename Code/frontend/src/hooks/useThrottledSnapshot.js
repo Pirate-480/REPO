@@ -8,6 +8,7 @@
 
 import { useEffect, useReducer, useRef } from "react";
 import { summarizeMissions } from "../engine/missionSummary.js";
+import { UI_CONFIG } from "../config/index.js";
 
 function mergeSelected(list, selectedSet) {
   return list.map(ac => ({ ...ac, selected: selectedSet.has(ac.id) }));
@@ -19,7 +20,7 @@ function buildSnapshot(engine, selection) {
   return { acs, missions };
 }
 
-export function useThrottledSnapshot(engine, selection, intervalMs = 200) {
+export function useThrottledSnapshot(engine, selection, intervalMs = UI_CONFIG.snapshotThrottleMs) {
   const [, forceTick] = useReducer(x => x + 1, 0);
   const snapshotRef = useRef(buildSnapshot(engine, selection));
 

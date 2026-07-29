@@ -1,13 +1,14 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { loadMissionHistory, scheduleMissionHistorySave } from "../services/missionHistoryStorage.js";
+import { HISTORY_CONFIG, MISSION_TIMELINE_MEMORY_LIMITS } from "../config/index.js";
 
-const SAMPLE_INTERVAL_MS = 1000;
-const MAX_SNAPSHOTS_PER_MISSION = 1800;
-export const MAX_AIRCRAFT_SAMPLES_PER_RECORD = 50_000;
-export const MAX_TOTAL_AIRCRAFT_SAMPLES = 500_000;
-export const MAX_TOTAL_RECORD_EVENTS = 100_000;
-const MAX_EVENTS = 5000;
-export const MAX_IN_MEMORY_RECORDS = 50;
+const SAMPLE_INTERVAL_MS = HISTORY_CONFIG.sampleIntervalMs;
+const MAX_SNAPSHOTS_PER_MISSION = HISTORY_CONFIG.maxSnapshotsPerMission;
+export const MAX_AIRCRAFT_SAMPLES_PER_RECORD = MISSION_TIMELINE_MEMORY_LIMITS.maxAircraftSamplesPerRecord;
+export const MAX_TOTAL_AIRCRAFT_SAMPLES = MISSION_TIMELINE_MEMORY_LIMITS.maxTotalAircraftSamples;
+export const MAX_TOTAL_RECORD_EVENTS = MISSION_TIMELINE_MEMORY_LIMITS.maxTotalRecordEvents;
+const MAX_EVENTS = HISTORY_CONFIG.maxEvents;
+export const MAX_IN_MEMORY_RECORDS = MISSION_TIMELINE_MEMORY_LIMITS.maxInMemoryRecords;
 // MissionHistoryPanel only ever renders the newest 80 events per record
 // (visibleEvents.slice(0, 80)) - unlike record.snapshots (bounded by
 // trimSnapshots below), record.events had no cap and grew for the entire
@@ -19,9 +20,9 @@ export const MAX_IN_MEMORY_RECORDS = 50;
 // bulk reroutes on a large swarm evict almost an entire mission's history.
 // Event objects have no embedded arrays (unlike snapshots), so even the
 // upper bound here is only a couple MB per record.
-const BASE_EVENTS_PER_RECORD = 500;
-const EVENTS_PER_AIRCRAFT = 50;
-const MAX_EVENTS_PER_RECORD = 20_000;
+const BASE_EVENTS_PER_RECORD = HISTORY_CONFIG.baseEventsPerRecord;
+const EVENTS_PER_AIRCRAFT = HISTORY_CONFIG.eventsPerAircraft;
+const MAX_EVENTS_PER_RECORD = HISTORY_CONFIG.maxEventsPerRecord;
 // record.commands (real backend command history, bkz. state.py#
 // record_command) is merged in by id rather than overwritten each poll —
 // telemetry-extra only ever embeds the mission's LATEST ~10 (bkz.
@@ -30,7 +31,7 @@ const MAX_EVENTS_PER_RECORD = 20_000;
 // localKey/record but pointing at a brand-new SwarmEngine), overwriting
 // would silently drop the previous mission_id's already-seen commands.
 // Bounded like every other unbounded-risk list in this file.
-const MAX_COMMANDS_PER_RECORD = 200;
+const MAX_COMMANDS_PER_RECORD = HISTORY_CONFIG.maxCommandsPerRecord;
 
 function mergeCommands(record, incoming) {
   if (!incoming?.length) return false;
@@ -63,7 +64,7 @@ function eventLimit(aircraftCount) {
 // cache, engine/airportData.js's tile cache all bound themselves the same
 // way). A Set preserves insertion order, so the oldest key is always
 // `.keys().next().value`, same eviction trick those Maps already use.
-const MAX_SEEN_KEYS = 5000;
+const MAX_SEEN_KEYS = HISTORY_CONFIG.maxSeenKeys;
 
 function addBounded(set, key) {
   if (set.has(key)) return;

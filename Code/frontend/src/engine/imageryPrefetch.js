@@ -1,9 +1,10 @@
 import * as Cesium from "cesium";
 import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
+import { MAP_CONFIG } from "../config/index.js";
 
 const WEB_MERCATOR_MAX_LATITUDE = 85.05112878;
 const TILE_SIZE_PX = 256;
-const DEFAULT_MARGIN_TILES = 1;
+const DEFAULT_MARGIN_TILES = MAP_CONFIG.prewarmMarginTiles;
 // Prefetch is plain CPU-heap bookkeeping (a Set of already-requested URLs
 // plus in-flight Image() decode requests) — not VRAM-bound like Cesium's own
 // tileCacheSize, so there's real room to prefetch more aggressively for
@@ -15,7 +16,7 @@ export const DEFAULT_MAX_TILES_PER_LEVEL = FRONTEND_MEMORY_LIMITS.imageryTilesPe
 export const DEFAULT_MAX_TOTAL_TILES = FRONTEND_MEMORY_LIMITS.imageryTotalTiles;
 export const MAX_REMEMBERED_PREWARM_URLS = FRONTEND_MEMORY_LIMITS.imageryRememberedUrls;
 export const MAX_PENDING_PREWARM_IMAGES = FRONTEND_MEMORY_LIMITS.imageryPendingImages;
-const CAMERA_WIDTH_FALLBACK = 1024;
+const CAMERA_WIDTH_FALLBACK = MAP_CONFIG.cameraWidthFallbackPx;
 
 const prewarmedUrls = new Map();
 const pendingImages = new Set();

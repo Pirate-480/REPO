@@ -1,11 +1,11 @@
 import { MavCmd, MissionState } from "mavlink-mappings/dist/lib/common.js";
 import { MavModeFlag } from "mavlink-mappings/dist/lib/minimal.js";
-import { NAVIGATION_CONFIG } from "../config/navigation.js";
+import { NAVIGATION_CONFIG, OPERATIONAL_STATE_CONFIG } from "../config/index.js";
 import { calculateRouteAdherence, ROUTE_DEVIATION_LEVEL } from "../engine/routeAdherence.js";
 import { mergeMavlinkMessages, STALE_TIMEOUT_MS } from "./telemetryReconciler.js";
 
-const EVENT_LIMIT = 5000;
-const MAX_COMMAND_HISTORY = 2000;
+const EVENT_LIMIT = OPERATIONAL_STATE_CONFIG.eventLimit;
+const MAX_COMMAND_HISTORY = OPERATIONAL_STATE_CONFIG.maxCommandHistory;
 const STALE_STATE_MS = Math.min(5000, STALE_TIMEOUT_MS - 1);
 const TERMINAL_MISSION_STATES = new Set(["COMPLETED", "CANCELLED", "FAILED", "REJECTED"]);
 

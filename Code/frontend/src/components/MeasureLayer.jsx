@@ -28,8 +28,11 @@ import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSam
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
+import { INTERACTION_CONFIG, MEASURE_CONFIG } from "../config/index.js";
 
-const CLOSE_HIT_PX = 16;
+// Shared verbatim with ZoneDrawLayer.jsx's identical constant — see
+// config/index.js's INTERACTION_CONFIG comment.
+const CLOSE_HIT_PX = INTERACTION_CONFIG.closeHitPx;
 // A CIRCLE whose two clicks resolve to the same point (both landing on the
 // same snap candidate, or a fast click-click with no cursor movement between
 // them) saves with radiusMeters === 0. addMeasurementEntities (below) already
@@ -41,11 +44,12 @@ const CLOSE_HIT_PX = 16;
 // "sidebar is right, the map is empty" report. Same treatment as AREA's
 // existing drawingAreaIsValid gate below — reject before it ever reaches
 // onFinish instead of silently saving something the render path will hide.
-const MIN_CIRCLE_RADIUS_METERS = 1;
+const MIN_CIRCLE_RADIUS_METERS = MEASURE_CONFIG.minCircleRadiusMeters;
 const MEASURE_COLOR = Cesium.Color.fromCssColorString("#ff9d00");
 // See the fill-preview effect and its mousemove-handler comment below — the
 // AREA fill polygon is deliberately updated slower than the ~20Hz outline.
-const FILL_PREVIEW_THROTTLE_MS = 120;
+// Shared verbatim with ZoneDrawLayer.jsx's identical constant.
+const FILL_PREVIEW_THROTTLE_MS = INTERACTION_CONFIG.fillPreviewThrottleMs;
 
 // At least 3 geometrically distinct points — a CLAMP_TO_GROUND polygon with
 // fewer than that (zero-area/degenerate) crashes Cesium's TerrainOffsetProperty

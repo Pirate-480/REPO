@@ -6,6 +6,7 @@ import {
   normalizeTimelineTasks,
 } from "../engine/timelineCommands.js";
 import { missionConstraintsRecord } from "../config/missionConstraints.js";
+import { TIMELINE_VIEW_CONFIG } from "../config/index.js";
 import {
   cancelTimelineTask,
   claimTimelineTask,
@@ -20,7 +21,10 @@ import Icon from "./icons/Icon.jsx";
 
 const LANE_HEIGHT = 42;
 const MINUTE_MS = 60_000;
-const DEFAULT_COMMAND_DURATION_MS = 5 * MINUTE_MS;
+// Tier-1 (centralized): default command duration and the initial/"jump to
+// now" view window below. MIN_VIEW_SPAN_MS/MAX_VIEW_SPAN_MS/TICK_INTERVALS_MS
+// stay local (Tier 3, see config/index.js's TIMELINE_VIEW_CONFIG comment).
+const DEFAULT_COMMAND_DURATION_MS = TIMELINE_VIEW_CONFIG.defaultCommandDurationMs;
 const MIN_VIEW_SPAN_MS = 2 * MINUTE_MS;
 const MAX_VIEW_SPAN_MS = 24 * 60 * MINUTE_MS;
 const TICK_INTERVALS_MS = [
@@ -323,7 +327,10 @@ export default function MissionTimelineView({
   const dispatchingRef = useRef(new Set());
   const panRef = useRef(null);
   const [now, setNow] = useState(initialNow);
-  const [view, setView] = useState({ start: initialNow - 15 * MINUTE_MS, end: initialNow + 45 * MINUTE_MS });
+  const [view, setView] = useState({
+    start: initialNow - TIMELINE_VIEW_CONFIG.initialWindowBeforeMs,
+    end: initialNow + TIMELINE_VIEW_CONFIG.initialWindowAfterMs,
+  });
   const [scope, setScope] = useState("ALL");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [openSwarms, setOpenSwarms] = useState(() => new Set());
@@ -412,7 +419,7 @@ export default function MissionTimelineView({
         quiet: taskCommands.length > 0,
         signal: abortController.signal,
       });
-      if (!cancelled) timer = setTimeout(poll, 1000);
+      if (!cancelled) timer = setTimeout(poll, TIMELINE_VIEW_CONFIG.pollIntervalMs);
     };
     poll();
     return () => {
@@ -557,7 +564,10 @@ export default function MissionTimelineView({
   const fitCommands = useCallback(() => {
     const current = Date.now();
     if (allCommands.length === 0) {
-      setView({ start: current - 15 * MINUTE_MS, end: current + 45 * MINUTE_MS });
+      setView({
+        start: current - TIMELINE_VIEW_CONFIG.initialWindowBeforeMs,
+        end: current + TIMELINE_VIEW_CONFIG.initialWindowAfterMs,
+      });
       return;
     }
     const times = allCommands.flatMap(command => [command.issuedAt, commandEnd(command, current)]);

@@ -14,6 +14,7 @@ import { FallbackTerrainProvider } from "./fallbackTerrainProvider.js";
 import { loadVerticalDatumModels } from "./verticalDatum.js";
 import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
+import { MAP_CONFIG, CAMERA_CONFIG } from "../config/index.js";
 
 // Vite `public/` dizinini site köküne aynen kopyalar — bu yüzden yol BAŞTA
 // `/` OLMADAN göreli bırakılıyor: tarayıcı bunu sayfanın kendi origin'ine
@@ -27,7 +28,7 @@ import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
 export const LOCAL_TILES_URL_TEMPLATE = "assets/tiles/{z}/{x}/{y}.jpg";
 export const LOCAL_TILES_MANIFEST_URL = "assets/tiles/manifest.json";
 export const LOCAL_TILES_COVERAGE_URL = "assets/tiles/coverage.json";
-export const LOCAL_TILES_FALLBACK_MAXIMUM_LEVEL = 20;
+export const LOCAL_TILES_FALLBACK_MAXIMUM_LEVEL = MAP_CONFIG.localTilesFallbackMaxLevel;
 export const LOCAL_TERRAIN_URL = "assets/terrain";
 export const OFFLINE_GLOBAL_TERRAIN_URL = "assets/terrain-global";
 export const DEFAULT_GLOBAL_TERRAIN_URL = "https://terrain.reearth.land/cesium-mesh/ellipsoid";
@@ -38,7 +39,7 @@ export const LOCAL_TERRAIN_COVERAGE = Object.freeze({
   north: 43,
 });
 
-const MINIMUM_REGIONAL_TERRAIN_LEVEL = 4;
+const MINIMUM_REGIONAL_TERRAIN_LEVEL = MAP_CONFIG.minimumRegionalTerrainLevel;
 const GLOBAL_TERRAIN_URL = import.meta.env.VITE_GLOBAL_TERRAIN_URL?.trim() || DEFAULT_GLOBAL_TERRAIN_URL;
 const CESIUM_ION_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN?.trim() || null;
 let localImageryManifestPromise = null;
@@ -127,7 +128,7 @@ async function loadOfflineGlobalManifest() {
 
 async function endpointAvailable(rootUrl) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3000);
+  const timeout = setTimeout(() => controller.abort(), MAP_CONFIG.terrainProbeTimeoutMs);
   try {
     const response = await fetch(`${rootUrl.replace(/\/$/, "")}/layer.json`, { signal: controller.signal });
     if (!response.ok) return false;
@@ -379,7 +380,7 @@ async function localTilesAvailable() {
 // salt res.ok yeterli değil) kısa bir zaman aşımıyla dener. AbortController
 // olmadan fetch, çevrimdışı bir ağda onlarca saniye asılı kalabilir — bu da
 // haritanın "hiçbir zaman kaybolmasın" garantisini geciktirirdi.
-const NETWORK_PROBE_TIMEOUT_MS = 2500;
+const NETWORK_PROBE_TIMEOUT_MS = MAP_CONFIG.imageryProbeTimeoutMs;
 async function networkImageryAvailable() {
   if (!networkImageryAvailablePromise) {
     networkImageryAvailablePromise = (async () => {
@@ -465,9 +466,9 @@ export async function createImageryProvider(mode = "auto") {
         "For offline or air-gapped deployments, place a real tile set under public/assets/tiles."
       );
       return {
-        provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 }),
+        provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: MAP_CONFIG.onlineImageryMaxLevel }),
         tier: "online",
-        prewarm: imageryPrewarmConfig(SATELLITE_TILE_URL_TEMPLATE, 0, 20),
+        prewarm: imageryPrewarmConfig(SATELLITE_TILE_URL_TEMPLATE, 0, MAP_CONFIG.onlineImageryMaxLevel),
       };
     }
     if (mode === "online") {
@@ -580,6 +581,6 @@ export async function createLocalTerrainProvider() {
 export function applyTerrainAwareCameraSettings(viewer) {
   const ctrl = viewer.scene.screenSpaceCameraController;
   ctrl.enableCollisionDetection = true; // kamera zeminin altına inemez
-  ctrl.minimumZoomDistance = 50; // metre — zeminin içine girecek kadar yakınlaşmayı engeller
+  ctrl.minimumZoomDistance = CAMERA_CONFIG.minimumZoomDistanceMeters; // metre — zeminin içine girecek kadar yakınlaşmayı engeller
   viewer.scene.globe.depthTestAgainstTerrain = true; // arazi arkasında kalan noktalar/karolar gizlenir
 }

@@ -103,6 +103,7 @@ import {
   normalizeMissionConstraints,
 } from "../config/missionConstraints.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
+import { BACKEND_CONFIG, TELEMETRY_CONFIG } from "../config/index.js";
 
 const FEET_PER_METER = 3.280839895;
 const KMH_PER_MPS = 3.6; // DroneStateManager.js writes ac.speed in km/h (cm/s -> km/h)
@@ -110,14 +111,14 @@ const KMH_PER_MPS = 3.6; // DroneStateManager.js writes ac.speed in km/h (cm/s -
 // backend's own terrain-based safe-altitude clamp always applies — it raises
 // an unsafe altitude but never lowers a safe one (same rationale already
 // documented in useRouteTool.js's planRouteWithBackend).
-const MISSION_REQUEST_ALTITUDE = 0;
-const MISSION_SWARM_ID_BASE = 100_000;
-const MAX_BACKEND_N = 50;
+const MISSION_REQUEST_ALTITUDE = BACKEND_CONFIG.missionRequestAltitudeM;
+const MISSION_SWARM_ID_BASE = BACKEND_CONFIG.missionSwarmIdBase;
+const MAX_BACKEND_N = BACKEND_CONFIG.maxAircraftPerMission;
 // "Hold Position" loiter radius — fixed-wing aircraft can't hover, so
 // canceling the remaining route means a small circle at the current spot
 // instead (see sendHold).
-const HOLD_RADIUS_M = 150;
-const ALARM_POLL_INTERVAL_MS = 2000;
+const HOLD_RADIUS_M = BACKEND_CONFIG.holdRadiusMeters;
+const ALARM_POLL_INTERVAL_MS = BACKEND_CONFIG.alarmPollIntervalMs;
 const DEFAULT_MISSION_CONSTRAINT_OVERRIDES = Object.freeze({});
 
 function mapCommandAircraftIds(meta, commands) {
@@ -128,9 +129,9 @@ function mapCommandAircraftIds(meta, commands) {
     ),
   }));
 }
-const ALERT_LOG_MAX = 100;
-const MAX_SEEN_ALARM_KEYS = 5000;
-const BLACKBOX_RECORD_MAX = 20_000;
+const ALERT_LOG_MAX = TELEMETRY_CONFIG.blackbox.alertLogMax;
+const MAX_SEEN_ALARM_KEYS = BACKEND_CONFIG.maxSeenAlarmKeys;
+const BLACKBOX_RECORD_MAX = TELEMETRY_CONFIG.blackbox.recordMax;
 // blackboxRef.current.alerts is a DIFFERENT thing from alertLogRef above —
 // alertLogRef is a "recent glance" UI list (rightly capped small, 100), but
 // the black box is meant to be a complete flight-recorder export (see
@@ -144,11 +145,13 @@ const BLACKBOX_RECORD_MAX = 20_000;
 // at the cutoff) for the mission's entire runtime, each flap minting a new
 // alert entry. A high but bounded cap preserves "complete record" for any
 // realistic number of genuine, distinct alerts while still bounding the
-// pathological flapping case.
-const BLACKBOX_ALERT_MAX = 20_000;
-const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
-const MAX_RETAINED_TERMINAL_AIRCRAFT = 500;
-const POLL_REQUEST_CONCURRENCY = 4;
+// pathological flapping case. Shared verbatim with
+// useTelemetrySocket.js's identical constant — see
+// config/index.js's TELEMETRY_BLACKBOX_LIMITS.
+const BLACKBOX_ALERT_MAX = TELEMETRY_CONFIG.blackbox.alertMax;
+const BLACKBOX_SAMPLE_INTERVAL_MS = TELEMETRY_CONFIG.blackbox.sampleIntervalMs;
+const MAX_RETAINED_TERMINAL_AIRCRAFT = BACKEND_CONFIG.maxRetainedTerminalAircraft;
+const POLL_REQUEST_CONCURRENCY = BACKEND_CONFIG.pollConcurrency;
 const STATUS_PRIORITY = [WS_STATUS.OPEN, WS_STATUS.CONNECTING, WS_STATUS.FAILED];
 const MAVLINK_SUPPORT = Object.freeze({ protocolVersions: [2], dialects: ["common"] });
 

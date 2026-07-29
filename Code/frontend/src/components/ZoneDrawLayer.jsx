@@ -21,13 +21,16 @@ import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
-const CLOSE_HIT_PX = 16; // imleç ilk noktaya bu kadar piksel yaklaşınca "kapatmaya hazır" sayılır
+// Previously a separate hardcoded literal identical to MeasureLayer.jsx's own
+// copy — consolidated into config/index.js's INTERACTION_CONFIG comment.
+const CLOSE_HIT_PX = INTERACTION_CONFIG.closeHitPx; // imleç ilk noktaya bu kadar piksel yaklaşınca "kapatmaya hazır" sayılır
 // See the fill-preview effect and its mousemove-handler comment below — the
 // zone's fill polygon is deliberately updated slower than the ~20Hz outline
 // (same technique/reasoning as MeasureLayer.jsx's identical constant).
-const FILL_PREVIEW_THROTTLE_MS = 120;
+const FILL_PREVIEW_THROTTLE_MS = INTERACTION_CONFIG.fillPreviewThrottleMs;
 
 function ZoneDrawLayer({
   viewer,

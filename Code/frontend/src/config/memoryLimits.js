@@ -21,3 +21,22 @@ export const FRONTEND_MEMORY_LIMITS = Object.freeze({
   imageryRememberedUrls: configuredInteger("VITE_IMAGERY_PREWARM_REMEMBERED_URLS", 9_600, 128, 19_200),
   imageryPendingImages: configuredInteger("VITE_IMAGERY_PREWARM_PENDING_IMAGES", 32, 4, 64),
 });
+
+// Mission-timeline (hooks/useMissionTimeline.js) memory budgets — these four
+// were previously hardcoded module constants with no env override at all;
+// moved here (rather than left as a one-off `history` section) since they
+// are exactly the "per-record/global aircraft-sample and event budget" shape
+// this file already owns for every other memory-bounded cache in the app.
+// No env var previously existed for these, so none is added here either —
+// centralizing to one place is the only change; current defaults/behavior
+// are unchanged (plain constants, not read from import.meta.env).
+export const MISSION_TIMELINE_MEMORY_LIMITS = Object.freeze({
+  // Per-record (one mission/trip) aircraft-position-sample budget.
+  maxAircraftSamplesPerRecord: 50_000,
+  // Global (across every in-memory record) aircraft-position-sample budget.
+  maxTotalAircraftSamples: 500_000,
+  // Global (across every in-memory record) event budget.
+  maxTotalRecordEvents: 100_000,
+  // How many mission/trip records are kept in memory at once.
+  maxInMemoryRecords: 50,
+});

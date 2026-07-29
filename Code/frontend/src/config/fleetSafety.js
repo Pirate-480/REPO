@@ -31,3 +31,51 @@ export function normalizeFleetSafetyRules(source = {}) {
 export function strictestDistance(...values) {
   return Math.max(0, ...values.map(Number).filter(value => Number.isFinite(value) && value >= 0));
 }
+
+// ── Separation/margin defaults that look similar but are DELIBERATELY kept
+// distinct (not merged) ──────────────────────────────────────────────────
+// Four different places in this codebase each hardcode "a default aircraft
+// separation/margin in meters" for four DIFFERENT features:
+//   1. DEFAULT_FLEET_SAFETY_RULES above — the general fleet-wide safety
+//      rule defaults (minAircraftSeparationMeters: 25, boundarySafetyMarginMeters: 10).
+//   2. GROUND_START_ZONE_DEFAULTS below — stamped onto a NEWLY DRAWN
+//      Staging Zone's own properties (hooks/useZoneTool.js), numerically
+//      equal to #1 today but a separate concept (per-zone property
+//      defaults, not a fleet-wide rule) — kept as its own key rather than
+//      reused so the two can diverge independently later.
+//   3. ZONE_CAPACITY_FALLBACK_DEFAULTS below — the capacity-ESTIMATE
+//      fallback used only when a zone has no explicit separation/margin
+//      set yet (engine/zoneCapacity.js), currently 15/10 — different
+//      numbers from #1/#2.
+//   4. AIRCRAFT_IMPORT_DEFAULTS below — defaults applied to a bulk-imported
+//      aircraft record missing these fields (engine/aircraftImport.js),
+//      currently 15/25 — different again.
+// Per the config-centralization task's explicit instruction, these are NOT
+// silently unified into one number — each keeps its own key, with its
+// current numeric behavior unchanged, so a human can compare them side by
+// side and decide later whether any should converge.
+
+// hooks/useZoneTool.js's onFinish: stamped onto a newly-drawn GROUND_START
+// (Staging Zone) drawing's own properties at creation time.
+export const GROUND_START_ZONE_DEFAULTS = Object.freeze({
+  minAircraftSeparationMeters: 25,
+  boundarySafetyMarginMeters: 10,
+});
+
+// engine/zoneCapacity.js's estimateZoneCapacity: fallback parameter values
+// used only when a zone doesn't already specify its own separation/margin.
+export const ZONE_CAPACITY_FALLBACK_DEFAULTS = Object.freeze({
+  minSeparationMeters: 15,
+  boundaryMarginMeters: 10,
+});
+
+// engine/zoneCapacity.js's assumed footprint (typical small tactical UAV
+// wingspan) used for the same capacity-estimate grid-packing math above.
+export const DEFAULT_AIRCRAFT_FOOTPRINT_METERS = 3.5;
+
+// engine/aircraftImport.js's aircraftAddArgsFromImportRecord: defaults for a
+// bulk-imported aircraft record that omits these fields.
+export const AIRCRAFT_IMPORT_DEFAULTS = Object.freeze({
+  safetyRadiusMeters: 15,
+  minSeparationMeters: 25,
+});

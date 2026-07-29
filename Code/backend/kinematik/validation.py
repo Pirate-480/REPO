@@ -5,8 +5,11 @@ import math
 from formation import FORMATIONS
 
 from models import COMMAND_TYPES, MissionPayload
+from config import get_backend_config
 
-MAX_RESTRICTED_AREA_VERTICES = 5000
+_VALIDATION_LIMITS = get_backend_config().validation_limits
+
+MAX_RESTRICTED_AREA_VERTICES = _VALIDATION_LIMITS.max_restricted_area_vertices
 
 
 def _count_coordinate_vertices(value) -> int:
@@ -31,8 +34,10 @@ def validate_mission_payload(payload: MissionPayload):
         raise ValueError(f"Gecersiz formasyon: {payload.formation}. Izin verilenler: {allowed}")
     if payload.N < 1:
         raise ValueError("N en az 1 olmali.")
-    if payload.N > 200:
-        raise ValueError("Prototip backend icin N en fazla 200 olmali.")
+    if payload.N > _VALIDATION_LIMITS.max_fleet_size:
+        raise ValueError(
+            f"Prototip backend icin N en fazla {_VALIDATION_LIMITS.max_fleet_size} olmali."
+        )
     if payload.client_aircraft_ids is not None:
         if len(payload.client_aircraft_ids) != payload.N:
             raise ValueError("client_aircraft_ids uzunlugu N ile ayni olmali.")

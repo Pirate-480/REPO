@@ -26,6 +26,7 @@ import { getSwarmColor } from "../engine/swarmColors.js";
 import {
   createFleetTrailBuffer, pushFleetTrailPoint, materializeFleetTrail, resetFleetTrailBuffer,
 } from "../engine/fleetTrailBuffer.js";
+import { FLEET_TRAIL_LAYER_CONFIG, SWARM_COLOR_CACHE_MAX } from "../config/index.js";
 
 // Recomputing/pushing a new point every render tick (~30Hz, see
 // AircraftLayer.jsx's own throttle comment) would push far denser than this
@@ -34,7 +35,7 @@ import {
 // smooth-looking path; FLEET_TRAIL_RECENT_CAPACITY (fleetTrailBuffer.js,
 // 900 points) then covers ~30 minutes of full-density recent history before
 // any thinning starts.
-const FLEET_TRAIL_PUSH_EVERY_N_TICKS = 60;
+const FLEET_TRAIL_PUSH_EVERY_N_TICKS = FLEET_TRAIL_LAYER_CONFIG.pushEveryNTicks;
 
 // A swarm's centroid jumping further than this between two pushes means
 // "this is a new/unrelated mission for this swarm id", not continued flight
@@ -42,7 +43,7 @@ const FLEET_TRAIL_PUSH_EVERY_N_TICKS = 60;
 // already applies per-aircraft, scaled up here since a whole formation's
 // centroid can legitimately move further in one push interval (2s @ formation
 // speed) than a single aircraft moves in one WS tick (50ms).
-const FLEET_TRAIL_RESET_JUMP_METERS = 5000;
+const FLEET_TRAIL_RESET_JUMP_METERS = FLEET_TRAIL_LAYER_CONFIG.resetJumpMeters;
 
 // LOD: a continuously interpolated visual style (width/opacity), NOT a
 // discrete on/off switch or a second "representative icon" position to jump
@@ -58,8 +59,8 @@ const FLEET_TRAIL_RESET_JUMP_METERS = 5000;
 // flicker-free (no boundary to cross), unlike the Schmitt-trigger idiom
 // other layers use for binary show/hide (see AirportLayer.jsx) — appropriate
 // here specifically because this is a continuous style blend, not a toggle.
-const FLEET_TRAIL_LOD_NEAR_M = 15_000;
-const FLEET_TRAIL_LOD_FAR_M = 60_000;
+const FLEET_TRAIL_LOD_NEAR_M = FLEET_TRAIL_LAYER_CONFIG.lodNearMeters;
+const FLEET_TRAIL_LOD_FAR_M = FLEET_TRAIL_LAYER_CONFIG.lodFarMeters;
 const FLEET_TRAIL_NEAR_WIDTH = 2.0;
 const FLEET_TRAIL_FAR_WIDTH = 4.5;
 const FLEET_TRAIL_NEAR_ALPHA = 0.35;
@@ -78,7 +79,9 @@ function haversineMeters(a, b) {
 // swarmColorObj (kept as a separate instance here — this file has no reason
 // to share state with that one, and re-parsing per swarm, not per aircraft,
 // is already cheap regardless).
-const SWARM_COLOR_OBJ_CACHE_MAX = 500;
+// Shared verbatim with AircraftLayer.jsx's identical cache-size constant —
+// see config/index.js's SWARM_COLOR_CACHE_MAX comment.
+const SWARM_COLOR_OBJ_CACHE_MAX = SWARM_COLOR_CACHE_MAX;
 const swarmColorObjCache = new Map();
 function swarmColorObj(swarmId) {
   let color = swarmColorObjCache.get(swarmId);

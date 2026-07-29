@@ -47,6 +47,7 @@ import {
   DEFAULT_CHECKPOINT_MODE,
   missionConstraintsFromRecord,
 } from "../config/missionConstraints.js";
+import { CAMERA_CONFIG, UI_CONFIG } from "../config/index.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
@@ -1018,9 +1019,9 @@ export default function MapWindow() {
   // yüklenmemişse groundElevationMeters null döner, o durumda eski davranışa —
   // 0 — düşülür).
   const CENTER_PITCH_RAD = Cesium.Math.toRadians(-45);
-  const DEFAULT_CENTER_RANGE_M = 6000;
-  const MIN_CENTER_RANGE_M = 300;
-  const MAX_CENTER_RANGE_M = 400000;
+  const DEFAULT_CENTER_RANGE_M = CAMERA_CONFIG.defaultCenterRangeMeters;
+  const MIN_CENTER_RANGE_M = CAMERA_CONFIG.minCenterRangeMeters;
+  const MAX_CENTER_RANGE_M = CAMERA_CONFIG.maxCenterRangeMeters;
 
   // Zoom-adaptive Center/Follow: this used to hardcode range=6000 on every
   // call, so both "Center" and "Follow" (which re-invokes this every engine
@@ -1128,7 +1129,7 @@ export default function MapWindow() {
   };
 
   useEffect(() => {
-    const clockTimer = setInterval(() => setClock(new Date()), 1000);
+    const clockTimer = setInterval(() => setClock(new Date()), UI_CONFIG.hudClockTickMs);
     return () => clearInterval(clockTimer);
   }, []);
 

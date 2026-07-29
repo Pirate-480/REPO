@@ -5,24 +5,30 @@ from __future__ import annotations
 import copy
 import json
 import math
-import os
 import sqlite3
 import threading
 import time
 from pathlib import Path
 from typing import Any, Callable
 
-EVENT_RETENTION = 512
-COMMAND_RETENTION = 10_000
-MAX_REPLAY_EVENTS = 256
-MAX_SNAPSHOT_BYTES = 2 * 1024 * 1024
-MAX_EVENT_STATE_BYTES = 512 * 1024
-MAX_FLEET_ENTITIES = 5_000
-MAX_DRAWINGS = 5_000
-MAX_RUNTIME_ENTITIES = 5_000
-MAX_COMMANDS = 2_000
-MAX_TRAIL_POINTS = 100_000
-RUNTIME_OWNER_LEASE_SECONDS = 5.0
+from config import get_backend_config
+
+_OPERATIONAL_CONFIG = get_backend_config().operational
+
+EVENT_RETENTION = _OPERATIONAL_CONFIG.event_retention
+COMMAND_RETENTION = _OPERATIONAL_CONFIG.command_retention
+MAX_REPLAY_EVENTS = _OPERATIONAL_CONFIG.max_replay_events
+MAX_SNAPSHOT_BYTES = _OPERATIONAL_CONFIG.max_snapshot_bytes
+MAX_EVENT_STATE_BYTES = _OPERATIONAL_CONFIG.max_event_state_bytes
+MAX_FLEET_ENTITIES = _OPERATIONAL_CONFIG.max_fleet_entities
+MAX_DRAWINGS = _OPERATIONAL_CONFIG.max_drawings
+MAX_RUNTIME_ENTITIES = _OPERATIONAL_CONFIG.max_runtime_entities
+# Shared with operational_runtime.py's own `commands[-N:]` slice — see
+# config.py's OperationalConfig.max_commands docstring for the merge-rule
+# note (these were two literals with the same value in two files before).
+MAX_COMMANDS = _OPERATIONAL_CONFIG.max_commands
+MAX_TRAIL_POINTS = _OPERATIONAL_CONFIG.max_trail_points
+RUNTIME_OWNER_LEASE_SECONDS = _OPERATIONAL_CONFIG.runtime_owner_lease_seconds
 FLEET_ENTITY_TYPES = {"aircraft", "swarm", "gcs"}
 DRAWING_TYPES = {"zone", "route", "target", "measurement", "marker"}
 
@@ -53,10 +59,7 @@ def default_snapshot() -> dict[str, Any]:
 
 
 def default_store_path() -> Path:
-    configured = os.environ.get("OPERATIONAL_STORE_PATH")
-    if configured:
-        return Path(configured).expanduser().resolve()
-    return Path(__file__).resolve().parent / "runtime" / "operational_state.db"
+    return Path(_OPERATIONAL_CONFIG.store_path).expanduser().resolve()
 
 
 def _require_list(payload: dict[str, Any], field: str, limit: int) -> list:

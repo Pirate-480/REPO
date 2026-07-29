@@ -1,10 +1,12 @@
+import { HISTORY_CONFIG } from "../config/index.js";
+
 const DATABASE_NAME = "gcs-mission-history";
 const DATABASE_VERSION = 1;
 const STORE_NAME = "records";
-export const MAX_STORED_RECORDS = 50;
-export const MAX_PERSISTED_HISTORY_BYTES = 32 * 1024 * 1024;
-export const MAX_PERSISTED_RECORD_BYTES = 8 * 1024 * 1024;
-const SAVE_DEBOUNCE_MS = 750;
+export const MAX_STORED_RECORDS = HISTORY_CONFIG.maxStoredRecords;
+export const MAX_PERSISTED_HISTORY_BYTES = HISTORY_CONFIG.maxPersistedHistoryBytes;
+export const MAX_PERSISTED_RECORD_BYTES = HISTORY_CONFIG.maxPersistedRecordBytes;
+const SAVE_DEBOUNCE_MS = HISTORY_CONFIG.saveDebounceMs;
 
 let databasePromise = null;
 let saveTimer = null;

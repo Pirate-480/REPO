@@ -5,8 +5,9 @@
 // can't trigger it. Avoids a native window.confirm() dialog, which would look
 // out of place next to this app's fully custom UI.
 import { useEffect, useRef, useState } from "react";
+import { UI_CONFIG } from "../config/index.js";
 
-export function useConfirmAction(action, timeoutMs = 3000) {
+export function useConfirmAction(action, timeoutMs = UI_CONFIG.confirmActionTimeoutMs) {
   const [armed, setArmed] = useState(false);
   const timerRef = useRef(null);
 

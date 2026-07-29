@@ -5,9 +5,10 @@
 import { useState, useEffect, useRef, useCallback } from "react";
 import { satelliteTileUrl } from "../services/config.js";
 import Icon from "./icons/Icon.jsx";
+import { CAMERA_FEED_CONFIG } from "../config/index.js";
 
-const SAT_ZOOM = 17; // yakın plan İHA kamerası hissi
-const MAX_TILE_RETRIES = 2; // toplam 3 deneme (ilk + 2 retry) — sonra canvas fallback'e düş
+const SAT_ZOOM = CAMERA_FEED_CONFIG.satelliteZoomLevel; // yakın plan İHA kamerası hissi
+const MAX_TILE_RETRIES = CAMERA_FEED_CONFIG.maxTileRetries; // toplam 3 deneme (ilk + 2 retry) — sonra canvas fallback'e düş
 
 // Standart "slippy map" enlem/boylam → karo (x,y,z) dönüşümü
 function latLngToTile(lat, lng, zoom) {
@@ -287,7 +288,7 @@ export default function CameraFeed({
 function HudOverlay({ ac, isFullscreen }) {
   const [time, setTime] = useState(new Date());
   useEffect(() => {
-    const t = setInterval(() => setTime(new Date()), 1000);
+    const t = setInterval(() => setTime(new Date()), CAMERA_FEED_CONFIG.clockTickMs);
     return () => clearInterval(t);
   }, []);
 

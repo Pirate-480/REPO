@@ -5,6 +5,8 @@
 // yine de tip kontrolü/otomatik tamamlama yapar). Sıfır runtime mantık —
 // sadece tipler + msgid sabitleri.
 
+import { STALE_TIMEOUT_MS } from "./proxyConfig.js";
+
 // mavlink-mappings/dist/lib/common.js'teki GERÇEK MSG_ID sabitleri (bkz.
 // GlobalPositionInt.MSG_ID vb.) — downstream kod (DroneStateManager) bu
 // sabitlerle switch/Map-dispatch yapar, `instanceof` KULLANMAZ (500 İHA ×
@@ -25,7 +27,9 @@ export const MAVLINK_MSG_ID = Object.freeze({
 // (DroneStateManager VE telemetryReconciler#mergeFrame'in KENDİ wide-object
 // Map'i, ikisi de bağımsız olarak bu eşiği kullanır) düşürülür — paket kaybı/
 // jitter toleransı için kısa süreli yoklukta son bilinen konum korunur.
-export const STALE_TIMEOUT_MS = 5000;
+// Value now owned by proxyConfig.js; re-exported here for backward
+// compatibility (existing consumers import STALE_TIMEOUT_MS from this file).
+export { STALE_TIMEOUT_MS };
 
 /**
  * @typedef {Object} DroneState

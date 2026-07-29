@@ -20,6 +20,7 @@ import {
 import { clearTerrainSampler } from "../engine/terrainSampling.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
+import { MAP_CONFIG } from "../config/index.js";
 
 export const GLOBE_TILE_CACHE_SIZE = FRONTEND_MEMORY_LIMITS.globeTileCache;
 
@@ -219,7 +220,7 @@ export function useCesiumViewer(
     const queuePrewarm = (immediate = false) => {
       if (timer) clearTimeout(timer);
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      const delay = immediate ? 0 : Math.max(0, 180 - (now - lastRun));
+      const delay = immediate ? 0 : Math.max(0, MAP_CONFIG.imageryPrewarmDebounceMs - (now - lastRun));
       timer = setTimeout(() => {
         timer = null;
         lastRun = typeof performance !== "undefined" ? performance.now() : Date.now();

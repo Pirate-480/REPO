@@ -61,7 +61,19 @@ os.environ["PYTHONPATH"] = os.pathsep.join(filter(None, [
 # at database/graph_db.db — which is exactly what happened once already.
 from dotenv import load_dotenv
 load_dotenv(PROJECT_ROOT / "kinematik" / ".env")
-os.environ.setdefault("UAV_STORE", str(PROJECT_ROOT / "database" / "graph_db.db"))
+
+# config.py resolves UAV_STORE's default the SAME way this line always has
+# (env var else <repo>/database/graph_db.db — see config.py's
+# _load_uav_paths_config() for the full two-file-conflicting-default note).
+# Loading it here, before the `from routes import router` chain below, keeps
+# this env var set in os.environ for that whole import chain (see this
+# file's own header comment on import ordering) AND guarantees every later
+# get_backend_config() call in this process returns the exact same cached
+# BackendConfig.
+from config import get_backend_config
+
+_backend_config = get_backend_config()
+os.environ.setdefault("UAV_STORE", _backend_config.uav_paths.store_path)
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -79,10 +91,7 @@ from simulation import simulation_loop
 from worker_lifecycle import install_parent_death_watch
 
 app = FastAPI(title="UAV Swarm Orchestrator")
-MAX_REQUEST_BODY_BYTES = max(
-    1024,
-    int(os.environ.get("MAX_REQUEST_BODY_BYTES", str(2 * 1024 * 1024))),
-)
+MAX_REQUEST_BODY_BYTES = _backend_config.server.max_request_body_bytes
 
 
 @app.middleware("http")
@@ -102,12 +111,17 @@ async def reject_oversized_request(request: Request, call_next):
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
     return await call_next(request)
 
+# RISK, PRESERVED AS-IS (see config.py's SecurityConfig docstring): wildcard
+# origin + allow_credentials=True is a known-bad CORS combo, kept exactly as
+# it was before this file existed — centralizing must not silently change
+# behavior. Override via CORS_ALLOW_ORIGINS/CORS_ALLOW_CREDENTIALS/
+# CORS_ALLOW_METHODS/CORS_ALLOW_HEADERS if you want to lock this down.
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=list(_backend_config.security.cors_allow_origins),
+    allow_credentials=_backend_config.security.cors_allow_credentials,
+    allow_methods=list(_backend_config.security.cors_allow_methods),
+    allow_headers=list(_backend_config.security.cors_allow_headers),
 )
 
 app.include_router(router)

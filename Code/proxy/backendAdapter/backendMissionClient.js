@@ -9,11 +9,20 @@
 // kinematik/mavlink_codec.py#encode_swarm_mavlink_batch).
 
 import { MavlinkStreamParser } from "./MavlinkStreamParser.js";
+import {
+  DEFAULT_API_BASE_URL,
+  DEFAULT_WS_BASE_URL,
+  MAX_ROUTE_PACKET_BYTES,
+  MAX_MISSION_TELEMETRY_MESSAGE_BYTES,
+  MISSION_PLAN_POLL_INTERVAL_MS,
+} from "./proxyConfig.js";
 
-export const DEFAULT_API_BASE_URL = import.meta.env.VITE_BACKEND_API_URL || "http://127.0.0.1:8000";
-export const DEFAULT_WS_BASE_URL = import.meta.env.VITE_BACKEND_WS_URL || "ws://127.0.0.1:8000";
-export const MAX_ROUTE_PACKET_BYTES = 7 + (65_535 * 12);
-export const MAX_MISSION_TELEMETRY_MESSAGE_BYTES = 4 * 1024 * 1024;
+// Re-exported for backward compatibility — existing consumers (this app's
+// own frontend hooks, this file's own tests) import these four straight
+// from backendMissionClient.js; the single source of truth is now
+// proxyConfig.js (see that file's header for why centralizing here doesn't
+// break proxy's own standalone vitest run or the frontend's Vite build).
+export { DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL, MAX_ROUTE_PACKET_BYTES, MAX_MISSION_TELEMETRY_MESSAGE_BYTES };
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -122,7 +131,7 @@ export async function pollMissionStatus(missionId, apiBaseUrl = DEFAULT_API_BASE
 // 1200ms) durum sorgular. "FAILED: ..." ile başlayan bir durum bir Error'a
 // çevrilir (backend'in kendi hata mesajı korunarak). signal.aborted true
 // olursa (örn. kullanıcı resetFleet çağırdıysa) bekleme sessizce durur.
-export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { intervalMs = 1200, onStatusChange, signal } = {}) {
+export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BASE_URL, { intervalMs = MISSION_PLAN_POLL_INTERVAL_MS, onStatusChange, signal } = {}) {
   for (;;) {
     if (signal?.aborted) throw new Error("Mission wait was canceled.");
     const { status } = await pollMissionStatus(missionId, apiBaseUrl, { signal });

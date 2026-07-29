@@ -49,6 +49,16 @@ from shapely.geometry import shape as shapely_shape
 from shapely.ops import transform as shapely_transform, unary_union
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
+# NOTE: this UAV_ROOT/sys.path.insert pair is DELIBERATELY still a raw
+# os.environ.get() call, not routed through config.py, and must stay the
+# very first thing this module does after its stdlib/numpy/pyproj/shapely
+# imports. It is what puts Code/backend (where config.py lives) on
+# sys.path in the first place when this module is the first thing imported
+# in a freshly spawned planning-pool worker process (see
+# worker_lifecycle.py's own comment on this same hazard) — importing
+# config.py any earlier than this line would ModuleNotFoundError in that
+# context. Every OTHER env-var default below this point is safe to source
+# from config.py, because by then this sys.path.insert has already run.
 UAV_ROOT = Path(os.environ.get("UAV_ROOT", _PROJECT_ROOT))
 sys.path.insert(0, str(UAV_ROOT))
 
@@ -64,15 +74,19 @@ from uav.terrain import clear_terrain_caches, make_canonical_terrain_fn  # noqa:
 from uav.tileprovider import SQLiteTileProvider           # noqa: E402
 from uav.zones import NoFlyZone                           # noqa: E402
 from formation import line as line_formation              # noqa: E402
+from config import get_backend_config                      # noqa: E402 - safe here, see note above
 
-STORE_PATH = Path(os.environ.get("UAV_STORE", UAV_ROOT / "uav_turkey_lazy.db"))
-DEM_DIR = Path(os.environ.get("UAV_DEM_DIR", UAV_ROOT / "COP90_hh_subset_34N_43N_24E_45E"))
-PLANNER_PROFILE = os.environ.get("UAV_PROFILE", "turkey").strip().lower()
-RESIDENT_BINARY = Path(os.environ.get("UAV_RESIDENT_BINARY", UAV_ROOT / "artifacts" / "demo_erciyes_resident.bin"))
-RESIDENT_MANIFEST = Path(os.environ.get("UAV_RESIDENT_MANIFEST", UAV_ROOT / "artifacts" / "demo_erciyes_resident.manifest.json"))
-RESIDENT_LOWER_BOUND = Path(os.environ.get("UAV_RESIDENT_LOWER_BOUND", UAV_ROOT / "artifacts" / "demo_erciyes_resident_c_shaped.json"))
-CANONICAL_TERRAIN_BINARY = Path(os.environ.get("UAV_CANONICAL_TERRAIN_BINARY", UAV_ROOT / "artifacts" / "turkey_canonical_terrain_v1.bin"))
-CANONICAL_TERRAIN_MANIFEST = Path(os.environ.get("UAV_CANONICAL_TERRAIN_MANIFEST", UAV_ROOT / "artifacts" / "turkey_canonical_terrain_v1.manifest.json"))
+_CONFIG = get_backend_config()
+UAV_PATHS = _CONFIG.uav_paths
+
+STORE_PATH = Path(UAV_PATHS.store_path)
+DEM_DIR = Path(UAV_PATHS.dem_dir)
+PLANNER_PROFILE = UAV_PATHS.profile
+RESIDENT_BINARY = Path(UAV_PATHS.resident_binary)
+RESIDENT_MANIFEST = Path(UAV_PATHS.resident_manifest)
+RESIDENT_LOWER_BOUND = Path(UAV_PATHS.resident_lower_bound)
+CANONICAL_TERRAIN_BINARY = Path(UAV_PATHS.canonical_terrain_binary)
+CANONICAL_TERRAIN_MANIFEST = Path(UAV_PATHS.canonical_terrain_manifest)
 
 # "turkey"/"resident_demo" disinda bir profil icin CRS UAV_REGION_BBOX'tan
 # turetilir (bkz. _resolve_cfg_and_transformers, _new_service icinde cagrilir —
@@ -93,7 +107,7 @@ def _resolve_cfg_and_transformers() -> None:
     if _cfg_resolved or PLANNER_PROFILE in ("turkey", "resident_demo"):
         _cfg_resolved = True
         return
-    bbox_spec = os.environ.get("UAV_REGION_BBOX", "").strip()
+    bbox_spec = UAV_PATHS.region_bbox
     if not bbox_spec:
         raise ValueError(
             f"UAV_PROFILE={PLANNER_PROFILE!r} icin UAV_REGION_BBOX='west,south,east,north' "
@@ -107,7 +121,7 @@ def _resolve_cfg_and_transformers() -> None:
 
 
 def _region_artifact_dir() -> Path:
-    return Path(os.environ.get("UAV_ARTIFACT_DIR", UAV_ROOT / "artifacts")) / PLANNER_PROFILE
+    return Path(UAV_PATHS.artifact_dir) / PLANNER_PROFILE
 
 
 class LazyDEMTileProvider:
@@ -214,9 +228,9 @@ def _new_service() -> PlannerService:
     # koridor birlestirme zstd cozmeden mmap dilimlerinden yapilir (merge
     # ~3 sn -> beklenen <1 sn). Artifact yoksa/uyumsuzsa loglu SQLite dususu —
     # SQLite yolu dogrulanmis oldugundan turkey profilinde sert hata YOK.
-    tk_bin = Path(os.environ.get("UAV_TURKEY_RESIDENT_BINARY", UAV_ROOT / "artifacts" / "turkey_canonical_resident.bin"))
-    tk_man = Path(os.environ.get("UAV_TURKEY_RESIDENT_MANIFEST", UAV_ROOT / "artifacts" / "turkey_canonical_resident.manifest.json"))
-    tk_lb = Path(os.environ.get("UAV_TURKEY_RESIDENT_LOWER_BOUND", UAV_ROOT / "artifacts" / "turkey_canonical_resident_c_shaped.json"))
+    tk_bin = Path(UAV_PATHS.turkey_resident_binary)
+    tk_man = Path(UAV_PATHS.turkey_resident_manifest)
+    tk_lb = Path(UAV_PATHS.turkey_resident_lower_bound)
     provider = None
     if tk_bin.exists() and tk_man.exists():
         try:
@@ -240,9 +254,11 @@ def _new_service() -> PlannerService:
                     print(f"[UAV] disk-ALT yuklenemedi ({e}) — ALT'siz devam")
             else:
                 print("[UAV] disk-ALT tablosu yok — ALT'siz devam")
-            precomputed_dir = os.environ.get("UAV_PRECOMPUTED_CSR_DIR", "").strip()
+            precomputed_dir = UAV_PATHS.precomputed_csr_dir
             if precomputed_dir:
-                catalog = PrecomputedCSRCatalog(precomputed_dir)
+                catalog = PrecomputedCSRCatalog(
+                    precomputed_dir, max_open_artifacts=UAV_PATHS.precomputed_csr_max_open_artifacts,
+                )
                 provider = PrecomputedCSRProvider(catalog, provider)
                 print(f"[UAV] precomputed CSR katalog: {len(catalog.entries)} artifact")
             print(f"[UAV] graf: resident mmap koprusu ({tk_bin.name}, "
@@ -323,8 +339,8 @@ WARM_STATE = {"state": "IDLE", "tiles": 0, "seconds": None, "bbox": None}
 # sinirlanir; cache yalniz process omru boyunca gecerlidir.
 _ROUTE_CACHE: OrderedDict[str, dict] = OrderedDict()
 _ROUTE_CACHE_BYTES = 0
-_ROUTE_CACHE_MAX_BYTES = 128 * 1024 * 1024
-_ROUTE_CACHE_MAX_ITEMS = 32
+_ROUTE_CACHE_MAX_BYTES = UAV_PATHS.route_cache_max_bytes
+_ROUTE_CACHE_MAX_ITEMS = UAV_PATHS.route_cache_max_items
 
 
 def _route_cache_key(request: dict) -> str:
@@ -375,7 +391,7 @@ def warm_region(lock) -> None:
     # Varsayilan: Istanbul cevresi (~12-16 karo). Buyuk bolge isitmak cazip
     # gorunse de yuklu graf buyudukce HER sorgunun H on-hesabi/dizi tahsisi
     # O(N) buyur (192 karoluk denemede gorev basina +2-3 sn) — dar tut.
-    spec = os.environ.get("UAV_WARM_BBOX", "40.5,28.0,41.4,29.9")
+    spec = UAV_PATHS.warm_bbox
     try:
         lat0, lon0, lat1, lon1 = (float(x) for x in spec.split(","))
     except ValueError:
@@ -444,9 +460,13 @@ def warm_region(lock) -> None:
 # P5 prefetch tekillestirmesi: ayni ~1 km'lik hucreye ust uste istek no-op
 _PREFETCH_LAST: dict = {"key": None}
 _ZONE_PREFETCH_LAST: dict = {"key": None}
-_ZONE_PREFETCH_MAX_AREA_M2 = 2_500_000_000  # 2,500 km2: arka plan icin ust butce
+# Consolidated: this and _ROUTE_PREFETCH_MAX_AREA_M2 below were the same
+# literal (2,500,000,000 m^2) — same concept ("arka plan icin ust butce"),
+# same value, same file — now both reference config.py's single
+# UavPathsConfig.prefetch_max_area_m2 field.
+_ZONE_PREFETCH_MAX_AREA_M2 = UAV_PATHS.prefetch_max_area_m2  # 2,500 km2: arka plan icin ust butce
 _ROUTE_PREFETCH_LAST: dict = {"key": None}
-_ROUTE_PREFETCH_MAX_AREA_M2 = 2_500_000_000  # 2,500 km2: arka plan icin ust butce
+_ROUTE_PREFETCH_MAX_AREA_M2 = UAV_PATHS.prefetch_max_area_m2  # 2,500 km2: arka plan icin ust butce
 
 
 def prefetch_point(lat: float, lon: float, lock) -> None:
@@ -738,8 +758,8 @@ def _route_to_polyline(route_segs: list[dict]) -> np.ndarray:
     return np.asarray(pts)
 
 
-TAKEOFF_LINE_SWITCH_M = 1_000.0
-TERMINAL_LINE_SWITCH_M = 3_000.0
+TAKEOFF_LINE_SWITCH_M = UAV_PATHS.takeoff_line_switch_m
+TERMINAL_LINE_SWITCH_M = UAV_PATHS.terminal_line_switch_m
 
 
 def _formation_phase_offsets(
@@ -1196,7 +1216,9 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
     checkpoint_mode = str(request.get("checkpoint_mode") or "PASS_THROUGH").upper()
     if checkpoint_mode != "PASS_THROUGH":
         raise ValueError("checkpoint_mode yalnizca PASS_THROUGH olabilir")
-    checkpoint_capture_radius_m = float(request.get("checkpoint_capture_radius_m", 250.0))
+    checkpoint_capture_radius_m = float(
+        request.get("checkpoint_capture_radius_m", _CONFIG.validation_limits.default_checkpoint_capture_radius_m)
+    )
     if not math.isfinite(checkpoint_capture_radius_m) or checkpoint_capture_radius_m < 0:
         raise ValueError("checkpoint_capture_radius_m negatif olmayan sonlu bir sayi olmali")
     mission_ceiling_msl = request.get("mission_ceiling_msl")
@@ -1571,11 +1593,9 @@ def _global_catalog_and_pool():
         from uav.region_catalog import RegionCatalog
         from uav.region_pool import RegionServicePool
 
-        artifact_dir = Path(
-            os.environ.get("UAV_ARTIFACT_DIR", UAV_ROOT / "artifacts")
-        )
+        artifact_dir = Path(UAV_PATHS.artifact_dir)
         _region_catalog = RegionCatalog(artifact_dir)
-        max_open = int(os.environ.get("UAV_REGION_POOL_MAX_OPEN", "4"))
+        max_open = UAV_PATHS.region_pool_max_open
         _region_pool = RegionServicePool(_region_catalog, max_open=max_open)
     return _region_catalog, _region_pool
 

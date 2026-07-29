@@ -18,6 +18,7 @@ import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import { planMission, waitForMissionReady, fetchMissionRoute, prefetchRouteCorridor } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
+import { ROUTE_PLANNING_CONFIG } from "../config/index.js";
 
 const isRoute = (d) => d.type === "route";
 
@@ -42,7 +43,7 @@ const isRoute = (d) => d.type === "route";
 // can still exceed it (corridor-widening retries aren't fixed by the tile-
 // graph cache) and will fall back to client-side avoidance as before — a
 // real trade-off, not a bug, until that mechanism is addressed separately.
-const BACKEND_PLAN_TIMEOUT_MS = 90_000;
+const BACKEND_PLAN_TIMEOUT_MS = ROUTE_PLANNING_CONFIG.backendTimeoutMs;
 
 // planRouteWithBackend's result gets fed back into a SECOND, full mission
 // dispatch as "waypoints" (see dispatchToBackend in useBackendTelemetryEngine.js)
@@ -59,7 +60,7 @@ const BACKEND_PLAN_TIMEOUT_MS = 90_000;
 // stride-decimation pattern already used backend-side for the same reason
 // (see mavlink_codec.py#make_display_route_rows), always keeping the first
 // and last point so start/goal never shift.
-const MAX_BACKEND_ROUTE_WAYPOINTS = 24;
+const MAX_BACKEND_ROUTE_WAYPOINTS = ROUTE_PLANNING_CONFIG.maxWaypointsResend;
 
 function decimateRoutePoints(points, maxPoints = MAX_BACKEND_ROUTE_WAYPOINTS) {
   if (points.length <= maxPoints) return points;

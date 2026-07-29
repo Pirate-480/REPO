@@ -2,12 +2,13 @@ import * as Cesium from "cesium";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { ellipsoidToOperatorMslMeters } from "./verticalDatum.js";
 import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
+import { MAP_CONFIG } from "../config/index.js";
 
 const DEFAULT_SAMPLE_LEVEL = Math.max(
   0,
   Math.min(16, Number(import.meta.env.VITE_TERRAIN_SAMPLE_LEVEL) || 10),
 );
-const CACHE_PRECISION = 5;
+const CACHE_PRECISION = MAP_CONFIG.terrainSampleCachePrecision;
 export const MAX_TERRAIN_SAMPLE_CACHE = FRONTEND_MEMORY_LIMITS.terrainSampleEntries;
 export const MAX_TERRAIN_SAMPLE_IN_FLIGHT = FRONTEND_MEMORY_LIMITS.terrainSampleInFlight;
 const samplers = new WeakMap();

@@ -5,19 +5,21 @@ import { MAVLINK_DIALECT_SUPPORT } from "../services/mavlinkDecoder.js";
 import { createMavlinkCommandClient } from "../services/mavlinkCommandClient.js";
 import { createOperationalState } from "../services/operationalState.js";
 import { degToCompass } from "../services/TelemetryData.js";
+import { TELEMETRY_CONFIG } from "../config/index.js";
 import {
   MavCmd,
   MavDoRepositionFlags,
   MavFrame,
 } from "mavlink-mappings/dist/lib/common.js";
 
-const ALERT_COOLDOWN_MS = 8000;
-const ALERT_LOG_MAX = 100;
-const BLACKBOX_RECORD_MAX = 20_000;
-// See useBackendTelemetryEngine.js's identical constant for why this is
+const ALERT_COOLDOWN_MS = TELEMETRY_CONFIG.mock.alertCooldownMs;
+const ALERT_LOG_MAX = TELEMETRY_CONFIG.blackbox.alertLogMax;
+const BLACKBOX_RECORD_MAX = TELEMETRY_CONFIG.blackbox.recordMax;
+// Shared verbatim with useBackendTelemetryEngine.js's identical constant —
+// see config/index.js's TELEMETRY_BLACKBOX_LIMITS comment for why this is
 // bounded but generous, not just uncapped or capped as small as ALERT_LOG_MAX.
-const BLACKBOX_ALERT_MAX = 20_000;
-const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
+const BLACKBOX_ALERT_MAX = TELEMETRY_CONFIG.blackbox.alertMax;
+const BLACKBOX_SAMPLE_INTERVAL_MS = TELEMETRY_CONFIG.blackbox.sampleIntervalMs;
 const DEFAULT_WS_URL = import.meta.env.VITE_TELEMETRY_WS_URL || "ws://127.0.0.1:8765";
 const COMMANDS_CONFIGURED = import.meta.env.VITE_MAVLINK_COMMANDS_ENABLED === "true";
 const GCS_SYSTEM_ID = Number(import.meta.env.VITE_GCS_SYSTEM_ID) || 254;
@@ -245,7 +247,7 @@ export function useTelemetrySocket(active = true) {
     const staleTimer = setInterval(() => {
       state.refresh(Date.now());
       publishOperationalSnapshot("telemetry-age");
-    }, 1000);
+    }, TELEMETRY_CONFIG.mock.staleRefreshIntervalMs);
     return () => {
       clearInterval(staleTimer);
       commandClientRef.current.cancelAll("MAVLink connection closed");

@@ -4,17 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import hmac
-import os
 import re
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
 from operational_contract import OperationalMutation
 from operational_store import OperationalConflictError, OperationalMutationError
+from config import get_backend_config
 
 router = APIRouter()
 WORKSPACE_PATTERN = re.compile(r"^[A-Za-z0-9_.-]{1,128}$")
-OPERATIONAL_API_TOKEN = os.environ.get("OPERATIONAL_API_TOKEN")
+# RISK, PRESERVED AS-IS (see config.py's SecurityConfig.operational_api_token
+# docstring): None (auth-open) if OPERATIONAL_API_TOKEN is unset — kept
+# exactly as it was before this file existed, not fixed here.
+OPERATIONAL_API_TOKEN = get_backend_config().security.operational_api_token
 
 
 @router.get("/operational/snapshot")

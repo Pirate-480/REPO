@@ -5,8 +5,9 @@
 // onlar bu hook'u kullanmaz.
 
 import { useEffect, useState } from "react";
+import { UI_CONFIG } from "../config/index.js";
 
-export function useNotice(timeoutMs = 6000) {
+export function useNotice(timeoutMs = UI_CONFIG.noticeTimeoutMs) {
   const [message, setMessage] = useState(null);
 
   useEffect(() => {

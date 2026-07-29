@@ -13,9 +13,10 @@
 // billboards, so the global catalog does not become global marker clutter.
 
 import { isRegionFilterEnabled, rectangleAllowedByFilter } from "./regionFilter.js";
+import { AIRPORTS_CONFIG } from "../config/index.js";
 
 const AIRPORTS_CSV_URL = "assets/airports.csv";
-const AIRPORT_TILE_ROOT = import.meta.env?.VITE_AIRPORT_TILE_URL?.trim() || "assets/airports-tiles";
+const AIRPORT_TILE_ROOT = import.meta.env?.VITE_AIRPORT_TILE_URL?.trim() || AIRPORTS_CONFIG.tileRootUrlDefault;
 // The airport tile pyramid only goes to zoom 4 (see
 // airportTileZoomForCameraHeight below), so the total possible tile count
 // across the whole globe at every level is fixed: summing 2^(2z+1) tiles
@@ -29,7 +30,7 @@ const AIRPORT_TILE_ROOT = import.meta.env?.VITE_AIRPORT_TILE_URL?.trim() || "ass
 // zoom level — this cap now exceeds the actual tile count that could ever
 // exist, so in practice the cache never evicts anything for the life of the
 // session (equivalent to "hold the entire dataset resident").
-const MAX_TILE_CACHE = 6000;
+const MAX_TILE_CACHE = AIRPORTS_CONFIG.maxTileCache;
 
 const COLUMNS = [
   "id", "ident", "type", "name", "latitude_deg", "longitude_deg", "elevation_ft",
@@ -174,9 +175,10 @@ export function airportTileBounds(x, y, zoom) {
 }
 
 export function airportTileZoomForCameraHeight(heightMeters) {
-  if (heightMeters > 5_000_000) return 1;
-  if (heightMeters > 750_000) return 2;
-  if (heightMeters > 150_000) return 3;
+  const [level1, level2, level3] = AIRPORTS_CONFIG.zoomHeightThresholdsMeters;
+  if (heightMeters > level1) return 1;
+  if (heightMeters > level2) return 2;
+  if (heightMeters > level3) return 3;
   return 4;
 }
 

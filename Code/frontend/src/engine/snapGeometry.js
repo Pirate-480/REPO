@@ -1,6 +1,7 @@
 import { pixelDistance, worldToWindowPx, groundRenderHeightMeters } from "./cesiumInteraction.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 
-const DEFAULT_SNAP_THRESHOLD_PX = 14;
+const DEFAULT_SNAP_THRESHOLD_PX = INTERACTION_CONFIG.snapThresholdPx;
 
 function pushPoint(candidates, point, type, sourceId, index) {
   if (!Array.isArray(point) || point.length < 2) return;

@@ -1,12 +1,13 @@
 import { decodeMavlinkBatch } from "./mavlinkDecoder.js";
+import { WS_RECONNECT_BACKOFF, TELEMETRY_CONFIG } from "../config/index.js";
 
-const BACKOFF_INITIAL_MS = 500;
-const BACKOFF_MAX_MS = 10_000;
-const BACKOFF_JITTER = 0.2;
-const MAX_QUEUED_BUFFERS = 2048;
-const MAX_BUFFERS_PER_FRAME = 8;
-export const MAX_TELEMETRY_MESSAGE_BYTES = 2 * 1024 * 1024;
-export const MAX_TELEMETRY_QUEUE_BYTES = 16 * 1024 * 1024;
+const BACKOFF_INITIAL_MS = WS_RECONNECT_BACKOFF.initialMs;
+const BACKOFF_MAX_MS = WS_RECONNECT_BACKOFF.maxMs;
+const BACKOFF_JITTER = WS_RECONNECT_BACKOFF.jitter;
+const MAX_QUEUED_BUFFERS = TELEMETRY_CONFIG.ws.maxQueuedBuffers;
+const MAX_BUFFERS_PER_FRAME = TELEMETRY_CONFIG.ws.maxBuffersPerFrame;
+export const MAX_TELEMETRY_MESSAGE_BYTES = TELEMETRY_CONFIG.ws.maxMessageBytes;
+export const MAX_TELEMETRY_QUEUE_BYTES = TELEMETRY_CONFIG.ws.maxQueueBytes;
 
 export const WS_STATUS = Object.freeze({
   IDLE: "IDLE",

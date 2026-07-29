@@ -1,5 +1,6 @@
 // store/fleetStore.js
 import { DEFAULT_FLEET_SAFETY_RULES, normalizeFleetSafetyRules } from "../config/fleetSafety.js";
+import { AUDIT_CONFIG } from "../config/index.js";
 // Single authoritative store for Fleet-domain entities — configured aircraft,
 // swarms, and GCS (Ground Control Station) locations — mirroring
 // drawingStore.js's factory/subscribe/CRUD/toJSON/loadJSON shape so the two
@@ -18,7 +19,7 @@ import { DEFAULT_FLEET_SAFETY_RULES, normalizeFleetSafetyRules } from "../config
 
 const STORAGE_KEY = "gcs.fleet-store.v1";
 const SCHEMA_VERSION = 3;
-export const MAX_AUDIT_EVENTS = 500;
+export const MAX_AUDIT_EVENTS = AUDIT_CONFIG.fleetMaxEvents;
 const VALID_TYPES = new Set(["aircraft", "swarm", "gcs"]);
 
 function isFiniteLatLng(v) {

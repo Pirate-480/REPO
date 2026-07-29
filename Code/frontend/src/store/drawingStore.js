@@ -9,6 +9,8 @@
 // toJSON/loadJSON sayesinde aynı obje hem panelden düzenlenebilir hem de
 // dışa/içe aktarılabilir (Kaydet/Yükle isterleri).
 
+import { AUDIT_CONFIG } from "../config/index.js";
+
 const VALID_TYPES = new Set(["zone", "route", "target", "measurement", "marker"]);
 const STORAGE_KEY = "gcs.drawing-store.v1";
 const STORAGE_VERSION = 1;
@@ -19,7 +21,7 @@ const STORAGE_VERSION = 1;
 // an already-required notify(), no extra timers/writes/renders of its own —
 // see fleetStore.js's recordAudit for the sibling implementation this
 // mirrors (same shape) so a caller can merge both into one activity feed.
-export const MAX_DRAWING_AUDIT_EVENTS = 100;
+export const MAX_DRAWING_AUDIT_EVENTS = AUDIT_CONFIG.drawingMaxEvents;
 
 function isFiniteLatLng(v) {
   return Array.isArray(v) && v.length === 2 && Number.isFinite(v[0]) && Number.isFinite(v[1]);

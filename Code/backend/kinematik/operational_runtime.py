@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
-import socket
 import struct
 import time
 import zlib
@@ -15,16 +13,15 @@ from uuid import uuid4
 import state
 from operational_store import OperationalConflictError, OperationalMutationError
 
-RUNTIME_PUBLISH_SECONDS = 1.0
-TRAIL_POINTS_PER_AIRCRAFT = 40
-ROUTE_POINTS_PER_MISSION = 500
-PLANNED_ROUTE_POINTS_TOTAL = 3_750
-FOLLOWED_ROUTE_POINTS_TOTAL = 1_250
-RUNTIME_OWNER_ID = os.environ.get(
-    "OPERATIONAL_INSTANCE_ID",
-    f"{socket.gethostname()}:{os.getpid()}",
-)
-RUNTIME_WORKSPACE_ID = os.environ.get("OPERATIONAL_WORKSPACE_ID", "default")
+_OPERATIONAL_CONFIG = state.CONFIG.operational
+
+RUNTIME_PUBLISH_SECONDS = _OPERATIONAL_CONFIG.runtime_publish_interval_seconds
+TRAIL_POINTS_PER_AIRCRAFT = _OPERATIONAL_CONFIG.runtime_trail_points_per_aircraft
+ROUTE_POINTS_PER_MISSION = _OPERATIONAL_CONFIG.runtime_route_points_per_mission
+PLANNED_ROUTE_POINTS_TOTAL = _OPERATIONAL_CONFIG.runtime_planned_route_points_total
+FOLLOWED_ROUTE_POINTS_TOTAL = _OPERATIONAL_CONFIG.runtime_followed_route_points_total
+RUNTIME_OWNER_ID = _OPERATIONAL_CONFIG.runtime_instance_id
+RUNTIME_WORKSPACE_ID = _OPERATIONAL_CONFIG.workspace_id
 _route_projection_cache: dict[
     tuple[str, str],
     tuple[bytes | None, int, tuple[list[list[float]], str | None]],
@@ -160,7 +157,11 @@ def runtime_snapshot(trails: dict[str, deque]) -> dict:
     return {
         "aircraft": list(aircraft_by_id.values()),
         "missions": missions,
-        "commands": commands[-2_000:],
+        # Consolidated: this used to be a separate hardcoded literal
+        # (2,000) duplicating operational_store.py's own MAX_COMMANDS —
+        # same concept, same value, two files. Both now reference
+        # config.py's single OperationalConfig.max_commands field.
+        "commands": commands[-_OPERATIONAL_CONFIG.max_commands:],
         "trails": {key: list(points) for key, points in trails.items()},
         "simulation": dict(state.sim_clock),
     }

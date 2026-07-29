@@ -3,6 +3,10 @@
 from typing import List, Optional, Dict, Any, Literal
 from pydantic import BaseModel, Field
 
+from config import get_backend_config
+
+_VALIDATION_LIMITS = get_backend_config().validation_limits
+
 # Timeline swim-lane komut turleri (bkz. MissionPayload.command_type,
 # state.py#record_command) — backend'in gercekten calistirdigi bes ucus
 # komutu ve mevcut mission uzerindeki REFORM islemi. PROJECT-UAV spec'inin
@@ -31,11 +35,15 @@ class MissionPayload(BaseModel):
     goal: GeoPoint
     formation: str = "V"
     N: int = 5
-    restricted_areas: Optional[List[Dict[str, Any]]] = Field(default=None, max_length=100)
+    restricted_areas: Optional[List[Dict[str, Any]]] = Field(
+        default=None, max_length=_VALIDATION_LIMITS.max_restricted_areas_per_request
+    )
     # Kullanıcının haritada çizdiği çok noktalı rotanın start/goal ARASINDAKİ ara
     # noktaları (sırayla ziyaret edilir) — bkz. _plan_chained_path. None/boş ise
     # eskisi gibi start->goal arası backend'in kendi roadmap'i doğrudan planlar.
-    waypoints: Optional[List[GeoPoint]] = Field(default=None, max_length=500)
+    waypoints: Optional[List[GeoPoint]] = Field(
+        default=None, max_length=_VALIDATION_LIMITS.max_waypoints_per_request
+    )
     # "Çember At" komutu — verilirse `goal` çemberin KENAR (yaklaşım) noktası
     # sayılır: sürü önce oraya normal rota/kaçınmayla gider, vardığında YENİ
     # bir komut verilene kadar bu merkez etrafında sonsuza dek döner (bkz.
@@ -84,7 +92,9 @@ class MissionPayload(BaseModel):
     # backend then falls back to the mission-local ids.  Persisting the mapping
     # lets a refreshed or separately connected browser reconstruct the same
     # aircraft identities from authoritative mission state.
-    client_aircraft_ids: Optional[List[int | str]] = Field(default=None, max_length=200)
+    client_aircraft_ids: Optional[List[int | str]] = Field(
+        default=None, max_length=_VALIDATION_LIMITS.max_client_aircraft_ids
+    )
 
 
 class ReformPayload(BaseModel):

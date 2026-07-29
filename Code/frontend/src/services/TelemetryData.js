@@ -1,13 +1,23 @@
+import { TELEMETRY_CONFIG, FORMATION_CONFIG } from "../config/index.js";
+
 // Shared operational labels, thresholds, and formation geometry.
+//
+// COLLISION_DIST_DEG is legacy/dead code: a full-repo search confirms
+// nothing in this codebase imports it (services/telemetryReconciler.js's
+// own, LIVE collision-alert thresholds — COLLISION_HORIZONTAL_METERS/
+// COLLISION_VERTICAL_METERS, see config/index.js's TELEMETRY_CONFIG.collision
+// — are what applyOperationalDetection actually uses). Left in place
+// as-is rather than centralized: moving dead code into the reviewable
+// central config would misleadingly imply it's still an active value.
 export const COLLISION_DIST_DEG   = 0.00045;   // ~50m
-export const RTB_BATTERY_THRESHOLD = 15;        // %
-export const LOW_SIGNAL_THRESHOLD  = 30;        // RSSI
-export const LOW_FUEL_THRESHOLD    = 20;        // %
-export const LOW_BATTERY_RISK_THRESHOLD = 20;   // % — risk skoru için (RTB_BATTERY_THRESHOLD'dan ayrı)
+export const RTB_BATTERY_THRESHOLD = TELEMETRY_CONFIG.thresholds.rtbBatteryPercent;
+export const LOW_SIGNAL_THRESHOLD  = TELEMETRY_CONFIG.thresholds.lowSignalRssi;
+export const LOW_FUEL_THRESHOLD    = TELEMETRY_CONFIG.thresholds.lowFuelPercent;
+export const LOW_BATTERY_RISK_THRESHOLD = TELEMETRY_CONFIG.thresholds.lowBatteryRiskPercent; // % — risk skoru için (RTB_BATTERY_THRESHOLD'dan ayrı)
 
 // Risk score thresholds shared by telemetry alerts and UI presentation.
-export const RISK_WARNING_SCORE = 50;
-export const RISK_ALARM_SCORE   = 80;
+export const RISK_WARNING_SCORE = TELEMETRY_CONFIG.risk.warningScore;
+export const RISK_ALARM_SCORE   = TELEMETRY_CONFIG.risk.alarmScore;
 export const RISK_LEVELS = {
   NONE:     { label: "None",     color: "#00e676" },
   CAUTION:  { label: "Caution",  color: "#f5a623" },
@@ -71,7 +81,7 @@ export const TARGET_IMPORTANCE_LEVELS = [
 // NOT: ofsetler mutlak lat/lng ekseninde uygulanır (uçağın o anki başlığına
 // göre DÖNDÜRÜLMEZ) — mevcut basitleştirme, formasyonun görünen yönü haritada
 // her zaman aynıdır.
-export function getFormationOffsets(count, mode, spacing = 0.0009) {
+export function getFormationOffsets(count, mode, spacing = FORMATION_CONFIG.defaultSpacingDeg) {
   return Array.from({ length: count }, (_, i) => {
     switch (mode) {
       case "ECHELON_RIGHT": {

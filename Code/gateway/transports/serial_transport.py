@@ -33,15 +33,23 @@ READ_TIMEOUT_S = 1.0
 class SerialTransport(Transport):
     is_datagram = False
 
-    def __init__(self, device: str, baudrate: int) -> None:
+    def __init__(
+        self,
+        device: str,
+        baudrate: int,
+        read_chunk_size: int = READ_CHUNK_SIZE,
+        read_timeout_s: float = READ_TIMEOUT_S,
+    ) -> None:
         self._device = device
         self._baudrate = baudrate
+        self._read_chunk_size = read_chunk_size
+        self._read_timeout_s = read_timeout_s
         self._serial: serial.Serial | None = None
 
     async def connect(self) -> None:
         loop = asyncio.get_running_loop()
         self._serial = await loop.run_in_executor(
-            None, lambda: serial.Serial(self._device, self._baudrate, timeout=READ_TIMEOUT_S)
+            None, lambda: serial.Serial(self._device, self._baudrate, timeout=self._read_timeout_s)
         )
 
     async def read(self) -> bytes:
@@ -50,7 +58,7 @@ class SerialTransport(Transport):
         loop = asyncio.get_running_loop()
         while True:
             try:
-                chunk = await loop.run_in_executor(None, self._serial.read, READ_CHUNK_SIZE)
+                chunk = await loop.run_in_executor(None, self._serial.read, self._read_chunk_size)
             except SerialException as exc:
                 raise TransportClosed(str(exc)) from exc
             if chunk:

@@ -19,6 +19,9 @@ import warnings
 from pathlib import Path
 from typing import Any
 
+from config import get_backend_config
+
+_TIMELINE_CONFIG = get_backend_config().timeline
 
 ACTIVE_STATUSES = {"QUEUED", "READY", "DISPATCHING", "PLANNED", "EXECUTING"}
 TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED"}
@@ -28,14 +31,14 @@ VALID_COMMAND_TYPES = {
     "JOIN_SWARM", "LEAVE_SWARM", "GOTO_POINT", "GOTO_TARGET",
     "IMMEDIATE_DIVE", "RTB", "REFORM",
 }
-MAX_TASKS = 1000
-MAX_TASK_VALUE_BYTES = 256 * 1024
-MAX_STORE_BYTES = 32 * 1024 * 1024
-MAX_ERROR_CHARS = 4096
-CLAIM_LEASE_SECONDS = 5 * 60.0
-DEFAULT_DURATION_SECONDS = 300.0
-MIN_DURATION_SECONDS = 1.0
-MAX_DURATION_SECONDS = 24 * 60 * 60.0
+MAX_TASKS = _TIMELINE_CONFIG.max_tasks
+MAX_TASK_VALUE_BYTES = _TIMELINE_CONFIG.max_task_value_bytes
+MAX_STORE_BYTES = _TIMELINE_CONFIG.max_store_bytes
+MAX_ERROR_CHARS = _TIMELINE_CONFIG.max_error_chars
+CLAIM_LEASE_SECONDS = _TIMELINE_CONFIG.claim_lease_seconds
+DEFAULT_DURATION_SECONDS = _TIMELINE_CONFIG.default_duration_seconds
+MIN_DURATION_SECONDS = _TIMELINE_CONFIG.min_duration_seconds
+MAX_DURATION_SECONDS = _TIMELINE_CONFIG.max_duration_seconds
 
 
 class TimelineTaskError(ValueError):
@@ -52,10 +55,7 @@ _tasks: dict[str, dict[str, Any]] = {}
 
 
 def _default_path() -> Path:
-    configured = os.environ.get("TIMELINE_STORE_PATH")
-    if configured:
-        return Path(configured).expanduser().resolve()
-    return Path(__file__).resolve().parent / "missions" / "timeline_tasks.json"
+    return Path(_TIMELINE_CONFIG.store_path).expanduser().resolve()
 
 
 def _finite_number(value: Any, field: str) -> float:
@@ -143,8 +143,8 @@ def _ensure_loaded(path: Path | None = None) -> Path:
     return resolved
 
 
-_REPLACE_RETRY_ATTEMPTS = 30
-_REPLACE_RETRY_DELAY_SECONDS = 0.1
+_REPLACE_RETRY_ATTEMPTS = _TIMELINE_CONFIG.persist_retry_attempts
+_REPLACE_RETRY_DELAY_SECONDS = _TIMELINE_CONFIG.persist_retry_delay_seconds
 
 
 def _persist(path: Path) -> None:

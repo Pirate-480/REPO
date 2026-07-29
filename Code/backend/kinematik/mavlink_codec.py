@@ -10,7 +10,7 @@ from pymavlink.dialects.v20 import common as mavlink2
 
 import state
 
-ROUTE_PACKET_DISPLAY_MAX_POINTS = 60_000
+ROUTE_PACKET_DISPLAY_MAX_POINTS = state.CONFIG.telemetry.route_packet_max_display_points
 
 
 def make_display_route_rows(latlon_rows, max_points: int = ROUTE_PACKET_DISPLAY_MAX_POINTS):

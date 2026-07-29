@@ -33,6 +33,16 @@ _MISSING_CODE = np.uint8(15)
 DEFAULT_DERIVED_CACHE_BYTES = 512 * 1024 * 1024
 MIN_DERIVED_CACHE_BYTES = 16 * 1024 * 1024
 
+# Per-tile LRU ceilings for the zone edge-mask / soft-penalty caches below.
+# Config-centralization pass: previously bare literals (48 inlined 3x, 192
+# inlined once) with no env override; now read once at import time, same
+# self-contained pattern as UAV_RESIDENT_DERIVED_CACHE_BYTES above (uav/ is
+# its own established centralization point — see Code/backend/config.py's
+# UavEngineConfig for the mirrored, human-reviewable copy of these same
+# values).
+ZONE_EDGE_MASK_CACHE_MAX_ENTRIES = int(os.environ.get("UAV_RESIDENT_ZONE_EDGE_MASK_CACHE_MAX_ENTRIES", "48"))
+ZONE_SOFT_PENALTY_CACHE_MAX_ENTRIES = int(os.environ.get("UAV_RESIDENT_ZONE_SOFT_PENALTY_CACHE_MAX_ENTRIES", "192"))
+
 
 def _unpack_nibbles(packed: np.ndarray, count: int) -> np.ndarray:
     codes = np.empty(count, dtype=np.uint8)
@@ -512,7 +522,7 @@ def zone_masks_for_tile_native(
         )
         if not touches:
             cache[cache_key] = eb
-            while len(cache) > 48:
+            while len(cache) > ZONE_EDGE_MASK_CACHE_MAX_ENTRIES:
                 cache.popitem(last=False)
             edge_blocked.append(eb)
             continue
@@ -531,7 +541,7 @@ def zone_masks_for_tile_native(
         if fully_covered:
             eb.fill(True)
             cache[cache_key] = eb
-            while len(cache) > 48:
+            while len(cache) > ZONE_EDGE_MASK_CACHE_MAX_ENTRIES:
                 cache.popitem(last=False)
             edge_blocked.append(eb)
             continue
@@ -610,7 +620,7 @@ def zone_masks_for_tile_native(
             hit = shapely.intersects(segs, infl.poly)
             eb[bsel[hit]] = True
         cache[cache_key] = eb
-        while len(cache) > 48:
+        while len(cache) > ZONE_EDGE_MASK_CACHE_MAX_ENTRIES:
             cache.popitem(last=False)
         edge_blocked.append(eb)
     return tuple(edge_blocked)
@@ -665,7 +675,7 @@ def zone_soft_penalties_for_tile_native(
             )
             cached = np.float32(multiplier if any(poly.intersects(halo) for poly in soft_polys) else 0.0)
             cache[cache_key] = cached
-            while len(cache) > 192:
+            while len(cache) > ZONE_SOFT_PENALTY_CACHE_MAX_ENTRIES:
                 cache.popitem(last=False)
         else:
             cache.move_to_end(cache_key)

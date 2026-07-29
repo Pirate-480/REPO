@@ -21,10 +21,13 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { worldToWindowPx, aircraftDisplayHeight, classifyEntityId } from "../engine/cesiumInteraction.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 
-const DRAG_THRESHOLD_PX = 4;   // bu kadar hareket ederse tık değil sürükleme (box-select) sayılır
-const AIRCRAFT_HIT_MARGIN_PX = 17; // billboard genişliği/2 (bkz. AircraftLayer.jsx width:34)
-const POINT_HIT_MARGIN_PX    = 16; // target crosshair billboard half-size (TargetLayer.jsx width:32)
+// Shared verbatim with usePointerActions.js's identical constant — see
+// config/index.js's INTERACTION_CONFIG comment.
+const DRAG_THRESHOLD_PX = INTERACTION_CONFIG.dragThresholdPx;   // bu kadar hareket ederse tık değil sürükleme (box-select) sayılır
+const AIRCRAFT_HIT_MARGIN_PX = INTERACTION_CONFIG.aircraftHitMarginPx; // billboard genişliği/2 (bkz. AircraftLayer.jsx width:34)
+const POINT_HIT_MARGIN_PX    = INTERACTION_CONFIG.pointHitMarginPx; // target crosshair billboard half-size (TargetLayer.jsx width:32)
 
 // Airport billboards (AirportLayer.jsx) carry a plain string id prefixed
 // this way — same idea as classifyEntityId's "-" prefixes for Cesium

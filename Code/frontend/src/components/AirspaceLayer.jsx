@@ -2,8 +2,9 @@ import { memo, useEffect, useMemo, useState } from "react";
 import * as Cesium from "cesium";
 import { loadAirspaceData } from "../engine/airspaceData.js";
 import { latLngToCartesian, removeCesiumEntities, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { AIRSPACE_LAYER_CONFIG } from "../config/index.js";
 
-const MAX_VISIBLE_AIRSPACES = 350;
+const MAX_VISIBLE_AIRSPACES = AIRSPACE_LAYER_CONFIG.maxVisible;
 
 function intersectsView(bounds, rectangle) {
   const west = Cesium.Math.toDegrees(rectangle.west);
