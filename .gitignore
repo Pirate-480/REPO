@@ -67,3 +67,11 @@ database
 .claude
 .codex
 .agents
+
+# Local simulation/runtime outputs — reproducible, never commit.
+Code/backend/.venv/
+Code/artifacts/
+Code/backend/path_*.csv
+Code/backend/kinematik/path_*.csv
+Code/backend/*.db
+Code/*.db

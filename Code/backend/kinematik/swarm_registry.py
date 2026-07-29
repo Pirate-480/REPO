@@ -1,4 +1,4 @@
-﻿"""Backend-authoritative, process-lifetime swarm registry.
+"""Backend-authoritative, process-lifetime swarm registry.
 
 A swarm is an operational aggregate, independent from an individual planned
 mission.  This module deliberately owns membership so browser-local state
@@ -174,8 +174,12 @@ class SwarmRegistry:
         return record.model_copy(deep=True)
 
     def list(self) -> list[SwarmRecord]:
+        """Return operational swarms only; disbanded records are no longer UI targets."""
         with self._lock:
-            return [self._copy(record) for record in self._swarms.values()]
+            return [
+                self._copy(record) for record in self._swarms.values()
+                if record.lifecycle_state is not SwarmLifecycle.DISBANDED
+            ]
 
     def get(self, swarm_id: str) -> SwarmRecord:
         with self._lock:
@@ -192,7 +196,7 @@ class SwarmRegistry:
                 if member in self._member_owner
             }
             if owners:
-                details = ", ".join(f"{member}â†’{swarm_id}" for member, swarm_id in sorted(owners.items()))
+                details = ", ".join(f"{member}→{swarm_id}" for member, swarm_id in sorted(owners.items()))
                 raise SwarmConflictError(f"Members already belong to an active swarm: {details}")
 
             swarm_id = f"swm_{uuid.uuid4().hex[:12]}"
@@ -332,6 +336,49 @@ class SwarmRegistry:
             record.updated_at = self._now()
             return self._copy(record)
 
+    def simulation_join_member(self, aircraft_id: str, target_swarm_id: str) -> SwarmRecord:
+        """Safe digital-twin membership update used only by Timeline commands."""
+        with self._lock:
+            target = self._swarms.get(target_swarm_id)
+            if target is None or target.lifecycle_state == SwarmLifecycle.DISBANDED:
+                raise SwarmNotFoundError(f"Swarm {target_swarm_id} was not found.")
+            current_id = self._member_owner.get(aircraft_id)
+            if current_id == target_swarm_id:
+                return self._copy(target)
+            if current_id is not None:
+                source = self._swarms.get(current_id)
+                if source is not None and aircraft_id in source.member_ids:
+                    source.member_ids.remove(aircraft_id)
+                    if source.leader_id == aircraft_id and source.member_ids:
+                        source.leader_id = source.member_ids[0]
+                    source.state_version += 1
+                    source.updated_at = self._now()
+            if aircraft_id not in target.member_ids:
+                target.member_ids.append(aircraft_id)
+            self._member_owner[aircraft_id] = target_swarm_id
+            target.lifecycle_state = SwarmLifecycle.RECONFIGURING
+            target.state_version += 1
+            target.updated_at = self._now()
+            return self._copy(target)
+
+    def simulation_leave_member(self, aircraft_id: str, source_swarm_id: str | None) -> SwarmRecord | None:
+        """Detach one vehicle without deleting the surrounding digital-twin swarm."""
+        with self._lock:
+            swarm_id = source_swarm_id or self._member_owner.get(aircraft_id)
+            if swarm_id is None:
+                return None
+            source = self._swarms.get(swarm_id)
+            if source is None:
+                return None
+            if aircraft_id in source.member_ids:
+                source.member_ids.remove(aircraft_id)
+            self._member_owner.pop(aircraft_id, None)
+            if source.leader_id == aircraft_id and source.member_ids:
+                source.leader_id = source.member_ids[0]
+            source.lifecycle_state = SwarmLifecycle.RECONFIGURING
+            source.state_version += 1
+            source.updated_at = self._now()
+            return self._copy(source)
     def transfer_member(self, request: TransferSwarmMemberRequest) -> tuple[SwarmRecord, SwarmRecord]:
         """Move one member across two idle swarms in one registry transaction."""
         with self._lock:

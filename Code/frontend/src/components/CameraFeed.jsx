@@ -123,26 +123,31 @@ export default function CameraFeed({ displayData, big = false, onSwap = () => {}
     return (
       <button
         onClick={() => setVisible(true)}
+        aria-label="Open live camera"
         title="Open camera feed"
+        className="camera-feed__launch"
         style={{
           position:    "fixed",
-          bottom:      50,
+          bottom:      0,
           right:       10,
-          zIndex:      900,
-          width:       36,
-          height:      36,
-          borderRadius: 6,
-          background:  "color-mix(in srgb, var(--c-bg) 92%, transparent)",
-          border:      "1px solid color-mix(in srgb, var(--c-accent) 35%, transparent)",
+          zIndex:      801,
+          width:       132,
+          height:      "var(--status-bar-h)",
+          padding:     "0 11px",
+          borderRadius: 0,
+          background:  "#06090c",
+          border:      "0",
           color:       "var(--c-accent)",
-          fontSize:    16,
+          fontSize:    8.5,
+          fontWeight:  700,
           cursor:      "pointer",
           display:     "flex",
           alignItems:  "center",
           justifyContent: "center",
+          gap:         7,
         }}
       >
-        <Icon name="camera" size={18}/>
+        <Icon name="camera" size={15}/><span>LIVE CAMERA</span>
       </button>
     );
   }

@@ -22,10 +22,15 @@ const MAX_CACHE_SIZE = 500;
 // durumla aktif bir sürü/uyarı karıştırılmaz, ama artık kolayca göze çarpar.
 const NEUTRAL_COLOR = "#64b5ff";
 
+function stableSwarmSeed(swarmId) {
+  if (typeof swarmId === "number" && Number.isFinite(swarmId)) return swarmId;
+  return [...String(swarmId)].reduce((hash, char) => ((hash * 31) + char.charCodeAt(0)) >>> 0, 0);
+}
+
 export function getSwarmColor(swarmId) {
   if (swarmId == null) return NEUTRAL_COLOR;
   if (colorCache.has(swarmId)) return colorCache.get(swarmId);
-  const hue = (swarmId * GOLDEN_ANGLE) % 360;
+  const hue = (stableSwarmSeed(swarmId) * GOLDEN_ANGLE) % 360;
   const color = `hsl(${hue.toFixed(1)}, 68%, 56%)`;
   if (colorCache.size >= MAX_CACHE_SIZE) {
     colorCache.delete(colorCache.keys().next().value);

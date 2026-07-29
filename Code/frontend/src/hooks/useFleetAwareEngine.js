@@ -25,13 +25,73 @@ export function useFleetAwareEngine(engine, fleetStore) {
   const synthCacheRef = useRef(new Map());
   const listenersRef = useRef(new Set());
   const fleetIdsRef = useRef("");
+  const groundStatesRef = useRef(new Map());
+  // The browser receives sparse (250 ms) authoritative ground frames. Keep a
+  // compact local display trail derived solely from those frames so taxi,
+  // take-off and loiter motion stays legible without inventing positions.
+  const groundTrailRef = useRef(new Map());
+  const twinStatesRef = useRef(new Map());
   const [fleetVersion, setFleetVersion] = useState(0);
   const fleetStoreRef = useRef(fleetStore);
   fleetStoreRef.current = fleetStore;
 
   const recompute = useCallback(() => {
     const configuredAircraft = fleetStoreRef.current.entitiesRef.current.filter(e => e.type === "aircraft");
-    mergedAcRef.current = mergeFleetAircraft(configuredAircraft, engine.acRef.current, synthCacheRef.current);
+    const merged = mergeFleetAircraft(configuredAircraft, engine.acRef.current, synthCacheRef.current);
+    mergedAcRef.current = merged.map((aircraft) => {
+      const groundState = groundStatesRef.current.get(String(aircraft.id))
+        ?? groundStatesRef.current.get(String(aircraft.fleetEntityId ?? ""));
+      const groundOwnsPosition = groundState?.position && groundState.phase !== "EXECUTING_COMMAND";
+      const twinState = twinStatesRef.current.get(String(aircraft.id))
+        ?? twinStatesRef.current.get(String(aircraft.fleetEntityId ?? ""));
+      // GroundOperations and SimulationTwin are both backend services. While
+      // a taxi/take-off/climb/loiter lifecycle is active, GroundOperations
+      // owns the position; its status frame must not be masked by a stale
+      // timeline-twin snapshot for the same aircraft.
+      if (twinState?.position && !groundOwnsPosition) {
+        const { lat, lon, alt = 0 } = twinState.position;
+        aircraft.currentCoords = [lat, lon, alt];
+        aircraft.moving = ["FOLLOWING_ROUTE", "GOING_TO_TARGET", "DIVING", "RETURNING_TO_RUNWAY", "RENDEZVOUS"].includes(twinState.state);
+        aircraft.operationalState = twinState.state;
+        aircraft.formationStatus = twinState.formation_status;
+        aircraft.faultState = twinState.fault;
+        aircraft.altitudeMslFt = alt * 3.280839895;
+        aircraft.altitude = aircraft.altitudeMslFt;
+        aircraft.altitudeEllipsoidFt = null;
+        return aircraft;
+      }
+      if (!groundState?.position) return aircraft;
+      // Once a route/target owns the aircraft, live mission telemetry remains
+      // the display authority; the ground twin still exposes its lifecycle.
+      if (groundState.phase === "EXECUTING_COMMAND" && aircraft.fleetStatus === "LIVE") {
+        aircraft.groundPhase = groundState.phase;
+        return aircraft;
+      }
+      const { lat, lon, alt = 0 } = groundState.position;
+      aircraft.currentCoords = [lat, lon, alt];
+      aircraft.moving = ["TAXI_OUT", "TAXIING", "TAKEOFF_ROLL", "TAKING_OFF", "INITIAL_CLIMB", "CLIMBING", "AIRBORNE", "LOITERING"].includes(groundState.phase);
+      if (groundState.displayTrail?.length) {
+        aircraft.trail = groundState.displayTrail;
+        if (groundState.displayTrail.length > 1) {
+          const previous = groundState.displayTrail.at(-2);
+          const north = lat - previous[0];
+          const east = (lon - previous[1]) * Math.cos(lat * Math.PI / 180);
+          if (Math.abs(north) + Math.abs(east) > 1e-10) {
+            aircraft.heading = (Math.atan2(east, north) * 180 / Math.PI + 360) % 360;
+          }
+        }
+      }
+      aircraft.groundPhase = groundState.phase;
+      aircraft.operationalState = groundState.phase === "LOITERING" ? "LOITERING"
+        : groundState.phase === "EXECUTING_COMMAND" ? "EXECUTING_COMMAND"
+          : groundState.phase;
+      // Ground coordinates clamp to terrain. Once rotation produces a positive
+      // MSL altitude, Cesium renders the same aircraft progressively airborne.
+      aircraft.altitudeEllipsoidFt = null;
+      aircraft.altitudeMslFt = alt > 0 ? alt * 3.280839895 : null;
+      aircraft.altitude = alt > 0 ? alt * 3.280839895 : null;
+      return aircraft;
+    });
     const ids = mergedAcRef.current.map(a => a.id).sort((a, b) => String(a).localeCompare(String(b))).join(",");
     if (ids !== fleetIdsRef.current) {
       fleetIdsRef.current = ids;
@@ -83,6 +143,45 @@ export function useFleetAwareEngine(engine, fleetStore) {
     listenersRef.current.forEach(fn => fn());
   }, [fleetStore.entities, recompute]);
 
+  const syncGroundAircraftStates = useCallback((states = []) => {
+    const next = new Map();
+    for (const state of states) {
+      if (!state?.position) continue;
+      const id = String(state.aircraft_id);
+      const point = [state.position.lat, state.position.lon, state.position.alt ?? 0];
+      const trail = groundTrailRef.current.get(id) ?? [];
+      const last = trail.at(-1);
+      if (!last || last[0] !== point[0] || last[1] !== point[1] || last[2] !== point[2]) {
+        trail.push(point);
+        if (trail.length > 180) trail.splice(0, trail.length - 180);
+      }
+      groundTrailRef.current.set(id, trail);
+      next.set(id, { ...state, displayTrail: trail });
+    }
+    for (const id of groundTrailRef.current.keys()) {
+      if (!next.has(id)) groundTrailRef.current.delete(id);
+    }
+    const snapshot = JSON.stringify([...next.entries()]);
+    if (snapshot === groundStatesRef.current.__snapshot) return;
+    next.__snapshot = snapshot;
+    groundStatesRef.current = next;
+    engine.syncGroundAircraftStates?.(states);
+    recompute();
+    listenersRef.current.forEach(listener => listener({ source: "ground-operations" }));
+  }, [engine.syncGroundAircraftStates, recompute]);
+  const syncSimulationState = useCallback((state = {}) => {
+    const next = new Map();
+    for (const aircraft of state.aircraft ?? []) {
+      if (aircraft?.aircraft_id != null && aircraft?.position) next.set(String(aircraft.aircraft_id), aircraft);
+    }
+    const snapshot = JSON.stringify([...next.entries()]);
+    if (snapshot === twinStatesRef.current.__snapshot) return;
+    next.__snapshot = snapshot;
+    twinStatesRef.current = next;
+    engine.syncSimulationState?.(state);
+    recompute();
+    listenersRef.current.forEach(listener => listener({ source: "simulation-twin" }));
+  }, [engine.syncSimulationState, recompute]);
   const ensureConfiguredAircraft = useCallback((aircraftId) => {
     const store = fleetStoreRef.current;
     if (typeof aircraftId === "string" && aircraftId.startsWith("aircraft-")) {
@@ -221,10 +320,24 @@ export function useFleetAwareEngine(engine, fleetStore) {
   }, [recompute]);
 
   const assignSwarmToStartZone = useCallback((swarmEntityId, zoneId) => {
-    const updated = fleetStoreRef.current.update(swarmEntityId, { properties: { assignedStartZoneId: zoneId } });
-    if (!updated) return { ok: false, error: "Swarm no longer exists." };
+    const store = fleetStoreRef.current;
+    const swarm = store.getById(swarmEntityId);
+    if (!swarm) return { ok: false, error: "Swarm no longer exists." };
+    const memberIds = new Set((swarm.properties?.memberIds ?? []).map(String));
+    const members = store.getByType("aircraft").filter(aircraft =>
+      memberIds.has(String(aircraft.id)) || memberIds.has(String(aircraft.properties?.systemId))
+    );
+    store.update(swarmEntityId, { properties: { assignedStartZoneId: zoneId } });
+    for (const member of members) {
+      // A swarm staging assignment is a real group assignment in the Fleet
+      // model, not a display-only swarm flag. On unassign, leave aircraft
+      // independently reassigned elsewhere untouched.
+      if (zoneId != null || member.properties?.assignedStartZoneId === swarm.properties?.assignedStartZoneId) {
+        store.update(member.id, { properties: { assignedStartZoneId: zoneId } });
+      }
+    }
     recompute();
-    return { ok: true };
+    return { ok: true, assignedAircraftCount: members.length };
   }, [recompute]);
 
   const setSwarmLeader = useCallback(async (swarmEntityId, leaderId, backup = false) => {
@@ -236,6 +349,34 @@ export function useFleetAwareEngine(engine, fleetStore) {
       store.update(swarmEntityId, { properties: { leaderId: record.leader_id, backupLeaderId: record.backup_leader_id, stateVersion: record.state_version } });
       recompute();
       return { ok: true, acknowledged: true };
+    } catch (error) {
+      return { ok: false, acknowledged: false, error: error.message };
+    }
+  }, [recompute]);
+  const updateSwarmRecord = useCallback(async (swarmEntityId, patch) => {
+    const store = fleetStoreRef.current;
+    const entity = store.getById(swarmEntityId);
+    if (!entity?.properties?.backendSwarmId) return { ok: false, error: "This swarm is not registered by the backend." };
+    const backendPatch = {
+      expected_state_version: entity.properties.stateVersion,
+      ...(patch.name !== undefined ? { name: patch.name } : {}),
+      ...(patch.formationType !== undefined ? { formation_type: patch.formationType } : {}),
+      ...(patch.formationSpacingMeters !== undefined ? { formation_spacing_m: patch.formationSpacingMeters } : {}),
+    };
+    try {
+      const record = await updateSwarm(entity.properties.backendSwarmId, backendPatch);
+      store.update(swarmEntityId, { properties: {
+        name: record.name,
+        stateVersion: record.state_version,
+        leaderId: record.leader_id,
+        backupLeaderId: record.backup_leader_id,
+        formationType: record.formation_type,
+        formationSpacingMeters: record.formation_spacing_m,
+        memberIds: record.member_ids,
+        lifecycleState: record.lifecycle_state,
+      } });
+      recompute();
+      return { ok: true, acknowledged: true, record };
     } catch (error) {
       return { ok: false, acknowledged: false, error: error.message };
     }
@@ -256,12 +397,14 @@ export function useFleetAwareEngine(engine, fleetStore) {
     assignSwarmToGcs,
     assignSwarmToStartZone,
     setSwarmLeader,
+    updateSwarmRecord,
     ensureConfiguredAircraft,
+    syncGroundAircraftStates, syncSimulationState,
     commandCapabilities: { ...engine.commandCapabilities, swarmManagement: true },
   }), [
     engine, subscribe, fleetVersion, fleetStore, formSwarm, disbandSwarm, swapSwarmMembership, removeSwarmMember, moveSwarmMember,
     assignAircraftToGcs, assignAircraftToStartZone, assignSwarmToGcs, assignSwarmToStartZone,
-    setSwarmLeader, ensureConfiguredAircraft,
+    setSwarmLeader, updateSwarmRecord, ensureConfiguredAircraft, syncGroundAircraftStates, syncSimulationState,
   ]);
 }
 

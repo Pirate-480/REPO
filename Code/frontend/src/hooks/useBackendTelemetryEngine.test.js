@@ -161,7 +161,85 @@ describe("useBackendTelemetryEngine", () => {
 
     expect(response.ok).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
-    expect(result.current.alertLogRef.current.some(a => a.msg.includes("no position configured"))).toBe(true);
+    expect(result.current.alertLogRef.current.some(a => a.msg.includes("no operational position configured"))).toBe(true);
+  });
+
+  it("uses the completed takeoff position and MSL altitude for the first airborne command", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    act(() => {
+      result.current.syncGroundAircraftStates([{
+        aircraft_id: "aircraft-1",
+        phase: "AIRBORNE_LOITER",
+        position: { lat: 41.11, lon: 29.22, alt: 1200 },
+      }]);
+    });
+    await act(async () => {
+      await result.current.sendLoiter({ mode: "CIRCULAR", radiusMeters: 200 }, new Set(["aircraft-1"]), "NONE");
+    });
+
+    expect(plannedPayloads).toHaveLength(1);
+    expect(plannedPayloads[0].start).toEqual({ lat: 41.11, lon: 29.22, alt: 1200, alt_reference: "MSL" });
+    expect(plannedPayloads[0].hold_altitude_msl).toBe(1200);
+  });
+
+  it("plans a loiter redirect from the current ground loiter position", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    act(() => {
+      result.current.syncGroundAircraftStates([{
+        aircraft_id: "aircraft-1",
+        phase: "LOITERING",
+        position: { lat: 41.18, lon: 29.31, alt: 1800 },
+        loiter_pattern: { radius_m: 300, altitude_msl: 1800 },
+      }]);
+    });
+    await act(async () => {
+      await result.current.sendToTarget([41.3, 29.5], new Set(["aircraft-1"]), "NONE");
+    });
+
+    expect(plannedPayloads).toHaveLength(1);
+    expect(plannedPayloads[0].start).toEqual({ lat: 41.18, lon: 29.31, alt: 1800, alt_reference: "MSL" });
+    expect(plannedPayloads[0].hold_altitude_msl).toBe(1800);
+  });
+  it("keeps the latest telemetry position after a flight mission closes instead of reverting to takeoff or Fleet", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    act(() => {
+      result.current.syncGroundAircraftStates([{
+        aircraft_id: "aircraft-1",
+        phase: "AIRBORNE_LOITER",
+        position: { lat: 41.11, lon: 29.22, alt: 1200 },
+      }]);
+    });
+    await act(async () => {
+      await result.current.sendToTarget([41.2, 29.3], new Set([1]), "NONE");
+    });
+    const missionSocket = FakeWebSocket.instances.at(-1);
+    act(() => {
+      missionSocket.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 417500000, lon: 298500000, alt: 1400000, relativeAlt: 1400000 }), 1) });
+      missionSocket.close();
+    });
+
+    await act(async () => {
+      await result.current.sendToTarget([42.0, 30.0], new Set([1]), "NONE");
+    });
+
+    expect(plannedPayloads.at(-1).start).toMatchObject({ lat: 41.75, lon: 29.85, alt_reference: "MSL" });
+    expect(plannedPayloads.at(-1).start.alt).toBeCloseTo(1400, 6);
+    expect(plannedPayloads.at(-1).hold_altitude_msl).toBeCloseTo(1400, 6);
   });
 
   it("live mid-flight redirect: B's mission is undisturbed when A alone is redirected", async () => {
@@ -322,7 +400,7 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.alertLogRef.current.at(-1).msg).toContain("no assigned GCS");
   });
 
-  it("only sends zones within the route's bounding box as restricted_areas", async () => {
+  it("sends every valid restricted zone to the backend planner", async () => {
     const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
     const { fetchMock, plannedPayloads } = makeFetchMock();
     global.fetch = fetchMock;
@@ -343,8 +421,27 @@ describe("useBackendTelemetryEngine", () => {
     });
 
     const restrictedAreas = plannedPayloads[0].restricted_areas;
-    expect(restrictedAreas).toHaveLength(1);
-    expect(restrictedAreas[0].properties.name).toBe("Nearby");
+    expect(restrictedAreas).toHaveLength(2);
+    expect(restrictedAreas.map(area => area.properties.name)).toEqual(["Nearby", "Far"]);
+  });
+
+  it("keeps every submitted route point as a backend waypoint or goal", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendRoute([[40.91, 28.81], [40.95, 28.85], [41.0, 29.0]], new Set([1]), "V");
+    });
+
+    expect(plannedPayloads).toHaveLength(1);
+    expect(plannedPayloads[0].waypoints).toEqual([
+      { lat: 40.91, lon: 28.81, alt: 0, alt_reference: "AGL" },
+      { lat: 40.95, lon: 28.85, alt: 0, alt_reference: "AGL" },
+    ]);
+    expect(plannedPayloads[0].goal).toEqual({ lat: 41.0, lon: 29.0, alt: 0, alt_reference: "AGL" });
   });
 
   it("converts altitude from meters (backend wire format) to feet for display", async () => {

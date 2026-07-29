@@ -1,4 +1,4 @@
-﻿"""UAV Swarm Orchestrator — SkyPath / Sürü GCS backend'inin FastAPI giriş noktası.
+"""UAV Swarm Orchestrator — SkyPath / Sürü GCS backend'inin FastAPI giriş noktası.
 
 Bu modül, `skypath/` çekirdek rota-planlama kütüphanesini `skypath_adapter.py`
 üzerinden (hiçbir zaman doğrudan) kullanarak REST + WebSocket API sunar ve
@@ -68,7 +68,17 @@ from swarm_registry import (
     TransferSwarmMemberRequest,
 )
 
-from command_service import CommandCreateRequest, CommandService, CommandNotFoundError, CommandConflictError
+from ground_operations import (
+    GroundOperationsService, GroundOperationError, StageAircraftRequest,
+    StagingZoneUpdateRequest, GroundEngageCommandRequest,
+)
+
+from simulation_twin import SimulationTwin
+
+from command_service import (
+    CommandCreateRequest, CommandRescheduleRequest, CommandService, CommandNotFoundError,
+    CommandConflictError, CommandStateVersionConflict, CommandType,
+)
 
 # Eskiden burada TEK diagnostik yol print(f"[ETIKET] ...") idi — seviye yok,
 # kalıcılık yok, sorgulanamaz (mentör geri bildirimi: "debug eksik"). Artık
@@ -228,8 +238,16 @@ swarm_registry = SwarmRegistry()
 # Mission -> authoritative swarm baglantisi. Bu esleme telemetri ve komut
 # katmaninin browser tarafinda yeniden kurulmasini engeller.
 mission_swarm_ids: dict[str, str] = {}
+# Backend ground operations keep static staging/runway state out of browser drawings.
+ground_operations = GroundOperationsService()
+# Backend-only state for non-ground Timeline commands; never talks to hardware.
+simulation_twin = SimulationTwin()
+simulation_purge_generation = 0
 # Backend command queue; UI only observes submitted command state.
-command_service = CommandService()
+command_service = CommandService(
+    sim_time=lambda: current_sim_time(),
+    swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids,
+)
 mission_statuses: dict[str, str] = {}
 mission_route_packets: dict[str, bytes] = {}
 mission_followed_route_packets: dict[str, bytes] = {}
@@ -247,6 +265,43 @@ mission_requests: dict[str, dict] = {}
 # segmentlerini lat/lon'a çevrilmiş hâliyle saklar — SADECE /debug/missions'ın
 # haritada gösterebilmesi için, hiçbir planlama mantığı buna bağlı değil.
 mission_failure_geometry: dict[str, dict] = {}
+
+# Terminal mission retention configuration. These values are environment
+# configurable so operational capacity is not hard-coded into the service.
+def _env_non_negative_float(name: str, default: float) -> float:
+    try:
+        return max(0.0, float(os.getenv(name, str(default))))
+    except ValueError:
+        logger.warning("Invalid %s; using %s", name, default)
+        return default
+
+
+def _env_non_negative_int(name: str, default: int) -> int:
+    try:
+        return max(0, int(os.getenv(name, str(default))))
+    except ValueError:
+        logger.warning("Invalid %s; using %s", name, default)
+        return default
+
+
+# Terminal missions remain queryable for this interval. A zero budget disables
+# early budget eviction; active missions are never evicted by this policy.
+MISSION_RETENTION_S = _env_non_negative_float("SKYPATH_MISSION_RETENTION_S", 300.0)
+MISSION_TERMINAL_MEMORY_BUDGET_BYTES = _env_non_negative_int(
+    "SKYPATH_MISSION_TERMINAL_MEMORY_BUDGET_BYTES", 64 * 1024 * 1024
+)
+MISSION_CLEANUP_INTERVAL_S = _env_non_negative_float("SKYPATH_MISSION_CLEANUP_INTERVAL_S", 1.0)
+MISSION_EXPIRED_TOMBSTONE_MAX = _env_non_negative_int("SKYPATH_MISSION_EXPIRED_TOMBSTONE_MAX", 200)
+
+# Mission lifecycle metadata lives outside SwarmEngine: engine physics remains
+# independent from backend retention policy. The RLock also covers writes from
+# planning/preview worker threads and reads from asyncio handlers.
+mission_state_lock = threading.RLock()
+mission_terminal_states: dict[str, dict[str, Any]] = {}
+mission_ws_connections: dict[str, int] = {}
+mission_expired_tombstones: dict[str, dict[str, Any]] = {}
+mission_eviction_stats = {"total": 0, "retention": 0, "memory_budget": 0}
+_mission_cleanup_last_monotonic = 0.0
 
 
 # Global CONFIG ve PRM yapısını ezerken race-condition olmaması için kilit
@@ -359,7 +414,7 @@ def encode_route_packet(latlon_rows):
 # (104) ile frontend'in MSG_ID_MAGIC_NUMBER[33]'ü (104) eşleşiyor, alan
 # sırası/tipleri de (time_boot_ms, lat, lon, alt, relative_alt, vx, vy, vz,
 # hdg) aynı. Eskiden burada backend'in kendi uydurma "SWM" binary paketi
-# gönderiliyordu (gerçek MAVLink DEÄİLDİ) — frontend'in zaten hazır olan
+# gönderiliyordu (gerçek MAVLink DEĞİLDİ) — frontend'in zaten hazır olan
 # gerçek MAVLink v2 çözücüsü hiç kullanılamıyordu.
 _mavlink = mavlinskypath.MAVLink(None, srcSystem=1, srcComponent=1)
 _mavlink_seq = 0
@@ -377,7 +432,7 @@ def encode_swarm_mavlink_batch(swarm) -> bytes:
     tick'te gerçekten hesapladığı, 100'den başlayıp uçuş süresince azalan
     GERÇEK bir değer) taşıyan standart MAVLink mesajı — battery_remaining
     alanı (%, 0-100).
-    BATTERY_STATUS: yakıt bilgisini (uav.fuel — battery'den BAÄIMSIZ, AYNI
+    BATTERY_STATUS: yakıt bilgisini (uav.fuel — battery'den BAĞIMSIZ, AYNI
     şekilde gerçekten azalan bir kaynak) taşır — battery_remaining alanı
     burada "yakıt tankı" anlamında kullanılıyor (id=0, tek "battery" örneği).
     Ölçülmeyen/modellenmeyen diğer alanlar (her iki mesajda da: voltaj, akım,
@@ -418,7 +473,7 @@ def encode_swarm_mavlink_batch(swarm) -> bytes:
             int(round(float(uav.z) * 1000)),      # relative_alt: mm (zemin referansı ayrı taşınmıyor)
             int(round(vx_ms * 100)),               # cm/s
             int(round(vy_ms * 100)),               # cm/s
-            # vz: cm/s, MAVLink NED kuralı POZİTİF = AÅAÄI — simülasyonun
+            # vz: cm/s, MAVLink NED kuralı POZİTİF = AŞAĞI — simülasyonun
             # tırmanış-pozitif vz_mps'i işaret çevrilerek gönderilir
             # (apply_energy_model/update her tick gerçek değeri üretir).
             int(round(-uav.vz_mps * 100)),
@@ -460,6 +515,138 @@ def encode_swarm_mavlink_batch(swarm) -> bytes:
 # sınırsız büyümez.
 MISSION_PACKET_LOG_MAX = 2000  # 10 Hz UI telemetrisiyle yaklaşık 200 saniyelik geçmiş
 mission_packet_log: dict[str, deque] = {}
+def _mark_mission_terminal(mission_id: str, reason: str, status: str | None = None) -> bool:
+    """Record a terminal state once without coupling retention to SwarmEngine."""
+    now = time.monotonic()
+    with mission_state_lock:
+        if mission_id in mission_terminal_states:
+            if status is not None:
+                mission_statuses[mission_id] = status
+            return False
+        mission_terminal_states[mission_id] = {
+            "reason": reason,
+            "status": status or mission_statuses.get(mission_id, reason),
+            "finished_at_monotonic": now,
+        }
+        if status is not None:
+            mission_statuses[mission_id] = status
+    return True
+
+
+def _mission_retention_expired(mission_id: str, now: float | None = None) -> bool:
+    now = time.monotonic() if now is None else now
+    with mission_state_lock:
+        terminal = mission_terminal_states.get(mission_id)
+        return bool(terminal and now - terminal["finished_at_monotonic"] >= MISSION_RETENTION_S)
+
+
+def _terminal_cached_packet_bytes() -> int:
+    """A cheap lower-bound for retained terminal packet/debug payloads."""
+    with mission_state_lock:
+        total = 0
+        for mission_id in mission_terminal_states:
+            total += len(mission_route_packets.get(mission_id, b""))
+            total += len(mission_followed_route_packets.get(mission_id, b""))
+            total += sum(int(entry.get("bytes") or 0) for entry in mission_packet_log.get(mission_id, ()))
+        return total
+
+
+def _open_mission_stream(mission_id: str) -> "SwarmEngine | None":
+    """Pin an in-memory mission while a telemetry WebSocket is using it."""
+    with mission_state_lock:
+        swarm = active_missions.get(mission_id)
+        if swarm is None:
+            return None
+        mission_ws_connections[mission_id] = mission_ws_connections.get(mission_id, 0) + 1
+        performance_counters["telemetry_ws_connections"] += 1
+        return swarm
+
+
+def _close_mission_stream(mission_id: str) -> None:
+    with mission_state_lock:
+        count = mission_ws_connections.get(mission_id, 0)
+        if count <= 1:
+            mission_ws_connections.pop(mission_id, None)
+        else:
+            mission_ws_connections[mission_id] = count - 1
+        performance_counters["telemetry_ws_connections"] = max(
+            0, performance_counters["telemetry_ws_connections"] - 1
+        )
+
+
+def _remember_expired_mission(mission_id: str, terminal: dict[str, Any]) -> None:
+    if MISSION_EXPIRED_TOMBSTONE_MAX <= 0:
+        return
+    mission_expired_tombstones[mission_id] = {
+        "expired_at": time.time(),
+        "terminal_status": terminal["status"],
+        "reason": terminal["reason"],
+    }
+    while len(mission_expired_tombstones) > MISSION_EXPIRED_TOMBSTONE_MAX:
+        mission_expired_tombstones.pop(next(iter(mission_expired_tombstones)), None)
+
+
+def _evict_mission(mission_id: str, reason: str) -> bool:
+    """Remove every mission-scoped in-memory record in one idempotent operation."""
+    with mission_state_lock:
+        terminal = mission_terminal_states.get(mission_id)
+        if terminal is None or mission_ws_connections.get(mission_id, 0) > 0:
+            return False
+        had_engine = mission_id in active_missions
+        swarm_id = mission_swarm_ids.get(mission_id)
+        _remember_expired_mission(mission_id, terminal)
+        active_missions.pop(mission_id, None)
+        mission_route_packets.pop(mission_id, None)
+        mission_followed_route_packets.pop(mission_id, None)
+        mission_statuses.pop(mission_id, None)
+        mission_packet_log.pop(mission_id, None)
+        mission_planning_seconds.pop(mission_id, None)
+        mission_planning_metrics.pop(mission_id, None)
+        mission_requests.pop(mission_id, None)
+        mission_failure_geometry.pop(mission_id, None)
+        mission_swarm_ids.pop(mission_id, None)
+        mission_terminal_states.pop(mission_id, None)
+        mission_eviction_stats["total"] += 1
+        mission_eviction_stats[reason] = mission_eviction_stats.get(reason, 0) + 1
+    if had_engine and swarm_id is not None:
+        try:
+            swarm_registry.complete_mission(swarm_id, mission_id, ready=False)
+        except (SwarmNotFoundError, SwarmConflictError) as exc:
+            logger.warning("Mission %s evicted but swarm release was skipped: %s", mission_id, exc)
+    logger.info("Mission %s evicted (%s)", mission_id, reason)
+    return True
+
+
+def _cleanup_retained_missions(*, now: float | None = None, force: bool = False) -> int:
+    """Evict expired terminal missions, then enforce the terminal cache budget."""
+    global _mission_cleanup_last_monotonic
+    now = time.monotonic() if now is None else now
+    with mission_state_lock:
+        if not force and now - _mission_cleanup_last_monotonic < MISSION_CLEANUP_INTERVAL_S:
+            return 0
+        _mission_cleanup_last_monotonic = now
+        expired_ids = [
+            mission_id for mission_id, terminal in mission_terminal_states.items()
+            if mission_ws_connections.get(mission_id, 0) == 0
+            and now - terminal["finished_at_monotonic"] >= MISSION_RETENTION_S
+        ]
+    evicted = sum(1 for mission_id in expired_ids if _evict_mission(mission_id, "retention"))
+    budget = MISSION_TERMINAL_MEMORY_BUDGET_BYTES
+    while budget and _terminal_cached_packet_bytes() > budget:
+        with mission_state_lock:
+            candidates = sorted(
+                (
+                    (terminal["finished_at_monotonic"], mission_id)
+                    for mission_id, terminal in mission_terminal_states.items()
+                    if mission_ws_connections.get(mission_id, 0) == 0
+                )
+            )
+        if not candidates:
+            break
+        if not _evict_mission(candidates[0][1], "memory_budget"):
+            break
+        evicted += 1
+    return evicted
 
 # Simülasyon fiziği SIM_TICK_S ile 50 Hz çalışır. Ağ ve Cesium/React tarafı
 # her fizik adımını çizmek zorunda değildir; UI yayınını 10 Hz ile sınırlamak,
@@ -536,7 +723,7 @@ def capture_swarm_packet_snapshot(mission_id: str, swarm, packet_bytes: int | No
     """encode_swarm_mavlink_batch'in BU TICK'TE GERÇEKTEN gönderdiği ile
     AYNI değerleri (yeniden hesaplayarak — MAVLink baytlarını tekrar
     ÇÖZMEDEN) hem "ham" (İHA'nın o anki gerçek konum/hız/pil/yakıt alanları)
-    hem "wireRow" (frontend'in mavlinkMessagesToWireRows'unun ÜRETTİÄİ İLE
+    hem "wireRow" (frontend'in mavlinkMessagesToWireRows'unun ÜRETTİĞİ İLE
     AYNI şekil) olarak saklar — kullanıcı /debug/missions sayfasında bu
     paketleri tek tek (ileri/geri) gezebilir. packet_bytes: bu tick'te WS
     üzerinden GERÇEKTEN gönderilen MAVLink batch'inin toplam bayt boyutu
@@ -691,20 +878,20 @@ def _run_skypath_planner(mission_id: str, payload: MissionPayload, csv_path: str
 BATTERY_DRAIN_PER_SECOND = 0.01
 
 # ------------------------------------------------------------------------------
-# FİZİKSEL YAKIT/GÜÇ MODELİ — yakıt tüketimi artık sabit oran DEÄİL, uçuş
+# FİZİKSEL YAKIT/GÜÇ MODELİ — yakıt tüketimi artık sabit oran DEĞİL, uçuş
 # rejiminden (hız, tırmanış, yatış) hesaplanan itki gücüne bağlı:
 #
-#   P_itki(V, vz, Ï†) = [ D(V, Ï†) · V + W · max(vz, 0) ] / Î·_pervane
-#   D(V, Ï†) = q·S·CD0 + k·(n·W)² / (q·S),   q = ½ÏV²,  n = 1/cos(Ï†) (yük faktörü)
+#   P_itki(V, vz, φ) = [ D(V, φ) · V + W · max(vz, 0) ] / η_pervane
+#   D(V, φ) = q·S·CD0 + k·(n·W)² / (q·S),   q = ½ρV²,  n = 1/cos(φ) (yük faktörü)
 #
 # İlk terim parazit sürükleme (hızla ARTAR), ikinci terim endüktif sürükleme
 # (hızla AZALIR, yatışta n² ile artar), üçüncü terim tırmanış gücü (potansiyel
 # enerji). Parametreler 25 m/s sınıfı sabit-kanat taktik İHA içindir (SwarmEngine
 # kinematiğinin V_max=25 zarfıyla tutarlı; SkyPath PLANLAMA profilinin 800 kg'lık
-# uçağından BAÄIMSIZ — o profil rota fizibilitesi için, bu model telemetri
+# uçağından BAĞIMSIZ — o profil rota fizibilitesi için, bu model telemetri
 # simülasyonu için). En iyi süzülme hızı ~21 m/s → seyir (25) ön taraftadır:
 # hızlanmak ve tırmanmak yakıtı gözle görülür şekilde daha hızlı eritir.
-# KALİBRASYON: düz seyirde (V=25, vz=0, Ï†=0) yakıt tüketimi eski sabit oranla
+# KALİBRASYON: düz seyirde (V=25, vz=0, φ=0) yakıt tüketimi eski sabit oranla
 # (%0.01/sn) BİREBİR aynı — mevcut menzil/ETA beklentileri korunur, diğer tüm
 # rejimler bu referansa oranlanır.
 SIM_MASS_KG = 45.0
@@ -752,14 +939,14 @@ def propulsion_power_w(speed_mps: float, vz_mps: float, roll_rad: float = 0.0) -
 
 
 def angle_of_attack_rad(speed_mps: float, roll_rad: float = 0.0) -> float:
-    """Yarı-durağan (quasi-steady) hücum açısı Î±.
+    """Yarı-durağan (quasi-steady) hücum açısı α.
 
     Denge kaldırma katsayısı CL = (n·W)/(q·S) — propulsion_power_w'deki AYNI
-    q_s/load_factor terimleriyle (n = 1/cos(yatış), q_s = ½ÏV²S) hesaplanır;
-    ince-kanat teorisiyle (CL = CL_ALPHA·Î±, CL0=0) Î±'ya çözülür. "Yarı-durağan"
+    q_s/load_factor terimleriyle (n = 1/cos(yatış), q_s = ½ρV²S) hesaplanır;
+    ince-kanat teorisiyle (CL = CL_ALPHA·α, CL0=0) α'ya çözülür. "Yarı-durağan"
     çünkü gerçek geçiş dinamiği (pitch-rate/atalet) modellenmez — her tick,
-    o anki hız/yatışın gerektirdiği kaldırmayı üreten Î±'nın ANINDA kurulduğu
-    varsayılır. Gerçek pitch açısı theta = gamma (uçuş yolu açısı) + bu Î±'dır
+    o anki hız/yatışın gerektirdiği kaldırmayı üreten α'nın ANINDA kurulduğu
+    varsayılır. Gerçek pitch açısı theta = gamma (uçuş yolu açısı) + bu α'dır
     (bkz. CoordinatedUAVEngine.update()) — gamma'dan bağımsız, ayrı bir sinyal.
     """
     if speed_mps < 1.0:
@@ -793,7 +980,7 @@ def compute_risk_score(battery_pct: float, fuel_pct: float) -> float:
     """0-100 risk skoru — battery/fuel ikisinden HANGİSİ eşiğe daha yakınsa
     (oranca) onu esas alır. Eski (silinmiş) frontend SIM'inin
     computeFuelBatteryRisk'iyle BİREBİR AYNI formül — artık istemci tarafında
-    DEÄİL, burada, backend'in GERÇEK battery/fuel değerleriyle hesaplanıyor.
+    DEĞİL, burada, backend'in GERÇEK battery/fuel değerleriyle hesaplanıyor.
     """
     fuel_ratio = max(0.0, (LOW_FUEL_THRESHOLD_PCT - fuel_pct) / LOW_FUEL_THRESHOLD_PCT)
     battery_ratio = max(0.0, (LOW_BATTERY_RISK_THRESHOLD_PCT - battery_pct) / LOW_BATTERY_RISK_THRESHOLD_PCT)
@@ -812,7 +999,7 @@ class CoordinatedUAVEngine:
 
     Bir `SwarmEngine` içinde hem lider (`center_uav` — rotayı bilen TEK
     nesne) hem her takipçi UAV bu sınıftan bir örnektir: takipçiler kendi
-    `update()`'lerini ÇAÄIRMAZ, bunun yerine `SwarmEngine._fly_towards` ile
+    `update()`'lerini ÇAĞIRMAZ, bunun yerine `SwarmEngine._fly_towards` ile
     lidere göreli bir formasyon slotunu izlerler.
     """
     # orbit_loop_start_idx: verilirse (bkz. main.py'nin orbit mission desteği,
@@ -848,7 +1035,7 @@ class CoordinatedUAVEngine:
         self.route_remaining_m = float(self.remaining_xy_m[0]) if self.total_points else 0.0
         # Rotanın bakış (lookahead) mesafesi boyunca biriken mutlak yön
         # değişimi / kat edilen mesafe (rad/m) — SADECE rota geometrisine
-        # bakar, aracın o anki başına BAÄLI DEÄİLDİR. update()'in koordineli
+        # bakar, aracın o anki başına BAĞLI DEĞİLDİR. update()'in koordineli
         # dönüş hız sınırı bunu kullanır (bkz. _route_lookahead_target).
         self.path_curvature_ahead = 0.0
 
@@ -866,7 +1053,7 @@ class CoordinatedUAVEngine:
         self.current_idx = 0
         self.status = "READY"
         self.battery = 100.0
-        # Battery'den (elektronik güç) TAMAMEN BAÄIMSIZ, ayrı bir kaynak —
+        # Battery'den (elektronik güç) TAMAMEN BAĞIMSIZ, ayrı bir kaynak —
         # menzil (range) tahmini buna dayanır. Eskiden (silinmiş SIM'de) sadece
         # istemci tarafında sahte olarak vardı; artık backend'in KENDİ gerçek
         # simülasyonunun bir parçası.
@@ -884,7 +1071,7 @@ class CoordinatedUAVEngine:
         # glide_without_thrust ile süzülerek alçalır, motor_rpm=0 olur
         # (MotorFailureRule'u gerçek sinyalle tetikler).
         self.fault_motor = False
-        # fault_gps: telemetriye SON SAÄLIKLI konum gönderilmeye devam eder
+        # fault_gps: telemetriye SON SAĞLIKLI konum gönderilmeye devam eder
         # (gerçek GCS'in GPS kaybında gördüğü "donmuş fix" davranışı), uçuş
         # fiziği etkilenmez; GpsLostRule alarmı tetiklenir.
         self.fault_gps = False
@@ -897,7 +1084,7 @@ class CoordinatedUAVEngine:
         # doldurur; tek uçak/veri yoksa None kalır (alarm kuralı atlar).
         self.separation_min_m: float | None = None
 
-        # Bu uçağın en son BAÅARIYLA güncellendiği an (time.monotonic()) —
+        # Bu uçağın en son BAŞARIYLA güncellendiği an (time.monotonic()) —
         # alarms/rules.py#ConnectionLostRule'un CONNECTION_LOST alarmı için
         # "son telemetriden bu yana geçen süre"yi hesaplamakta kullanılır
         # (bkz. SwarmEngine.update()/_fly_towards()'daki güncelleme).
@@ -1028,7 +1215,7 @@ class CoordinatedUAVEngine:
 
         Sırasıyla: (1) `_route_lookahead_target` ile bakış noktasına doğru
         rota takibi, (2) rotanın önündeki eğriliğe göre koordineli-dönüş hız
-        sınırı (`V = sqrt(g·tanÏ†_max / kappa)`) + durma-mesafesi zarfı,
+        sınırı (`V = sqrt(g·tanφ_max / kappa)`) + durma-mesafesi zarfı,
         (3) yumuşak ivme/yavaşlama, (4) istenen başa yaklaşan yaw hızı ve
         ondan türetilen roll, (5) tırmanma açısı gamma (±`gamma_max` kırpılı)
         ve buna bağlı vz, (6) `pitch = gamma + angle_of_attack_rad(...)`,
@@ -1047,7 +1234,7 @@ class CoordinatedUAVEngine:
             return
         if self.current_idx >= self.total_points:
             if self.orbit_loop_start_idx is not None:
-                # Çember (orbit) modu — rota bitince BAÅA (dairesel kuyruğun
+                # Çember (orbit) modu — rota bitince BAŞA (dairesel kuyruğun
                 # başlangıcına) SAR, durma. Yeni bir komut (backend'de bu
                 # mission'ın WS bağlantısı kapatılıp yerine yenisi açılana
                 # kadar) gelmez, frontend zaten "yeni hedef" verildiğinde bu
@@ -1069,12 +1256,12 @@ class CoordinatedUAVEngine:
         # eğriliğine (path_curvature_ahead, bkz. _route_lookahead_target —
         # bakış mesafesi boyunca biriken mutlak yön değişimi / kat edilen
         # mesafe, rad/m) göre hesaplanır. Sabit-yarıçaplı koordineli dönüş
-        # fiziğinin standart formülü: R = V²/(g·tanÏ†)  =>  V = sqrt(g·tanÏ†·R)
-        # = sqrt(g·tanÏ† / kappa).
+        # fiziğinin standart formülü: R = V²/(g·tanφ)  =>  V = sqrt(g·tanφ·R)
+        # = sqrt(g·tanφ / kappa).
         # ÖNEMLİ DÜZELTME (kullanıcı raporu: "profilde hiç hız kesmemiş
         # dönüşlerde"): eskiden burada bir ÖNCEKİ tick'in ZATEN hız-kırpılı
         # self.yaw_rate'i kullanılıyordu. max_yaw_rate her tick CARİ hıza göre
-        # (g·tanÏ†/hız) hesaplandığından, "o hızdan üretilen yaw_rate"i tekrar
+        # (g·tanφ/hız) hesaplandığından, "o hızdan üretilen yaw_rate"i tekrar
         # v_safe'e sokmak matematiksel olarak neredeyse AYNI hızı geri
         # veriyordu — kendi kendini doğrulayan bir döngü. Rota ne kadar keskin
         # dönerse dönsün gerçek bir yavaşlama hiç üretilmiyordu, çünkü sinyal
@@ -1132,8 +1319,8 @@ class CoordinatedUAVEngine:
         if math.fabs(vx) > 0.01 or math.fabs(vy) > 0.01:
             calculated_roll = math.atan2(self.yaw_rate * self.speed, self.g)
             self.roll = max(-self.roll_max, min(self.roll_max, calculated_roll))
-        # pitch (dikilme açısı) uçuş yolu açısıyla (gamma, yukarıda) AYNI ÅEY
-        # DEÄİLDİR: gerçek gövde açısı, hıza göre iz açısına ek olarak o anki
+        # pitch (dikilme açısı) uçuş yolu açısıyla (gamma, yukarıda) AYNI ŞEY
+        # DEĞİLDİR: gerçek gövde açısı, hıza göre iz açısına ek olarak o anki
         # yatış/hızın gerektirdiği kaldırma dengesi için hücum açısını (alpha)
         # da içerir — bkz. angle_of_attack_rad(). theta = gamma + alpha.
         self.flight_path_angle = actual_gamma
@@ -1146,7 +1333,7 @@ class CoordinatedUAVEngine:
     def predicted_followed_route_rows(self, geo_transformer, step_seconds: float = 0.5,
                                       sample_spacing_m: float = 10.0):
         """Bu UAV'ın kendi `update()` fiziğini, canlı görevdeki bir aracı
-        DEÄİL, geçici bir kopyayı ileri sararak rotayı önceden yürütür ve
+        DEĞİL, geçici bir kopyayı ileri sararak rotayı önceden yürütür ve
         örneklenmiş lat/lon/alt satırları döner — "Öngörülen takipçi-rota"
         (`/plan/followed-path-bytes`) paketi bunun üzerine kuruludur. Tüm
         durum alanları (`saved` dict'i) `finally` içinde geri yüklenir, yani
@@ -1243,10 +1430,10 @@ class SwarmEngine:
         # None ise (bölge çizilmemiş) GEOFENCE_BREACH hiçbir zaman tetiklenmez.
         self.restricted_geometry = restricted_geometry
         # Her uçak için AYRI bir AlarmManager — alarm durumu (aktif/pasif,
-        # id, timestamp) uçaklar arasında KARIÅMAZ (bkz. alarms/manager.py).
+        # id, timestamp) uçaklar arasında KARIŞMAZ (bkz. alarms/manager.py).
         # max_altitude_m verilirse (payload.mission_ceiling_msl, bkz. api_plan)
         # DEFAULT_RULES'daki AltitudeLimitRule bu mission'a özel eşikle
-        # DEÄİÅTİRİLİR — diğer tüm kurallar (battery/gps/separation/...)
+        # DEĞİŞTİRİLİR — diğer tüm kurallar (battery/gps/separation/...)
         # varsayılan haliyle korunur, sadece bu bir kural override edilir.
         if max_altitude_m is not None:
             mission_rules = [
@@ -1267,10 +1454,10 @@ class SwarmEngine:
         # düzeltebilmesi için liderin hızının ÜSTÜNDE bir hız payına ihtiyacı
         # var — aksi halde "istenen hız" (lider hızı + düzeltme terimi) her
         # zaman V_max'a KIRPILIYOR, düzeltme bileşeni SEYRELİYOR ve takipçi
-        # asla tam offsete YERLEÅEMİYOR. Bu, özden BÜYÜK (echelon/hilal gibi
+        # asla tam offsete YERLEŞEMİYOR. Bu, özden BÜYÜK (echelon/hilal gibi
         # geniş yarıçaplı) formasyonlarda kalıcı, yarıçapla orantılı bir
         # sapma olarak görünüyordu ("V/eşkiyat/hilal her yönde doğru şekli
-        # almalı" şikayeti) — yön DEÄİL, formasyonun o yöndeki rotada ne kadar
+        # almalı" şikayeti) — yön DEĞİL, formasyonun o yöndeki rotada ne kadar
         # düzeltme gerektirdiği belirleyiciydi. %35 hız payı, tipik formasyon
         # yarıçaplarında (100m'ye kadar) saniyeler içinde tam yakınsama için yeterli.
         for uav in self.uavs:
@@ -1300,12 +1487,14 @@ class SwarmEngine:
         )
         # Kalkışta geniş formasyon yerine LINE ile toplan; seyir fazına
         # ulaşıldığında seçili formasyona yumuşakça geçilir.
+        self.formation_recovery_state = "FORMATION_RESTORED"
+        self._formation_health_signature: tuple[int, ...] = tuple(range(N))
         self.set_formation("LINE" if self.takeoff_line_active else formation_name)
 
         # --- Uçuş profili kaydı (bkz. flight_profile.py) ---
-        # Liderin hız/roll geçmişi — kasıtlı olarak HAFİF: her tick DEÄİL,
+        # Liderin hız/roll geçmişi — kasıtlı olarak HAFİF: her tick DEĞİL,
         # FLIGHT_PROFILE_SAMPLE_INTERVAL_S'te bir örnek eklenir (bkz.
-        # _record_flight_sample). Asıl AÄIR iş (matplotlib çizimi) burada
+        # _record_flight_sample). Asıl AĞIR iş (matplotlib çizimi) burada
         # HİÇ yapılmaz — sadece uçuş bitince (bkz. simulation_loop/
         # websocket_telemetry'nin export tetikleri) bir kez, ayrı thread'de.
         self.flight_profile_samples: list[tuple[float, float, float]] = []
@@ -1453,19 +1642,19 @@ class SwarmEngine:
         # olarak veriyoruz (bkz. o fonksiyonun dosya başı yorumu).
         leader_vx = self.center_uav.speed * math.cos(self.center_uav.yaw)
         leader_vy = self.center_uav.speed * math.sin(self.center_uav.yaw)
-        # ÖNEMLİ (DÜZELTME 2): rota tam düz bir çizgi DEÄİL — roadmap tabanlı
+        # ÖNEMLİ (DÜZELTME 2): rota tam düz bir çizgi DEĞİL — roadmap tabanlı
         # gerçek rotalar her zaman az da olsa kavis içerir (lider yaw_rate'i
         # tam sıfır değildir). Lider dönerken formasyon offseti de ONUNLA
         # BİRLİKTE döner (rotate_offset her tick yeniden hesaplanıyor) — bu,
         # merkezden UZAK uçaklar için (büyük yarıçap × açısal hız) ekstra bir
-        # TEÄETSEL hız gerektirir. Sadece düz-hareket feedforward'ı (yukarısı)
+        # TEĞETSEL hız gerektirir. Sadece düz-hareket feedforward'ı (yukarısı)
         # bunu karşılamadığından, SADECE-ORANTISAL denetleyici sabit açısal
         # hızlı bir dönüşte KALICI bir gecikme hatası biriktiriyordu (yarıçapla
         # orantılı — tam "uzak uçaklar V/eşkiyat/hilalden dışarı taşıyor"
-        # şikayetiyle örtüşüyordu, yönle DEÄİL rotanın o yöndeki kavis
+        # şikayetiyle örtüşüyordu, yönle DEĞİL rotanın o yöndeki kavis
         # miktarıyla ilişkiliydi). Rijit-cisim kinematiği: offset (ox,oy)
-        # noktasının Ï‰ açısal hızlı dönüşten kaynaklanan ek hızı Ï‰×(ox,oy) =
-        # (-Ï‰·oy, Ï‰·ox)'tir — bu, aşağıda her uçağın feedforward'ına ayrı
+        # noktasının ω açısal hızlı dönüşten kaynaklanan ek hızı ω×(ox,oy) =
+        # (-ω·oy, ω·ox)'tir — bu, aşağıda her uçağın feedforward'ına ayrı
         # ayrı eklenir (offset büyüklüğüne göre otomatik ölçeklenir).
         omega = self.center_uav.yaw_rate
 
@@ -1503,7 +1692,7 @@ class SwarmEngine:
         self._evaluate_alarms()
 
     def _update_separation(self):
-        """Her aktif uçak için en yakın DİÄER uçağa 3B mesafeyi hesapla —
+        """Her aktif uçak için en yakın DİĞER uçağa 3B mesafeyi hesapla —
         SeparationBreachRule'un girdisi. Tek uçak/uçmayan uçak için None
         bırakılır (kural atlar); N≤50 için O(N²) kaba kuvvet 50 Hz'de ucuz."""
         for uav in self.uavs:
@@ -1574,7 +1763,7 @@ class SwarmEngine:
     def _build_telemetry_snapshot(self, uav) -> TelemetrySnapshot:
         """Bir CoordinatedUAVEngine'in o anki durumunu, alarms paketinin
         anlayacağı jenerik TelemetrySnapshot şekline çevirir — bu METOD
-        (alarms paketinin KENDİSİ DEÄİL) bu projenin simülasyonuna özel
+        (alarms paketinin KENDİSİ DEĞİL) bu projenin simülasyonuna özel
         "adapter"dır; ileride gerçek İHA telemetrisi entegre edilirse SADECE
         burada (veya onun için yazılacak eşdeğer bir adapter'da) değişiklik
         gerekir, alarms/rules.py ve alarms/manager.py'ye DOKUNULMAZ.
@@ -1621,7 +1810,7 @@ class SwarmEngine:
         """Frontend'e /plan/telemetry-extra/{mission_id} ile döndürülecek,
         TAMAMEN backend'de hesaplanmış türetilmiş metrikler — risk skoru,
         battery/fuel ETA'sı (dakika/km) ve mission ilerleme yüzdesi/ETA'sı.
-        Frontend bu değerleri OLDUÄU GİBİ gösterir — hiçbir eşik/oran/hız
+        Frontend bu değerleri OLDUĞU GİBİ gösterir — hiçbir eşik/oran/hız
         VARSAYIMI yapmaz (eskiden — silinmiş SIM'in kalıntısı olarak —
         istemci tarafında TAHMİN edilen bu değerler artık backend'in
         KENDİ gerçek battery/fuel/hız/rota verisinden hesaplanıyor).
@@ -1690,13 +1879,13 @@ class SwarmEngine:
     def _fly_towards(self, uav, tx, ty, tz, dt, base_vx=0.0, base_vy=0.0):
         """
         ÖNEMLİ (DÜZELTME): Hedef (tx,ty,tz) formasyon uçuşunda SABİT bir nokta
-        DEÄİL — lider ilerledikçe sürekli aynı yönde kayan bir slottur. Eski
+        DEĞİL — lider ilerledikçe sürekli aynı yönde kayan bir slottur. Eski
         kod hızı SADECE ham mesafeye göre (`distance / dt`) hesaplıyordu; bu,
         hedefin SABİT olduğu varsayımıyla doğrudur ama HAREKETLİ bir hedef
         için yanlıştır: takipçi yaklaştıkça `distance` küçülür, hesaplanan hız
-        da küçülür — takipçi TAM YETİÅECEÄİ ANDA yavaşlıyordu, ama slot aynı
+        da küçülür — takipçi TAM YETİŞECEĞİ ANDA yavaşlıyordu, ama slot aynı
         hızda kaçmaya devam ettiğinden hemen geride kalıyor, mesafe yeniden
-        açılıyor, tekrar hızlanıyordu. Bu sonsuz salınım, DÜZ UÇUÅTA BİLE
+        açılıyor, tekrar hızlanıyordu. Bu sonsuz salınım, DÜZ UÇUŞTA BİLE
         formasyonun hiçbir zaman sabit bir V şeklinde oturmayıp dağınık
         görünmesine yol açıyordu ("V formasyonu bozuk" şikâyeti).
         Düzeltme: istenen hıza, liderin o anki hızı (base_vx/base_vy,
@@ -1781,16 +1970,23 @@ class SwarmEngine:
         return rows
 
 
-def _export_flight_profile_if_ready(mission_id: str, swarm: "SwarmEngine") -> None:
+def _export_flight_profile_if_ready(mission_id: str, swarm: "SwarmEngine", *, release_samples: bool = False) -> None:
     """Uçuş profili (hız/roll grafiği) dışa aktarma — TEK giriş noktası,
     aşağıdaki İKİ bağımsız tetikten (simulation_loop'ta varış tespiti,
     websocket_telemetry'de bağlantı kopması) da çağrılır; flight_profile_exported
     bayrağı ikisinin de aynı mission'ı İKİ KEZ çizmesini engeller (asyncio tek
     thread'li event loop'ta yarış koşulu yok — bkz. main.py dosya başı notları)."""
-    if swarm.flight_profile_exported or not swarm.flight_profile_samples:
+    if swarm.flight_profile_exported:
+        if release_samples:
+            swarm.flight_profile_samples.clear()
         return
+    if not swarm.flight_profile_samples:
+        return
+    samples = list(swarm.flight_profile_samples)
     swarm.flight_profile_exported = True
-    flight_profile.render_flight_profile_async(mission_id, swarm.flight_profile_samples)
+    if release_samples:
+        swarm.flight_profile_samples.clear()
+    flight_profile.render_flight_profile_async(mission_id, samples)
 
 
 # ==============================================================================
@@ -1801,7 +1997,7 @@ def build_followed_route_packet_async(mission_id: str, csv_path: str, crs,
                                       initial_yaw: float, initial_speed_mps: float):
     """`predicted_followed_route_rows`'u geçici bir `CoordinatedUAVEngine`
     üzerinde çalıştırıp sonucu `mission_followed_route_packets`e yazar —
-    A* rota bulmadan BAÄIMSIZ, salt fizik-tabanlı görsel bir tahmin (bkz.
+    A* rota bulmadan BAĞIMSIZ, salt fizik-tabanlı görsel bir tahmin (bkz.
     `plan_mission_task`'in bunu ayrı bir thread'de tetiklemesi)."""
     try:
         preview_uav = CoordinatedUAVEngine(csv_path, orbit_loop_start_idx=orbit_loop_start_idx)
@@ -1811,7 +2007,10 @@ def build_followed_route_packet_async(mission_id: str, csv_path: str, crs,
         followed_rows = preview_uav.predicted_followed_route_rows(transformer)
         if followed_rows:
             followed_display_rows, _ = make_display_route_rows(followed_rows)
-            mission_followed_route_packets[mission_id] = encode_route_packet(followed_display_rows)
+            packet = encode_route_packet(followed_display_rows)
+            with mission_state_lock:
+                if mission_id in active_missions:
+                    mission_followed_route_packets[mission_id] = packet
     except Exception as exc:
         logger.warning("Takip-izi onizlemesi uretilmedi (%s): %s", mission_id, exc)
 
@@ -1913,7 +2112,8 @@ def plan_mission_task(mission_id: str, payload: MissionPayload, command_id: str 
             # RegionTooLargeError...) — mesaj kullanıcıya olduğu gibi taşınır.
             mission_planning_seconds[mission_id] = round(time.perf_counter() - t_plan, 3)
             _finish_mission_timing(mission_id, t_plan)
-            mission_statuses[mission_id] = f"FAILED: {type(e).__name__}: {e}"
+            failed_status = f"FAILED: {type(e).__name__}: {e}"
+            _mark_mission_terminal(mission_id, "failed", failed_status)
             if command_id is not None:
                 command_service.fail(command_id, str(e))
             if payload.swarm_id is not None:
@@ -1922,7 +2122,8 @@ def plan_mission_task(mission_id: str, payload: MissionPayload, command_id: str 
         except Exception as e:
             mission_planning_seconds[mission_id] = round(time.perf_counter() - t_plan, 3)
             _finish_mission_timing(mission_id, t_plan)
-            mission_statuses[mission_id] = f"FAILED: {str(e)}"
+            failed_status = f"FAILED: {str(e)}"
+            _mark_mission_terminal(mission_id, "failed", failed_status)
             if command_id is not None:
                 command_service.fail(command_id, str(e))
             if payload.swarm_id is not None:
@@ -1950,45 +2151,148 @@ def _record_mission_request(mission_id: str, payload: MissionPayload, raw_body_b
         mission_planning_metrics.pop(oldest_id, None)
 
 
-@app.post("/commands", status_code=202)
-async def api_submit_command(payload: CommandCreateRequest, bg_tasks: BackgroundTasks):
-    """Accept a command; GO_TO_POINT delegates route planning to SkyPath."""
-    record = command_service.submit(payload)
-    if payload.type.value not in ("GO_TO_POINT", "LOITER", "RETURN_TO_BASE") or record.mission_id is not None:
-        return record
+@app.get("/ground/infrastructure")
+async def api_ground_infrastructure():
+    """Static staging aprons, taxi graph and runway definitions."""
+    return {"sites": ground_operations.infrastructure()}
+
+
+@app.get("/ground/aircraft")
+async def api_ground_aircraft():
+    return {
+        "aircraft": ground_operations.aircraft_states(),
+        "runways": ground_operations.runway_statuses(),
+        "staging_zones": ground_operations.staging_zone_statuses(),
+        "history": ground_operations.audit_history(),
+    }
+
+
+@app.get("/ground/status")
+async def api_ground_status():
+    return {
+        "aircraft": ground_operations.aircraft_states(),
+        "runways": ground_operations.runway_statuses(),
+        "staging_zones": ground_operations.staging_zone_statuses(),
+        "history": ground_operations.audit_history(),
+    }
+
+
+@app.patch("/ground/staging-zones/{staging_zone_id}")
+async def api_update_ground_staging_zone(staging_zone_id: str, payload: StagingZoneUpdateRequest):
+    """Update the simulated staging-zone design only; no aircraft is moved."""
     try:
-        parameters = payload.parameters
-        start = parameters.get("start")
-        if not isinstance(start, dict):
-            raise ValueError(f"{payload.type.value} requires parameters.start GeoPoint.")
-        if payload.type.value == "LOITER":
-            goal = parameters.get("point") or start
-            parameters = {**parameters, "orbit_center": parameters.get("orbit_center") or start}
-        else:
-            goal = parameters.get("point") or parameters.get("goal") or parameters.get("return_point")
-        if not isinstance(goal, dict):
-            raise ValueError(f"{payload.type.value} requires a target GeoPoint.")
-        plan_payload = MissionPayload(
-            start=start,
-            goal=goal,
-            formation=parameters.get("formation", "V"),
-            N=parameters.get("N", len(payload.aircraft_ids)),
-            restricted_areas=parameters.get("restricted_areas"),
-            waypoints=parameters.get("waypoints"),
-            orbit_center=parameters.get("orbit_center"),
-            orbit_radius_m=parameters.get("orbit_radius_m"),
-            swarm_id=parameters.get("swarm_id"),
-        )
-        validate_mission_payload(plan_payload)
-        mission_id = str(uuid.uuid4())[:8]
-        _record_mission_request(mission_id, plan_payload, 0)
-        mission_statuses[mission_id] = "ACCEPTED"
-        command_service.bind_mission(record.command_id, mission_id)
-        bg_tasks.add_task(plan_mission_task, mission_id, plan_payload, record.command_id)
-        return command_service.get(record.command_id)
-    except (ValueError, TypeError) as exc:
-        command_service.fail(record.command_id, str(exc))
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+        return ground_operations.update_staging_zone(staging_zone_id, payload)
+    except GroundOperationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/ground/aircraft/stage")
+async def api_stage_ground_aircraft(payload: StageAircraftRequest):
+    try:
+        return ground_operations.stage_aircraft(payload)
+    except GroundOperationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/ground/aircraft/engage-command")
+async def api_engage_ground_command(payload: GroundEngageCommandRequest):
+    """UI/simulation lifecycle bridge. It does not send anything to a vehicle."""
+    try:
+        return {"aircraft": ground_operations.engage_command(payload)}
+    except GroundOperationError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+class SimulationFleetPayload(BaseModel):
+    aircraft: list[dict[str, Any]] = []
+
+
+@app.put("/simulation/fleet")
+async def api_simulation_fleet(payload: SimulationFleetPayload):
+    """Register map/fleet entities with the digital twin; no physical transport."""
+    try:
+        return {"aircraft": simulation_twin.register(payload.aircraft)}
+    except (KeyError, TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail=f"Invalid simulation fleet: {exc}") from exc
+
+
+@app.get("/simulation/state")
+async def api_simulation_state():
+    """Authoritative command-route/state projection consumed by map and fleet UI."""
+    return {**simulation_twin.snapshot(), "purge_generation": simulation_purge_generation}
+
+
+@app.post("/simulation/fault/{aircraft_id}")
+async def api_simulation_fault(aircraft_id: str, payload: dict):
+    try:
+        simulation_twin.set_fault(aircraft_id, payload.get("fault"))
+        return {**simulation_twin.snapshot(), "purge_generation": simulation_purge_generation}
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.post("/simulation/reset")
+async def api_simulation_reset(payload: dict):
+    """Clear only volatile simulation state. Airport/runway/staging geometry survives."""
+    if payload.get("confirm") is not True:
+        raise HTTPException(status_code=400, detail="RESET_CONFIRMATION_REQUIRED")
+    global active_missions, swarm_registry, ground_operations, command_service
+    active_missions.clear(); mission_statuses.clear(); mission_swarm_ids.clear()
+    mission_route_packets.clear(); mission_followed_route_packets.clear(); mission_requests.clear()
+    mission_failure_geometry.clear(); mission_terminal_states.clear(); mission_ws_connections.clear()
+    simulation_twin.reset()
+    swarm_registry = SwarmRegistry()
+    ground_operations = GroundOperationsService()
+    command_service = CommandService(sim_time=lambda: current_sim_time(), swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids)
+    return {"reset": True, "aircraft": 0, "swarms": 0, "commands": 0}
+
+@app.post("/simulation/purge")
+async def api_simulation_purge(payload: dict):
+    """Irreversibly remove every loaded digital-twin and ground-system record."""
+    if payload.get("confirm") is not True:
+        raise HTTPException(status_code=400, detail="PURGE_CONFIRMATION_REQUIRED")
+    global active_missions, swarm_registry, ground_operations, command_service, simulation_purge_generation
+    active_missions.clear(); mission_statuses.clear(); mission_swarm_ids.clear()
+    mission_route_packets.clear(); mission_followed_route_packets.clear(); mission_requests.clear()
+    mission_failure_geometry.clear(); mission_terminal_states.clear(); mission_ws_connections.clear()
+    simulation_twin.reset()
+    simulation_purge_generation += 1
+    swarm_registry = SwarmRegistry()
+    ground_operations = GroundOperationsService(sites=[])
+    command_service = CommandService(sim_time=lambda: current_sim_time(), swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids)
+    return {"purged": True, "aircraft": 0, "swarms": 0, "commands": 0, "ground_sites": 0}
+
+@app.post("/commands", status_code=202)
+async def api_submit_command(payload: CommandCreateRequest):
+    """Create a backend-authoritative command envelope."""
+    try:
+        return command_service.submit(payload)
+    except SwarmNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except CommandStateVersionConflict as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except CommandConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/commands/timeline")
+async def api_command_timeline(after_event_id: int = 0):
+    """Global replay, including commands that do not yet own a mission."""
+    return {
+        "events": command_service.events(after_event_id=after_event_id),
+        "state_version": command_service.state_version(),
+        "sim_time": current_sim_time(),
+    }
+
+
+@app.patch("/commands/{command_id}")
+async def api_reschedule_command(command_id: str, payload: CommandRescheduleRequest):
+    try:
+        return command_service.reschedule(command_id, payload)
+    except CommandNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=f"Command {exc} was not found.") from exc
+    except CommandConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
 
 @app.get("/commands/{command_id}")
 async def api_get_command(command_id: str):
@@ -2001,17 +2305,24 @@ async def api_get_command(command_id: str):
 @app.post("/commands/{command_id}/cancel")
 async def api_cancel_command(command_id: str):
     try:
+        ground_events = ground_operations.cancel_command(command_id)
+        for ground_event in ground_events:
+            command_service.phase(
+                ground_event.command_id, ground_event.phase.value,
+                aircraft_id=ground_event.aircraft_id,
+                runway_id=ground_event.runway_id,
+                reason="COMMAND_CANCELLED",
+            )
         return command_service.cancel(command_id)
     except CommandNotFoundError as exc:
         raise HTTPException(status_code=404, detail=f"Command {exc} was not found.") from exc
-    except CommandConflictError as exc:
+    except (CommandConflictError, GroundOperationError) as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.get("/missions/{mission_id}/timeline")
 async def api_mission_timeline(mission_id: str, after_event_id: int = 0):
     return {"mission_id": mission_id, "events": command_service.events(mission_id, after_event_id)}
-
 @app.post("/plan")
 async def api_plan(payload: MissionPayload, request: Request, bg_tasks: BackgroundTasks):
     """Yeni bir mission kaydeder ve HEMEN döner: asıl SkyPath planlaması
@@ -2025,7 +2336,8 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
     try:
         validate_mission_payload(payload)
     except ValueError as e:
-        mission_statuses[mission_id] = f"REJECTED: {e}"
+        rejected_status = f"REJECTED: {e}"
+        _mark_mission_terminal(mission_id, "rejected", rejected_status)
         raise HTTPException(status_code=400, detail=str(e))
     validate_swarm_plan_binding(payload)
     if payload.swarm_id is not None:
@@ -2209,11 +2521,23 @@ async def api_health():
     """Sağlık kontrolü: build tag'i (bkz. `BACKEND_BUILD`, hangi kodun
     çalıştığını ayırt eder), aktif mission sayısı, ve SkyPath planlayıcısının
     ısınma/profil/store/DEM durumu (`skypath_adapter.WARM_STATE` vb.)."""
+    with mission_state_lock:
+        retention = {
+            "terminal_retained_missions": len(mission_terminal_states),
+            "telemetry_ws_by_mission": dict(mission_ws_connections),
+            "telemetry_ws_connections": sum(mission_ws_connections.values()),
+            "terminal_cached_packet_bytes": _terminal_cached_packet_bytes(),
+            "terminal_memory_budget_bytes": MISSION_TERMINAL_MEMORY_BUDGET_BYTES,
+            "retention_seconds": MISSION_RETENTION_S,
+            "evicted_missions": dict(mission_eviction_stats),
+            "expired_tombstones": len(mission_expired_tombstones),
+        }
     return {
         "status": "ok",
         "build": BACKEND_BUILD,
         "active_missions": len(active_missions),
         "route_packets": len(mission_route_packets),
+        "mission_retention": retention,
         "global_planner": {
             "enabled": True,
             "engine": "skypath",
@@ -2232,8 +2556,13 @@ async def api_status(mission_id: str):
     """Mission durumunu döner: ACCEPTED → BUILDING_ENVIRONMENT →
     PLANNING_GLOBAL_PATH → READY / FAILED:... / REJECTED:... — frontend
     `/plan`'dan dönen mission_id ile bunu pollar."""
-    status = mission_statuses.get(mission_id, "NOT_FOUND")
-    return {"mission_id": mission_id, "status": status, "timing": mission_planning_metrics.get(mission_id)}
+    with mission_state_lock:
+        status = mission_statuses.get(mission_id)
+        timing = mission_planning_metrics.get(mission_id)
+        tombstone = mission_expired_tombstones.get(mission_id)
+    if status is None:
+        status = "EXPIRED" if tombstone is not None else "NOT_FOUND"
+    return {"mission_id": mission_id, "status": status, "timing": timing}
 
 # Alarm üretimi TAMAMEN backend'de yapılır (bkz. alarms/ paketi,
 # SwarmEngine._evaluate_alarms) — frontend SADECE bu uç noktadan gelen aktif
@@ -2271,7 +2600,7 @@ def _physics_snapshot(uav: 'CoordinatedUAVEngine') -> dict:
     göstermediği ARA fizik durumu — mentör geri bildirimi ("debug eksik",
     "neye göre yükseliyor", "kinematikte neden pitch yok") üzerine eklendi.
     Roll/pitch/gamma/alpha ayrı ayrı görülebildiği için pitch'in artık gamma
-    ile AYNI ÅEY olmadığı (bkz. angle_of_attack_rad) burada doğrudan
+    ile AYNI ŞEY olmadığı (bkz. angle_of_attack_rad) burada doğrudan
     doğrulanabilir."""
     return {
         "speed_mps": round(float(uav.speed), 3),
@@ -2337,6 +2666,8 @@ def _restricted_areas_summary(restricted_areas):
 
 @app.get("/debug/missions/data")
 async def api_debug_missions_data():
+    command_records = [record.model_dump(mode="json") for record in command_service.records()]
+    command_events = [event.model_dump(mode="json") for event in command_service.events()][-500:]
     rows = []
     for mission_id, entry in mission_requests.items():
         payload = entry["payload"]
@@ -2361,9 +2692,15 @@ async def api_debug_missions_data():
             "planning_timing": mission_planning_metrics.get(mission_id),
         })
     rows.reverse()  # en yeni mission en üstte
-    return {"missions": rows}
+    return {
+        "missions": rows,
+        "commands": command_records,
+        "command_events": command_events,
+        "command_state_version": command_service.state_version(),
+    }
 
 
+@app.get("/debug/mission", include_in_schema=False)
 @app.get("/debug/missions")
 async def api_debug_missions_page():
     """Tam HTML debug paneli — `/debug/missions/data` (ham mission istekleri),
@@ -2418,6 +2755,18 @@ async def api_debug_missions_page():
   .ab-ERROR { background:#3a2a1e; color:#fb923c; }
   .ab-CRITICAL { background:#3a1e1e; color:#f87171; }
   .ab-none { color:#4ade80; font-size:11px; }
+  .command-row { border-top:1px solid #232838; padding:8px 0; }
+  .command-row:first-child { border-top:0; padding-top:0; }
+  .command-row summary { cursor:pointer; display:flex; align-items:center; flex-wrap:wrap; gap:7px; list-style:none; }
+  .command-row summary::-webkit-details-marker { display:none; }
+  .command-kind { color:#c4b5fd; font-size:12px; font-weight:700; }
+  .command-target { color:#8a94a6; font-size:11px; }
+  .command-events { margin:8px 0 0; padding-left:20px; color:#aab4c3; font-size:11px; }
+  .command-events li { margin:3px 0; }
+  .cmd-COMPLETED { background:#1e3a2a; color:#4ade80; }
+  .cmd-FAILED, .cmd-CANCELLED { background:#3a1e1e; color:#f87171; }
+  .cmd-EXECUTING { background:#1d3047; color:#93c5fd; }
+  .cmd-SCHEDULED, .cmd-ACCEPTED { background:#2a2a1e; color:#facc15; }
 </style></head>
 <body>
 <h1>/plan paket izleyici — frontend'den gelen ham istekler (en yeni üstte, otomatik yenilenir)</h1>
@@ -2459,6 +2808,10 @@ async def api_debug_missions_page():
   </div>
   <div id="pv-body"><div id="empty">Henüz paket yüklenmedi…</div></div>
 </div>
+<div class="pv">
+  <h2>Komut Kuyruğu — kabul edilen komutlar ve backend olay akışı</h2>
+  <div id="command-list"><div id="empty">Henüz komut yok…</div></div>
+</div>
 <div id="list"><div id="empty">Henüz mission yok…</div></div>
 <script>
 // --- Simülasyon kontrolü: /sim/time (hız/pause) ve /debug/inject (arıza) ---
@@ -2477,7 +2830,7 @@ async function simPauseToggle() {
   await fetch("/sim/time", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ paused: !simPaused }) });
   simRefresh();
 }
-// --- Arıza paneli: kendi mission/İHA seçicisi (paket izleyiciden BAÄIMSIZ) ---
+// --- Arıza paneli: kendi mission/İHA seçicisi (paket izleyiciden BAĞIMSIZ) ---
 const FAULT_LABELS = { MOTOR_FAILURE: "Motor arızası", GPS_LOSS: "GPS kaybı", BATTERY_DROP: "Batarya %12", CLEAR: "Temizle" };
 let injMissionsById = {};  // mission_id -> mission satırı (N, status, formation)
 
@@ -2718,9 +3071,45 @@ function pvSyncMissionOptions(missions) {
   if (ids.includes(current)) sel.value = current;
 }
 
-async function refresh() {
+function debugEscape(value) {
+  return String(value ?? "").replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+function renderCommandQueue(commands, events) {
+  const list = document.getElementById("command-list");
+  if (!commands.length) {
+    list.innerHTML = '<div id="empty">Henüz komut yok…</div>';
+    return;
+  }
+  const eventsByCommand = new Map();
+  for (const event of events) {
+    const current = eventsByCommand.get(event.command_id) || [];
+    current.push(event);
+    eventsByCommand.set(event.command_id, current);
+  }
+  list.innerHTML = commands.map(command => {
+    const history = eventsByCommand.get(command.command_id) || [];
+    const target = command.swarm_id ? `sürü: ${command.swarm_id}` : `uçak: ${(command.aircraft_ids || []).join(", ")}`;
+    const time = command.updated_at ? new Date(command.updated_at).toLocaleTimeString("tr-TR", { hour12:false }) : "—";
+    const items = history.map(event => {
+      const phase = event.payload?.flight_phase ? ` · ${event.payload.flight_phase}` : "";
+      const reason = event.payload?.reason ? ` · ${event.payload.reason}` : "";
+      return `<li><b>${debugEscape(event.type)}</b>${debugEscape(phase + reason)} <span class="meta">${new Date(event.timestamp * 1000).toLocaleTimeString("tr-TR", { hour12:false })}</span></li>`;
+    }).join("") || "<li>Henüz olay yok.</li>";
+    return `<details class="command-row">
+      <summary>
+        <span class="command-kind">${debugEscape(command.type)}</span>
+        <span class="status cmd-${debugEscape(command.status)}">${debugEscape(command.status)}</span>
+        <span class="command-target">${debugEscape(target)} · ${debugEscape(command.command_id)} · ${debugEscape(time)}</span>
+      </summary>
+      <pre>${JSON.stringify(command, null, 2).replace(/</g, "&lt;")}</pre>
+      <ol class="command-events">${items}</ol>
+    </details>`;
+  }).join("");
+}async function refresh() {
   const res = await fetch("/debug/missions/data");
   const data = await res.json();
+  renderCommandQueue(data.commands || [], data.command_events || []);
   pvSyncMissionOptions(data.missions);
   injSyncMissionOptions(data.missions);
   const list = document.getElementById("list");
@@ -2773,25 +3162,27 @@ async def api_debug_performance():
 @app.websocket("/ws/telemetry/{mission_id}")
 async def websocket_telemetry(websocket: WebSocket, mission_id: str):
     """10 Hz ikili MAVLink v2 telemetri akışı — bağlantı kabul edilir edilmez
-    `swarm.start_flight()` tetiklenir (uçuş burada BAÅLAR). Her tick
+    `swarm.start_flight()` tetiklenir (uçuş burada BAŞLAR). Her tick
     `encode_swarm_mavlink_batch` ile üretilen batch gönderilir ve debug
     paket-izleyici için `capture_swarm_packet_snapshot`e yakalanır. Bağlantı
     koptuğunda uçuş profilini dışa aktarma (bkz. `_export_flight_profile_if_ready`)
     için yedek bir tetik çalışır."""
     await websocket.accept()
-    if mission_id not in active_missions:
+    swarm = _open_mission_stream(mission_id)
+    if swarm is None:
         await websocket.close(code=1008)
         return
         
     logger.info("Sürü istemcisi %s icin baglandi. Ucus basliyor!", mission_id)
-    swarm = active_missions[mission_id]
     swarm.start_flight()
-    performance_counters["telemetry_ws_connections"] += 1
     last_sent_at: float | None = None
     next_deadline = time.perf_counter()
 
     try:
         while True:
+            if _mission_retention_expired(mission_id):
+                await websocket.close(code=1001, reason="Mission retention expired")
+                break
             cycle_started = time.perf_counter()
             batch = encode_swarm_mavlink_batch(swarm)
             encoded_at = time.perf_counter()
@@ -2816,7 +3207,7 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
         logger.info("%s istemcisi ayrildi.", mission_id)
         _export_flight_profile_if_ready(mission_id, swarm)
     finally:
-        performance_counters["telemetry_ws_connections"] = max(0, performance_counters["telemetry_ws_connections"] - 1)
+        _close_mission_stream(mission_id)
 
 @app.websocket("/ws/telemetry-json/{mission_id}")
 async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
@@ -2825,23 +3216,28 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
     kabul edilir edilmez uçuşu başlatır ve kopuşta uçuş profili dışa aktarımını
     tetikler."""
     await websocket.accept()
-    if mission_id not in active_missions:
+    swarm = _open_mission_stream(mission_id)
+    if swarm is None:
         await websocket.close(code=1008)
         return
 
     logger.info("JSON istemcisi %s icin baglandi. Ucus basliyor!", mission_id)
-    swarm = active_missions[mission_id]
     swarm.start_flight()
     next_deadline = time.perf_counter()
 
     try:
         while True:
+            if _mission_retention_expired(mission_id):
+                await websocket.close(code=1001, reason="Mission retention expired")
+                break
             await websocket.send_text(json.dumps(swarm.telemetry_rows()))
             next_deadline, _ = next_periodic_deadline(next_deadline, time.perf_counter(), TELEMETRY_UI_TICK_S)
             await asyncio.sleep(max(0.0, next_deadline - time.perf_counter()))
     except WebSocketDisconnect:
         logger.info("JSON %s istemcisi ayrildi.", mission_id)
         _export_flight_profile_if_ready(mission_id, swarm)
+    finally:
+        _close_mission_stream(mission_id)
 
 # ==============================================================================
 # 6. ANA DÖNGÜ (Tüm Sürülere Hayat Verir)
@@ -2855,20 +3251,41 @@ SIM_TICK_S = 0.02          # döngü uyanma periyodu (50 Hz)
 SIM_MAX_SUBSTEP_S = 0.05   # kontrolcü kararlılığı için tek entegrasyon adımı üst sınırı
 SIM_TIME_SCALE_MIN = 0.1
 SIM_TIME_SCALE_MAX = 50.0
-sim_clock = {"scale": 1.0, "paused": False}
+# Command scheduling uses this clock, never wall time. It advances only while
+# the simulation advances, so pause and scale controls affect the timeline too.
+sim_clock_lock = threading.RLock()
+sim_clock = {"scale": 1.0, "paused": False, "time": time.time()}
+
+
+def current_sim_time() -> float:
+    with sim_clock_lock:
+        return float(sim_clock["time"])
 
 
 def set_sim_clock(scale: float | None = None, paused: bool | None = None) -> dict:
     """Sim saat ayarı — /sim/time endpoint'inin tek giriş noktası."""
-    if scale is not None:
-        scale = float(scale)
-        if not math.isfinite(scale) or scale <= 0:
-            raise ValueError("scale pozitif sonlu bir sayi olmali.")
-        sim_clock["scale"] = min(max(scale, SIM_TIME_SCALE_MIN), SIM_TIME_SCALE_MAX)
-    if paused is not None:
-        sim_clock["paused"] = bool(paused)
-    return dict(sim_clock)
-
+    with sim_clock_lock:
+        if scale is not None:
+            scale = float(scale)
+            if not math.isfinite(scale) or scale <= 0:
+                raise ValueError("scale pozitif sonlu bir sayi olmali.")
+            sim_clock["scale"] = min(max(scale, SIM_TIME_SCALE_MIN), SIM_TIME_SCALE_MAX)
+        if paused is not None:
+            sim_clock["paused"] = bool(paused)
+        return dict(sim_clock)
+def _simulation_runway_target(airport_id: str, runway_id: str) -> dict[str, float] | None:
+    """Resolve a usable static runway endpoint for the digital twin only."""
+    status = next((item for item in ground_operations.runway_statuses()
+                   if item.airport_id == airport_id and item.runway_id == runway_id and item.available), None)
+    if status is None:
+        return None
+    for site in ground_operations.infrastructure():
+        if site.airport_id != airport_id:
+            continue
+        runway = next((item for item in site.runways if item.runway_id == runway_id), None)
+        if runway is not None:
+            return runway.threshold_a.model_dump()
+    return None
 
 async def simulation_loop():
     # Sabit asyncio.sleep(dt) gerçek zamanla DRIFT eder (uyku + iş süresi >
@@ -2879,7 +3296,84 @@ async def simulation_loop():
     # edilir — 20x hızda bile fizik 50 ms'lik adımlarla çözülür.
     last = time.perf_counter()
     while True:
-        command_service.process_due()
+        # A takeoff explicitly placed after a taxi on the Timeline must wait
+        # for that taxi to reach hold-short. It stays editable/cancellable
+        # instead of failing because both commands are already due.
+        def command_can_start(command):
+            predecessor = (
+                CommandType.TAXI if command.type == CommandType.TAKEOFF
+                else CommandType.TAKEOFF if command.type == CommandType.CLIMB
+                else None
+            )
+            return predecessor is None or not command_service.has_pending_predecessor(command, predecessor)
+
+        for started_command in command_service.process_due(command_can_start):
+            try:
+                if started_command.type.value == "TAXI":
+                    parameters = started_command.parameters
+                    ground_events = ground_operations.start_taxi(
+                        started_command.command_id, started_command.aircraft_ids,
+                        airport_id=parameters["airport_id"],
+                        start_node_id=parameters["start_node_id"],
+                        destination_node_id=parameters["destination_node_id"],
+                        max_speed_mps=parameters["max_ground_speed_mps"],
+                        now=current_sim_time(),
+                    )
+                elif started_command.type.value == "TAKEOFF":
+                    parameters = started_command.parameters
+                    ground_events = ground_operations.start_takeoff(
+                        started_command.command_id, started_command.aircraft_ids,
+                        airport_id=parameters["airport_id"],
+                        runway_id=parameters["runway_id"],
+                        target_altitude_msl=parameters["target_altitude_msl"],
+                        separation_seconds=parameters["separation_seconds"],
+                        now=current_sim_time(),
+                    )
+                elif started_command.type.value == "CLIMB":
+                    parameters = started_command.parameters
+                    ground_events = ground_operations.start_climb(
+                        started_command.command_id, started_command.aircraft_ids,
+                        target_altitude_msl=parameters["target_altitude_msl"],
+                        rate_limit_mps=parameters["rate_limit_mps"],
+                        now=current_sim_time(),
+                    )
+                elif started_command.type in {
+                    CommandType.FOLLOW_ROUTE, CommandType.JOIN_SWARM, CommandType.LEAVE_SWARM,
+                    CommandType.GO_TO_POINT, CommandType.GO_TO_TARGET, CommandType.DIVE_NOW,
+                    CommandType.RETURN_TO_RUNWAY,
+                }:
+                    swarm_context = None
+                    if started_command.swarm_id:
+                        record = swarm_registry.get(started_command.swarm_id)
+                        swarm_context = {
+                            "leader_id": record.leader_id, "member_ids": record.member_ids,
+                            "formation_type": record.formation_type, "formation_spacing_m": record.formation_spacing_m,
+                        }
+                    outcomes = simulation_twin.apply(
+                        started_command.command_id, started_command.type.value, started_command.aircraft_ids,
+                        started_command.parameters, swarm_id=started_command.swarm_id, swarm_context=swarm_context,
+                        runway_lookup=_simulation_runway_target,
+                        join=swarm_registry.simulation_join_member,
+                        leave=swarm_registry.simulation_leave_member,
+                    )
+                    command_service.outcomes(started_command.command_id, outcomes)
+                    for aircraft_id, outcome in outcomes.items():
+                        command_service.phase(started_command.command_id, "SIMULATION_APPLIED" if outcome.startswith("APPLIED") else "SIMULATION_REJECTED", aircraft_id=aircraft_id, outcome=outcome)
+                    if not any(outcome.startswith("APPLIED") for outcome in outcomes.values()):
+                        command_service.fail(started_command.command_id, "; ".join(f"{aircraft_id}: {reason}" for aircraft_id, reason in outcomes.items()))
+                    elif started_command.type in {CommandType.JOIN_SWARM, CommandType.LEAVE_SWARM}:
+                        command_service.complete(started_command.command_id)
+                    continue
+                else:
+                    command_service.fail(started_command.command_id, f"{started_command.type.value} has no simulator execution adapter.")
+                    continue
+                for ground_event in ground_events:
+                    command_service.phase(
+                        ground_event.command_id, ground_event.phase.value,
+                        aircraft_id=ground_event.aircraft_id, runway_id=ground_event.runway_id,
+                    )
+            except (GroundOperationError, SwarmNotFoundError, SwarmConflictError) as exc:
+                command_service.fail(started_command.command_id, str(exc))
         await asyncio.sleep(SIM_TICK_S)
         now = time.perf_counter()
         raw_elapsed = now - last
@@ -2889,18 +3383,33 @@ async def simulation_loop():
         # yaratmasın — 0.25 sn üstü gerçek boşluklar kırpılır.
         elapsed = min(raw_elapsed, 0.25)
         last = now
-        if sim_clock["paused"] or elapsed <= 0.0:
-            # Duraklatma "telemetri kesintisi" DEÄİLDİR — last_ok_update_ts
+        with sim_clock_lock:
+            clock_paused = bool(sim_clock["paused"])
+            clock_scale = float(sim_clock["scale"])
+        if clock_paused or elapsed <= 0.0:
+            # Duraklatma "telemetri kesintisi" DEĞİLDİR — last_ok_update_ts
             # tazelenmezse ConnectionLostRule 3 sn'lik pause'u bağlantı kaybı
             # sanıp devam edişte sahte CONNECTION_LOST alarmı üretir.
-            if sim_clock["paused"]:
+            if clock_paused:
                 now_mono = time.monotonic()
                 for swarm in list(active_missions.values()):
                     swarm.center_uav.last_ok_update_ts = now_mono
                     for uav in swarm.uavs:
                         uav.last_ok_update_ts = now_mono
+            _cleanup_retained_missions()
             continue
-        dt_sim = elapsed * sim_clock["scale"]
+        dt_sim = elapsed * clock_scale
+        with sim_clock_lock:
+            sim_clock["time"] += dt_sim
+        for completed_command_id in simulation_twin.tick(dt_sim):
+            command_service.complete(completed_command_id)
+        for ground_event in ground_operations.tick(current_sim_time()):
+            command_service.phase(
+                ground_event.command_id, ground_event.phase.value,
+                aircraft_id=ground_event.aircraft_id, runway_id=ground_event.runway_id,
+            )
+            if ground_event.completed and ground_operations.command_complete(ground_event.command_id):
+                command_service.complete(ground_event.command_id)
         steps = max(1, math.ceil(dt_sim / SIM_MAX_SUBSTEP_S))
         h = dt_sim / steps
         # Aktif olan tüm sürüler için zamanı akıt. SwarmEngine.update() artık
@@ -2911,6 +3420,9 @@ async def simulation_loop():
         # dolayısıyla TÜM diğer mission'ların telemetrisini) durdurmasın.
         update_started = time.perf_counter()
         for mission_id, swarm in list(active_missions.items()):
+            with mission_state_lock:
+                if mission_id in mission_terminal_states:
+                    continue
             try:
                 for _ in range(steps):
                     swarm.update(h)
@@ -2918,10 +3430,13 @@ async def simulation_loop():
                 # dışa aktar — bkz. _export_flight_profile_if_ready dosya
                 # başı yorumu (WS kopması TETİKLEYİCİSİYLE aynı, idempotent).
                 if swarm.is_finished():
-                    _export_flight_profile_if_ready(mission_id, swarm)
+                    _export_flight_profile_if_ready(mission_id, swarm, release_samples=True)
+                    _mark_mission_terminal(mission_id, "finished", "FINISHED")
             except Exception as e:
                 logger.error("Mission %s güncellemesi başarısız — SADECE bu mission durduruldu: %s", mission_id, e, exc_info=True)
+                _mark_mission_terminal(mission_id, "runtime_error", f"FAILED: {type(e).__name__}: {e}")
         _record_performance_metric("sim_update_ms", (time.perf_counter() - update_started) * 1000)
+        _cleanup_retained_missions()
 
 @app.on_event("startup")
 async def start_simulation():

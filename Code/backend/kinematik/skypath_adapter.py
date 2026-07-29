@@ -595,8 +595,8 @@ def _formation_phase_offsets(
 ) -> np.ndarray:
     """Kalkış/inişte LINE, seyirde seçili formasyon için slot dizisi."""
     path = np.asarray(points, dtype=np.float64)
-    cruise = np.asarray(cruise_offsets, dtype=np.float64)
-    line = np.asarray(line_offsets, dtype=np.float64)
+    cruise = _normalize_formation_slot_matrix(cruise_offsets, "seyir formasyon slotlari")
+    line = _normalize_formation_slot_matrix(line_offsets, "LINE formasyon slotlari")
     if len(path) == 0:
         return np.empty((0, len(cruise), 3), dtype=np.float64)
     if cruise.shape != line.shape:
@@ -613,18 +613,49 @@ def _formation_phase_offsets(
     return out
 
 
+def _normalize_formation_slot_matrix(offsets: np.ndarray, label: str) -> np.ndarray:
+    """Tek bir slotu da dahil ederek sabit formasyon ofsetlerini Nx3'e cevir.
+
+    Bazi entegrasyon yollarinda tek IHA'nin ofseti ``[x, y, z]`` olarak
+    gelir. Bu, anlamsal olarak 1x3'tur; onu kabul etmek hem tek IHA'li
+    formasyonlari destekler hem de asagidaki yol-bazli slot ureticisinin
+    yalnizca iki acik bicimle calismasini saglar.
+    """
+    values = np.asarray(offsets, dtype=np.float64)
+    if values.ndim == 1 and values.shape == (3,):
+        values = values.reshape(1, 3)
+    if values.ndim != 2 or values.shape[1:] != (3,) or not np.all(np.isfinite(values)):
+        raise ValueError(
+            f"{label} Nx3 sonlu sayilardan olusmali; alinan sekil={values.shape}"
+        )
+    return values
+
+
 def _formation_slot_paths(points: list[np.ndarray], offsets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Rota basina gore dondurulmus tum formasyon slotlarini uret."""
     path = np.asarray(points, dtype=np.float64)
     offsets = np.asarray(offsets, dtype=np.float64)
-    if len(path) < 2 or len(offsets) == 0:
-        return path, np.empty((0, 3), dtype=np.float64)
+    if path.ndim != 2 or path.shape[1:] != (3,) or not np.all(np.isfinite(path)):
+        raise ValueError(f"rota noktalari Mx3 sonlu sayilardan olusmali; alinan sekil={path.shape}")
+    if offsets.ndim == 1 and offsets.shape == (3,):
+        offsets = offsets.reshape(1, 3)
     if offsets.ndim == 2:
+        offsets = _normalize_formation_slot_matrix(offsets, "formasyon slotlari")
         offset_path = np.broadcast_to(offsets, (len(path),) + offsets.shape)
-    elif offsets.ndim == 3 and offsets.shape[0] == len(path):
+    elif (
+        offsets.ndim == 3
+        and offsets.shape[0] == len(path)
+        and offsets.shape[2:] == (3,)
+        and np.all(np.isfinite(offsets))
+    ):
         offset_path = offsets
     else:
-        raise ValueError("formasyon slotlari Nx3 veya rota_noktasi x Nx3 olmali")
+        raise ValueError(
+            "formasyon slotlari Nx3 veya rota_noktasi_x_Nx3 sonlu sayilardan "
+            f"olusmali; alinan sekil={offsets.shape}, rota_noktasi={len(path)}"
+        )
+    if len(path) < 2 or offset_path.shape[1] == 0:
+        return path, np.empty((0, 3), dtype=np.float64)
     dxy = np.empty((len(path), 2), dtype=np.float64)
     dxy[0] = path[1, :2] - path[0, :2]
     dxy[-1] = path[-1, :2] - path[-2, :2]
@@ -669,14 +700,12 @@ def _formation_offsets_from_request(request: dict) -> tuple[np.ndarray, np.ndarr
     `global_route.GlobalRegionCoordinator` (coklu-bolge) tarafindan ORTAK
     kullanilir — davranis birebir ayni, iki yerde ayri ayri yazilmaz."""
     envelope = request.get("formation_envelope") or {}
-    formation_offsets = np.asarray(
+    formation_offsets = _normalize_formation_slot_matrix(
         envelope.get("active_offsets_m")
         or envelope.get("centered_offsets_m")
         or [[0.0, 0.0, 0.0]],
-        dtype=np.float64,
+        "formation_envelope.centered_offsets_m",
     )
-    if formation_offsets.ndim != 2 or formation_offsets.shape[1] != 3 or not np.all(np.isfinite(formation_offsets)):
-        raise ValueError("formation_envelope.centered_offsets_m Nx3 sonlu sayilardan olusmali")
     declared_zone_radius_m = float(envelope.get(
         "zone_radius_m", envelope.get("lateral_radius_m", request.get("formation_radius_m") or 0.0),
     ))
@@ -691,7 +720,9 @@ def _formation_offsets_from_request(request: dict) -> tuple[np.ndarray, np.ndarr
     # guvenli alt siniri korur.
     offset_turn_radius_m = float(np.max(np.hypot(formation_offsets[:, 0], formation_offsets[:, 1])))
     zone_radius_m = max(declared_zone_radius_m, declared_turn_radius_m, offset_turn_radius_m)
-    line_offsets = np.asarray(line_formation(len(formation_offsets), 15.0), dtype=np.float64)
+    line_offsets = _normalize_formation_slot_matrix(
+        line_formation(len(formation_offsets), 15.0), "LINE formasyon slotlari"
+    )
     if request.get("center_formation_on_route"):
         line_offsets -= np.mean(line_offsets, axis=0, keepdims=True)
     return formation_offsets, line_offsets, zone_radius_m
@@ -764,11 +795,18 @@ def _validate_formation_sweep(
     slot_paths = slots.reshape(len(path), slot_count, 3)
     p0 = slot_paths[:-1].reshape(-1, 3)
     p1 = slot_paths[1:].reshape(-1, 3)
-    seg_ok = svc.validator.segments_ok(
-        p0, p1,
-    )
-    if not np.all(seg_ok):
-        bad = int(np.nonzero(~seg_ok)[0][0])
+    # Validator, bir batch'teki EN uzun segment icin tum segmentlerde ayni
+    # sayida LoS ornegi uretir. Orbit + formasyon gecislerinde bu, tek dev
+    # ndarray ile GB mertebesinde bellek istemesine yol acabiliyordu. Kucuk
+    # batch'ler ayni tum-kesit kontrolunu yapar; yalnizca gecici bellek tepesini
+    # sinirlar.
+    segment_batch_size = 128
+    for segment_start in range(0, len(p0), segment_batch_size):
+        segment_end = min(len(p0), segment_start + segment_batch_size)
+        seg_ok = svc.validator.segments_ok(p0[segment_start:segment_end], p1[segment_start:segment_end])
+        if np.all(seg_ok):
+            continue
+        bad = segment_start + int(np.nonzero(~seg_ok)[0][0])
         route_idx, slot_idx = divmod(bad, slot_count)
         # Hatanin arazi mi yoksa ucus zarfi mi oldugunu ayir. Bu bilgi hem
         # operatora dogru nedeni verir hem de arazi kaynakliysa asagidaki
@@ -1197,6 +1235,23 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                     flush=True,
                 )
 
+        # "Cember At": dairesel kuyrugu formasyon emniyet taramasindan ONCE
+        # ekle. Aksi halde phase_offsets yalniz yaklasim rotasinin uzunlugunda
+        # kalir; cember eklendikten sonra formasyon sweep'i farkli uzunlukta
+        # iki diziyle calismaya ve/veya cember slotlarini taramamaya baslar.
+        orbit_loop_start_idx = None
+        if orbit_center is not None:
+            ocx, ocy, _ = metric_pts[len(leg_points)]
+            last = smoothed[-1]
+            circle = _circle_points(
+                ocx, ocy, float(request["orbit_radius_m"]), last[0], last[1], float(last[2])
+            )
+            closed = np.asarray(circle + [circle[0]], np.float64)
+            ok, why = svc.validator.path_ok(closed, svc.zones.active_zones)
+            if not ok:
+                raise NoPathError(f"cember bu yaricap/irtifada guvenli degil: {why}")
+            orbit_loop_start_idx = len(smoothed)
+            smoothed.extend(np.asarray(circle, np.float64))
         # Enine acilimi olan formasyonlarda dis slotlar, merkez hattindan
         # farkli arazi yuksekliklerinin ustunden ucar. Yatay zarf uygunsa
         # ilk tercih rotayi reddetmek degil, SkyPath'nin dogrulanmis z profilini
@@ -1229,20 +1284,6 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                     flush=True,
                 )
 
-        # "Cember At": goal'e varistan sonra sonsuz dairesel kuyruk
-        orbit_loop_start_idx = None
-        if orbit_center is not None:
-            ocx, ocy, oc_alt_req = metric_pts[len(leg_points)]
-            last = smoothed[-1]
-            circle = _circle_points(
-                ocx, ocy, float(request["orbit_radius_m"]), last[0], last[1], float(last[2])
-            )
-            closed = np.asarray(circle + [circle[0]], np.float64)
-            ok, why = svc.validator.path_ok(closed, svc.zones.active_zones)
-            if not ok:
-                raise NoPathError(f"cember bu yaricap/irtifada guvenli degil: {why}")
-            orbit_loop_start_idx = len(smoothed)
-            smoothed.extend(np.asarray(circle, np.float64))
 
         # Tek UAV ve LINE icin rota merkezi, ucaklarin paylastigi koridordur:
         # LINE'daki takipciler bu hatti zaman kaymali izler. Boyuna mesafeyi

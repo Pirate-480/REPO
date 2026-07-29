@@ -7,7 +7,7 @@
 import { useCallback, useState } from "react";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
-import { buildAvoidingRoute, zonesNearRoute } from "../engine/geometry.js";
+import { buildAvoidingRoute } from "../engine/geometry.js";
 import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import { planMission, waitForMissionReady, fetchMissionRoute, prefetchRouteCorridor } from "@proxy/backendMissionClient.js";
@@ -62,20 +62,35 @@ function zoneToRestrictedFeature(zone) {
   };
 }
 
+function restrictedAreasFromDrawings(drawings) {
+  const zones = (drawings ?? []).filter(zone =>
+    zone?.type === "zone"
+    && zoneKindOf(zone) === ZONE_KIND.RESTRICTED
+    && Array.isArray(zone.coordinates)
+    && zone.coordinates.length >= 3
+    && zone.coordinates.every(point =>
+      Array.isArray(point)
+      && Number.isFinite(point[0])
+      && Number.isFinite(point[1])
+    )
+  );
+  return zones.length > 0 ? zones.map(zoneToRestrictedFeature) : null;
+}
+
 // Asks the backend path planner for a route from waypoints[0] through the
-// remaining points, avoiding any No-Fly Zone near it. Only zones within the
-// route's own bounding box are sent (zonesNearRoute) — most drawn zones
-// aren't anywhere near a given route, and the backend shouldn't have to
-// consider all of them. Altitude is deliberately sent as 0 for every point
+// remaining points, avoiding every valid No-Fly Zone. The backend is the
+// authoritative route planner; a client-side bounding box can omit a polygon
+// that crosses the route but has no vertex inside that box. Altitude is
+// deliberately sent as 0 for every point
 // (not the route's own drawn altitudes) so the backend's own terrain-based
 // safe-altitude clamping always applies rather than trusting a frontend
 // value it can raise but not lower.
 // Returns [[lat,lng,alt],...] on success; throws on any failure (network,
 // rejection, timeout) — the caller falls back to client-side avoidance.
 async function planRouteWithBackend(waypoints, drawings, aircraftCount, formationMode) {
-  const restrictedZones = drawings.filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
-  const nearbyZones = zonesNearRoute(waypoints, restrictedZones);
-  const restrictedAreas = nearbyZones.length > 0 ? nearbyZones.map(zoneToRestrictedFeature) : null;
+  // The backend must evaluate every valid restricted zone. A client-side
+  // bounding box can miss a large polygon that crosses this route.
+  const restrictedAreas = restrictedAreasFromDrawings(drawings);
 
   const start = waypoints[0];
   const goal = waypoints[waypoints.length - 1];

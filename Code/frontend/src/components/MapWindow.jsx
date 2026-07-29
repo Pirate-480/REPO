@@ -12,14 +12,14 @@ import "cesium/Build/Cesium/Widgets/widgets.css";
 import { latLngToCartesian, groundRenderHeightMeters } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
-import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
 import { useBackendTelemetryEngine } from "../hooks/useBackendTelemetryEngine.js";
 import { useFleetAwareEngine, parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
-import { prefetchPoint } from "@proxy/backendMissionClient.js";
+import { fetchGroundAircraft, fetchGroundInfrastructure, fetchSimulationState, resetSimulation, prefetchPoint, stageGroundAircraft, updateGroundStagingZone } from "@proxy/backendMissionClient.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
 import { useFleetStore } from "../hooks/useFleetStore.js";
+import { useBackendSwarmRegistry } from "../hooks/useBackendSwarmRegistry.js";
 import { useMapInteractions } from "../hooks/useMapInteractions.js";
 import { useCesiumViewer } from "../hooks/useCesiumViewer.js";
 import { useCesiumFramePerformance } from "../hooks/useCesiumFramePerformance.js";
@@ -43,7 +43,7 @@ import { analyzeRoutePreflightWithTerrain } from "../engine/routePreflight.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../config/hudConfig.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
-import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
+import { summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { validateFleetConfiguration } from "../engine/fleetValidation.js";
 import { planStartZonePlacement } from "../engine/startZonePlacement.js";
@@ -66,6 +66,7 @@ import RouteDrawLayer from "./RouteDrawLayer.jsx";
 import MissionRouteLayer from "./MissionRouteLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
+import GroundInfrastructureLayer from "./GroundInfrastructureLayer.jsx";
 import FleetConflictLayer from "./FleetConflictLayer.jsx";
 import GcsDetailsPanel from "./GcsDetailsPanel.jsx";
 import AircraftConfigPanel from "./AircraftConfigPanel.jsx";
@@ -78,7 +79,6 @@ import MeasureLayer   from "./MeasureLayer.jsx";
 import MarkerLayer    from "./MarkerLayer.jsx";
 import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
-import { submitCommand } from "@proxy/backendMissionClient.js";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
@@ -138,8 +138,6 @@ function toggleInspectionPin(popups, subjectId) {
 // satisfying React's Rules of Hooks regardless of which implementation it
 // resolves to. See hooks/useBackendTelemetryEngine.js's header comment for
 // what backend mode does/doesn't support relative to the mock engine.
-const BACKEND_ENGINE_ACTIVE = import.meta.env.VITE_TELEMETRY_ENGINE === "backend";
-const useActiveTelemetryEngine = BACKEND_ENGINE_ACTIVE ? useBackendTelemetryEngine : useTelemetrySocket;
 
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
@@ -153,13 +151,14 @@ export default function MapWindow() {
     () => [...fleetStore.history, ...drawingStore.history].sort((a, b) => a.timestamp - b.timestamp),
     [fleetStore.history, drawingStore.history],
   );
-  const rawEngine = useActiveTelemetryEngine(true, fleetStore, drawingStore.drawingsRef);
+  const rawEngine = useBackendTelemetryEngine(true, fleetStore, drawingStore.drawingsRef);
   // Wraps the raw telemetry engine with the Fleet-configured-aircraft merge
   // (see hooks/useFleetAwareEngine.js) and real local swarm operations —
   // every existing consumer below keeps reading `engine.acRef`/`engine.subscribe`
   // exactly as before; only the aircraft array's CONTENTS change (configured
   // aircraft appear alongside live telemetry, reconciled by system id).
   const engine = useFleetAwareEngine(rawEngine, fleetStore);
+  const backendSwarmRegistry = useBackendSwarmRegistry(fleetStore);
   const selection = useSelection(engine.acRef);
 
   // UI-intent prefetch: warms the backend's tile/terrain cache around a
@@ -167,9 +166,7 @@ export default function MapWindow() {
   // fire-and-forget, purely a latency win for the /plan call that may follow
   // (see kinematik/uav_adapter.py#prefetch_point's own header comment).
   // Backend-only; the mock engine has no planner to warm.
-  useEffect(() => {
-    if (!BACKEND_ENGINE_ACTIVE) return;
-    const firstId = [...selection.selectedIds][0];
+  useEffect(() => {    const firstId = [...selection.selectedIds][0];
     if (firstId == null) return;
     const live = engine.acRef.current.find(ac => String(ac.id) === String(firstId));
     const position = live?.currentCoords
@@ -195,6 +192,8 @@ export default function MapWindow() {
   const markers = useStableFilteredList(drawingStore.drawings, isMarker);
 
   const [targetCoord, setTargetCoord] = useState(null);
+  const [groundSites, setGroundSites] = useState([]);
+  const [groundOperationStatus, setGroundOperationStatus] = useState({ aircraft: [], runways: [], staging_zones: [], history: [] });
   const [clock,       setClock]       = useState(new Date());
   // "NONE" — hiçbir formasyon butonu seçili değilken getFormationOffsets
   // sessizce ızgara dağılımına düşer (bkz. TelemetryData.js'in default case'i).
@@ -225,11 +224,8 @@ export default function MapWindow() {
   // display-only side-channel. buildSwarmGroups/SwarmRosterPanel/SwarmSummary
   // keep the exact same {swarmId: name} shape, only the source changed.
   const swarmNames = useMemo(() => Object.fromEntries(
-    fleetStore.entities
-      .filter(e => e.type === "swarm")
-      .map(e => [parseFleetNumericId(e.id), e.properties?.name])
-      .filter(([, name]) => name),
-  ), [fleetStore.entities]);
+    backendSwarmRegistry.swarms.map(record => [record.swarm_id, record.name]),
+  ), [backendSwarmRegistry.swarms]);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
   // HUD CFG (SidePanel footer) — display density/accent theme + optional-
@@ -242,7 +238,7 @@ export default function MapWindow() {
   const [mainView, setMainView] = useState("MAP");
   const [expanderOpen, setExpanderOpen] = useState(false);
   // "Takip Et" (auto-follow) — açıkken kamera bu id'deki uçağı her karede
-  // DEÄİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
+  // DEĞİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
   // ortalar; null ise takip kapalı. UnitDetailsPanel'deki "Ortala" butonunun
   // yanına eklenen toggle bunu besler.
   const [followAircraftId, setFollowAircraftId] = useState(null);
@@ -273,7 +269,73 @@ export default function MapWindow() {
   const { interactionMode, setInteractionMode, measureMode, setMeasureMode, toggle } = useInteractionMode();
 
   const mapNotice = useNotice();
+  const appliedPurgeGenerationRef = useRef(0);
+  useEffect(() => {
+    let disposed = false;
+    fetchGroundInfrastructure()
+      .then(result => { if (!disposed) setGroundSites(result.sites ?? []); })
+      .catch(() => { if (!disposed) setGroundSites([]); });
+    return () => { disposed = true; };
+  }, []);
+  useEffect(() => {
+    let disposed = false;
+    let timer = null;
+    const refresh = async () => {
+      try {
+        const result = await fetchGroundAircraft();
+        if (!disposed) {
+          engine.syncGroundAircraftStates(result.aircraft ?? []);
+          setGroundOperationStatus({
+            aircraft: result.aircraft ?? [],
+            runways: result.runways ?? [],
+            staging_zones: result.staging_zones ?? [],
+            history: result.history ?? [],
+          });
+        }
+      } catch {
+        // Keep the last valid ground frame during a short backend interruption.
+      }
+      if (!disposed) timer = window.setTimeout(refresh, 250);
+    };
+    refresh();
+    return () => { disposed = true; if (timer) window.clearTimeout(timer); };
+  }, [engine.syncGroundAircraftStates]);
 
+  useEffect(() => {
+    let disposed = false;
+    let timer = null;
+    const refresh = async () => {
+      try {
+        const state = await fetchSimulationState();
+        if (!disposed) {
+          if (Number(state.purge_generation) > appliedPurgeGenerationRef.current) {
+            appliedPurgeGenerationRef.current = Number(state.purge_generation);
+            fleetStore.clear(); drawingStore.clear(); selection.clearSelection();
+            window.localStorage.removeItem("uav-gcs.timeline-height");
+          }
+          engine.syncSimulationState?.(state);
+        }
+      } catch { /* Preserve the last authoritative twin frame while reconnecting. */ }
+      if (!disposed) timer = window.setTimeout(refresh, 350);
+    };
+    refresh();
+    return () => { disposed = true; if (timer) window.clearTimeout(timer); };
+  }, [engine.syncSimulationState, fleetStore, drawingStore, selection]);
+
+  const handleResetSimulation = async () => {
+    if (!window.confirm("Reset Simulation will remove all simulated UAVs, swarms, routes, commands and local fleet data. Static airport/runway infrastructure is kept. Continue?")) return;
+    try {
+      await resetSimulation();
+      fleetStore.clear();
+      drawingStore.clear();
+      selection.clearSelection();
+      window.localStorage.removeItem("uav-gcs.timeline-height");
+      mapNotice.show("Simulation reset complete. Static airport infrastructure retained.");
+      window.setTimeout(() => window.location.reload(), 250);
+    } catch (error) {
+      mapNotice.show(`Simulation reset failed: ${error.message}`);
+    }
+  };
   const zoneTool    = useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode, notify: mapNotice.show });
   const targetTool  = useTargetTool({ drawingStore, interactionMode, toggle, setInteractionMode });
   const gcsTool     = useGcsTool({ fleetStore, interactionMode, toggle, setInteractionMode });
@@ -391,6 +453,43 @@ export default function MapWindow() {
   // popup's own auto-pin-while-a-detail-popup-is-open behavior.
   const pinFleetHub = Boolean(editingAircraftConfig) || gcsEditFromFleet || zoneEditFromFleet;
 
+  const stagingCapacityFor = (zoneId) => {
+    const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
+    if (!zone) return null;
+    const configuredCapacity = Number(zone.properties?.maxAircraftCapacity);
+    const staticStatus = (groundOperationStatus.staging_zones ?? []).find(item => item.staging_zone_id === zone.properties?.staticGroundStagingZoneId);
+    const backendCapacity = Number(staticStatus?.capacity);
+    const candidates = [configuredCapacity, backendCapacity].filter(value => Number.isFinite(value) && value > 0);
+    return candidates.length ? Math.min(...candidates) : null;
+  };
+
+  const assignAircraftToStagingZone = (aircraftId, zoneId) => {
+    if (zoneId) {
+      const capacity = stagingCapacityFor(zoneId);
+      const assignedElsewhere = acs.filter(aircraft => aircraft.assignedStartZoneId === zoneId && aircraft.id !== aircraftId).length;
+      if (capacity != null && assignedElsewhere >= capacity) {
+        mapNotice.show(`Staging assignment blocked: capacity ${capacity} is already occupied.`);
+        return { ok: false, error: "STAGING_CAPACITY_EXCEEDED" };
+      }
+    }
+    return engine.assignAircraftToStartZone(aircraftId, zoneId);
+  };
+
+  const assignSwarmToStagingZone = (swarmId, zoneId) => {
+    const swarm = fleetStore.getById(swarmId);
+    const memberIds = new Set((swarm?.properties?.memberIds ?? []).map(String));
+    const members = acs.filter(aircraft => memberIds.has(String(aircraft.fleetEntityId ?? aircraft.id)) || memberIds.has(String(aircraft.id)));
+    if (zoneId) {
+      const capacity = stagingCapacityFor(zoneId);
+      const existing = acs.filter(aircraft => aircraft.assignedStartZoneId === zoneId && !members.includes(aircraft)).length;
+      if (capacity != null && existing + members.length > capacity) {
+        mapNotice.show(`Swarm staging blocked: ${members.length} aircraft need parking, but only ${Math.max(0, capacity - existing)} slots remain.`);
+        return { ok: false, error: "STAGING_CAPACITY_EXCEEDED" };
+      }
+    }
+    return engine.assignSwarmToStartZone(swarmId, zoneId);
+  };
+
   const autoPlaceStartZone = async (zoneId, requestedPattern) => {
     const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
     if (!zone || zoneKindOf(zone) !== ZONE_KIND.GROUND_START) return { ok: false, reason: "START_ZONE_NOT_FOUND" };
@@ -452,8 +551,46 @@ export default function MapWindow() {
       };
     });
     fleetStore.updateMany(updates);
-    mapNotice.show(`Placed ${assignedAircraft.length} aircraft in a ${placementPlan.pattern.toLowerCase()} pattern inside ${zone.properties?.name || zone.id} with ${separationMeters} m separation.`);
+    mapNotice.show("Placed " + assignedAircraft.length + " aircraft in a " + placementPlan.pattern.toLowerCase() + " pattern inside " + (zone.properties?.name || zone.id) + " with " + separationMeters + " m separation. Use Apply Staging to Simulation to park them in the digital twin.");
     return { ...placementPlan, terrainSamples };
+  };
+
+  const applyStagingZoneToSimulation = async (zoneId, settings) => {
+    const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
+    const staticGroundStagingZoneId = settings.staticGroundStagingZoneId || zone?.properties?.staticGroundStagingZoneId;
+    if (!zone || !staticGroundStagingZoneId) {
+      mapNotice.show("Simulation apply blocked: select a static ground staging link first.");
+      return { ok: false, error: "NO_STATIC_STAGING_LINK" };
+    }
+    const assignedAircraft = acs.filter(aircraft => aircraft.assignedStartZoneId === zoneId);
+    if (assignedAircraft.length === 0) {
+      mapNotice.show("Simulation apply blocked: no aircraft are assigned to this Staging Zone.");
+      return { ok: false, error: "NO_ASSIGNED_AIRCRAFT" };
+    }
+    try {
+      await updateGroundStagingZone(staticGroundStagingZoneId, {
+        linked_runway_ids: settings.linkedRunwayIds,
+        default_loiter_pattern: settings.defaultLoiterPattern,
+      });
+      const results = await Promise.allSettled(assignedAircraft.map(aircraft => stageGroundAircraft({
+        aircraft_id: String(aircraft.fleetEntityId ?? aircraft.id),
+        staging_zone_id: staticGroundStagingZoneId,
+      })));
+      const failures = results
+        .map((result, index) => result.status === "rejected" ? `${assignedAircraft[index].name || assignedAircraft[index].id}: ${result.reason?.message || "rejected"}` : null)
+        .filter(Boolean);
+      const status = await fetchGroundInfrastructure();
+      setGroundSites(status.sites ?? []);
+      if (failures.length > 0) {
+        mapNotice.show(`Simulation apply partial: ${assignedAircraft.length - failures.length}/${assignedAircraft.length} parked. ${failures.join("; ")}`);
+        return { ok: false, failures };
+      }
+      mapNotice.show(`Simulation applied: ${assignedAircraft.length} aircraft parked; no destination selected — default loiter follows takeoff.`);
+      return { ok: true, staged: assignedAircraft.length };
+    } catch (error) {
+      mapNotice.show(`Simulation apply rejected: ${error.message}`);
+      return { ok: false, error: error.message };
+    }
   };
 
   const bulkUpdateSelectedAircraft = (properties) => {
@@ -972,14 +1109,21 @@ export default function MapWindow() {
   const alertCount  = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
   const singleAc    = selCount === 1 ? acs.find(a => a.selected) : null;
   const singleAcId  = singleAc?.id ?? null;
-  const activeSwarmGroups = useMemo(
-    () => buildSwarmGroups(acs, new Set(), swarmNames),
-    [acs, swarmNames],
-  );
+  const activeSwarmGroups = useMemo(() => {
+    const aircraftByFleetId = new Map(acs.map(aircraft => [String(aircraft.fleetEntityId ?? aircraft.id), aircraft]));
+    return backendSwarmRegistry.swarms.map(record => ({
+      id: record.swarm_id,
+      swarmId: record.swarm_id,
+      label: record.name,
+      record,
+      members: record.member_ids.map(memberId => aircraftByFleetId.get(String(memberId))).filter(Boolean),
+    }));
+  }, [acs, backendSwarmRegistry.swarms]);
   const activeSwarmIds = new Set(activeSwarmGroups.map(group => group.swarmId));
-  const selectedSwarmIds = new Set(acs.flatMap(aircraft => (
-    aircraft.swarmId != null && selection.selectedIds.has(aircraft.id) ? [aircraft.swarmId] : []
-  )));
+  const selectedFleetMemberIds = new Set(acs.filter(aircraft => selection.selectedIds.has(aircraft.id)).map(aircraft => String(aircraft.fleetEntityId ?? aircraft.id)));
+  const selectedSwarmIds = new Set(backendSwarmRegistry.swarms
+    .filter(record => record.member_ids.some(memberId => selectedFleetMemberIds.has(String(memberId))))
+    .map(record => record.swarm_id));
   const showSwarmMonitor = activeSwarmIds.size > 0 || selCount > 0;
   const rightSidebarWidth = rightSidebarCollapsed ? 38 : 282;
   const inspectedAircraftId = unitPopups[unitPopups.length - 1]?.subjectId ?? null;
@@ -988,7 +1132,7 @@ export default function MapWindow() {
 
   const activeSwarmSignature = activeSwarmGroups.map(group => group.swarmId).join(",");
   useEffect(() => {
-    const currentSwarmIds = new Set(activeSwarmSignature.split(",").filter(Boolean).map(Number));
+    const currentSwarmIds = new Set(activeSwarmSignature.split(",").filter(Boolean));
     setSwarmPopups(current => {
       const next = current.filter(popup => currentSwarmIds.has(popup.subjectId));
       return next.length === current.length ? current : next;
@@ -1128,6 +1272,7 @@ export default function MapWindow() {
                 selectedIds={selection.selectedIds}
                 inspectedAircraftId={inspectedAircraftId}
                 swarmNames={swarmNames}
+                authoritativeGroups={activeSwarmGroups}
                 onInspectAircraft={inspectAircraft}
                 onToggleGroupSelection={selection.toggleMany}
               />
@@ -1162,7 +1307,7 @@ export default function MapWindow() {
         const group = activeSwarmGroups.find(candidate => candidate.swarmId === popup.subjectId);
         if (!group) return null;
         const swarmEntity = fleetStore.entities.find(
-          entity => entity.type === "swarm" && parseFleetNumericId(entity.id) === group.swarmId,
+          entity => entity.type === "swarm" && entity.properties?.backendSwarmId === group.swarmId,
         ) ?? null;
         return (
           <SidebarPopup
@@ -1187,16 +1332,23 @@ export default function MapWindow() {
               onInspectAircraft={inspectAircraft}
               onToggleSelection={() => selection.toggleMany(group.members.map(unit => unit.id))}
               swarmEntity={swarmEntity}
-              onRename={(name) => {
-                if (swarmEntity) fleetStore.update(swarmEntity.id, { properties: { name } });
+              onRename={async (name) => {
+                if (!swarmEntity) return;
+                const result = await engine.updateSwarmRecord(swarmEntity.id, { name });
+                if (result?.ok === false) mapNotice.show(result.error);
               }}
               onSetLeader={async (aircraftId, backup) => {
                 if (!swarmEntity) return;
                 const result = await engine.setSwarmLeader(swarmEntity.id, aircraftId, backup);
                 if (result?.ok === false) mapNotice.show(result.error);
               }}
-              onSave={(properties) => {
-                if (swarmEntity) fleetStore.update(swarmEntity.id, { properties });
+              onSave={async (properties) => {
+                if (!swarmEntity) return;
+                const result = await engine.updateSwarmRecord(swarmEntity.id, properties);
+                if (result?.ok === false) { mapNotice.show(result.error); return; }
+                // GCS/staging are currently UI configuration metadata; all operational
+                // swarm identity, membership, name and formation remain backend-owned.
+                fleetStore.update(swarmEntity.id, { properties });
               }}
               gcsStations={gcsTool.items}
               startZones={renderedZones.filter(zone => zoneKindOf(zone) === ZONE_KIND.GROUND_START)}
@@ -1302,6 +1454,12 @@ export default function MapWindow() {
               enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
+            />
+            <GroundInfrastructureLayer
+              viewer={viewer}
+              sites={groundSites}
+              visible={layerVisibility.zones}
+              showLabels={layerVisibility.labels}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -1576,31 +1734,7 @@ export default function MapWindow() {
       </div>
 
       {expanderOpen && (
-        <ExpanderPanel acs={acs} routes={drawingStore.drawings.filter(drawing => drawing.type === "route")} timeline={timeline} onDispatch={async command => {
-  const members = acs.filter(aircraft => String(aircraft.id) === String(command.targetId) || String(aircraft.swarmId) === String(command.targetId));
-  const aircraftIds = members.map(aircraft => String(aircraft.id));
-  if (!aircraftIds.length) return { ok: false, error: "Timeline target has no active UAV." };
-  const typeMap = { taxi: "TAXI", takeoff: "TAKEOFF", orbit: "LOITER", return: "RETURN_TO_BASE", "join-swarm": "JOIN_SWARM", "leave-swarm": "LEAVE_SWARM" };
-  const backendType = typeMap[command.type];
-  if (!backendType) return { ok: false, error: `${command.type} needs a concrete route/target handler before it can be scheduled.` };
-  try {
-    let parameters = command.parameters;
-    if (backendType === "LOITER") {
-      const leader = members.find(aircraft => Array.isArray(aircraft.currentCoords));
-      const [lat, lon] = leader?.currentCoords ?? [];
-      if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-        return { ok: false, error: "LOITER requires live position telemetry for at least one selected UAV." };
-      }
-      const start = { lat, lon, alt: Number.isFinite(leader.altitudeMslFt) ? leader.altitudeMslFt / 3.280839895 : 1000 };
-      parameters = { ...parameters, start, point: start, orbit_center: start, orbit_radius_m: Number(parameters.radiusMeters) || 250 };
-    }
-    const record = await submitCommand({ client_command_id: `timeline-${crypto.randomUUID()}`, aircraft_ids: aircraftIds, type: backendType, execute_at: command.executeAt ?? undefined, parameters });
-    return { ok: true, commandId: record.command_id, status: record.status };
-  } catch (error) {
-    mapNotice.show(error.message);
-    return { ok: false, error: error.message };
-  }
-}} onClose={() => setExpanderOpen(false)}/>
+        <ExpanderPanel acs={acs} swarms={backendSwarmRegistry.swarms} routes={renderedRoutes} targets={targetTool.items} markers={markers} groundOperationStatus={groundOperationStatus} onReset={handleResetSimulation} onClose={() => setExpanderOpen(false)}/>
       )}
 
       {targetTool.editing && (
@@ -1717,9 +1851,12 @@ export default function MapWindow() {
           acs={acs}
           swarmEntities={fleetStore.entities.filter(entity => entity.type === "swarm")}
           conflicts={fleetValidation.conflictsBySubjectId[zoneReview.current.id] ?? []}
-          onAssignAircraft={(aircraftId, zoneId) => engine.assignAircraftToStartZone(aircraftId, zoneId)}
-          onAssignSwarm={(swarmId, zoneId) => engine.assignSwarmToStartZone(swarmId, zoneId)}
+          onAssignAircraft={assignAircraftToStagingZone}
+          onAssignSwarm={assignSwarmToStagingZone}
           onAutoPlace={(pattern) => autoPlaceStartZone(zoneReview.current.id, pattern)}
+          onApplySimulation={(settings) => applyStagingZoneToSimulation(zoneReview.current.id, settings)}
+          groundSites={groundSites}
+          groundOperationStatus={groundOperationStatus}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
           wide={zoneEditFromFleet}

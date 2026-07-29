@@ -1,0 +1,142 @@
+import unittest
+
+from command_service import (
+    CommandConflictError,
+    CommandCreateRequest,
+    CommandRescheduleRequest,
+    CommandService,
+    CommandStatus,
+    CommandType,
+)
+
+
+def point(lat=41.0, lon=29.0, alt=1200):
+    return {"lat": lat, "lon": lon, "alt": alt}
+
+
+class CommandServiceTests(unittest.TestCase):
+    def setUp(self):
+        self.clock = [1_000.0]
+        self.service = CommandService(sim_time=lambda: self.clock[0])
+
+    def request(self, **overrides):
+        payload = {
+            "client_command_id": "client-1",
+            "aircraft_ids": ["uav-1"],
+            "type": "GO_TO_POINT",
+            "parameters": {"point": point()},
+        }
+        payload.update(overrides)
+        return CommandCreateRequest(**payload)
+
+    def test_schedule_uses_simulation_clock(self):
+        record = self.service.submit(self.request(execute_at=1_020.0))
+        self.assertEqual(record.status, CommandStatus.SCHEDULED)
+        self.clock[0] = 1_019.9
+        self.service.process_due()
+        self.assertEqual(self.service.get(record.command_id).status, CommandStatus.SCHEDULED)
+        self.clock[0] = 1_020.0
+        self.service.process_due()
+        self.assertEqual(self.service.get(record.command_id).status, CommandStatus.EXECUTING)
+
+    def test_state_version_conflict_and_reschedule(self):
+        record = self.service.submit(self.request(execute_at=1_020.0))
+        with self.assertRaises(CommandConflictError):
+            self.service.reschedule(record.command_id, CommandRescheduleRequest(execute_at=1_030.0, expected_state_version=0))
+        updated = self.service.reschedule(
+            record.command_id,
+            CommandRescheduleRequest(execute_at=1_030.0, expected_state_version=record.state_version),
+        )
+        self.assertEqual(updated.scheduled_for, 1_030.0)
+        self.assertTrue(any(event.type == "COMMAND_RESCHEDULED" for event in self.service.events()))
+
+    def test_swarm_members_are_resolved_by_backend(self):
+        service = CommandService(sim_time=lambda: self.clock[0], swarm_member_resolver=lambda swarm_id: ["uav-2", "uav-3"])
+        request = CommandCreateRequest(
+            client_command_id="swarm-1",
+            swarm_id="swm_alpha",
+            type=CommandType.CLIMB,
+            parameters={"target_altitude_msl": 2000, "target_speed_mps": 25, "rate_limit_mps": 3},
+        )
+        record = service.submit(request)
+        self.assertEqual(record.aircraft_ids, ["uav-2", "uav-3"])
+        self.assertEqual(record.swarm_id, "swm_alpha")
+
+    def test_debug_records_expose_current_command_state(self):
+        first = self.service.submit(self.request(client_command_id="debug-first"))
+        second = self.service.submit(self.request(client_command_id="debug-second", execute_at=1_100.0))
+        records = self.service.records()
+        self.assertEqual({record.command_id for record in records}, {first.command_id, second.command_id})
+        self.assertEqual(self.service.records("unknown-mission"), [])
+
+    def test_takeoff_waits_for_an_earlier_taxi_in_the_timeline(self):
+        taxi = self.service.submit(CommandCreateRequest(
+            client_command_id="taxi-first",
+            aircraft_ids=["uav-1"],
+            type=CommandType.TAXI,
+            execute_at=1_000.0,
+            parameters={
+                "airport_id": "TR-MARMARA-01", "start_node_id": "APRON-A",
+                "destination_node_id": "HOLD-09", "max_ground_speed_mps": 12,
+            },
+        ))
+        takeoff = self.service.submit(CommandCreateRequest(
+            client_command_id="takeoff-after-taxi",
+            aircraft_ids=["uav-1"],
+            type=CommandType.TAKEOFF,
+            execute_at=1_000.0,
+            parameters={
+                "airport_id": "TR-MARMARA-01", "runway_id": "RWY-09-27",
+                "target_altitude_msl": 1200, "initial_heading_deg": 90,
+            },
+        ))
+        climb = self.service.submit(CommandCreateRequest(
+            client_command_id="climb-after-takeoff",
+            aircraft_ids=["uav-1"],
+            type=CommandType.CLIMB,
+            execute_at=1_000.0,
+            parameters={"target_altitude_msl": 1800, "target_speed_mps": 25, "rate_limit_mps": 3},
+        ))
+
+        def can_start(command):
+            predecessor = (
+                CommandType.TAXI if command.type == CommandType.TAKEOFF
+                else CommandType.TAKEOFF if command.type == CommandType.CLIMB
+                else None
+            )
+            return predecessor is None or not self.service.has_pending_predecessor(command, predecessor)
+
+        self.assertTrue(self.service.has_pending_predecessor(takeoff, CommandType.TAXI))
+        self.assertTrue(self.service.has_pending_predecessor(climb, CommandType.TAKEOFF))
+        started = self.service.process_due(can_start)
+        self.assertEqual([record.command_id for record in started], [taxi.command_id])
+        self.assertEqual(self.service.get(takeoff.command_id).status, CommandStatus.ACCEPTED)
+        self.assertEqual(self.service.get(climb.command_id).status, CommandStatus.ACCEPTED)
+
+        self.service.complete(taxi.command_id)
+        started = self.service.process_due(can_start)
+        self.assertEqual([record.command_id for record in started], [takeoff.command_id])
+
+        self.service.complete(takeoff.command_id)
+        started = self.service.process_due(can_start)
+        self.assertEqual([record.command_id for record in started], [climb.command_id])
+    def test_command_contract_rejects_legacy_enum_and_free_parameters(self):
+        with self.assertRaises(ValueError):
+            CommandCreateRequest(
+                client_command_id="bad",
+                aircraft_ids=["uav-1"],
+                type="LOITER",
+                parameters={},
+            )
+        with self.assertRaises(ValueError):
+            CommandCreateRequest(
+                client_command_id="bad-params",
+                aircraft_ids=["uav-1"],
+                type="GO_TO_POINT",
+                parameters={"point": point(), "radius": 100},
+            )
+
+
+if __name__ == "__main__":
+    unittest.main()
+

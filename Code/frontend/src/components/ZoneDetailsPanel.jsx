@@ -19,6 +19,10 @@ import { FLEET_HUB_WIDTH, FLEET_CHILD_Z_BOOST } from "./SidePanel.jsx";
 
 const ZONE_ICONS = ["🚫", "⚠️", "🛑", "☣️", "🌊", "🏭"];
 
+function staticStagingById(groundSites, stagingZoneId) {
+  return groundSites.flatMap(site => site.staging_zones ?? []).find(zone => zone.staging_zone_id === stagingZoneId) ?? null;
+}
+
 function toPoints(zone) {
   const alts = zone.properties.altitudesM || [];
   return zone.coordinates.map((coordinate, index) => ({
@@ -38,7 +42,7 @@ export default function ZoneDetailsPanel({
   onValidationError = () => {},
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
   acs = [], swarmEntities = [], conflicts = [], onAssignAircraft = () => {}, onAssignSwarm = () => {},
-  onAutoPlace = () => {},
+  onAutoPlace = () => {}, onApplySimulation = () => {}, groundSites = [], groundOperationStatus = { aircraft: [], runways: [], staging_zones: [] },
   wide = false,
   geometryMode,
   enforceBoundaryRules = true,
@@ -61,6 +65,11 @@ export default function ZoneDetailsPanel({
   const [priority, setPriority] = useState(zone.properties.priority ?? "NORMAL");
   const [placementPattern, setPlacementPattern] = useState(zone.properties.placementPattern ?? "GRID");
   const [zoneNotes, setZoneNotes] = useState(zone.properties.notes || "");
+  const [staticGroundStagingZoneId, setStaticGroundStagingZoneId] = useState(zone.properties.staticGroundStagingZoneId || "");
+  const [linkedRunwayIds, setLinkedRunwayIds] = useState(zone.properties.linkedRunwayIds || []);
+  const [defaultPostTakeoffBehavior, setDefaultPostTakeoffBehavior] = useState(zone.properties.defaultPostTakeoffBehavior || "LOITER");
+  const [defaultLoiterRadiusM, setDefaultLoiterRadiusM] = useState(zone.properties.defaultLoiterPattern?.radius_m ?? 300);
+  const [defaultLoiterAltitudeMsl, setDefaultLoiterAltitudeMsl] = useState(zone.properties.defaultLoiterPattern?.altitude_msl ?? 1200);
   const [footprintM, setFootprintM] = useState(zone.properties.aircraftFootprintMeters ?? DEFAULT_AIRCRAFT_FOOTPRINT_METERS);
 
   useEffect(() => {
@@ -76,6 +85,11 @@ export default function ZoneDetailsPanel({
     setPriority(zone.properties.priority ?? "NORMAL");
     setPlacementPattern(zone.properties.placementPattern ?? "GRID");
     setZoneNotes(zone.properties.notes || "");
+    setStaticGroundStagingZoneId(zone.properties.staticGroundStagingZoneId || "");
+    setLinkedRunwayIds(zone.properties.linkedRunwayIds || []);
+    setDefaultPostTakeoffBehavior(zone.properties.defaultPostTakeoffBehavior || "LOITER");
+    setDefaultLoiterRadiusM(zone.properties.defaultLoiterPattern?.radius_m ?? 300);
+    setDefaultLoiterAltitudeMsl(zone.properties.defaultLoiterPattern?.altitude_msl ?? 1200);
     setFootprintM(zone.properties.aircraftFootprintMeters ?? DEFAULT_AIRCRAFT_FOOTPRINT_METERS);
   }, [zone.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
@@ -126,6 +140,13 @@ export default function ZoneDetailsPanel({
         priority,
         placementPattern,
         notes: zoneNotes,
+        staticGroundStagingZoneId: staticGroundStagingZoneId || null,
+        linkedRunwayIds,
+        defaultPostTakeoffBehavior,
+        defaultLoiterPattern: {
+          radius_m: Number(defaultLoiterRadiusM) || 300,
+          altitude_msl: Number(defaultLoiterAltitudeMsl) || 1200,
+        },
         aircraftFootprintMeters: Number(footprintM) || DEFAULT_AIRCRAFT_FOOTPRINT_METERS,
       };
     }
@@ -145,6 +166,8 @@ export default function ZoneDetailsPanel({
   }) : null;
   const assignedAircraft = acs.filter(aircraft => aircraft.assignedStartZoneId === zone.id);
   const assignedSwarms = swarmEntities.filter(swarm => swarm.properties?.assignedStartZoneId === zone.id);
+  const staticStaging = staticStagingById(groundSites, staticGroundStagingZoneId);
+  const staticStatus = (groundOperationStatus.staging_zones ?? []).find(item => item.staging_zone_id === staticGroundStagingZoneId) ?? null;
   const sections = [
     identitySection({ name, setName, icon, setIcon, color, setColor, hatch, setHatch }),
     geometrySection(areaM2),
@@ -157,11 +180,18 @@ export default function ZoneDetailsPanel({
       operationsSection({
         launchHeading, setLaunchHeading, priority, setPriority,
         placementPattern, setPlacementPattern, zoneNotes, setZoneNotes,
+        staticGroundStagingZoneId, setStaticGroundStagingZoneId, groundSites,
+        staticStaging, linkedRunwayIds, setLinkedRunwayIds,
+        defaultPostTakeoffBehavior, setDefaultPostTakeoffBehavior,
+        defaultLoiterRadiusM, setDefaultLoiterRadiusM, defaultLoiterAltitudeMsl, setDefaultLoiterAltitudeMsl,
       }),
       assignmentsSection({
         zone, acs, swarmEntities, assignedAircraft, assignedSwarms,
         placementPattern, onAssignAircraft, onAssignSwarm, onAutoPlace,
+        onApplySimulation, staticGroundStagingZoneId, linkedRunwayIds,
+        defaultPostTakeoffBehavior, defaultLoiterRadiusM, defaultLoiterAltitudeMsl,
       }),
+      stagingOperationalSection(staticStatus, assignedAircraft.length),
     ] : []),
     ...validationSections(conflicts),
     edgesSection({ points, commitPoint, requestPinpoint, goToPoint, datumMode, viewer, showElevation }),
@@ -298,7 +328,12 @@ function capacitySafetySection({
   };
 }
 
-function operationsSection({ launchHeading, setLaunchHeading, priority, setPriority, placementPattern, setPlacementPattern, zoneNotes, setZoneNotes }) {
+function operationsSection({
+  launchHeading, setLaunchHeading, priority, setPriority, placementPattern, setPlacementPattern, zoneNotes, setZoneNotes,
+  staticGroundStagingZoneId, setStaticGroundStagingZoneId, groundSites, staticStaging,
+  linkedRunwayIds, setLinkedRunwayIds, defaultPostTakeoffBehavior, setDefaultPostTakeoffBehavior,
+  defaultLoiterRadiusM, setDefaultLoiterRadiusM, defaultLoiterAltitudeMsl, setDefaultLoiterAltitudeMsl,
+}) {
   return {
     id: "operations",
     title: "Operations",
@@ -321,6 +356,41 @@ function operationsSection({ launchHeading, setLaunchHeading, priority, setPrior
             <option value="RING">Ring</option>
           </select>
         </FormRow>
+        <FormRow className="config-grid__full" label="Static Ground Staging Link">
+          <select value={staticGroundStagingZoneId} onChange={event => setStaticGroundStagingZoneId(event.target.value)} style={inputStyle}>
+            <option value="">No backend runway/taxi link</option>
+            {groundSites.flatMap(site => site.staging_zones.map(staging => (
+              <option key={staging.staging_zone_id} value={staging.staging_zone_id}>
+                {site.airport_id} · {staging.name}
+              </option>
+            )))}
+          </select>
+        </FormRow>
+        <FormRow className="config-grid__full" label="Linked Runways">
+          {!staticGroundStagingZoneId && <span className="hud-cfg-inline-note">Select a static staging link to configure runways.</span>}
+          {staticStaging && <div className="fleet-assignment-list">
+            {(groundSites.find(site => site.airport_id === staticStaging.airport_id)?.runways ?? []).map(runway => (
+              <label key={runway.runway_id}>
+                <input type="checkbox" checked={linkedRunwayIds.includes(runway.runway_id)} onChange={event => setLinkedRunwayIds(current => event.target.checked ? [...new Set([...current, runway.runway_id])] : current.filter(id => id !== runway.runway_id))}/>
+                <span>{runway.runway_id}</span><small>{runway.active === false ? "Inactive" : "Available"}</small>
+              </label>
+            ))}
+          </div>}
+        </FormRow>
+        <FormRow label="Post-Takeoff">
+          <select value={defaultPostTakeoffBehavior} onChange={event => setDefaultPostTakeoffBehavior(event.target.value)} style={inputStyle}>
+            <option value="LOITER">Loiter until commanded</option>
+          </select>
+        </FormRow>
+        <FormRow label="Loiter Radius (m)">
+          <input type="number" min="25" value={defaultLoiterRadiusM} onChange={event => setDefaultLoiterRadiusM(event.target.value)} style={inputStyle}/>
+        </FormRow>
+        <FormRow label="Loiter MSL Altitude (m)">
+          <input type="number" min="1" value={defaultLoiterAltitudeMsl} onChange={event => setDefaultLoiterAltitudeMsl(event.target.value)} style={inputStyle}/>
+        </FormRow>
+        <FormRow className="config-grid__full" label="Default Behavior">
+          <div className="hud-cfg-inline-note"><Icon name="orbit" size={12}/> No destination selected — will loiter after takeoff.</div>
+        </FormRow>
         <FormRow className="config-grid__full" label="Notes">
           <textarea value={zoneNotes} onChange={event => setZoneNotes(event.target.value)} style={{ ...inputStyle, minHeight: 60, resize: "vertical" }}/>
         </FormRow>
@@ -332,6 +402,8 @@ function operationsSection({ launchHeading, setLaunchHeading, priority, setPrior
 function assignmentsSection({
   zone, acs, swarmEntities, assignedAircraft, assignedSwarms,
   placementPattern, onAssignAircraft, onAssignSwarm, onAutoPlace,
+  onApplySimulation, staticGroundStagingZoneId, linkedRunwayIds,
+  defaultPostTakeoffBehavior, defaultLoiterRadiusM, defaultLoiterAltitudeMsl,
 }) {
   return {
     id: "assignments",
@@ -372,6 +444,32 @@ function assignmentsSection({
         <button type="button" className="btn config-grid__full" onClick={() => onAutoPlace(placementPattern)}>
           <Icon name="move" size={12}/> Auto Arrange Safe Ground Positions
         </button>
+        <button type="button" className="btn config-grid__full" disabled={!staticGroundStagingZoneId || linkedRunwayIds.length === 0 || assignedAircraft.length === 0} onClick={() => onApplySimulation({
+          staticGroundStagingZoneId,
+          linkedRunwayIds,
+          defaultPostTakeoffBehavior,
+          defaultLoiterPattern: { radius_m: Number(defaultLoiterRadiusM), altitude_msl: Number(defaultLoiterAltitudeMsl) },
+        })} title={!staticGroundStagingZoneId ? "Link a static staging zone first" : linkedRunwayIds.length === 0 ? "Link at least one runway first" : assignedAircraft.length === 0 ? "Assign one or more aircraft first" : "Apply design and park assigned aircraft in the simulation"}>
+          <Icon name="check" size={12}/> Apply Staging to Simulation
+        </button>
+      </div>
+    ),
+  };
+}
+
+function stagingOperationalSection(status, assignedCount) {
+  const runwayText = status?.linked_runways?.map(runway => `${runway.runway_id}: ${runway.available ? `available (${runway.queue_length}/${runway.capacity})` : runway.reason}`).join(" · ") ?? "Not applied to simulation";
+  const errors = status?.validation_errors ?? [];
+  return {
+    id: "staging-status",
+    title: "Validation Status",
+    shortTitle: "Status",
+    icon: errors.length > 0 ? "warning" : "check",
+    content: (
+      <div className="config-grid">
+        <FormRow label="Park Capacity"><span>{status ? `${status.occupied}/${status.capacity} parked · ${status.available_parking} free` : `${assignedCount} assigned locally · pending apply`}</span></FormRow>
+        <FormRow className="config-grid__full" label="Linked Runways"><span>{runwayText}</span></FormRow>
+        <FormRow className="config-grid__full" label="Validation"><span className={errors.length > 0 ? "hud-cfg-inline-note" : "hud-cfg-inline-note"}><Icon name={errors.length > 0 ? "warning" : "check"} size={12}/> {errors.length > 0 ? errors.join(", ") : "Ready when aircraft are explicitly applied."}</span></FormRow>
       </div>
     ),
   };

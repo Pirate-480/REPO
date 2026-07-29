@@ -1,4 +1,4 @@
-// components/MissionRouteLayer.jsx
+﻿// components/MissionRouteLayer.jsx
 // Renders the backend-driven telemetry engine's per-mission route lines —
 // same imperative subscribe/mutate pattern as SwarmCentroidLayer.jsx/
 // DivePredictionLayer.jsx (React never reconciles these entities, engine.
@@ -26,6 +26,8 @@ import { HEIGHT_DATUM } from "../config/geodesy.js";
 
 const PLANNED_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 const FOLLOWED_COLOR = Cesium.Color.fromCssColorString("#ffb020");
+const GROUND_LOITER_COLOR = Cesium.Color.fromCssColorString("#a855f7");
+const GROUND_PROFILE_COLOR = Cesium.Color.fromCssColorString("#25d9ff");
 // Distinct from both route colors and from the ordinary aircraft palette —
 // the one thing on the map that always means "this is where the loiter
 // circle is entered", nothing else uses this color.
@@ -132,7 +134,12 @@ export default function MissionRouteLayer({ viewer, engine, visible = true }) {
             const positions = toPositions(route.waypoints);
             group.planned.push(viewer.entities.add({
               id: `missionroute-${route.key}-planned`,
-              polyline: { positions, width: 2, material: PLANNED_COLOR.withAlpha(0.85) },
+              polyline: {
+                positions, width: route.groundProfile ? 4 : route.groundLoiter ? 3 : 2,
+                material: route.groundProfile
+                  ? new Cesium.PolylineDashMaterialProperty({ color: GROUND_PROFILE_COLOR.withAlpha(0.95), dashLength: 14 })
+                  : (route.groundLoiter ? GROUND_LOITER_COLOR : PLANNED_COLOR).withAlpha(0.9),
+              },
             }));
           }
         }

@@ -1,4 +1,4 @@
-// hooks/useBackendTelemetryEngine.js
+﻿// hooks/useBackendTelemetryEngine.js
 // Backend-driven alternative to useTelemetrySocket.js: instead of a single
 // ambient MAVLink transport (ws://127.0.0.1:8765, currently unconnected to
 // any real server in this repo), this hook drives aircraft state from the
@@ -37,9 +37,8 @@
 //     their own). Converted once, right after mergeFrame, for every touched
 //     aircraft.
 //
-//   - Zone filtering uses this project's own bounding-box convention
-//     (engine/geometry.js#zonesNearRoute, already used by useRouteTool.js),
-//     not proto's "send every drawn zone unfiltered."
+//   - Every valid RESTRICTED zone is forwarded as GeoJSON. This is a safety
+//     constraint, so no client-side bounding-box optimisation may omit it.
 //
 //   - RTB groups the selection by each aircraft's assignedGcsId (a real
 //     fleetStore concept here) and dispatches one mission per distinct GCS to
@@ -89,14 +88,13 @@ import { WS_STATUS } from "@proxy/wsStatus.js";
 import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
   fetchMissionFollowedRoute, fetchMissionAlarms, fetchMissionTelemetryExtra, reformMission,
-  DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
+  engageGroundAircraftCommand, DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
 } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
 import { mergeFrame } from "@proxy/telemetryReconciler.js";
 import { DroneStateManager } from "@proxy/DroneStateManager.js";
 import { MAVLINK_MSG_ID } from "@proxy/telemetryTypes.js";
 import { degToCompass, riskLevelFromScore } from "../services/TelemetryData.js";
-import { zonesNearRoute } from "../engine/geometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 
 const FEET_PER_METER = 3.280839895;
@@ -140,6 +138,42 @@ function zoneToRestrictedFeature(zone) {
     properties: { name: zone.properties?.name || "" },
     geometry: { type: "Polygon", coordinates: [ring] },
   };
+}
+
+function restrictedAreasFromDrawings(drawings) {
+  const zones = (drawings ?? []).filter(zone =>
+    zone?.type === "zone"
+    && zoneKindOf(zone) === ZONE_KIND.RESTRICTED
+    && Array.isArray(zone.coordinates)
+    && zone.coordinates.length >= 3
+    && zone.coordinates.every(point =>
+      Array.isArray(point)
+      && Number.isFinite(point[0])
+      && Number.isFinite(point[1])
+    )
+  );
+  return zones.length > 0 ? zones.map(zoneToRestrictedFeature) : null;
+}
+
+function buildGroundLoiterRoute(state, segments = 48) {
+  // The aircraft itself moves around the circle. Its current position is not
+  // the circle centre; use the centre emitted by GroundOperations so the
+  // ring does not visually chase the aircraft every status frame.
+  const center = state?.loiter_center ?? state?.loiter_pattern?.center ?? state?.position;
+  const radiusMeters = Number(state?.loiter_pattern?.radius_m) || 300;
+  const altitude = Number(state?.loiter_pattern?.altitude_msl) || Number(center?.alt) || 0;
+  if (!Number.isFinite(center?.lat) || !Number.isFinite(center?.lon) || radiusMeters <= 0) return null;
+  const metersPerDegreeLat = 111_320;
+  const cosLatitude = Math.cos((center.lat * Math.PI) / 180);
+  if (Math.abs(cosLatitude) < 1e-6) return null;
+  return Array.from({ length: segments + 1 }, (_, index) => {
+    const angle = (index / segments) * Math.PI * 2;
+    return [
+      center.lat + (radiusMeters * Math.cos(angle)) / metersPerDegreeLat,
+      center.lon + (radiusMeters * Math.sin(angle)) / (metersPerDegreeLat * cosLatitude),
+      altitude,
+    ];
+  });
 }
 
 function findFreeSystemId(fleetStore) {
@@ -205,6 +239,10 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   const missionRoutesRef = useRef([]);
   const alarmsRef = useRef([]);
   const fleetStoreRef = useRef(fleetStore);
+  const groundStatesRef = useRef(new Map());
+  const groundLoiterRoutesRef = useRef([]);
+  const groundProfileRoutesRef = useRef([]);
+  const twinRoutesRef = useRef([]);
   fleetStoreRef.current = fleetStore;
   // drawingsRef is already a stable ref (from hooks/useDrawingStore.js) whose
   // .current always reflects the latest drawings — no extra wrapper needed,
@@ -237,6 +275,65 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     return () => listenersRef.current.delete(fn);
   }, []);
 
+  // GroundOperations is authoritative until a mission WebSocket owns the
+  // aircraft. Its position must seed the first airborne plan.
+  const syncGroundAircraftStates = useCallback((states = []) => {
+    const next = new Map();
+    for (const state of states) {
+      if (state?.aircraft_id != null && state?.position) next.set(String(state.aircraft_id), state);
+    }
+    groundStatesRef.current = next;
+    // A single ground command has one operational corridor. Sequential launch
+    // members use that corridor with temporal/slot separation; drawing every
+    // member's identical profile only creates visual noise.
+    const profileByCommand = new Map();
+    for (const state of states) {
+      if (!Array.isArray(state?.active_route) || state.active_route.length < 2) continue;
+      const key = state.active_command_id || `completed-${state.aircraft_id}`;
+      if (!profileByCommand.has(key)) profileByCommand.set(key, state);
+    }
+    groundProfileRoutesRef.current = [...profileByCommand.entries()].map(([commandKey, state]) => ({
+      key: `ground-profile-${commandKey}`,
+      waypoints: state.active_route.map(point => [point.lat, point.lon, point.alt]),
+      groundProfile: true,
+      phase: state.phase,
+      progress: Number(state.route_progress) || 0,
+    }));
+    groundLoiterRoutesRef.current = states
+      .filter(state => state?.phase === "LOITERING")
+      .map(state => {
+        const waypoints = buildGroundLoiterRoute(state);
+        return waypoints ? { key: `ground-loiter-${state.aircraft_id}`, waypoints, groundLoiter: true } : null;
+      })
+      .filter(Boolean);
+    // This callback receives the backend's 250 ms ground-state frame, while
+    // no mission WebSocket exists during static loiter. Publish the circle
+    // immediately so MissionRouteLayer can render it without waiting for a
+    // flight-mission recombination.
+    missionRoutesRef.current = [
+      ...missionRoutesRef.current.filter(route => !route.groundLoiter && !route.groundProfile),
+      ...groundProfileRoutesRef.current,
+      ...groundLoiterRoutesRef.current,
+    ];
+    notify();
+  }, [notify]);
+
+  const syncSimulationState = useCallback((state = {}) => {
+    const aircraft = Array.isArray(state.aircraft) ? state.aircraft : [];
+    twinRoutesRef.current = aircraft
+      .filter(item => item?.is_route_leader !== false && Array.isArray(item.route) && item.route.length > 1)
+      .map(item => ({
+        key: `twin-${item.aircraft_id}`, twinRoute: true, state: item.state,
+        waypoints: item.route.map(point => [point.lat, point.lon, point.alt]),
+        remainingWaypoints: (item.remaining_route ?? []).map(point => [point.lat, point.lon, point.alt]),
+        activeWaypointIndex: item.active_waypoint_index ?? 0,
+      }));
+    missionRoutesRef.current = [
+      ...missionRoutesRef.current.filter(route => !route.twinRoute),
+      ...twinRoutesRef.current,
+    ];
+    notify({ type: "simulation-state", state });
+  }, [notify]);
   const pushAlert = useCallback((msg, type = "warning") => {
     const entry = { msg, type, timestamp: Date.now(), time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
     blackboxRef.current.alerts.push(entry);
@@ -275,7 +372,8 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         // dispatchToBackend). Rendered with a distinct marker/color.
         orbitCenter: m.orbitCenter ?? null,
         entrancePoint: m.entrancePoint ?? null,
-      }));
+      }))
+      .concat(groundProfileRoutesRef.current, groundLoiterRoutesRef.current, twinRoutesRef.current);
     const ids = nextAircraft.map(ac => ac.id).sort((a, b) => String(a).localeCompare(String(b))).join(",");
     if (ids !== fleetIdsRef.current) {
       fleetIdsRef.current = ids;
@@ -508,11 +606,40 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         pushAlert(`${configured.properties?.name || rawId} is disabled.`, "warning");
         continue;
       }
-      if (!Array.isArray(configured.position) || !Number.isFinite(configured.position[0]) || !Number.isFinite(configured.position[1])) {
-        pushAlert(`${configured.properties?.name || rawId} has no position configured — set one before dispatch.`, "warning");
+      const groundState = groundStatesRef.current.get(String(configured.id))
+        ?? groundStatesRef.current.get(String(configured.properties?.systemId ?? ""));
+      const groundPosition = groundState?.position;
+      let systemId = Number.isFinite(configured.properties?.systemId) ? configured.properties.systemId : null;
+      const lastTelemetry = systemId != null ? missionByIdRef.current.get(systemId) : null;
+      const hasGroundPosition = Number.isFinite(groundPosition?.lat) && Number.isFinite(groundPosition?.lon);
+      const hasTelemetryPosition = Array.isArray(lastTelemetry?.currentCoords)
+        && Number.isFinite(lastTelemetry.currentCoords[0])
+        && Number.isFinite(lastTelemetry.currentCoords[1]);
+      // A fresh ground operation wins while the aircraft is parked, taxiing,
+      // or taking off. Once it has left the static ground model, retain the
+      // last real telemetry position rather than snapping back to its takeoff
+      // departure point or its Fleet configuration.
+      const phaseContinuesInFlight = ["AIRBORNE_LOITER", "LOITERING", "EXECUTING_COMMAND"].includes(groundState?.phase);
+      const useGroundPosition = hasGroundPosition
+        && (!hasTelemetryPosition || !phaseContinuesInFlight);
+      const operationalPosition = useGroundPosition
+        ? [groundPosition.lat, groundPosition.lon]
+        : hasTelemetryPosition
+          ? lastTelemetry.currentCoords
+          : hasGroundPosition
+            ? [groundPosition.lat, groundPosition.lon]
+            : configured.position;
+      const startAltitudeMsl = useGroundPosition && Number.isFinite(groundPosition?.alt) && groundPosition.alt > 0
+        ? groundPosition.alt
+        : hasTelemetryPosition && Number.isFinite(lastTelemetry?.altitudeMslFt)
+          ? lastTelemetry.altitudeMslFt / FEET_PER_METER
+          : Number.isFinite(groundPosition?.alt) && groundPosition.alt > 0
+            ? groundPosition.alt
+            : null;
+      if (!Array.isArray(operationalPosition) || !Number.isFinite(operationalPosition[0]) || !Number.isFinite(operationalPosition[1])) {
+        pushAlert(`${configured.properties?.name || rawId} has no operational position configured — set one before dispatch.`, "warning");
         continue;
       }
-      let systemId = Number.isFinite(configured.properties?.systemId) ? configured.properties.systemId : null;
       if (systemId == null) {
         systemId = findFreeSystemId(fleetStoreRef.current);
         if (systemId == null) { pushAlert("No free MAVLink system id (1-255) available to assign.", "danger"); continue; }
@@ -523,7 +650,14 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         name: configured.properties?.name || configured.id,
         tailNumber: configured.properties?.callsign || configured.id,
         assignedGcsId: configured.properties?.assignedGcsId ?? null,
-        startPosition: configured.position,
+        startPosition: operationalPosition,
+        startAltitudeMsl,
+        // Keep the ground lifecycle identity even when live telemetry is the
+        // visual source. A loiter redirect must plan from the latest ground
+        // position and then release the ground twin to EXECUTING_COMMAND.
+        groundPhase: hasGroundPosition ? groundState?.phase ?? null : null,
+        operationalSource: useGroundPosition ? "ground" : hasTelemetryPosition ? "telemetry" : "configured",
+        groundAircraftId: hasGroundPosition ? String(configured.id) : null,
       });
     }
 
@@ -563,7 +697,18 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     // formalizes what sending alt=0 already implicitly meant (see
     // models.py#GeoPoint.alt_reference). Overridden below only for an
     // explicit-altitude loiter.
-    const defaultAltSpec = { alt: MISSION_REQUEST_ALTITUDE, alt_reference: "AGL" };
+    const leaderStartAltitudeMsl = Number.isFinite(leader.startAltitudeMsl)
+      ? leader.startAltitudeMsl
+      : leaderLiveState && Number.isFinite(leaderLiveState.altitudeMslFt)
+        ? leaderLiveState.altitudeMslFt / FEET_PER_METER
+        : null;
+    const defaultAltSpec = Number.isFinite(leaderStartAltitudeMsl)
+      ? { alt: leaderStartAltitudeMsl, alt_reference: "MSL" }
+      : { alt: MISSION_REQUEST_ALTITUDE, alt_reference: "AGL" };
+    const continuityKinematics = !leaderLiveState && Number.isFinite(leaderStartAltitudeMsl)
+      && (["AIRBORNE_LOITER", "LOITERING"].includes(leader.groundPhase) || leader.operationalSource === "telemetry")
+      ? { hold_altitude_msl: leaderStartAltitudeMsl, center_formation_on_route: true }
+      : {};
     let goal, viaPoints, orbitCenter = null, entrancePoint = null, orbitAltSpec = defaultAltSpec;
     const radiusMeters = orbitOptions?.radiusMeters ?? null;
     if (radiusMeters != null) {
@@ -596,10 +741,11 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     }
 
     const backendFormation = toBackendFormationName(formationMode);
-    const restrictedZones = (drawingsRef?.current ?? []).filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
-    const routePointsForZoneCheck = [leader.startPosition, ...viaPoints, goal];
-    const nearbyZones = zonesNearRoute(routePointsForZoneCheck, restrictedZones);
-    const restrictedAreas = nearbyZones.length > 0 ? nearbyZones.map(zoneToRestrictedFeature) : null;
+    // Restricted zones are safety constraints, not a visual optimisation.
+    // Sending every valid restricted zone prevents a large polygon that spans
+    // the route corridor but has no vertex inside the old bounding-box filter
+    // from silently disappearing before it reaches the backend planner.
+    const restrictedAreas = restrictedAreasFromDrawings(drawingsRef?.current);
 
     const missionSwarmId = MISSION_SWARM_ID_BASE + (++missionSwarmCounterRef.current);
     const dispatchedIdSet = new Set(selected.map(ac => ac.id));
@@ -637,10 +783,19 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         restricted_areas: restrictedAreas,
         orbit_center: orbitCenter ? { lat: orbitCenter[0], lon: orbitCenter[1], ...orbitAltSpec } : null,
         orbit_radius_m: orbitCenter ? radiusMeters : null,
-        ...liveKinematics,
+        ...liveKinematics, ...continuityKinematics,
       }, DEFAULT_API_BASE_URL);
 
       if (!missionsRef.current.has(localKey)) return { ok: false, acknowledged: false, error: "Dispatch canceled." };
+      const loiteringGroundAircraftIds = idleSelected
+        .filter(aircraft => aircraft.groundPhase === "LOITERING" && aircraft.groundAircraftId)
+        .map(aircraft => aircraft.groundAircraftId);
+      if (loiteringGroundAircraftIds.length > 0) {
+        // UI/digital-twin state transition only. The route has already been
+        // accepted; an observability bridge failure must not reject it.
+        engageGroundAircraftCommand({ aircraft_ids: loiteringGroundAircraftIds, command_label: orbitCenter ? "LOITER" : "ROUTE" }, DEFAULT_API_BASE_URL)
+          .catch(error => pushAlert(`Mission accepted, but ground state update was delayed: ${error.message}`, "warning"));
+      }
       meta.missionId = missionId;
 
       await waitForMissionReady(missionId, DEFAULT_API_BASE_URL, { signal: abortController.signal });
@@ -895,7 +1050,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   }), []);
 
   return useMemo(() => ({
-    acRef, subscribe, blackboxRef, alertLogRef,
+    acRef, subscribe, syncGroundAircraftStates, syncSimulationState, blackboxRef, alertLogRef,
     missionsRef: derivedMissionsRef,
     weatherRef, centerOfMassRef, missionRoutesRef, alarmsRef,
     sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold,
@@ -904,5 +1059,5 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     telemetryUrl: DEFAULT_WS_BASE_URL,
     commandCapabilities,
     mavlinkSupport: MAVLINK_SUPPORT,
-  }), [subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities]);
+  }), [subscribe, syncGroundAircraftStates, syncSimulationState, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities]);
 }
