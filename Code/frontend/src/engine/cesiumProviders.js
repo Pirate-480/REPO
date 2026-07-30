@@ -569,17 +569,3 @@ export async function createTerrainProvider(mode = "auto", { preferRegional = tr
 export async function createLocalTerrainProvider() {
   return (await createTerrainProvider()).provider;
 }
-
-// Kameranın yer yüzeyinin (gerçek arazinin) altına girmesini engeller ve
-// zoom/oklüzyon davranışını arazi yüksekliğine göre sabitler. Düz zeminde
-// (EllipsoidTerrainProvider) varsayılan zoom her zaman irtifa=0 hedefliyordu;
-// gerçek bir TerrainProvider yüklendiğinde Cesium'un kendi ScreenSpaceCameraController'ı
-// zoom hedefini otomatik olarak arazi yüksekliğine göre hesaplar — burada
-// yapılan ek ayarlar SADECE "kamera zeminin altına/içine giremesin" ve
-// "arazi arkasındaki nesneler gizlensin" garantisini ekler.
-export function applyTerrainAwareCameraSettings(viewer) {
-  const ctrl = viewer.scene.screenSpaceCameraController;
-  ctrl.enableCollisionDetection = true; // kamera zeminin altına inemez
-  ctrl.minimumZoomDistance = 50; // metre — zeminin içine girecek kadar yakınlaşmayı engeller
-  viewer.scene.globe.depthTestAgainstTerrain = true; // arazi arkasında kalan noktalar/karolar gizlenir
-}

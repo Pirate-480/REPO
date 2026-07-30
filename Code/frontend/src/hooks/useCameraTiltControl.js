@@ -1,6 +1,7 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 
+import { setColumbusTilt } from "../engine/columbusCamera.js";
 const TILT_RATE_DEG_PER_SEC = 60;
 const MIN_PITCH = Cesium.Math.toRadians(-90);
 const MAX_PITCH = Cesium.Math.toRadians(-5);
@@ -50,14 +51,7 @@ export function useCameraTiltControl(viewer) {
       );
 
       if (Math.abs(nextPitch - camera.pitch) < Cesium.Math.EPSILON11) return;
-      camera.setView({
-        destination: camera.position,
-        orientation: {
-          heading: camera.heading,
-          pitch: nextPitch,
-          roll: 0,
-        },
-      });
+      setColumbusTilt(viewer, nextPitch);
     };
 
     window.addEventListener("keydown", handleKeyDown);

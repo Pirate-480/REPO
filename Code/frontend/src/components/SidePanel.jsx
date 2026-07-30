@@ -3,7 +3,6 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import SidebarPopup from "./SidebarPopup.jsx";
 import SidebarCollapseButton from "./SidebarCollapseButton.jsx";
-import MissionHistoryPanel from "./MissionHistoryPanel.jsx";
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
@@ -88,7 +87,6 @@ const ASSET_CATEGORIES = [
 const SYSTEM_CATEGORIES = [
   { id:"LAYERS",  label:"Layers",  icon:"layers" },
   { id:"LOITER",  label:"Loiter",  icon:"orbit" },
-  { id:"HISTORY", label:"History", icon:"expander" },
   { id:"ALERTS",  label:"Alerts",  icon:"warning" },
   { id:"ACTIONS", label:"Actions", icon:"more" },
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
@@ -169,7 +167,7 @@ const LAYER_PRESETS = [
 ];
 
 export default function SidePanel({
-  acs, missions = [], timeline = null,
+  acs, missions = [],
   selCount, movingCount, alertCount,
   onOpenReport, alertLogRef,
   onSelectMany = () => {},
@@ -210,7 +208,6 @@ export default function SidePanel({
   onStopLoiter = () => {},
   fleetStore = null,
   fleetValidation = { conflicts: [], conflictsBySubjectId: {}, severityBySubjectId: {}, counts: { critical: 0, warning: 0, info: 0 } },
-  fleetHistory = [],
   onCreateAircraft = () => {},
   onEditAircraft = () => {},
   onEditGcs = () => {},
@@ -827,8 +824,6 @@ export default function SidePanel({
         ), "No active missions.") };
       case "ALERTS":
         return { title: "Alerts", body: <AlertStrip logRef={alertLogRef} full max={50} filter={hudConfig.alertFilter}/> };
-      case "HISTORY":
-        return { title: "Mission History / Replay", width: 780, body: <MissionHistoryPanel timeline={timeline}/> };
       case "ACTIONS":
         return { title: "Actions", body: (
           <div className="flyout-list" style={{ padding: 4 }}>
@@ -890,7 +885,6 @@ export default function SidePanel({
               zones={zones}
               fleetStore={fleetStore}
               validation={fleetValidation}
-              history={fleetHistory}
               onSaveFleet={onSaveFleet}
               onLoadFleet={onLoadFleet}
               onImportAircraftJSON={onImportAircraftJSON}
@@ -2084,7 +2078,7 @@ function FleetHubSection({
   onToggleGcsDraw, onOpenSwarmCreate, onInspectSwarm, onSelectAircraft, onGoToLocation, selCount,
   onToggleStartZoneDraw = () => {}, onEditZone = () => {},
   validation = { conflicts: [], conflictsBySubjectId: {}, severityBySubjectId: {}, counts: {} },
-  history = [], onSaveFleet = () => {}, onLoadFleet = () => {},
+  onSaveFleet = () => {}, onLoadFleet = () => {},
   onImportAircraftJSON = () => {}, onDownloadAircraftTemplate = () => {},
   selectedIds = new Set(), onToggleAircraftSelection = () => {},
   onBulkUpdateSelected = () => {}, onBulkDeleteSelected = () => {},
@@ -2146,7 +2140,6 @@ function FleetHubSection({
             ["START_ZONES", `Staging Zones ${filteredStartZones.length}`],
             ["SAFETY", "Safety"],
             ["CONFLICTS", `Conflicts ${conflictCount}`],
-            ["HISTORY", "History"],
           ].map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={activeTab === id} className={activeTab === id ? "active" : ""} onClick={() => setActiveTab(id)}>{label}</button>
           ))}
@@ -2342,18 +2335,6 @@ function FleetHubSection({
                 onClick={() => conflict.coordinates && onGoToLocation(conflict.coordinates)}>
                 <Icon name="warning" size={11}/><span>{conflict.message}</span>
               </button>
-            ))}
-          </div>
-        </>
-      )}
-      {showPage("HISTORY") && (
-        <>
-          <div className="sidebar-popup__divider"/>
-          <div className="flyout-section-header"><span>Recent Activity</span></div>
-          <div className="fleet-history-list">
-            {history.length === 0 && <div className="flyout-empty">No activity recorded yet.</div>}
-            {[...history].reverse().slice(0, 8).map(event => (
-              <div key={event.id}><time>{new Date(event.timestamp).toLocaleTimeString("en-GB", { hour12: false })}</time><span>{event.action} {event.entityId}</span></div>
             ))}
           </div>
         </>

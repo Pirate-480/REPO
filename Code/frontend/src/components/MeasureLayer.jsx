@@ -656,10 +656,7 @@ export default memo(MeasureLayer);
 function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules) {
   const { kind } = m.properties;
   const id = `measurement-${m.id}`;
-  // height:0 yerine CLAMP_TO_GROUND — bkz. ZoneDrawLayer.jsx'in aynı konudaki
-  // ayrıntılı yorumu: gerçek arazi verisi + depthTestAgainstTerrain açıkken
-  // height:0'da kalan bir dolgu, arazinin gerçek yüksekliği 0'ın üstünde
-  // olduğu HER yerde derinlik testiyle tamamen gizleniyordu.
+  // Ölçüm alanları zeminle birlikte kalır; bu nedenle çizim yüksekliği sabitlenmez.
   if (kind === "AREA") {
     if (!hasValidRing(m.coordinates, geometryMode, enforceBoundaryRules)) return [];
     const polygons = drawingAreaFaces(m.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({

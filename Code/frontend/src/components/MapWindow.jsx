@@ -7,9 +7,8 @@
 // useCesiumViewer'da, tick döngüsü/çarpışma tespiti/marker render'ı ve fare
 // yönetimi kendi modüllerinde (engine/, AircraftLayer, MapLasso) yaşıyor.
 import { useEffect, useMemo, useRef, useState } from "react";
-import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
-import { latLngToCartesian, groundRenderHeightMeters } from "../engine/cesiumInteraction.js";
+import { focusColumbusPoint, fitColumbusGeometry } from "../engine/columbusCamera.js";
 import Icon from "./icons/Icon.jsx";
 
 import { useBackendTelemetryEngine } from "../hooks/useBackendTelemetryEngine.js";
@@ -37,7 +36,6 @@ import { usePinpointCapture } from "../hooks/usePinpointCapture.js";
 import { useDraftEditSession } from "../hooks/useDraftEditSession.js";
 import { useStableFilteredList } from "../hooks/useStableFilteredList.js";
 import { useVerticalDatum } from "../hooks/useVerticalDatum.js";
-import { useMissionTimeline } from "../hooks/useMissionTimeline.js";
 import { collectSnapCandidates } from "../engine/snapGeometry.js";
 import { analyzeRoutePreflightWithTerrain } from "../engine/routePreflight.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
@@ -57,7 +55,6 @@ import SidebarCollapseButton from "./SidebarCollapseButton.jsx";
 import SwarmRosterPanel from "./SwarmRosterPanel.jsx";
 import SwarmDetailsPanel from "./SwarmDetailsPanel.jsx";
 import UnitDetailsPanel from "./UnitDetailsPanel.jsx";
-import CameraFeed     from "./CameraFeed.jsx";
 import BlackboxReport from "./BlackboxReport.jsx";
 import AircraftLayer  from "./AircraftLayer.jsx";
 import MapLasso       from "./MapLasso.jsx";
@@ -142,15 +139,6 @@ function toggleInspectionPin(popups, subjectId) {
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
   const fleetStore = useFleetStore();
-  // Every silent action log in the app, merged into one chronological feed —
-  // fleetStore.history (aircraft/swarm/GCS/zone-assignment CRUD) and
-  // drawingStore.history (zone/route/target/marker/measurement CRUD) are
-  // independent stores with the same audit-entry shape (see each store's
-  // recordAudit), so a plain merge+sort is enough; no separate log store.
-  const combinedHistory = useMemo(
-    () => [...fleetStore.history, ...drawingStore.history].sort((a, b) => a.timestamp - b.timestamp),
-    [fleetStore.history, drawingStore.history],
-  );
   const rawEngine = useBackendTelemetryEngine(true, fleetStore, drawingStore.drawingsRef);
   // Wraps the raw telemetry engine with the Fleet-configured-aircraft merge
   // (see hooks/useFleetAwareEngine.js) and real local swarm operations —
@@ -178,13 +166,6 @@ export default function MapWindow() {
   }, [selection.selectedIds, engine, fleetStore]);
 
   const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
-  const timeline = useMissionTimeline({
-    aircraft: acs,
-    missions,
-    alertLogRef: engine.alertLogRef,
-    operationalEventsRef: engine.operationalEventsRef,
-    source: "MAVLINK",
-  });
   // See useStableFilteredList.js — stable across unrelated store mutations
   // (a different drawing type/record changing, including every ~30Hz commit
   // from a route/zone/measurement being drag-edited elsewhere), not just
@@ -235,7 +216,6 @@ export default function MapWindow() {
   const [hudConfig, setHudConfig] = useState(loadHudConfig);
   useEffect(() => saveHudConfig(hudConfig), [hudConfig]);
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
-  const [mainView, setMainView] = useState("MAP");
   const [expanderOpen, setExpanderOpen] = useState(false);
   // "Takip Et" (auto-follow) — açıkken kamera bu id'deki uçağı her karede
   // DEĞİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
@@ -967,86 +947,16 @@ export default function MapWindow() {
     mapNotice.show("Loiter stopped at current position");
   };
 
-  // Kamerayı bir [lat,lng] noktasına kilitler — "HA Ortala" ve hedef "Haritada
-  // Göster" butonlarının paylaştığı TEK yer. useCesiumViewer.js'in mount-zamanı
-  // kurulumuyla AYNI heading=0/pitch=-45°/range=6000 üçlüsü (bilinen-iyi bir
-  // çerçeveleme, mevcut zoom/açıyı okumaya çalışmak yerine sabit bir varsayılana
-  // sıfırlar — basit ve öngörülebilir). lookAt'ın hemen ardından
-  // lookAtTransform(IDENTITY) ZORUNLU — aksi halde kamera kalıcı olarak göreli
-  // bir çerçeveye kilitlenir ve MapLasso'nun elle pan matematiği (camera.position
-  // += delta, dünya çerçevesi varsayar) bozulur (bkz. useCesiumViewer.js'in bu
-  // konudaki ayrıntılı yorumu).
-  //
-  // ÖNEMLİ: hedef nokta irtifası HER ZAMAN 0 (deniz seviyesi) VARSAYILIYORDU —
-  // Türkiye geneli gerçek arazi verisi eklenmeden önce (düz EllipsoidTerrain)
-  // bu zaten doğruydu. Artık dağlık bölgelerde 0 irtifa genelde arazinin
-  // ALTINDA kalıyor; useCesiumViewer.js'te açık olan
-  // screenSpaceCameraController.enableCollisionDetection bunu tespit edip
-  // kamerayı lookAt'ın hesapladığı konumdan farklı bir yere "düzeltiyor" —
-  // dışarıdan "Ortala bazen yanlış koordinata odaklanıyor/kaçırıyor" gibi
-  // görünen budur. O noktadaki GERÇEK arazi yüksekliğini hedef alarak collision-
-  // detection'ın lookAt sonucunu ezmesi önlenir (henüz o karonun arazi verisi
-  // yüklenmemişse groundElevationMeters null döner, o durumda eski davranışa —
-  // 0 — düşülür).
-  const CENTER_PITCH_RAD = Cesium.Math.toRadians(-45);
-  const DEFAULT_CENTER_RANGE_M = 6000;
-  const MIN_CENTER_RANGE_M = 300;
-  const MAX_CENTER_RANGE_M = 400000;
-
-  // Zoom-adaptive Center/Follow: this used to hardcode range=6000 on every
-  // call, so both "Center" and "Follow" (which re-invokes this every engine
-  // tick, ~30Hz — see the effect below) snapped the view back to the same
-  // fixed zoom level regardless of whatever the operator had manually set,
-  // and Follow made it impossible to zoom in/out while tracking an aircraft.
-  // Fix: read the camera's CURRENT height above the ellipsoid and convert it
-  // back to an equivalent range at this function's fixed pitch (height =
-  // range * sin(|pitch|) for a camera placed via lookAt/HeadingPitchRange —
-  // see Cesium's HeadingPitchRange docs) — NOT height used directly as range,
-  // which would compound a ~0.71x shrink on every single Follow tick and
-  // zoom the camera in to nothing within a fraction of a second.
-  const focusCameraOnPoint = (coords, options = {}) => {
+  const focusCameraOnPoint = (coords) => {
     if (!viewer) return;
-    const groundHeight = groundRenderHeightMeters(viewer, coords) ?? 0;
-    let range = options.range;
-    if (!Number.isFinite(range)) {
-      const currentHeight = viewer.camera.positionCartographic?.height;
-      range = Number.isFinite(currentHeight)
-        ? (currentHeight - groundHeight) / Math.sin(Math.abs(CENTER_PITCH_RAD))
-        : DEFAULT_CENTER_RANGE_M;
-      range = Math.min(MAX_CENTER_RANGE_M, Math.max(MIN_CENTER_RANGE_M, range));
-    }
-    viewer.camera.lookAt(
-      latLngToCartesian(coords, groundHeight),
-      new Cesium.HeadingPitchRange(0, CENTER_PITCH_RAD, range)
-    );
-    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    focusColumbusPoint(viewer, coords);
   };
+
   const focusCameraOnGeometry = (coordinates) => {
     if (!viewer) return;
-    const points = Array.isArray(coordinates?.[0]) ? coordinates : [coordinates];
-    const validPoints = points.filter(point =>
-      Array.isArray(point) && Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1]))
-    );
-    if (validPoints.length === 0) return;
-    if (validPoints.length === 1) {
-      focusCameraOnPoint(validPoints[0]);
-      return;
-    }
-
-    const positions = validPoints.map(point =>
-      latLngToCartesian(point, groundRenderHeightMeters(viewer, point) ?? 0)
-    );
-    const bounds = Cesium.BoundingSphere.fromPoints(positions);
-    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-    viewer.camera.flyToBoundingSphere(bounds, {
-      duration: 0.55,
-      offset: new Cesium.HeadingPitchRange(
-        0,
-        Cesium.Math.toRadians(-45),
-        Math.max(1200, bounds.radius * 3.2),
-      ),
-    });
+    fitColumbusGeometry(viewer, coordinates);
   };
+
   const handleCenterAircraft = (coords) => focusCameraOnPoint(coords);
 
   // "Takip Et" toggle — aynı id'ye tekrar basmak takibi kapatır.
@@ -1176,7 +1086,6 @@ export default function MapWindow() {
       <SidePanel
         acs={acs}
         missions={missions}
-        timeline={timeline}
         selCount={selCount}
         movingCount={movingCount}
         alertCount={alertCount}
@@ -1204,7 +1113,6 @@ export default function MapWindow() {
         markerTool={{ items: markers, remove: drawingStore.remove }}
         fleetStore={fleetStore}
         fleetValidation={fleetValidation}
-        fleetHistory={combinedHistory}
         onCreateAircraft={openNewAircraftConfig}
         onEditAircraft={openEditAircraftConfig}
         onEditGcs={editGcsFromFleet}
@@ -1397,7 +1305,7 @@ export default function MapWindow() {
         );
       })}
 
-      <div className={`map-container ${mainView === "CAMERA" ? "map-container--mini" : ""}`}>
+      <div className="map-container">
         <div ref={mapDivRef} className="cesium-mount"/>
 
         {viewer && (
@@ -1938,11 +1846,6 @@ export default function MapWindow() {
         );
       })()}
 
-      <CameraFeed
-        displayData={acs}
-        big={mainView === "CAMERA"}
-        onSwap={() => setMainView(v => v === "CAMERA" ? "MAP" : "CAMERA")}
-      />
 
       <input
         type="file" accept=".json,application/json" ref={fileIO.fileInputRef}

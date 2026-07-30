@@ -13,6 +13,7 @@ const DEFAULT_MARGIN_TILES = 1;
 const DEFAULT_MAX_TILES_PER_LEVEL = 320;
 const DEFAULT_MAX_TOTAL_TILES = 640;
 const MAX_REMEMBERED_PREWARM_URLS = 9600;
+export const MAX_PENDING_PREWARM_IMAGES = 128;
 const CAMERA_WIDTH_FALLBACK = 1024;
 
 const prewarmedUrls = new Map();
@@ -94,18 +95,26 @@ function rememberPrewarmUrl(url) {
 
 function requestTile(url) {
   if (typeof Image !== "undefined") {
+    if (pendingImages.size >= MAX_PENDING_PREWARM_IMAGES) return false;
     const image = new Image();
     image.decoding = "async";
     image.loading = "eager";
-    image.onload = () => pendingImages.delete(image);
-    image.onerror = () => pendingImages.delete(image);
+    const release = () => {
+      pendingImages.delete(image);
+      image.onload = null;
+      image.onerror = null;
+    };
+    image.onload = release;
+    image.onerror = release;
     pendingImages.add(image);
     image.src = url;
-    return;
+    return true;
   }
   if (typeof fetch === "function") {
     fetch(url, { cache: "force-cache", mode: "no-cors" }).catch(() => undefined);
+    return true;
   }
+  return false;
 }
 
 export function zoomLevelForBounds(bounds, canvasWidthPx, minimumLevel = 0, maximumLevel = 20, canvasHeightPx = 0) {
@@ -189,7 +198,10 @@ export function prewarmImageryTilesForCamera(viewer, prewarmConfig, options = {}
       if (requested >= maxTotalTiles) return requested;
       const url = tileUrl(prewarmConfig.urlTemplate, tileKey);
       if (!rememberPrewarmUrl(url)) continue;
-      requestTile(url);
+      if (!requestTile(url)) {
+        prewarmedUrls.delete(url);
+        return requested;
+      }
       requested += 1;
     }
   }
@@ -199,5 +211,10 @@ export function prewarmImageryTilesForCamera(viewer, prewarmConfig, options = {}
 
 export function clearImageryPrewarmCache() {
   prewarmedUrls.clear();
+  for (const image of pendingImages) {
+    image.onload = null;
+    image.onerror = null;
+    image.src = "";
+  }
   pendingImages.clear();
 }

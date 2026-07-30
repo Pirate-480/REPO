@@ -11,23 +11,6 @@ const DOUBLE_CLICK_PX = 12;
 const DRAG_THRESHOLD_PX = 4;
 const TARGET_HOVER_MARGIN_PX = 12;
 
-function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
-  const currentGroundPoint = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
-  if (!currentGroundPoint) return;
-
-  const rotationAxis = Cesium.Cartesian3.cross(currentGroundPoint, anchor, new Cesium.Cartesian3());
-  if (Cesium.Cartesian3.magnitude(rotationAxis) < Cesium.Math.EPSILON10) return;
-
-  Cesium.Cartesian3.normalize(rotationAxis, rotationAxis);
-  const angle = Cesium.Cartesian3.angleBetween(currentGroundPoint, anchor);
-  const rotation = Cesium.Matrix3.fromQuaternion(Cesium.Quaternion.fromAxisAngle(rotationAxis, angle));
-
-  viewer.camera.position = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.position, new Cesium.Cartesian3());
-  viewer.camera.direction = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.direction, new Cesium.Cartesian3());
-  viewer.camera.up = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.up, new Cesium.Cartesian3());
-  viewer.camera.right = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.right, new Cesium.Cartesian3());
-}
-
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
   onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, targets = [], markers = [], setGcsClass,
@@ -47,7 +30,7 @@ export function usePointerActions({
     const suppressContextMenu = (event) => event.preventDefault();
     canvas.addEventListener("contextmenu", suppressContextMenu);
 
-    const pan = { down: null, anchor: null, dragging: false };
+    const pan = { down: null, dragging: false };
     let singleClickTimer = null;
     let lastClick = null;
     let lastHoverPickAt = 0;
@@ -62,7 +45,6 @@ export function usePointerActions({
 
     const resetPan = () => {
       pan.down = null;
-      pan.anchor = null;
       pan.dragging = false;
       setGcsClass("");
     };
@@ -130,7 +112,6 @@ export function usePointerActions({
 
     screenSpaceHandler.setInputAction((event) => {
       pan.down = { x: event.position.x, y: event.position.y };
-      pan.anchor = viewer.camera.pickEllipsoid(event.position, viewer.scene.globe.ellipsoid);
       pan.dragging = false;
     }, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
 
@@ -146,7 +127,6 @@ export function usePointerActions({
           setGcsClass("pan-active");
         }
 
-        if (pan.anchor) rotateCameraToKeepGroundAnchor(viewer, pan.anchor, event.endPosition);
         return;
       }
 

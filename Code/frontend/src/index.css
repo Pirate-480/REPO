@@ -41,19 +41,16 @@
   /* Z-index ÖLÇEĞİ — değerler önceki sürümle AYNI, sadece adlandırıldı (davranış
      değişikliği YOK; bkz. proje raporu). */
   --z-label-layer:       5;
-  --z-camera-big:        750;
   --z-sidebar:           800;
   --z-bottombar:         800;
   --z-selection-box:     800;
   --z-commandbar:        820;
   --z-weatherhud:        820;
   --z-swarmsummary:      820;
-  --z-camera-mini:       900;
   --z-goto-btn:          900;
   --z-expander:          850;
   --z-context-menu:      1000;
   --z-modal:             1500;
-  --z-camera-fullscreen: 2000;
   --z-toast:             2500;
 }
 
@@ -105,16 +102,8 @@ button, input, select, textarea { font-family: var(--font-ui); }
 .map-container { position: absolute; inset: 0; transition: none; }
 /* Kamera/Harita ekran değiştirme — kamera büyütüldüğünde harita küçük bir köşe
    kutusuna küçülür (kamera normalde nerede duruyorsa aynı yere). */
-.map-container--mini {
-  inset: auto; bottom: 38px; right: calc(var(--sidebar-right-w, 0px) + 10px); width: 280px; height: 158px;
-  overflow: hidden; z-index: var(--z-camera-mini);
-  border: 1px solid color-mix(in srgb, var(--c-accent) 40%, transparent);
-  box-shadow: 0 4px 18px rgba(0,0,0,0.5);
-  transition: right .22s ease;
-}
 /* Kamera büyütülünce ana harita alanını kaplar — side-panel/command-bar
    altında kalacak z-index ile, o ikisi her zaman üstte görünür/tıklanabilir kalır. */
-.camera-feed--big { position: fixed; inset: 0; left: var(--sidebar-w); z-index: var(--z-camera-big); transition: left .22s ease; }
 
 /* Cesium viewer kapsayıcısı — .map-container'ı tam kaplar (mini-PIP ve
    komut-çubuğu boyut değişimlerinde ResizeObserver → viewer.resize() ile
@@ -404,33 +393,6 @@ button.fleet-validation-item { cursor:pointer; }
 .sidebar-flyout__iconbtn--pinned { color: var(--c-accent); border-color: color-mix(in srgb, var(--c-accent) 36%, transparent); background: color-mix(in srgb, var(--c-accent) 10%, transparent); }
 .sidebar-flyout__body { flex: 1; min-height: 0; overflow-y: auto; }
 .sidebar-flyout--maximized .sidebar-flyout__body { display: flex; flex-direction: column; }
-.mission-history { display:flex; flex-direction:column; gap:8px; min-height:0; padding:8px; }
-.mission-history__toolbar { display:grid; grid-template-columns:1.2fr 1fr 1fr; gap:7px; }
-.mission-history__toolbar label { display:flex; flex-direction:column; gap:3px; min-width:0; color:var(--c-muted); font:800 7.5px var(--font-mono); letter-spacing:.08em; text-transform:uppercase; }
-.mission-history__toolbar select { min-width:0; height:29px; border:1px solid var(--c-border); background:var(--c-bg-deep); color:var(--c-text); padding:0 6px; font:9px var(--font-mono); }
-.mission-history__readouts { display:grid; grid-template-columns:repeat(4, 1fr); border:1px solid var(--c-border); }
-.mission-history__readouts > div { display:flex; align-items:baseline; justify-content:space-between; gap:6px; padding:6px 8px; border-right:1px solid var(--c-border); }
-.mission-history__readouts > div:last-child { border-right:0; }
-.mission-history__readouts span { color:var(--c-muted); font:800 7px var(--font-mono); text-transform:uppercase; }
-.mission-history__readouts strong { color:var(--c-accent); font:800 11px var(--font-mono); }
-.mission-replay-map { height:min(42vh, 360px); min-height:240px; border:1px solid var(--c-border); background:#080b10; overflow:hidden; }
-.mission-replay-map .cesium-viewer, .mission-replay-map .cesium-viewer-cesiumWidgetContainer, .mission-replay-map canvas { width:100%; height:100%; }
-.mission-replay-controls { display:grid; grid-template-columns:auto minmax(100px, 1fr) auto auto; align-items:center; gap:8px; }
-.mission-replay-controls > button { height:28px; display:flex; align-items:center; gap:5px; border:1px solid var(--c-accent); background:color-mix(in srgb, var(--c-accent) 10%, transparent); color:var(--c-accent); padding:0 9px; font:800 9px var(--font-mono); cursor:pointer; }
-.mission-replay-controls > button:disabled { opacity:.45; cursor:not-allowed; }
-.mission-replay-controls > input { width:100%; accent-color:var(--c-accent); }
-.mission-replay-controls > span { color:var(--c-text); font:9px var(--font-mono); }
-.mission-replay-speeds { display:flex; gap:3px; }
-.mission-replay-speeds button { min-width:29px; height:24px; border:1px solid var(--c-border); background:var(--c-bg-deep); color:var(--c-muted); font:800 8px var(--font-mono); cursor:pointer; }
-.mission-replay-speeds button.active { border-color:var(--c-accent); color:var(--c-accent); }
-.mission-history__events { max-height:140px; overflow-y:auto; border:1px solid var(--c-border); }
-.mission-history__section-title { position:sticky; top:0; padding:5px 7px; background:var(--c-panel-2); border-bottom:1px solid var(--c-border); color:var(--c-accent); font:800 8px var(--font-mono); text-transform:uppercase; }
-.mission-history__event-filters { display:grid; grid-template-columns:1fr 1fr 1.4fr; gap:6px; padding:6px; border-bottom:1px solid var(--c-border); background:var(--c-bg-deep); }
-.mission-history__event-filters label { display:flex; flex-direction:column; gap:3px; min-width:0; color:var(--c-muted); font:800 7px var(--font-mono); letter-spacing:.06em; text-transform:uppercase; }
-.mission-history__event-filters select,
-.mission-history__event-filters input { min-width:0; width:100%; height:26px; border:1px solid var(--c-border); background:#080d11; color:var(--c-text); padding:0 6px; font:8.5px var(--font-mono); }
-.mission-history__event { display:grid; grid-template-columns:58px 1fr; gap:7px; padding:4px 7px; border-bottom:1px solid color-mix(in srgb, var(--c-border) 60%, transparent); color:var(--c-text); font-size:9px; }
-.mission-history__event time { color:var(--c-muted); font-family:var(--font-mono); }
 .operational-feed-meta { display:grid; gap:4px; margin-top:7px; padding-top:7px; border-top:1px solid var(--c-border); color:var(--c-muted); font:8px/1.35 var(--font-mono); overflow-wrap:anywhere; }
 .operational-feed-meta strong { color:var(--c-text); font-weight:700; }
 .sidebar-flyout__resize-grip {
@@ -2636,8 +2598,6 @@ button { -webkit-tap-highlight-color: transparent; }
     left: max(8px, var(--sidebar-w)) !important;
     width: calc(100vw - max(8px, var(--sidebar-w)) - 8px) !important;
   }
-  .mission-history__toolbar { grid-template-columns: 1fr; }
-  .mission-history__readouts { grid-template-columns: repeat(2, 1fr); }
   .bottom-bar { gap: 8px; padding-inline: 7px; }
   .bottom-bar__item:nth-of-type(n+5) { display: none; }
 }
@@ -3478,11 +3438,6 @@ button { -webkit-tap-highlight-color: transparent; }
 .sidebar-flyout .loiter-control__stop:hover:not(:disabled) { background: color-mix(in srgb, var(--popup-danger) 13%, transparent); }
 
 /* The camera launcher occupies the bottom-bar help slot, not map space. */
-.gcs-root:has(.camera-feed__launch) .bottom-bar__hint { display: none; }
-.camera-feed__launch { border-left: 1px solid var(--c-grid) !important; font-family: var(--font-ui) !important; letter-spacing: .025em; }
-.camera-feed__launch:hover { color: var(--c-text) !important; background: color-mix(in srgb, var(--c-accent) 8%, #06090c) !important; }
-.camera-feed__launch:focus-visible { outline: 1px solid var(--c-accent); outline-offset: -2px; }
-.camera-feed__launch svg { color: var(--c-accent); }
 
 /* Backend-authoritative horizontal command timeline */
 .timeline-track { position:relative; overflow:visible; }

@@ -8,13 +8,26 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { GEODESY_CONFIG } from "../config/geodesy.js";
 import {
-  createImageryProvider, createTerrainProvider, applyTerrainAwareCameraSettings,
+  createImageryProvider, createTerrainProvider,
 } from "../engine/cesiumProviders.js";
 import {
   wrapTerrainProviderWithRegionFilter, wrapImageryProviderWithRegionFilter,
 } from "../engine/regionFilteredProviders.js";
-import { prewarmImageryTilesForCamera } from "../engine/imageryPrefetch.js";
+import {
+  clearImageryPrewarmCache,
+  prewarmImageryTilesForCamera,
+} from "../engine/imageryPrefetch.js";
+import { clearTerrainSampler } from "../engine/terrainSampling.js";
+import { setInitialColumbusView } from "../engine/columbusCamera.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
+
+const GLOBE_TILE_CACHE_SIZE = 800;
+
+function destroyProvider(provider) {
+  if (typeof provider?.destroy === "function" && !provider.isDestroyed?.()) {
+    provider.destroy();
+  }
+}
 
 // `terrainRegionFilter`/`customAreasById`/`zoomCeiling` are read live (via a
 // ref, not a dependency of the provider-creation effect below) so toggling
@@ -51,6 +64,8 @@ export function useCesiumViewer(
     // sunucusundan (bkz. engine/cesiumProviders.js) geliyor.
     const v = new Cesium.Viewer(mapDivRef.current, {
       baseLayer: false,
+      sceneMode: Cesium.SceneMode.COLUMBUS_VIEW,
+      mapProjection: new Cesium.GeographicProjection(),
       // Viewer senkron kurulur ama gerçek arazi (quantized-mesh) yüklemesi
       // asenkron (CesiumTerrainProvider.fromUrl) — bu yüzden burada geçici
       // olarak düz zemin kullanılır, imagery/terrain effect'i hazır olunca
@@ -63,32 +78,14 @@ export function useCesiumViewer(
     });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
-    // Tuned for a ~16GB RAM / 4GB VRAM target device. Imagery textures
-    // dominate per-tile VRAM here (terrain geometry stays lean — vertex
-    // normals and the water mask are both disabled in cesiumProviders.js);
-    // a 256x256 tile decoded to RGBA plus mipmaps runs roughly 300-400KB
-    // resident. This is the ONE cache in the app that's genuinely VRAM- (not
-    // RAM-) bound, unlike every CPU-heap cache below — pushed to 6000 tiles
-    // (~2.2-2.4GB) on operator request, deliberately as far as this specific
-    // 4GB card should go: that leaves ~1.6GB for the OS compositor + WebGL
-    // context baseline, already a thinner margin than typical. Going further
-    // risks texture-eviction thrashing or a GPU context loss (TDR) under load
-    // — the actual FAILURE MODE past this point is worse than a cache miss
-    // (a dropped/reset WebGL context, not just a slower fetch), so this is
-    // the ceiling, not a number to keep raising. If stutter or a context-loss
-    // ever shows up, dial THIS ONE back first — check chrome://gpu and Task
-    // Manager's dedicated-GPU-memory column against the real budget.
-    v.scene.globe.tileCacheSize = Math.max(v.scene.globe.tileCacheSize ?? 100, 6000);
+    // A decoded 256px imagery tile plus mipmaps is roughly 300-400KB. Keep
+    // the globe near 240-320MB instead of the former 6000-tile, 2GB+ target
+    // that could force WebGL context loss on a 4GB adapter.
+    v.scene.globe.tileCacheSize = GLOBE_TILE_CACHE_SIZE;
     v.scene.globe.preloadAncestors = true;
     v.scene.globe.preloadSiblings = true;
     v.scene.skyAtmosphere.show = false;
     v.scene.fog.enabled = false;
-    // Gerçek DEM yüksekliği çoğu yerde göreceli olarak küçük (onlarca/yüzlerce
-    // metre) — kamera birkaç km yükseklikteyken bu fark hemen hemen fark
-    // edilmez. Dikey abartma (verticalExaggeration), arazi geometrisini olduğu
-    // gibi tutup sadece GÖRSEL yüksekliği ölçeklendirir, böylece yatay/alçak
-    // açıyla bakıldığında dağlar ufukta belirgin şekilde yükselir.
-    v.scene.verticalExaggeration = 1;
     // Keep the operational 2.5D map uniformly readable across time zones.
     // Terrain geometry remains active; only the simulated day/night shading
     // is disabled so half the globe never becomes operationally unreadable.
@@ -109,7 +106,10 @@ export function useCesiumViewer(
     const ctrl = v.scene.screenSpaceCameraController;
     ctrl.enableRotate = false;
     ctrl.enableTilt = false;
-    ctrl.enableTranslate = false;
+    // Native Columbus translation keeps the 2.5D screen anchor stable at wide scales.
+    ctrl.enableTranslate = true;
+    ctrl.translateEventTypes = [Cesium.CameraEventType.MIDDLE_DRAG];
+    ctrl.inertiaTranslate = 0;
     ctrl.enableLook = false;
     ctrl.zoomEventTypes = [Cesium.CameraEventType.WHEEL, Cesium.CameraEventType.PINCH];
     // Cesium'un varsayılan tekerlek-zoom momentumu (inertiaZoom=0.8) her
@@ -121,48 +121,21 @@ export function useCesiumViewer(
     // sıfırlamak her tekerlek olayının kendi zoom adımını ANINDA ve TAM
     // uygulamasını sağlar, çakışan animasyon kalmaz.
     ctrl.inertiaZoom = 0;
+    ctrl.minimumZoomDistance = 50;
+    ctrl.maximumZoomDistance = 12_000_000;
 
-    // Kamera zeminin/arazinin altına giremesin, zoom odak noktası gerçek
-    // arazi yüzeyine sabitlensin — bkz. engine/cesiumProviders.js. Düz
-    // zeminde (EllipsoidTerrainProvider) varsayılan zoom her zaman irtifa=0
-    // hedefliyordu; gerçek arazi yüklendiğinde Cesium'un kendi zoom mantığı
-    // otomatik olarak arazi yüksekliğine göre hesaplar, burada sadece
-    // "zeminin altına/içine giremesin" garantisi eklenir.
-    applyTerrainAwareCameraSettings(v);
 
     // Çizim araçlarının kendi çift-tık-ile-bitir mantığıyla çakışmasın diye
     // Cesium'un varsayılan "çift tıkla → entity'ye zoom" davranışı kapatılır.
     v.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
 
-    // camera.setView({destination, orientation}) places the EYE at that exact
-    // lng/lat/height and THEN tilts — with a -45° pitch that puts the ground
-    // point directly below the eye (where ATATURK_COORDS/the aircraft are)
-    // far outside the frustum's vertical FOV, off the bottom of the screen.
-    // lookAt is the correct primitive for "keep this point centered while
-    // orbiting at a given heading/pitch/range" — it derives the eye position
-    // FROM the target instead, so ATATURK_COORDS stays framed in view.
     const initialView = GEODESY_CONFIG.initialView;
-    v.camera.lookAt(
-      Cesium.Cartesian3.fromDegrees(initialView.longitude, initialView.latitude, 0),
-      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), initialView.rangeMeters)
-    );
-    // KRİTİK: camera.lookAt() sadece BİR KERELİK bir çerçeveleme değil — kamerayı
-    // KALICI olarak bu hedefe göreli özel bir `camera.transform` moduna sokar.
-    // Bu transform sıfırlanmadan bırakılırsa: (1) Cesium'un varsayılan tekerlek-
-    // zoom'u bu göreli çerçeveye göre hesaplanır ve enableCollisionDetection/
-    // minimumZoomDistance ile etkileşime girip kamerayı geçersiz bir konuma
-    // sıkıştırıp haritayı kaybettirebilir; (2) MapLasso.jsx'in elle
-    // `camera.position += delta` yapan pan matematiği DÜNYA çerçevesinde bir
-    // delta varsayıyor — ama transform kimlik değilse `camera.position` artık
-    // dünya koordinatı DEĞİL, o özel çerçeveye görelidir, bu yüzden pan sadece
-    // belli bir eksende/açıda "akıyormuş" gibi yanlış davranır. Çözüm: lookAt
-    // ile hesaplanan konum/yönü DÜNYA çerçevesine "gömüp" transform'u hemen
-    // kimliğe (Identity) sıfırlamak — Cesium'un kendi dokümante ettiği desen.
-    v.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-
+    setInitialColumbusView(v, initialView);
     setViewer(v);
 
     return () => {
+      clearTerrainSampler(v);
+      clearImageryPrewarmCache();
       v.destroy();
       setViewer(null);
     };
@@ -180,8 +153,12 @@ export function useCesiumViewer(
     let cancelled = false;
 
     createImageryProvider(mapMode).then(({ provider, tier, prewarm }) => {
-      if (cancelled) return;
-      viewer.imageryLayers.removeAll();
+      if (cancelled) {
+        destroyProvider(provider);
+        return;
+      }
+      clearImageryPrewarmCache();
+      viewer.imageryLayers.removeAll(true);
       viewer.imageryLayers.addImageryProvider(wrapImageryProviderWithRegionFilter(provider, getRegionFilter));
       setMapSource(s => ({ ...s, imagery: tier }));
       setImageryPrewarm(prewarm ?? null);
@@ -189,8 +166,14 @@ export function useCesiumViewer(
     });
 
     createTerrainProvider(mapMode, { preferRegional: preferRegionalTerrain }).then(({ provider: terrainProvider, source }) => {
-      if (cancelled) return;
+      if (cancelled) {
+        destroyProvider(terrainProvider);
+        return;
+      }
+      clearTerrainSampler(viewer);
+      const previousTerrainProvider = viewer.terrainProvider;
       viewer.terrainProvider = wrapTerrainProviderWithRegionFilter(terrainProvider, getRegionFilter);
+      destroyProvider(previousTerrainProvider);
       setMapSource(s => ({ ...s, terrain: source }));
       viewer.scene.requestRender();
     });

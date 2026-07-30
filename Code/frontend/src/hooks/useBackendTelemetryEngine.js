@@ -1,4 +1,4 @@
-﻿// hooks/useBackendTelemetryEngine.js
+// hooks/useBackendTelemetryEngine.js
 // Backend-driven alternative to useTelemetrySocket.js: instead of a single
 // ambient MAVLink transport (ws://127.0.0.1:8765, currently unconnected to
 // any real server in this repo), this hook drives aircraft state from the
@@ -33,7 +33,7 @@
 //   - Altitude unit fix. @proxy/backendAdapter/DroneStateManager.js writes
 //     ac.altitude in METERS (message.alt / 1000); this app's own reconciler
 //     (services/telemetryReconciler.js) always leaves ac.altitude in FEET
-//     (UnitDetailsPanel.jsx/CameraFeed.jsx both assume this, no conversion of
+//     (UnitDetailsPanel.jsx and related detail views assume this, no conversion of
 //     their own). Converted once, right after mergeFrame, for every touched
 //     aircraft.
 //
@@ -77,8 +77,7 @@
 // operationalEventsRef/operationalStateRef/linkStatsRef/clearTelemetryCache
 // — a client-side MAVLink heuristic layer not meaningful for the backend's
 // intentionally minimal simulated stream (confirmed dead outside
-// useTelemetrySocket.js itself; hooks/useMissionTimeline.js reads
-// operationalEventsRef/alertLogRef with a safe `?.current ?? []` fallback).
+// useTelemetrySocket.js itself.
 // New additions: missionRoutesRef (the backend's planned start->goal
 // polyline per mission) and alarmsRef (server-authoritative alarms, also
 // surfaced into the existing alertLogRef so they need no new UI).
@@ -454,7 +453,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       ac.tailNumber = orig.tailNumber;
       // mergeFrame (see @proxy/backendAdapter/DroneStateManager.js) writes
       // ac.altitude in METERS; this app's own reconciler always leaves it in
-      // FEET (UnitDetailsPanel.jsx/CameraFeed.jsx assume this, no conversion
+      // FEET (UnitDetailsPanel.jsx and related detail views assume this, no conversion
       // of their own) — convert once here.
       if (Number.isFinite(ac.altitude)) {
         const altitudeFt = ac.altitude * FEET_PER_METER;
