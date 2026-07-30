@@ -37,6 +37,8 @@ import { useVerticalDatum } from "../hooks/useVerticalDatum.js";
 import { useMissionTimeline } from "../hooks/useMissionTimeline.js";
 import { useOperationalSync } from "../hooks/useOperationalSync.js";
 import { collectSnapCandidates } from "../engine/snapGeometry.js";
+import { drawingAreaAnchor, drawingAreaIsValid, drawingVisiblePath } from "../engine/drawingGeometry.js";
+import { centroid } from "../engine/geometry.js";
 import { analyzeRoutePreflightWithTerrain } from "../engine/routePreflight.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../config/hudConfig.js";
@@ -88,7 +90,7 @@ import RouteDetailsPanel from "./RouteDetailsPanel.jsx";
 import MissionRouteEditPanel from "./MissionRouteEditPanel.jsx";
 import ZoneDetailsPanel from "./ZoneDetailsPanel.jsx";
 import MeasurementDetailsPanel from "./MeasurementDetailsPanel.jsx";
-import MeasureLayer   from "./MeasureLayer.jsx";
+import MeasureLayer, { anchorFor as measurementAnchorFor } from "./MeasureLayer.jsx";
 import MarkerLayer    from "./MarkerLayer.jsx";
 import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
@@ -96,6 +98,7 @@ import SwarmSummary   from "./SwarmSummary.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import MissionTimelineView from "./MissionTimelineView.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
+import GoToPointButton from "./GoToPointButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import FleetTrailLayer from "./FleetTrailLayer.jsx";
@@ -837,10 +840,10 @@ export default function MapWindow() {
     mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
-    hoveredTargetId, hoveredMarkerId,
+    hoveredTargetId, hoveredMarkerId, hoveredShape,
   } = useMapInteractions({
     viewer, engine, selection, formationRef,
     setInteractionMode,
@@ -1084,6 +1087,40 @@ export default function MapWindow() {
   const focusCameraOnPoint = (coords, options = {}) => cesiumFocusCameraOnPoint(viewer, coords, options);
   const focusCameraOnGeometry = (coordinates, options = {}) => cesiumFocusCameraOnGeometry(viewer, coordinates, options);
   const handleCenterAircraft = (coords) => focusCameraOnPoint(coords);
+
+  // Resolves usePointerActions' hoveredShape ({kind, rawId}, tracked whether
+  // or not the shape is selected/being edited — see hooks/usePointerActions.js)
+  // into what GoToPointButton needs: the shape's FULL coordinate list (so its
+  // "Go To" framing fits the whole shape, not just one point) plus the exact
+  // same anchor point each layer already computes for that shape's own map
+  // label, reused here instead of inventing a second anchor calculation.
+  const hoveredShapeGeometry = useMemo(() => {
+    if (!hoveredShape) return null;
+    if (hoveredShape.kind === "route") {
+      const route = renderedRoutes.find(r => r.id === hoveredShape.rawId);
+      if (!route?.coordinates?.length) return null;
+      return { coordinates: route.coordinates, anchor: route.coordinates[0], label: route.properties?.name || "Route" };
+    }
+    if (hoveredShape.kind === "zone") {
+      const zone = zonesById.get(hoveredShape.rawId);
+      if (!zone?.coordinates?.length) return null;
+      const visiblePath = drawingVisiblePath(zone.coordinates);
+      if (visiblePath.length === 0) return null;
+      const valid = drawingAreaIsValid(zone.coordinates, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules);
+      const anchor = valid
+        ? drawingAreaAnchor(zone.coordinates, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules)
+        : centroid(visiblePath);
+      return { coordinates: zone.coordinates, anchor, label: zone.properties?.name || "Zone" };
+    }
+    if (hoveredShape.kind === "measurement") {
+      const measurement = renderedMeasurements.find(m => m.id === hoveredShape.rawId);
+      if (!measurement?.coordinates?.length) return null;
+      const anchor = measurementAnchorFor(measurement, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules);
+      if (!anchor) return null;
+      return { coordinates: measurement.coordinates, anchor, label: "Measurement" };
+    }
+    return null;
+  }, [hoveredShape, renderedRoutes, zonesById, renderedMeasurements, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules]);
 
   // "Takip Et" toggle — aynı id'ye tekrar basmak takibi kapatır.
   const handleToggleFollow = (aircraftId) => {
@@ -1462,6 +1499,7 @@ export default function MapWindow() {
               onOpenContextMenuRef={onOpenContextMenuRef}
               onTargetHoverRef={onTargetHoverRef}
               onMarkerHoverRef={onMarkerHoverRef}
+              onShapeHoverRef={onShapeHoverRef}
               acRef={engine.acRef}
               targets={visibleTargets}
               markers={visibleMarkers}
@@ -1640,6 +1678,16 @@ export default function MapWindow() {
               unavailableReason={engine.commandCapabilities.reason}
               onFocus={focusCameraOnPoint}
               onCommand={handleSendSelectedToTarget}
+            />
+
+            <GoToPointButton
+              viewer={viewer}
+              handle={hoveredShapeGeometry ? { coordinate: hoveredShapeGeometry.anchor, label: hoveredShapeGeometry.label } : null}
+              onGoTo={() => hoveredShapeGeometry && focusCameraOnGeometry(hoveredShapeGeometry.coordinates)}
+              selectedCount={selCount}
+              commandEnabled={engine.commandCapabilities.target}
+              commandUnavailableReason={engine.commandCapabilities.reason}
+              onCommandPoint={handleSendSelectedToTarget}
             />
           </>
         )}

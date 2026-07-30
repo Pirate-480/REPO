@@ -57,6 +57,12 @@ export function focusCameraOnPoint(viewer, coords, options = {}) {
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 }
 
+// Headroom applied on top of the exact FOV-fit range below, so a shape's
+// bounding sphere doesn't touch the very edge of the viewport — there's
+// always a docked side panel (and sometimes a details popup) overlapping
+// part of the canvas, not accounted for by the frustum math itself.
+const GEOMETRY_FOCUS_PADDING = 1.25;
+
 // Multi-point geometry focus (route/zone/selection framing). Falls back to
 // focusCameraOnPoint for a single point or a degenerate (zero-radius)
 // bounding sphere — flyToBoundingSphere's offset math divides by radius, so
@@ -83,13 +89,28 @@ export function focusCameraOnGeometry(viewer, coordinates, options = {}) {
     return;
   }
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+  // A flat multiple of the bounding sphere's radius has no relationship to
+  // how much of the screen a given range actually covers — it under-framed
+  // some shapes (parts left outside the viewport, exactly "zoom level isn't
+  // set to contain the whole shape") and over-zoomed others, depending on the
+  // shape's aspect versus the canvas's actual field of view/aspect ratio.
+  // This replicates Cesium's own flyToBoundingSphere auto-fit formula
+  // (triggered internally when offset.range is 0/undefined) so a fixed
+  // padding factor can be layered on top of an otherwise exact fit, then
+  // clamps to the same zoom envelope the screenSpaceCameraController already
+  // enforces everywhere else (Cesium's own auto-fit path applies this same
+  // clamp; a manually-supplied range bypasses it, so it's redone here).
+  const frustum = viewer.camera.frustum;
+  const tanPhi = Math.tan(frustum.fovy * 0.5);
+  const tanTheta = frustum.aspectRatio * tanPhi;
+  const fitRange = Math.max(bounds.radius / tanTheta, bounds.radius / tanPhi) * GEOMETRY_FOCUS_PADDING;
+  const range = Math.min(
+    CAMERA_CONFIG.maximumZoomDistanceMeters,
+    Math.max(CAMERA_CONFIG.minimumZoomDistanceMeters, fitRange),
+  );
   viewer.camera.flyToBoundingSphere(bounds, {
     duration: options.duration ?? 0.55,
-    offset: new Cesium.HeadingPitchRange(
-      options.heading ?? 0,
-      options.pitch ?? DEFAULT_FOCUS_PITCH,
-      Math.max(1200, bounds.radius * 3.2),
-    ),
+    offset: new Cesium.HeadingPitchRange(options.heading ?? 0, options.pitch ?? DEFAULT_FOCUS_PITCH, range),
   });
 }
 

@@ -28,7 +28,7 @@ import {
   CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH, OPEN_EDGE_WIDTH,
   DRAWING_Z_INDEX, dashedLineMaterial, solidLineMaterial,
 } from "../engine/drawingLineStyle.js";
-import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -74,8 +74,11 @@ export function measurementLabel(m, geometryMode, enforceBoundaryRules) {
 
 // Midway along the (due-north) radius line drawn by circleEntities below —
 // close enough to the boundary to read as "this labels the radius", but
-// clear of the outline itself.
-function anchorFor(m, geometryMode, enforceBoundaryRules) {
+// clear of the outline itself. Exported — MapWindow.jsx's hover GoTo button
+// (see GoToPointButton.jsx) anchors to the exact same point this measurement's
+// own map label already uses, instead of computing a second, possibly
+// different anchor.
+export function anchorFor(m, geometryMode, enforceBoundaryRules) {
   const visiblePath = drawingVisiblePath(m.coordinates);
   if (visiblePath.length === 0) return null;
   if (m.properties.kind === "CIRCLE") {
@@ -425,9 +428,11 @@ function MeasureLayer({
     previousModeKeyRef.current = modeKey;
 
     const cancelledRef = { current: false };
-    const entities = measurements.flatMap(m => addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, cancelledRef));
+    const heightLocks = createHeightLockGroup(viewer);
+    const entities = measurements.flatMap(m => addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, cancelledRef, heightLocks));
     return () => {
       cancelledRef.current = true;
+      heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
   }, [viewer, measurements, visible, geometryMode, enforceBoundaryRules]);
@@ -718,23 +723,7 @@ function MeasureLayer({
 // below are internal helpers, not memoized separately.
 export default memo(MeasureLayer);
 
-// A saved measurement's vertices never move on their own, so lock each one
-// to the real sampled terrain height once known instead of leaving it on
-// CLAMP_TO_GROUND forever — see TargetLayer.jsx/AirportLayer.jsx's identical
-// fix for why continuous re-clamping visibly drifts during a zoom (re-samples
-// whatever terrain LOD happens to be loaded that frame). `vertexEntities` and
-// `coordinates` must be the same length and in the same order.
-function lockMeasurementVerticesToSampledHeight(viewer, vertexEntities, coordinates, cancelledRef) {
-  vertexEntities.forEach((entity, index) => {
-    sampleTerrainHeight(viewer, coordinates[index]).then(result => {
-      if (cancelledRef.current || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
-      entity.position = latLngToCartesian(coordinates[index], result.ellipsoidHeightMeters);
-      entity.point.heightReference = Cesium.HeightReference.NONE;
-    });
-  });
-}
-
-function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, cancelledRef) {
+function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, cancelledRef, heightLocks) {
   const kind = m.properties?.kind;
   const id = `measurement-${m.id}`;
   const visiblePath = drawingVisiblePath(m.coordinates);
@@ -742,7 +731,13 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
   const vertices = measurementVertexEntities(
     viewer, markerCoordinates, kind !== "AREA", id, geometryMode,
   );
-  lockMeasurementVerticesToSampledHeight(viewer, vertices, markerCoordinates, cancelledRef);
+  // A saved measurement's vertices never move on their own, so lock each one
+  // to the real sampled terrain height once known instead of leaving it on
+  // CLAMP_TO_GROUND forever — see terrainSampling.js#lockPointToSampledHeight.
+  vertices.forEach((entity, index) => {
+    lockPointToSampledHeight(viewer, entity, markerCoordinates[index], cancelledRef);
+    heightLocks.track(entity, markerCoordinates[index]);
+  });
 
   // Operational validity and visual presence are intentionally separate.
   // Invalid/incomplete records never become filled/usable geometry, but any
@@ -757,7 +752,13 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
         classificationType: Cesium.ClassificationType.BOTH,
         arcType: Cesium.ArcType.GEODESIC,
         zIndex: DRAWING_Z_INDEX.measurementFill,
-        material: MEASURE_COLOR.withAlpha(0.16),
+        // Matches ZoneDrawLayer.jsx's identical Filled/Hatched material
+        // choice — see MeasurementDetailsPanel.jsx's Appearance toggle.
+        material: m.properties.hatch
+          ? new Cesium.StripeMaterialProperty({
+              evenColor: MEASURE_COLOR.withAlpha(0.28), oddColor: MEASURE_COLOR.withAlpha(0.1), repeat: 12,
+            })
+          : MEASURE_COLOR.withAlpha(0.16),
         outline: false,
       },
     })) : [];

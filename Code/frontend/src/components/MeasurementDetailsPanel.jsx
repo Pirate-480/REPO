@@ -77,6 +77,14 @@ export default function MeasurementDetailsPanel({
     onSave(measurement.id, { properties: { radiusMeters: nextRadiusMeters } });
   };
 
+  // Fully controlled (no local draft state, unlike ZoneDetailsPanel's batched
+  // name/color/hatch + explicit Save button) — this panel commits every other
+  // field immediately (radius on blur, points on drag), so hatch matches that
+  // same immediate-commit convention instead of introducing a second pattern.
+  const commitHatch = (nextHatch) => {
+    onSave(measurement.id, { properties: { hatch: nextHatch } });
+  };
+
   const requestPinpoint = (index) => {
     const label = kind === "CIRCLE" ? "center" : `point ${index + 1}`;
     if (pinpointCameraMode === PINPOINT_CAMERA_MODE.FOCUS) onCenterPoint(measurement.coordinates[index]);
@@ -127,6 +135,25 @@ export default function MeasurementDetailsPanel({
             </div>
           )}
         </FormRow>
+
+        {kind === "AREA" && (
+          <FormRow label="Appearance">
+            <div style={{ display: "flex", gap: 6 }}>
+              <button
+                className={`quick-select-btn ${!measurement.properties.hatch ? "active" : ""}`}
+                onClick={() => commitHatch(false)}
+              >
+                Filled
+              </button>
+              <button
+                className={`quick-select-btn ${measurement.properties.hatch ? "active" : ""}`}
+                onClick={() => commitHatch(true)}
+              >
+                Hatched
+              </button>
+            </div>
+          </FormRow>
+        )}
 
         <FormRow>
           <PointCoordinateList

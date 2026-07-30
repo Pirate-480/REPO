@@ -27,6 +27,7 @@ export function useMapInteractions({
   const [measureContextMenu, setMeasureContextMenu] = useState(null); // ölçüm sağ-tık silme menüsü — {id,x,y} | null
   const [hoveredTargetId, setHoveredTargetId] = useState(null); // fare bir Hedef'in üzerindeyken o hedefin id'si — TargetGoToButton.jsx'i besler
   const [hoveredMarkerId, setHoveredMarkerId] = useState(null);
+  const [hoveredShape, setHoveredShape] = useState(null); // {kind, rawId} | null — fare bir rota/bölge/ölçüm üzerindeyken (seçili olsun olmasın) — GoToPointButton'ı besler
 
   // ── Fare imleci altındaki koordinat — alt bilgi çubuğunda gösterilir ────
   // ÖNEMLİ (orta-tık sürükleme sırasındaki titreme/jitter'ın kök nedeni):
@@ -173,6 +174,8 @@ export function useMapInteractions({
   onTargetHoverRef.current = (id) => setHoveredTargetId(id);
   const onMarkerHoverRef = useRef(null);
   onMarkerHoverRef.current = (id) => setHoveredMarkerId(id);
+  const onShapeHoverRef = useRef(null);
+  onShapeHoverRef.current = (shape) => setHoveredShape(shape);
 
   // ── Hedefe varan uçakların seçimini otomatik temizle ─────
   useEffect(() => {
@@ -191,9 +194,9 @@ export function useMapInteractions({
     mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
-    hoveredTargetId, hoveredMarkerId,
+    hoveredTargetId, hoveredMarkerId, hoveredShape,
   };
 }

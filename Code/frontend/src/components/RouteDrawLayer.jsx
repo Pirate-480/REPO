@@ -18,22 +18,9 @@ import { DRAWING_Z_INDEX, OPEN_EDGE_WIDTH, dashedLineMaterial } from "../engine/
 import { isValidLine } from "../engine/geometry.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
-import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
-
-// Route Roman/numeral vertex label text sits ON the same point entity as its
-// pixelSize/heightReference — switching both to an absolute, once-sampled
-// height (see the persisted-routes effect below) needs to update this exact
-// pair together or the point and its own number would visibly separate.
-function lockVertexToSampledHeight(viewer, entity, coords, cancelledRef) {
-  sampleTerrainHeight(viewer, coords).then(result => {
-    if (cancelledRef.current || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
-    entity.position = latLngToCartesian(coords, result.ellipsoidHeightMeters);
-    entity.point.heightReference = Cesium.HeightReference.NONE;
-    entity.label.heightReference = Cesium.HeightReference.NONE;
-  });
-}
 
 const ROUTE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 
@@ -266,6 +253,7 @@ function RouteDrawLayer({
   useEffect(() => {
     if (!viewer || !visible) return;
     const cancelledRef = { current: false };
+    const heightLocks = createHeightLockGroup(viewer);
     const entities = [];
     routes.forEach(r => {
       // Second line of defense (belt-and-suspenders with the finish()
@@ -276,7 +264,7 @@ function RouteDrawLayer({
       if (!isValidLine(r.coordinates)) return;
       const routeId = `route-${r.id}`;
       const positions = r.coordinates.map(p => latLngToCartesian(p));
-      entities.push(viewer.entities.add({
+      const underlayEntity = viewer.entities.add({
         id: `${routeId}#underlay`,
         polyline: {
           positions,
@@ -285,8 +273,8 @@ function RouteDrawLayer({
            zIndex: DRAWING_Z_INDEX.routeUnderlay,
            material: ROUTE_COLOR.withAlpha(0.42),
         },
-      }));
-      entities.push(viewer.entities.add({
+      });
+      const lineEntity = viewer.entities.add({
         id: routeId,
         polyline: {
           positions,
@@ -295,7 +283,7 @@ function RouteDrawLayer({
            zIndex: DRAWING_Z_INDEX.routeLine,
            material: dashedLineMaterial(ROUTE_COLOR, 0.78),
         },
-      }));
+      });
       // Invisible, much wider companion line classifying back to the same
       // route (see cesiumInteraction.js#classifyEntityId's "#" note — Cesium
       // requires unique ids, so this can't be literally `routeId`) — the
@@ -304,7 +292,7 @@ function RouteDrawLayer({
       // without changing how the route looks. Cesium's pick pass rasterizes
       // geometry regardless of alpha, so a fully transparent line is still
       // clickable at its own width ("clicking a route is kinda difficult").
-      entities.push(viewer.entities.add({
+      const hitEntity = viewer.entities.add({
         id: `${routeId}#hit`,
         polyline: {
           positions,
@@ -313,16 +301,16 @@ function RouteDrawLayer({
            zIndex: DRAWING_Z_INDEX.hitTarget,
            material: Cesium.Color.WHITE.withAlpha(0.01),
         },
-      }));
+      });
+      entities.push(underlayEntity, lineEntity, hitEntity);
       // Numbered vertex markers also classify back to the route — they're a
       // much bigger, easier target than the line itself, so clicking one
       // should select the route just as reliably as clicking the line does.
       // A saved waypoint never moves on its own, so lock it to the real
       // sampled terrain height once known instead of leaving it on
-      // CLAMP_TO_GROUND forever — see TargetLayer.jsx/AirportLayer.jsx's
-      // identical fix for why continuous re-clamping visibly drifts during
-      // a zoom (re-samples whatever terrain LOD happens to be loaded that
-      // frame).
+      // CLAMP_TO_GROUND forever — see terrainSampling.js#lockPointToSampledHeight
+      // for why continuous re-clamping visibly drifts from the (permanently
+      // clamped, terrain-following) line during a zoom.
       r.coordinates.forEach((p, i) => {
         const vertexEntity = viewer.entities.add(
           numberedPoint(groundPointPosition(viewer, p), i, {
@@ -332,11 +320,13 @@ function RouteDrawLayer({
           })
         );
         entities.push(vertexEntity);
-        lockVertexToSampledHeight(viewer, vertexEntity, p, cancelledRef);
+        lockPointToSampledHeight(viewer, vertexEntity, p, cancelledRef);
+        heightLocks.track(vertexEntity, p);
       });
     });
     return () => {
       cancelledRef.current = true;
+      heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
   }, [viewer, routes, visible]);

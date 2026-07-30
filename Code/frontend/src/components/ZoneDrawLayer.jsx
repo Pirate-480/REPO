@@ -23,7 +23,7 @@ import {
 import { formatDatumAltitude } from "../engine/formatters.js";
 import { centroid } from "../engine/geometry.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
-import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import { INTERACTION_CONFIG } from "../config/index.js";
@@ -226,6 +226,8 @@ function ZoneDrawLayer({
   // guard prevents invalid geometry from reaching Cesium.
   useEffect(() => {
     if (!viewer || !visible) return;
+    const cancelledRef = { current: false };
+    const heightLocks = createHeightLockGroup(viewer);
     const validZones = zones.filter(z => drawingAreaIsValid(z.coordinates, geometryMode, enforceBoundaryRules));
 
     // Warn only when a Geometry Mode/Boundary Rules change is what caused a
@@ -286,7 +288,7 @@ function ZoneDrawLayer({
       if (visiblePath.length >= 2) {
         const boundaryPath = visiblePath.length >= 3 ? [...visiblePath, visiblePath[0]] : visiblePath;
         const positions = boundaryPath.map(p => latLngToCartesian(p));
-        borderEntities.push(viewer.entities.add({
+        const underlayEntity = viewer.entities.add({
           id: `zone-${z.id}#border-underlay`,
           polyline: {
             positions,
@@ -295,8 +297,8 @@ function ZoneDrawLayer({
             zIndex: DRAWING_Z_INDEX.zoneBorderUnderlay,
             material: Cesium.Color.BLACK.withAlpha(0.72),
           },
-        }));
-        borderEntities.push(viewer.entities.add({
+        });
+        const borderEntity = viewer.entities.add({
           id: `zone-${z.id}#border`,
           polyline: {
             positions,
@@ -307,22 +309,38 @@ function ZoneDrawLayer({
               ? dashedLineMaterial(color, 0.98)
               : solidLineMaterial(color, 0.98),
           },
-        }));
+        });
+        borderEntities.push(underlayEntity, borderEntity);
       }
-      const fallbackVertices = isValid ? [] : visiblePath.map((coordinate, index) => viewer.entities.add({
-        id: `zone-${z.id}#warning-v${index}`,
-        position: groundPointPosition(viewer, coordinate),
-        point: drawingPointStyle({
-          color,
-          fillColor: Cesium.Color.BLACK.withAlpha(0.5),
-          outlineColor: color,
-          outlineWidth: 2,
-          size: "endpoint",
-        }),
-      }));
+      // Locked to the same real sampled terrain height as every other
+      // persisted vertex/handle (see terrainSampling.js#lockPointToSampledHeight)
+      // instead of the live current-render-LOD height groundPointPosition
+      // gives it at creation — otherwise this warning dot slowly drifts away
+      // from the (permanently clamped, terrain-following) border above it as
+      // the operator zooms in.
+      const fallbackVertices = isValid ? [] : visiblePath.map((coordinate, index) => {
+        const entity = viewer.entities.add({
+          id: `zone-${z.id}#warning-v${index}`,
+          position: groundPointPosition(viewer, coordinate),
+          point: drawingPointStyle({
+            color,
+            fillColor: Cesium.Color.BLACK.withAlpha(0.5),
+            outlineColor: color,
+            outlineWidth: 2,
+            size: "endpoint",
+          }),
+        });
+        lockPointToSampledHeight(viewer, entity, coordinate, cancelledRef);
+        heightLocks.track(entity, coordinate);
+        return entity;
+      });
       return [...fills, ...borderEntities, ...fallbackVertices];
     });
-    return () => removeCesiumEntities(viewer, entities);
+    return () => {
+      cancelledRef.current = true;
+      heightLocks.dispose();
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, zones, visible, geometryMode, enforceBoundaryRules]);
 
   // Devam eden çizim önizlemesi — rubber-band çizgi + canlı imleç noktası.

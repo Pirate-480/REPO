@@ -34,20 +34,23 @@ vi.mock("cesium", () => {
   };
 });
 
+const classifyEntityId = vi.fn(() => null);
 vi.mock("../engine/cesiumInteraction.js", () => ({
   pickGroundLatLng: vi.fn(() => [39, 35]),
-  classifyEntityId: vi.fn(() => null),
+  classifyEntityId: (...args) => classifyEntityId(...args),
   pixelDistance: vi.fn(() => Infinity),
 }));
 
 import * as Cesium from "cesium";
 import { usePointerActions } from "./usePointerActions.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 
 function makeViewer() {
   return {
     scene: {
       canvas: { addEventListener: vi.fn(), removeEventListener: vi.fn() },
       drillPick: vi.fn(() => []),
+      pick: vi.fn(() => null),
     },
   };
 }
@@ -61,6 +64,7 @@ function mount(viewer, overrides = {}) {
     onOpenContextMenuRef: { current: vi.fn() },
     onTargetHoverRef: { current: vi.fn() },
     onMarkerHoverRef: { current: vi.fn() },
+    onShapeHoverRef: { current: vi.fn() },
   };
   const setGcsClass = vi.fn();
   const { unmount } = renderHook(() => usePointerActions({
@@ -74,6 +78,7 @@ const DOUBLE_CLICK_MS = 350;
 
 beforeEach(() => {
   Cesium.ScreenSpaceEventHandler.instances.length = 0;
+  classifyEntityId.mockReset().mockReturnValue(null);
   vi.useFakeTimers();
 });
 
@@ -128,5 +133,70 @@ describe("usePointerActions middle-button gesture classifier", () => {
 
     expect(onOpenContextMenuRef.current).toHaveBeenCalledWith({ x: 202, y: 201 }, [39, 35]);
     expect(onTargetRef.current).not.toHaveBeenCalled();
+  });
+});
+
+describe("usePointerActions shape hover (GoToPointButton discoverability without selection)", () => {
+  // The hook's own hoverPickThrottleMs would otherwise collapse two hover
+  // picks issued close together in real time (every act() call in this
+  // synchronous test body happens within microseconds of the last) — and
+  // vitest's default fake timers freeze performance.now() at a fixed value
+  // rather than advancing it, so even a SINGLE call would be misread as
+  // "just ran" and throttled away. A monotonically-increasing spy sidesteps
+  // both problems without depending on real wall-clock gaps.
+  let now;
+  beforeEach(() => {
+    now = 0;
+    vi.spyOn(performance, "now").mockImplementation(() => (now += INTERACTION_CONFIG.hoverPickThrottleMs + 1));
+  });
+
+  it("reports hover over a zone/route/measurement entity resolved via classifyEntityId", () => {
+    const viewer = makeViewer();
+    const entity = Object.assign(new Cesium.Entity(), { id: "zone-abc#border" });
+    viewer.scene.pick.mockReturnValue({ id: entity });
+    classifyEntityId.mockReturnValue({ kind: "zone", rawId: "abc" });
+    const { handler, onShapeHoverRef } = mount(viewer);
+
+    act(() => {
+      handler.actions.get("MOUSE_MOVE")({ endPosition: { x: 50, y: 50 } });
+    });
+
+    expect(onShapeHoverRef.current).toHaveBeenCalledWith({ kind: "zone", rawId: "abc" });
+  });
+
+  it("clears shape hover when the cursor moves off any recognized entity", () => {
+    const viewer = makeViewer();
+    const entity = Object.assign(new Cesium.Entity(), { id: "route-1" });
+    viewer.scene.pick.mockReturnValueOnce({ id: entity });
+    classifyEntityId.mockReturnValueOnce({ kind: "route", rawId: "1" });
+    const { handler, onShapeHoverRef } = mount(viewer);
+
+    act(() => {
+      handler.actions.get("MOUSE_MOVE")({ endPosition: { x: 50, y: 50 } });
+    });
+    expect(onShapeHoverRef.current).toHaveBeenLastCalledWith({ kind: "route", rawId: "1" });
+
+    viewer.scene.pick.mockReturnValue(null);
+    act(() => {
+      handler.actions.get("MOUSE_MOVE")({ endPosition: { x: 400, y: 400 } });
+    });
+    expect(onShapeHoverRef.current).toHaveBeenLastCalledWith(null);
+  });
+
+  it("ignores aircraft/GCS entity kinds classifyEntityId resolves but shape hover doesn't handle", () => {
+    const viewer = makeViewer();
+    const entity = Object.assign(new Cesium.Entity(), { id: "gcs-1" });
+    viewer.scene.pick.mockReturnValue({ id: entity });
+    classifyEntityId.mockReturnValue({ kind: "gcs", rawId: "1" });
+    const { handler, onShapeHoverRef } = mount(viewer);
+
+    act(() => {
+      handler.actions.get("MOUSE_MOVE")({ endPosition: { x: 50, y: 50 } });
+    });
+
+    // "gcs" isn't a shape kind this hover pass handles, so the resolved
+    // hoveredShape stays null — same as the un-hovered starting state, so
+    // the callback (only fired on a CHANGE) is never even invoked.
+    expect(onShapeHoverRef.current).not.toHaveBeenCalled();
   });
 });

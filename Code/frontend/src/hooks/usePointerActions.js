@@ -29,7 +29,8 @@ const TARGET_HOVER_MARGIN_PX = INTERACTION_CONFIG.targetHoverMarginPx;
 
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
-  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, targets = [], markers = [], setGcsClass,
+  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
+  targets = [], markers = [], setGcsClass,
   editHandleActivityRef = null, pinpointActiveRef = null,
 }) {
   const targetsRef = useRef(targets);
@@ -52,6 +53,7 @@ export function usePointerActions({
     let lastHoverPickAt = 0;
     let lastHoveredTargetId = null;
     let lastHoveredMarkerId = null;
+    let lastHoveredShapeKey = null;
 
     const clearPendingSingleClick = () => {
       if (!singleClickTimer) return;
@@ -184,6 +186,26 @@ export function usePointerActions({
         lastHoveredMarkerId = hoveredMarkerId;
         onMarkerHoverRef?.current?.(hoveredMarkerId);
       }
+
+      // Route/zone/measurement GoTo discoverability without first selecting
+      // the shape — see components/GoToPointButton.jsx and MapWindow.jsx's
+      // hoveredShape wiring. Skipped entirely when a target/marker already
+      // matched above (their distance-based hit margin is generous and takes
+      // visual priority over a shape's own hit-line at the same pixel).
+      // scene.pick already resolves to each shape's dedicated wide invisible
+      // "#hit" companion line (see ZoneDrawLayer/RouteDrawLayer/MeasureLayer),
+      // the same pick path clicking to select already relies on.
+      let hoveredShape = null;
+      if (hoveredTargetId == null && hoveredMarkerId == null) {
+        const picked = viewer.scene.pick(event.endPosition);
+        const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
+        if (hit && (hit.kind === "zone" || hit.kind === "route" || hit.kind === "measurement")) hoveredShape = hit;
+      }
+      const shapeKey = hoveredShape ? `${hoveredShape.kind}:${hoveredShape.rawId}` : null;
+      if (shapeKey !== lastHoveredShapeKey) {
+        lastHoveredShapeKey = shapeKey;
+        onShapeHoverRef?.current?.(hoveredShape);
+      }
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
     screenSpaceHandler.setInputAction((event) => {
@@ -200,6 +222,7 @@ export function usePointerActions({
       resetPan();
       onTargetHoverRef.current(null);
       onMarkerHoverRef?.current?.(null);
+      onShapeHoverRef?.current?.(null);
     };
   }, [viewer, setGcsClass]);
 }

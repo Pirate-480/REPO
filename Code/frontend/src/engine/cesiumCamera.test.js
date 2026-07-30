@@ -52,6 +52,7 @@ function makeViewer(overrides = {}) {
       position: new Cesium.Cartesian3(1, 2, 3),
       positionWC: new Cesium.Cartesian3(0, 0, 10000),
       heading: 0.25,
+      frustum: { fovy: Math.PI / 3, aspectRatio: 800 / 600 },
       ...overrides.camera,
     },
     scene: {
@@ -118,14 +119,31 @@ describe("focusCameraOnGeometry", () => {
     expect(viewer.camera.flyToBoundingSphere).not.toHaveBeenCalled();
   });
 
-  it("flies to a bounding sphere for genuinely distinct points", () => {
+  it("flies to a bounding sphere for genuinely distinct points, fit to the camera's actual FOV/aspect", () => {
     const viewer = makeViewer();
     focusCameraOnGeometry(viewer, [[39, 35], [40, 36]]);
     expect(viewer.camera.lookAtTransform).toHaveBeenCalledWith("IDENTITY_TRANSFORM");
     expect(viewer.camera.flyToBoundingSphere).toHaveBeenCalledTimes(1);
     const [bounds, options] = viewer.camera.flyToBoundingSphere.mock.calls[0];
     expect(bounds.radius).toBe(1000);
-    expect(options.offset.range).toBe(3200); // max(1200, radius * 3.2)
+    // Replicates Cesium's own flyToBoundingSphere auto-fit formula (radius /
+    // tan(half-fovy), widened for aspect ratio) with the module's padding
+    // factor on top — see cesiumCamera.js#focusCameraOnGeometry.
+    const tanPhi = Math.tan(viewer.camera.frustum.fovy / 2);
+    const tanTheta = viewer.camera.frustum.aspectRatio * tanPhi;
+    const expectedRange = Math.max(1000 / tanTheta, 1000 / tanPhi) * 1.25;
+    expect(options.offset.range).toBeCloseTo(expectedRange, 6);
+  });
+
+  it("clamps the fit range to the configured max zoom envelope", () => {
+    // An extremely narrow FOV would compute a fit range far past the
+    // configured ceiling without this clamp (a manually-supplied
+    // offset.range bypasses Cesium's own internal clamp, done here instead).
+    const viewer = makeViewer({ camera: { frustum: { fovy: 0.0001, aspectRatio: 800 / 600 } } });
+    focusCameraOnGeometry(viewer, [[39, 35], [40, 36]]);
+    expect(viewer.camera.flyToBoundingSphere).toHaveBeenCalledTimes(1);
+    const [, options] = viewer.camera.flyToBoundingSphere.mock.calls[0];
+    expect(options.offset.range).toBe(15_000_000); // CAMERA_CONFIG.maximumZoomDistanceMeters
   });
 
   it("falls back to a point focus for a degenerate (zero-radius) sphere", () => {

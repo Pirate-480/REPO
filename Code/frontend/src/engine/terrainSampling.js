@@ -3,6 +3,7 @@ import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { ellipsoidToOperatorMslMeters } from "./verticalDatum.js";
 import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
 import { MAP_CONFIG } from "../config/index.js";
+import { groundRenderHeightMeters, latLngToCartesian } from "./cesiumInteraction.js";
 
 const DEFAULT_SAMPLE_LEVEL = Math.max(
   0,
@@ -260,4 +261,83 @@ export function clearTerrainSampler(viewer) {
   const sampler = provider ? samplers.get(provider) : null;
   sampler?.clear();
   if (provider) samplers.delete(provider);
+}
+
+// Persisted route/zone/measurement polylines stay on clampToGround: true
+// PERMANENTLY (GroundPolylinePrimitive tessellates against the actual loaded
+// terrain mesh along the WHOLE segment, not just its two endpoints) — that is
+// what makes a border/route leg correctly follow a ridge between two
+// vertices instead of cutting a straight chord through a mountain. Do not
+// "fix" line/point mismatch by disabling clampToGround on the line; fix it
+// by making the POINT converge to the line instead (see
+// lockPointToSampledHeight below).
+//
+// A vertex/handle point marker is a single PointGraphics primitive, not a
+// terrain-following mesh — it has no equivalent "drape along a segment"
+// concern, and Cesium's own HeightReference.CLAMP_TO_GROUND on a point
+// converts it into a continuously-reclamped billboard that visibly lags and
+// loses its pick target during camera motion (see cesiumInteraction.js
+// #groundPointPosition's comment). So a saved vertex is instead locked ONCE
+// to an explicit, stable height sampled from the real terrain — every
+// interactive point (draft vertex, saved vertex, edit handle) on the SAME
+// drawing must call this with the SAME coordinate so they all land on
+// identical height, matching where the clamped line renders at that vertex.
+export function lockPointToSampledHeight(viewer, entity, coordinate, cancelledRef) {
+  if (!entity) return;
+  sampleTerrainHeight(viewer, coordinate).then(result => {
+    if (cancelledRef.current || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
+    entity.position = latLngToCartesian(coordinate, result.ellipsoidHeightMeters);
+    if (entity.point) entity.point.heightReference = Cesium.HeightReference.NONE;
+    if (entity.label) entity.label.heightReference = Cesium.HeightReference.NONE;
+  });
+}
+
+// sampleTerrainHeight above always samples at ONE FIXED mesh level (see
+// DEFAULT_SAMPLE_LEVEL) — deterministic and reliable even before any terrain
+// tile is loaded/rendered, which is exactly why lockPointToSampledHeight uses
+// it for a point's very first lock. But a fixed level does NOT track the
+// terrain LOD Cesium is CURRENTLY rendering — clampToGround (see the comment
+// above lockPointToSampledHeight) keeps refining as the operator zooms in and
+// finer tiles load, so on real (non-flat) terrain a fixed-level lock can
+// still end up measurably below the line's own current-LOD height at the
+// last couple of zoom-in steps, most visible where a vertex sits mid-slope
+// (reported: "small shifting for points and edges" at extreme zoom).
+// groundRenderHeightMeters (globe.getHeight) reads height from whatever tile
+// is ACTUALLY loaded/rendered right now — the exact same query clampToGround
+// itself is built on — so re-applying it once the camera SETTLES (moveEnd,
+// not every frame) converges the point onto whatever the line is showing at
+// that moment, without reintroducing the original per-frame reclamp/lag
+// problem (that was specifically about reclamping DURING active camera
+// motion, every rendered frame; this only ever fires once motion has
+// already stopped).
+function relockPointToRenderedHeight(viewer, entity, coordinate) {
+  if (!entity) return;
+  const height = groundRenderHeightMeters(viewer, coordinate);
+  if (height == null) return; // this tile isn't loaded yet — keep the last known-good height
+  entity.position = latLngToCartesian(coordinate, height);
+  if (entity.point) entity.point.heightReference = Cesium.HeightReference.NONE;
+  if (entity.label) entity.label.heightReference = Cesium.HeightReference.NONE;
+}
+
+// Batches every persisted vertex/handle point a drawing layer's current
+// render pass creates, so ONE shared camera.moveEnd listener re-syncs all of
+// them together (one listener per render pass, not one per point) — see
+// relockPointToRenderedHeight above for why this needs to keep running after
+// the initial lockPointToSampledHeight call. Usage: call track() for each
+// point right after its own lockPointToSampledHeight call, then dispose()
+// from the effect's own cleanup when the render pass is torn down/rebuilt.
+export function createHeightLockGroup(viewer) {
+  const points = [];
+  const relockAll = () => {
+    points.forEach(({ entity, coordinate }) => relockPointToRenderedHeight(viewer, entity, coordinate));
+  };
+  viewer.camera.moveEnd.addEventListener(relockAll);
+  return {
+    track(entity, coordinate) {
+      points.push({ entity, coordinate });
+    },
+    dispose() {
+      viewer.camera.moveEnd.removeEventListener(relockAll);
+    },
+  };
 }

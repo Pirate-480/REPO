@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { groundPointPosition, pickGroundLatLng, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { groundPointPosition, pickGroundLatLng } from "../engine/cesiumInteraction.js";
 import { drawingAreaIsValid } from "../engine/drawingGeometry.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
-import Icon from "./icons/Icon.jsx";
+import { createHeightLockGroup, lockPointToSampledHeight } from "../engine/terrainSampling.js";
+import GoToPointButton from "./GoToPointButton.jsx";
 import { INTERACTION_CONFIG } from "../config/index.js";
 
 const ROUTE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
@@ -223,6 +224,8 @@ export default function DrawingEditHandlesLayer({
     if (!viewer || viewer.isDestroyed?.()) return;
     const nextIds = new Set(handleDefs.map(d => d.id));
     const map = entitiesByIdRef.current;
+    const cancelledRef = { current: false };
+    const heightLocks = createHeightLockGroup(viewer);
 
     for (const [id, entry] of map) {
       if (!nextIds.has(id)) {
@@ -233,18 +236,34 @@ export default function DrawingEditHandlesLayer({
 
     handleDefs.forEach(def => {
       const existing = map.get(def.id);
+      let entity;
       if (existing) {
-        existing.entity.position = groundPointPosition(viewer, def.coordinate);
+        entity = existing.entity;
+        entity.position = groundPointPosition(viewer, def.coordinate);
       } else {
         const variant = selectedHandleRef.current === def.id ? "dragging"
           : pinpointHandleIdRef.current === def.id ? "pinpoint"
           : "idle";
-        map.set(def.id, {
-          entity: handleEntity(viewer, { ...def, variant }),
-          color: def.color,
-        });
+        entity = handleEntity(viewer, { ...def, variant });
+        map.set(def.id, { entity, color: def.color });
+      }
+      // The handle actively being dragged is driven live, per-mousemove, by
+      // moveHandleVisual below — an async sample resolving mid-drag would
+      // yank it away from the cursor. Every OTHER handle (idle, or just
+      // released) converges to the exact same height its drawing's own
+      // permanently clamped border/route/measurement line renders at, and
+      // KEEPS converging as the operator zooms in further (heightLocks —
+      // see terrainSampling.js#createHeightLockGroup) instead of freezing at
+      // whatever LOD happened to be loaded the moment this handle appeared.
+      if (selectedHandleRef.current !== def.id) {
+        lockPointToSampledHeight(viewer, entity, def.coordinate, cancelledRef);
+        heightLocks.track(entity, def.coordinate);
       }
     });
+    return () => {
+      cancelledRef.current = true;
+      heightLocks.dispose();
+    };
   }, [viewer, handleDefs]);
 
   // Pin-on-map arms a specific vertex ahead of the actual map click (see
@@ -573,7 +592,7 @@ export default function DrawingEditHandlesLayer({
   const goToHandle = handleDefsById.get(hoveredHandleId ?? pinpointHandleId) ?? null;
 
   return (
-    <VertexGoToButton
+    <GoToPointButton
       viewer={viewer}
       handle={goToHandle}
       onGoTo={onGoToPoint}
@@ -582,77 +601,5 @@ export default function DrawingEditHandlesLayer({
       commandUnavailableReason={commandUnavailableReason}
       onCommandPoint={onCommandPoint}
     />
-  );
-}
-
-function VertexGoToButton({
-  viewer,
-  handle,
-  onGoTo,
-  selectedCount,
-  commandEnabled,
-  commandUnavailableReason,
-  onCommandPoint,
-}) {
-  const elRef = useRef(null);
-  const [sending, setSending] = useState(false);
-  const hasSelection = selectedCount > 0;
-
-  useEffect(() => {
-    if (!viewer || !handle || !onGoTo) return;
-    const update = () => {
-      const el = elRef.current;
-      if (!el) return;
-      const win = Cesium.SceneTransforms.worldToWindowCoordinates(
-        viewer.scene,
-        groundPointPosition(viewer, handle.coordinate),
-      );
-      if (!win) {
-        el.style.display = "none";
-        return;
-      }
-      el.style.display = "flex";
-      el.style.left = `${win.x}px`;
-      el.style.top = `${win.y}px`;
-    };
-    viewer.scene.postRender.addEventListener(update);
-    update();
-    return () => safeViewerCleanup(viewer, () => viewer.scene.postRender.removeEventListener(update));
-  }, [viewer, handle, onGoTo]);
-
-  if (!viewer || !handle || !onGoTo) return null;
-
-  const stopMapGesture = (event) => event.stopPropagation();
-  const disabled = hasSelection && (!commandEnabled || !onCommandPoint || sending);
-  const label = hasSelection
-    ? sending ? "Awaiting ACK" : commandEnabled ? `Go to Point (${selectedCount})` : "Command Link Offline"
-    : "Go To";
-  const title = hasSelection
-    ? commandEnabled ? `Send selected aircraft to ${handle.label.toLowerCase()}` : commandUnavailableReason
-    : `Focus the camera on ${handle.label.toLowerCase()}`;
-
-  return (
-    <button
-      ref={elRef}
-      type="button"
-      className="target-goto-btn vertex-goto-btn"
-      onPointerDown={stopMapGesture}
-      onMouseDown={stopMapGesture}
-      onClick={async (event) => {
-        event.stopPropagation();
-        if (disabled) return;
-        if (hasSelection && onCommandPoint) {
-          setSending(true);
-          try { await onCommandPoint(handle.coordinate); }
-          finally { setSending(false); }
-          return;
-        }
-        onGoTo(handle.coordinate);
-      }}
-      disabled={disabled}
-      title={title}
-    >
-      <Icon name={hasSelection ? "plane-send" : "locate"} size={12}/> {label}
-    </button>
   );
 }
