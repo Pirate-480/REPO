@@ -2,6 +2,7 @@
 
 Audit root: `C:\Users\PC_9667\Desktop\suru_cc`  
 Companion report: [mapping-system-architecture-audit.md](mapping-system-architecture-audit.md)  
+Columbus transition: [COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md](COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md)
 Plan status: **NOT EXECUTED**  
 Execution authorization: **not granted by the audit request**
 

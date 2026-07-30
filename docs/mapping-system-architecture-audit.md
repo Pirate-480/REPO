@@ -6,6 +6,8 @@ Checkout: branch `proto-1.0.0`, commit `7a8dde25b47770f401f0aaabac100b9cbb9a1340
 Method: static, read-only source/config/asset/history inspection  
 Runtime verification: **not performed**; the companion [runtime verification plan](mapping-runtime-verification-plan.md) remains unexecuted
 
+Transition planning: [Operational Map Transition Plan: Cesium Columbus View (2.5D)](COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md)
+
 All abbreviated paths beginning with `<repo>` mean the absolute prefix
 `C:\Users\PC_9667\Desktop\suru_cc`.
 
