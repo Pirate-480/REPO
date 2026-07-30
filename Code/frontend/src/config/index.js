@@ -249,6 +249,14 @@ export const INTERACTION_CONFIG = Object.freeze({
 export const CAMERA_CONFIG = Object.freeze({
   tiltRateDegPerSec: 60, // arrow-key camera tilt speed (hooks/useCameraTiltControl.js)
   minimumZoomDistanceMeters: 50, // camera min zoom-in distance to terrain (engine/cesiumProviders.js)
+  // Columbus View's projected map plane has a FINITE extent (unlike the
+  // globe in SCENE3D, which just keeps receding as you zoom out) — with no
+  // ceiling, wheel-zooming out kept going past the plane's edge into empty
+  // space, showing the map "floating" against a black void with all
+  // operational context lost. 15,000 km keeps the whole configured area of
+  // operations (see config/geodesy.js GEODESY_CONFIG.initialView) comfortably
+  // in frame without reaching that edge (engine/cesiumProviders.js).
+  maximumZoomDistanceMeters: 15_000_000,
   defaultCenterRangeMeters: 6000, // default camera "Center" zoom range (components/MapWindow.jsx)
   minCenterRangeMeters: 300, // camera-center zoom range floor
   maxCenterRangeMeters: 400_000, // camera-center zoom range ceiling

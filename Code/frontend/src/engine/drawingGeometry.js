@@ -21,16 +21,32 @@ function pointsMatch(a, b) {
     Math.abs(a[1] - b[1]) <= BOUNDARY_EPSILON;
 }
 
+// A persisted drawing can still reach the client with incomplete geometry
+// (old imports, interrupted sync, or a stricter boundary mode than the one it
+// was created under). Validation must continue to reject that geometry for
+// operational calculations, but the map still needs a safe visual trace for
+// the sidebar record. This helper keeps only finite coordinates and removes
+// adjacent/closing duplicates; callers use it for warning outlines and
+// precision dots, never as a substitute for drawingAreaIsValid().
+export function drawingVisiblePath(points) {
+  if (!Array.isArray(points)) return [];
+  const path = [];
+  for (const point of points) {
+    if (!finiteBoundaryPoint(point)) continue;
+    const next = [point[0], point[1]];
+    const previous = path[path.length - 1];
+    if (!previous || !pointsMatch(previous, next)) path.push(next);
+  }
+  if (path.length > 1 && pointsMatch(path[0], path[path.length - 1])) path.pop();
+  return path;
+}
+
 function renderableBoundary(points) {
   if (!Array.isArray(points)) return [];
-  const boundary = [];
-  for (const point of points) {
-    if (!finiteBoundaryPoint(point)) return [];
-    const next = [point[0], point[1]];
-    const previous = boundary[boundary.length - 1];
-    if (!previous || !pointsMatch(previous, next)) boundary.push(next);
-  }
-  if (boundary.length > 1 && pointsMatch(boundary[0], boundary[boundary.length - 1])) boundary.pop();
+  // Unlike drawingVisiblePath(), validation stays strict: one corrupt point
+  // invalidates the record instead of silently changing its geometry.
+  if (points.some(point => !finiteBoundaryPoint(point))) return [];
+  const boundary = drawingVisiblePath(points);
   const distinct = new Set(boundary.map(([lat, lng]) =>
     `${Math.round(lat / BOUNDARY_EPSILON)}:${Math.round(lng / BOUNDARY_EPSILON)}`
   ));

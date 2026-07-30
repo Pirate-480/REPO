@@ -172,6 +172,19 @@ export function groundRenderHeightMeters(viewer, [lat, lng]) {
   return Number.isFinite(height) ? height : null;
 }
 
+// Interactive ground markers (draft vertices, saved drawing vertices, and
+// edit handles) must use an explicit world position in Columbus View.
+// PointGraphics with CLAMP_TO_GROUND is internally converted into a billboard
+// and continuously re-clamped by Cesium. That globe-era path can lag terrain
+// LOD changes in Columbus View and, more importantly, made the point's pick
+// target disappear with the visual. The click/hover that produced a drawing
+// coordinate normally guarantees the terrain tile is already loaded, so use
+// its synchronous height immediately. The ellipsoid fallback remains visible
+// and pickable because drawing points disable depth testing.
+export function groundPointPosition(viewer, latlng) {
+  return latLngToCartesian(latlng, groundRenderHeightMeters(viewer, latlng) ?? 0);
+}
+
 // [lat,lng] noktasının ekran pikseli — kamera arkasında/görünmezse undefined.
 // height: o noktanın hangi rakımda render edildiği (varsayılan 0 = zemin).
 // Uçaklar için mutlaka aircraftDisplayHeight(ac) geçilmeli — aksi halde

@@ -19,14 +19,38 @@ import * as Cesium from "cesium";
 
 export const CLOSED_EDGE_WIDTH = 2.2;
 export const OPEN_EDGE_WIDTH = 2.5;
-export const DASH_LENGTH = 10;
+export const DASH_LENGTH = 16;
+// HAFF-inspired dash-dot-dot cadence: a precise, repeatable drafting pattern
+// shared by live boundaries, routes, staging zones, and ruler paths.
+export const HAFF_PRECISION_DASH_PATTERN = 0b1111000010001000;
 export const CLOSE_INDICATOR_WIDTH = 2.4;
 export const CLOSE_INDICATOR_COLOR = Cesium.Color.fromCssColorString("#4ade80");
+
+// Cesium batches all constant ground geometry by zIndex. An explicit drawing
+// stack prevents a later-created zone fill from covering an earlier border,
+// route, or ruler measurement when records overlap in Columbus View.
+export const DRAWING_Z_INDEX = Object.freeze({
+  zoneFill: 10,
+  zoneBorderUnderlay: 19,
+  zoneBorder: 20,
+  measurementFill: 30,
+  measurementBorderUnderlay: 39,
+  measurementLine: 40,
+  routeUnderlay: 49,
+  routeLine: 50,
+  hitTarget: 51,
+  liveFill: 60,
+  liveLine: 70,
+});
 
 export function solidLineMaterial(color, alpha = 0.92) {
   return color.withAlpha(alpha);
 }
 
 export function dashedLineMaterial(color, alpha = 0.9, dashLength = DASH_LENGTH) {
-  return new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(alpha), dashLength });
+  return new Cesium.PolylineDashMaterialProperty({
+    color: color.withAlpha(alpha),
+    dashLength,
+    dashPattern: HAFF_PRECISION_DASH_PATTERN,
+  });
 }

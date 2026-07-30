@@ -1,24 +1,18 @@
 import * as Cesium from "cesium";
 
-// "endpoint"/"active"/"hover" used to render 25-40% bigger than a plain
-// "vertex" (10-11px vs 8px) — a real, consistently-reproducible size
-// difference between a shape's first/last/hovering point and its other
-// points, with no zoom or state change involved. Fill color already
-// communicates the same information (white = hover/newest point, colored =
-// placed) without needing a size difference too, so every placed/hovering
-// draw-time point is now one uniform size. "close"/"pulse"/"dragging"/
-// "pinpoint" stay distinct — they mark a transient INTERACTION state (about
-// to merge, actively grabbed, pinpoint-armed), not "which point is this".
+// HAFF-inspired precision dots use a restrained fill, a crisp outline, and a
+// deliberate size hierarchy. Endpoints and active points stay readable while
+// the larger edit states provide a forgiving, unambiguous mouse target.
 const POINT_SIZES = {
-  vertex: 8,
-  endpoint: 8,
-  active: 8,
-  hover: 8,
-  close: 12,
-  handle: 9,
-  dragging: 11,
-  pinpoint: 12,
-  pulse: 12,
+  vertex: 9,
+  endpoint: 11,
+  active: 11,
+  hover: 10,
+  close: 14,
+  handle: 13,
+  dragging: 17,
+  pinpoint: 19,
+  pulse: 15,
 };
 
 export function drawingPointStyle({
@@ -33,7 +27,10 @@ export function drawingPointStyle({
     color: fillColor,
     outlineColor,
     outlineWidth,
-    heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+    // The caller supplies an explicit terrain-height position. NONE keeps
+    // Columbus markers as stable point primitives instead of converting them
+    // to continuously ground-clamped billboards.
+    heightReference: Cesium.HeightReference.NONE,
     disableDepthTestDistance: Number.POSITIVE_INFINITY,
   };
 }

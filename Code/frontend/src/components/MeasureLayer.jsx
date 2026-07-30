@@ -17,12 +17,16 @@ import {
   polylineLengthMeters,
 } from "../engine/geometry.js";
 import { formatDistanceMeters, formatAreaM2, formatDatumAltitude } from "../engine/formatters.js";
-import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
-import { drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid, drawingAreaMeters } from "../engine/drawingGeometry.js";
+import {
+  groundPointPosition, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
+} from "../engine/cesiumInteraction.js";
+import {
+  drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid, drawingAreaMeters, drawingVisiblePath,
+} from "../engine/drawingGeometry.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import {
   CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH, OPEN_EDGE_WIDTH,
-  dashedLineMaterial, solidLineMaterial,
+  DRAWING_Z_INDEX, dashedLineMaterial, solidLineMaterial,
 } from "../engine/drawingLineStyle.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
@@ -72,8 +76,17 @@ export function measurementLabel(m, geometryMode, enforceBoundaryRules) {
 // close enough to the boundary to read as "this labels the radius", but
 // clear of the outline itself.
 function anchorFor(m, geometryMode, enforceBoundaryRules) {
-  if (m.properties.kind === "CIRCLE") return destinationPoint(m.coordinates[0], 0, m.properties.radiusMeters / 2);
-  return m.properties.kind === "AREA" ? drawingAreaAnchor(m.coordinates, geometryMode, enforceBoundaryRules) : centroid(m.coordinates);
+  const visiblePath = drawingVisiblePath(m.coordinates);
+  if (visiblePath.length === 0) return null;
+  if (m.properties.kind === "CIRCLE") {
+    return m.properties.radiusMeters > 0
+      ? destinationPoint(visiblePath[0], 0, m.properties.radiusMeters / 2)
+      : visiblePath[0];
+  }
+  return m.properties.kind === "AREA" &&
+    drawingAreaIsValid(m.coordinates, geometryMode, enforceBoundaryRules)
+    ? drawingAreaAnchor(m.coordinates, geometryMode, enforceBoundaryRules)
+    : centroid(visiblePath);
 }
 
 // A CIRCLE ruler measurement used to render as a native Cesium `ellipse`
@@ -91,14 +104,30 @@ function anchorFor(m, geometryMode, enforceBoundaryRules) {
 function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, id) {
   const ring = circlePolygon(center, radiusMeters);
   const entities = [];
+  const fillZIndex = id ? DRAWING_Z_INDEX.measurementFill : DRAWING_Z_INDEX.liveFill;
+  const lineZIndex = id ? DRAWING_Z_INDEX.measurementLine : DRAWING_Z_INDEX.liveLine;
+  const underlayZIndex = id
+    ? DRAWING_Z_INDEX.measurementBorderUnderlay
+    : DRAWING_Z_INDEX.liveLine - 1;
   entities.push(viewer.entities.add({
     id: id ? `${id}#fill` : undefined,
     polygon: {
       hierarchy: new Cesium.PolygonHierarchy(ring.map(p => latLngToCartesian(p))),
       classificationType: Cesium.ClassificationType.BOTH,
       arcType: Cesium.ArcType.GEODESIC,
+      zIndex: fillZIndex,
       material: MEASURE_COLOR.withAlpha(0.1),
       outline: false,
+    },
+  }));
+  entities.push(viewer.entities.add({
+    id: id ? `${id}#border-underlay` : undefined,
+    polyline: {
+      positions: [...ring, ring[0]].map(p => latLngToCartesian(p)),
+      width: CLOSED_EDGE_WIDTH + 2,
+      clampToGround: true,
+      zIndex: underlayZIndex,
+      material: Cesium.Color.BLACK.withAlpha(0.72),
     },
   }));
   entities.push(viewer.entities.add({
@@ -107,6 +136,7 @@ function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, i
       positions: [...ring, ring[0]].map(p => latLngToCartesian(p)),
       width: CLOSED_EDGE_WIDTH,
       clampToGround: true,
+      zIndex: lineZIndex,
       material: solidLineMaterial(MEASURE_COLOR, 0.85),
     },
   }));
@@ -116,6 +146,7 @@ function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, i
       positions: [center, edgePoint].map(p => latLngToCartesian(p)),
       width: 1.4,
       clampToGround: true,
+      zIndex: lineZIndex,
       material: dashedLineMaterial(MEASURE_COLOR, 0.8, 6),
     },
   }));
@@ -126,7 +157,7 @@ function measurementVertexEntity(viewer, coordinate, index, count, emphasizeEndp
   const isEndpoint = emphasizeEndpoint && (index === 0 || index === count - 1);
   return viewer.entities.add({
     id,
-    position: latLngToCartesian(coordinate),
+    position: groundPointPosition(viewer, coordinate),
     point: drawingPointStyle({
       color: MEASURE_COLOR,
       fillColor: isEndpoint ? Cesium.Color.WHITE.withAlpha(0.9) : MEASURE_COLOR.withAlpha(0.82),
@@ -386,15 +417,19 @@ function MeasureLayer({
       if (newlyHidden.length > 0) {
         const names = newlyHidden.map(m => m.id.replace("measurement-", "MEASURE-")).join(", ");
         onInvalidRef.current(
-          `${newlyHidden.length} area measurement${newlyHidden.length > 1 ? "s" : ""} (${names}) ${newlyHidden.length > 1 ? "are" : "is"} hidden under the new Geometry Mode/Boundary Rules setting — its boundary self-intersects, which this setting doesn't allow. Switch the setting back to see it.`,
+          `${newlyHidden.length} area measurement${newlyHidden.length > 1 ? "s" : ""} (${names}) ${newlyHidden.length > 1 ? "are" : "is"} no longer fillable under the new Geometry Mode/Boundary Rules setting. ${newlyHidden.length > 1 ? "They remain" : "It remains"} visible as a warning outline and precision dots; switch the setting back to restore the fill.`,
         );
       }
     }
     previousValidAreaIdsRef.current = validAreaIds;
     previousModeKeyRef.current = modeKey;
 
-    const entities = measurements.flatMap(m => addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules));
-    return () => removeCesiumEntities(viewer, entities);
+    const cancelledRef = { current: false };
+    const entities = measurements.flatMap(m => addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, cancelledRef));
+    return () => {
+      cancelledRef.current = true;
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, measurements, visible, geometryMode, enforceBoundaryRules]);
 
   // The rubber-band "line so far + live cursor" point list — shared by the
@@ -436,9 +471,10 @@ function MeasureLayer({
             // AREA is a closed boundary (matches its finished solid border's
             // width once placed); LINEAR is an open path (matches Route's
             // width, live and finished alike — no width jump on finish).
-            width: mode === "AREA" ? CLOSED_EDGE_WIDTH : OPEN_EDGE_WIDTH,
-            clampToGround: true,
-            material: dashedLineMaterial(MEASURE_COLOR, 0.92),
+             width: mode === "AREA" ? CLOSED_EDGE_WIDTH : OPEN_EDGE_WIDTH,
+             clampToGround: true,
+             zIndex: DRAWING_Z_INDEX.liveLine,
+             material: dashedLineMaterial(MEASURE_COLOR, 0.92),
           },
         }));
       }
@@ -446,9 +482,10 @@ function MeasureLayer({
         entities.push(viewer.entities.add({
           polyline: {
             positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
-            width: CLOSE_INDICATOR_WIDTH,
-            clampToGround: true,
-            material: CLOSE_INDICATOR_COLOR,
+             width: CLOSE_INDICATOR_WIDTH,
+             clampToGround: true,
+             zIndex: DRAWING_Z_INDEX.liveLine,
+             material: CLOSE_INDICATOR_COLOR,
           },
         }));
       }
@@ -458,7 +495,7 @@ function MeasureLayer({
     } else {
       if (points.length === 1) {
         entities.push(viewer.entities.add({
-          position: latLngToCartesian(points[0]),
+          position: groundPointPosition(viewer, points[0]),
           point: drawingPointStyle({
             color: MEASURE_COLOR,
             fillColor: Cesium.Color.WHITE.withAlpha(0.9),
@@ -494,7 +531,7 @@ function MeasureLayer({
   useEffect(() => {
     if (!viewer || !active || mode === "CIRCLE" || points.length === 0) return;
     const entities = points.map((p, i) => viewer.entities.add({
-      position: latLngToCartesian(p),
+      position: groundPointPosition(viewer, p),
       point: drawingPointStyle({
         color: MEASURE_COLOR,
         fillColor: i === 0 && nearClose
@@ -540,10 +577,11 @@ function MeasureLayer({
     const frame = requestAnimationFrame(() => {
       entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
         polygon: {
-          hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
-          classificationType: Cesium.ClassificationType.BOTH,
-          arcType: Cesium.ArcType.GEODESIC,
-          material: MEASURE_COLOR.withAlpha(0.16),
+           hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+           classificationType: Cesium.ClassificationType.BOTH,
+           arcType: Cesium.ArcType.GEODESIC,
+           zIndex: DRAWING_Z_INDEX.liveFill,
+           material: MEASURE_COLOR.withAlpha(0.16),
           outline: false,
         },
       }));
@@ -560,7 +598,7 @@ function MeasureLayer({
     if (!viewer || !active || mode !== "AREA" || !nearClose || !points[0]) return undefined;
     const startedAt = performance.now();
     const indicator = viewer.entities.add({
-      position: latLngToCartesian(points[0]),
+      position: groundPointPosition(viewer, points[0]),
       point: {
         ...drawingPointStyle({
           color: CLOSE_INDICATOR_COLOR,
@@ -575,9 +613,15 @@ function MeasureLayer({
     });
     return () => removeCesiumEntities(viewer, [indicator]);
   }, [viewer, active, mode, nearClose, points, geometryMode]);
-  const labelItems = visible && showLabels ? measurements.map(m => ({
-    id: m.id, anchor: anchorFor(m, geometryMode, enforceBoundaryRules), label: measurementLabel(m, geometryMode, enforceBoundaryRules), className: "cesium-measure-label",
-  })) : [];
+  const labelItems = visible && showLabels ? measurements.flatMap(m => {
+    const anchor = anchorFor(m, geometryMode, enforceBoundaryRules);
+    return anchor ? [{
+      id: m.id,
+      anchor,
+      label: measurementLabel(m, geometryMode, enforceBoundaryRules),
+      className: "cesium-measure-label",
+    }] : [];
+  }) : [];
 
   // Canlı (henüz kaydedilmemiş) ölçüm etiketi — imleç son noktaya bağlı
   // olarak mesafe/alan/yarıçapı ANLIK gösterir.
@@ -674,57 +718,110 @@ function MeasureLayer({
 // below are internal helpers, not memoized separately.
 export default memo(MeasureLayer);
 
-function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules) {
-  const { kind } = m.properties;
+// A saved measurement's vertices never move on their own, so lock each one
+// to the real sampled terrain height once known instead of leaving it on
+// CLAMP_TO_GROUND forever — see TargetLayer.jsx/AirportLayer.jsx's identical
+// fix for why continuous re-clamping visibly drifts during a zoom (re-samples
+// whatever terrain LOD happens to be loaded that frame). `vertexEntities` and
+// `coordinates` must be the same length and in the same order.
+function lockMeasurementVerticesToSampledHeight(viewer, vertexEntities, coordinates, cancelledRef) {
+  vertexEntities.forEach((entity, index) => {
+    sampleTerrainHeight(viewer, coordinates[index]).then(result => {
+      if (cancelledRef.current || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
+      entity.position = latLngToCartesian(coordinates[index], result.ellipsoidHeightMeters);
+      entity.point.heightReference = Cesium.HeightReference.NONE;
+    });
+  });
+}
+
+function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, cancelledRef) {
+  const kind = m.properties?.kind;
   const id = `measurement-${m.id}`;
-  // height:0 yerine CLAMP_TO_GROUND — bkz. ZoneDrawLayer.jsx'in aynı konudaki
-  // ayrıntılı yorumu: gerçek arazi verisi + depthTestAgainstTerrain açıkken
-  // height:0'da kalan bir dolgu, arazinin gerçek yüksekliği 0'ın üstünde
-  // olduğu HER yerde derinlik testiyle tamamen gizleniyordu.
+  const visiblePath = drawingVisiblePath(m.coordinates);
+  const markerCoordinates = kind === "CIRCLE" ? visiblePath.slice(0, 1) : visiblePath;
+  const vertices = measurementVertexEntities(
+    viewer, markerCoordinates, kind !== "AREA", id, geometryMode,
+  );
+  lockMeasurementVerticesToSampledHeight(viewer, vertices, markerCoordinates, cancelledRef);
+
+  // Operational validity and visual presence are intentionally separate.
+  // Invalid/incomplete records never become filled/usable geometry, but any
+  // finite coordinates still get a safe warning path and HAFF precision dots
+  // so a sidebar record cannot silently disappear from the map.
   if (kind === "AREA") {
-    if (!hasValidRing(m.coordinates, geometryMode, enforceBoundaryRules)) return [];
-    const polygons = drawingAreaFaces(m.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
+    const isValid = hasValidRing(m.coordinates, geometryMode, enforceBoundaryRules);
+    const polygons = isValid ? drawingAreaFaces(m.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
       id: `${id}#face${faceIndex}`,
       polygon: {
         hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
         classificationType: Cesium.ClassificationType.BOTH,
         arcType: Cesium.ArcType.GEODESIC,
+        zIndex: DRAWING_Z_INDEX.measurementFill,
         material: MEASURE_COLOR.withAlpha(0.16),
         outline: false,
       },
-    }));
-    const positions = [...m.coordinates, m.coordinates[0]].map(p => latLngToCartesian(p));
+    })) : [];
+    if (visiblePath.length < 2) return [...polygons, ...vertices];
+    const boundaryPath = visiblePath.length >= 3 ? [...visiblePath, visiblePath[0]] : visiblePath;
+    const positions = boundaryPath.map(p => latLngToCartesian(p));
+    const underlay = viewer.entities.add({
+      id: `${id}#border-underlay`,
+      polyline: {
+        positions,
+        width: CLOSED_EDGE_WIDTH + 2,
+        clampToGround: true,
+        zIndex: DRAWING_Z_INDEX.measurementBorderUnderlay,
+        material: Cesium.Color.BLACK.withAlpha(0.72),
+      },
+    });
     const border = viewer.entities.add({
       id: `${id}#border`,
       polyline: {
         positions,
         width: CLOSED_EDGE_WIDTH,
         clampToGround: true,
-        material: solidLineMaterial(MEASURE_COLOR),
+        zIndex: DRAWING_Z_INDEX.measurementLine,
+        material: isValid
+          ? solidLineMaterial(MEASURE_COLOR, 0.98)
+          : dashedLineMaterial(MEASURE_COLOR, 0.98),
       },
     });
-    return [...polygons, border, ...measurementVertexEntities(viewer, m.coordinates, false, id, geometryMode)];
+    return [...polygons, underlay, border, ...vertices];
   }
   if (kind === "CIRCLE") {
-    if (!(m.properties.radiusMeters > 0)) return [];
-    const center = m.coordinates[0];
+    const center = visiblePath[0];
+    if (!center) return [];
+    const centerVertex = vertices[0];
+    if (!(m.properties.radiusMeters > 0)) return centerVertex ? [centerVertex] : [];
     const edgePoint = destinationPoint(center, 0, m.properties.radiusMeters);
     return [
       ...circleEntities(viewer, center, edgePoint, m.properties.radiusMeters, geometryMode, id),
-      measurementVertexEntity(viewer, center, 0, 1, true, `${id}#v0`, geometryMode),
+      centerVertex,
     ];
   }
-  if (!isValidLine(m.coordinates)) return [];
+  if (visiblePath.length < 2) return vertices;
+  const isValid = isValidLine(m.coordinates);
   // Finished linear measurements keep the same amber tactical language as the
   // live preview, with permanent vertex anchors for start/end/intermediate points.
-  const positions = m.coordinates.map(p => latLngToCartesian(p));
+  const positions = visiblePath.map(p => latLngToCartesian(p));
+  const underlay = viewer.entities.add({
+    id: `${id}#underlay`,
+    polyline: {
+      positions,
+      width: OPEN_EDGE_WIDTH + 2,
+      clampToGround: true,
+      zIndex: DRAWING_Z_INDEX.measurementBorderUnderlay,
+      material: Cesium.Color.BLACK.withAlpha(0.72),
+    },
+  });
   const line = viewer.entities.add({
     id,
     polyline: {
       positions,
       width: OPEN_EDGE_WIDTH,
       clampToGround: true,
-      material: dashedLineMaterial(MEASURE_COLOR, 0.9),
+      zIndex: DRAWING_Z_INDEX.measurementLine,
+      material: dashedLineMaterial(MEASURE_COLOR, isValid ? 0.98 : 0.82),
     },
   });
   // Invisible wide companion line, classifying back to the same measurement
@@ -733,7 +830,13 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules) {
   // click" problem.
   const hitLine = viewer.entities.add({
     id: `${id}#hit`,
-    polyline: { positions, width: 22, clampToGround: true, material: Cesium.Color.WHITE.withAlpha(0.01) },
+    polyline: {
+      positions,
+      width: 22,
+      clampToGround: true,
+      zIndex: DRAWING_Z_INDEX.hitTarget,
+      material: Cesium.Color.WHITE.withAlpha(0.01),
+    },
   });
-  return [line, hitLine, ...measurementVertexEntities(viewer, m.coordinates, true, id, geometryMode)];
+  return [underlay, line, hitLine, ...vertices];
 }

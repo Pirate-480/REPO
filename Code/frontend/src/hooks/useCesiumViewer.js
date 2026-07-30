@@ -9,6 +9,7 @@ import * as Cesium from "cesium";
 import { GEODESY_CONFIG } from "../config/geodesy.js";
 import {
   createImageryProvider, createTerrainProvider, applyTerrainAwareCameraSettings,
+  requiresImageryAttribution, destroyProvider,
 } from "../engine/cesiumProviders.js";
 import {
   wrapTerrainProviderWithRegionFilter, wrapImageryProviderWithRegionFilter,
@@ -28,12 +29,6 @@ import {
 import { initialColumbusView } from "../engine/cesiumCamera.js";
 
 export const GLOBE_TILE_CACHE_SIZE = FRONTEND_MEMORY_LIMITS.globeTileCache;
-
-function destroyProvider(provider) {
-  if (typeof provider?.destroy === "function" && !provider.isDestroyed?.()) {
-    provider.destroy();
-  }
-}
 
 // `terrainRegionFilter`/`customAreasById`/`zoomCeiling` are read live (via a
 // ref, not a dependency of the provider-creation effect below) so toggling
@@ -252,17 +247,16 @@ export function useCesiumViewer(
     };
   }, [viewer, imageryPrewarm]);
 
-  // Attribution must stay visible whenever a licensed online source is
-  // actually being displayed (Google satellite imagery and/or the
-  // Mapterhorn/EGM2008/OSM-attributed online global terrain) and can only be
-  // hidden once neither is in use (fully offline/bundled tiles + terrain) —
-  // see engine/cesiumProviders.js TERRAIN_SOURCES and the map-mode control.
+  // Attribution must stay visible whenever a licensed source is actually
+  // being displayed — see engine/cesiumProviders.js#requiresImageryAttribution
+  // for why that is NOT the same test as "requires a network request" (the
+  // locally mirrored EOX tiles need attribution despite zero network calls).
   useEffect(() => {
     if (!viewer) return;
-    const usesOnlineImagery = mapSource.imagery === "online";
-    const usesOnlineTerrain = mapSource.terrain?.global?.delivery === "ONLINE"
+    const requiresTerrainAttribution = mapSource.terrain?.global?.delivery === "ONLINE"
       || mapSource.terrain?.global?.delivery === "HYBRID";
-    viewer.cesiumWidget.creditContainer.style.display = (usesOnlineImagery || usesOnlineTerrain) ? "block" : "none";
+    viewer.cesiumWidget.creditContainer.style.display =
+      (requiresImageryAttribution(mapSource.imagery) || requiresTerrainAttribution) ? "block" : "none";
   }, [viewer, mapSource.imagery, mapSource.terrain]);
 
   // Dev-only sanity check that the Columbus-only contract actually held —

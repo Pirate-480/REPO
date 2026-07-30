@@ -10,15 +10,30 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import {
+  groundPointPosition, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
+} from "../engine/cesiumInteraction.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
-import { OPEN_EDGE_WIDTH, dashedLineMaterial } from "../engine/drawingLineStyle.js";
+import { DRAWING_Z_INDEX, OPEN_EDGE_WIDTH, dashedLineMaterial } from "../engine/drawingLineStyle.js";
 import { isValidLine } from "../engine/geometry.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
+
+// Route Roman/numeral vertex label text sits ON the same point entity as its
+// pixelSize/heightReference — switching both to an absolute, once-sampled
+// height (see the persisted-routes effect below) needs to update this exact
+// pair together or the point and its own number would visibly separate.
+function lockVertexToSampledHeight(viewer, entity, coords, cancelledRef) {
+  sampleTerrainHeight(viewer, coords).then(result => {
+    if (cancelledRef.current || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
+    entity.position = latLngToCartesian(coords, result.ellipsoidHeightMeters);
+    entity.point.heightReference = Cesium.HeightReference.NONE;
+    entity.label.heightReference = Cesium.HeightReference.NONE;
+  });
+}
 
 const ROUTE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 
@@ -143,8 +158,15 @@ function RouteDrawLayer({
   // point = path vertex" convention (precision mission-planning needs to see
   // vertex ORDER, not just position — bkz. design.md "Route/Path Drafting:
   // Show numbered points").
-  const numberedPoint = (position, index, { alpha = 1, activeVertex = false, id } = {}) => {
-    const markerSize = activeVertex ? 13 : (index === 0 ? 12 : 10);
+  //
+  // `count` (total waypoints) lets the LAST point get the same distinct
+  // "endpoint" treatment the FIRST point (index 0) already had — previously
+  // only the start was visually distinguished from a plain intermediate
+  // vertex; the true route end rendered identically to any middle waypoint.
+  const numberedPoint = (position, index, { alpha = 1, activeVertex = false, id, count = 0 } = {}) => {
+    const isEnd = !activeVertex && count > 1 && index === count - 1;
+    const isEndpoint = index === 0 || isEnd;
+    const markerSize = activeVertex ? 13 : (isEndpoint ? 12 : 10);
     return {
       id,
       position,
@@ -153,7 +175,7 @@ function RouteDrawLayer({
         fillColor: activeVertex ? Cesium.Color.WHITE.withAlpha(0.92) : ROUTE_COLOR.withAlpha(0.28 * alpha),
         outlineColor: ROUTE_COLOR.withAlpha(alpha),
         outlineWidth: activeVertex ? 3 : 2,
-        size: activeVertex ? "active" : index === 0 ? "endpoint" : "vertex",
+        size: activeVertex ? "active" : isEndpoint ? "endpoint" : "vertex",
       }),
       label: {
         text: String(index + 1),
@@ -165,7 +187,7 @@ function RouteDrawLayer({
         horizontalOrigin: Cesium.HorizontalOrigin.CENTER,
         verticalOrigin: Cesium.VerticalOrigin.CENTER,
         pixelOffset: new Cesium.Cartesian2(0, 0),
-        heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+        heightReference: Cesium.HeightReference.NONE,
         disableDepthTestDistance: Number.POSITIVE_INFINITY,
       },
     };
@@ -195,21 +217,25 @@ function RouteDrawLayer({
       entities.push(viewer.entities.add({
         polyline: {
           positions,
-          width: 1.25,
-          clampToGround: true,
-          material: ROUTE_COLOR.withAlpha(0.46),
+           width: 1.25,
+           clampToGround: true,
+           zIndex: DRAWING_Z_INDEX.liveLine - 1,
+           material: ROUTE_COLOR.withAlpha(0.46),
         },
       }));
       entities.push(viewer.entities.add({
         polyline: {
           positions,
-          width: OPEN_EDGE_WIDTH,
-          clampToGround: true,
-          material: dashedLineMaterial(ROUTE_COLOR, 0.82),
+           width: OPEN_EDGE_WIDTH,
+           clampToGround: true,
+           zIndex: DRAWING_Z_INDEX.liveLine,
+           material: dashedLineMaterial(ROUTE_COLOR, 0.82),
         },
       }));
     }
-    if (hoverPoint && points.length > 0) entities.push(viewer.entities.add(previewPoint(latLngToCartesian(hoverPoint))));
+    if (hoverPoint && points.length > 0) {
+      entities.push(viewer.entities.add(previewPoint(groundPointPosition(viewer, hoverPoint))));
+    }
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points, hoverPoint]);
 
@@ -223,7 +249,10 @@ function RouteDrawLayer({
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = points.map((p, i) => viewer.entities.add(
-      numberedPoint(latLngToCartesian(p), i, { activeVertex: i === points.length - 1 })
+      numberedPoint(groundPointPosition(viewer, p), i, {
+        activeVertex: i === points.length - 1,
+        count: points.length,
+      })
     ));
     return () => removeCesiumEntities(viewer, entities);
   }, [viewer, active, points]);
@@ -236,6 +265,7 @@ function RouteDrawLayer({
   // isim etiketine bakarak değil haritanın kendisinden de doğrulanabilsin.
   useEffect(() => {
     if (!viewer || !visible) return;
+    const cancelledRef = { current: false };
     const entities = [];
     routes.forEach(r => {
       // Second line of defense (belt-and-suspenders with the finish()
@@ -250,18 +280,20 @@ function RouteDrawLayer({
         id: `${routeId}#underlay`,
         polyline: {
           positions,
-          width: 1.25,
-          clampToGround: true,
-          material: ROUTE_COLOR.withAlpha(0.42),
+           width: 1.25,
+           clampToGround: true,
+           zIndex: DRAWING_Z_INDEX.routeUnderlay,
+           material: ROUTE_COLOR.withAlpha(0.42),
         },
       }));
       entities.push(viewer.entities.add({
         id: routeId,
         polyline: {
           positions,
-          width: OPEN_EDGE_WIDTH,
-          clampToGround: true,
-          material: dashedLineMaterial(ROUTE_COLOR, 0.78),
+           width: OPEN_EDGE_WIDTH,
+           clampToGround: true,
+           zIndex: DRAWING_Z_INDEX.routeLine,
+           material: dashedLineMaterial(ROUTE_COLOR, 0.78),
         },
       }));
       // Invisible, much wider companion line classifying back to the same
@@ -276,19 +308,37 @@ function RouteDrawLayer({
         id: `${routeId}#hit`,
         polyline: {
           positions,
-          width: 22,
-          clampToGround: true,
-          material: Cesium.Color.WHITE.withAlpha(0.01),
+           width: 22,
+           clampToGround: true,
+           zIndex: DRAWING_Z_INDEX.hitTarget,
+           material: Cesium.Color.WHITE.withAlpha(0.01),
         },
       }));
       // Numbered vertex markers also classify back to the route — they're a
       // much bigger, easier target than the line itself, so clicking one
       // should select the route just as reliably as clicking the line does.
-      r.coordinates.forEach((p, i) => entities.push(viewer.entities.add(
-        numberedPoint(latLngToCartesian(p), i, { alpha: 0.9, id: `${routeId}#v${i}` })
-      )));
+      // A saved waypoint never moves on its own, so lock it to the real
+      // sampled terrain height once known instead of leaving it on
+      // CLAMP_TO_GROUND forever — see TargetLayer.jsx/AirportLayer.jsx's
+      // identical fix for why continuous re-clamping visibly drifts during
+      // a zoom (re-samples whatever terrain LOD happens to be loaded that
+      // frame).
+      r.coordinates.forEach((p, i) => {
+        const vertexEntity = viewer.entities.add(
+          numberedPoint(groundPointPosition(viewer, p), i, {
+            alpha: 0.9,
+            id: `${routeId}#v${i}`,
+            count: r.coordinates.length,
+          })
+        );
+        entities.push(vertexEntity);
+        lockVertexToSampledHeight(viewer, vertexEntity, p, cancelledRef);
+      });
     });
-    return () => removeCesiumEntities(viewer, entities);
+    return () => {
+      cancelledRef.current = true;
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, routes, visible]);
 
   const labelItems = visible && showLabels ? routes.map(r => ({

@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { groundRenderHeightMeters, latLngToCartesian, pickGroundLatLng, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { groundPointPosition, pickGroundLatLng, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { drawingAreaIsValid } from "../engine/drawingGeometry.js";
+import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import Icon from "./icons/Icon.jsx";
 import { INTERACTION_CONFIG } from "../config/index.js";
@@ -24,24 +25,38 @@ const MOVE_COMMIT_THROTTLE_MS = INTERACTION_CONFIG.moveCommitThrottleMs;
 // hand actually on the point should read louder than an armed-but-idle target.
 function styleForVariant(variant, color) {
   if (variant === "dragging") {
-    return { pixelSize: 13, color: Cesium.Color.WHITE.withAlpha(0.92), outlineColor: color, outlineWidth: 3 };
+    return drawingPointStyle({
+      color,
+      fillColor: Cesium.Color.WHITE.withAlpha(0.92),
+      outlineColor: color,
+      outlineWidth: 3,
+      size: "dragging",
+    });
   }
   if (variant === "pinpoint") {
-    return { pixelSize: 14, color: PINPOINT_TARGET_COLOR.withAlpha(0.62), outlineColor: PINPOINT_TARGET_COLOR.withAlpha(0.95), outlineWidth: 3 };
+    return drawingPointStyle({
+      color: PINPOINT_TARGET_COLOR,
+      fillColor: PINPOINT_TARGET_COLOR.withAlpha(0.62),
+      outlineColor: PINPOINT_TARGET_COLOR.withAlpha(0.95),
+      outlineWidth: 3,
+      size: "pinpoint",
+    });
   }
-  return { pixelSize: 9, color: color.withAlpha(0.72), outlineColor: color, outlineWidth: 2 };
+  return drawingPointStyle({
+    color,
+    fillColor: color.withAlpha(0.38),
+    outlineColor: color,
+    outlineWidth: 2,
+    size: "handle",
+  });
 }
 
 function handleEntity(viewer, { id, coordinate, color, variant = "idle" }) {
   const style = styleForVariant(variant, color);
   return viewer.entities.add({
     id,
-    position: latLngToCartesian(coordinate),
-    point: {
-      ...style,
-      heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-      disableDepthTestDistance: Number.POSITIVE_INFINITY,
-    },
+    position: groundPointPosition(viewer, coordinate),
+    point: style,
   });
 }
 
@@ -219,7 +234,7 @@ export default function DrawingEditHandlesLayer({
     handleDefs.forEach(def => {
       const existing = map.get(def.id);
       if (existing) {
-        existing.entity.position = latLngToCartesian(def.coordinate);
+        existing.entity.position = groundPointPosition(viewer, def.coordinate);
       } else {
         const variant = selectedHandleRef.current === def.id ? "dragging"
           : pinpointHandleIdRef.current === def.id ? "pinpoint"
@@ -309,7 +324,7 @@ export default function DrawingEditHandlesLayer({
 
     const moveHandleVisual = (point) => {
       const entry = entitiesByIdRef.current.get(selectedHandleRef.current);
-      if (entry) entry.entity.position = latLngToCartesian(point);
+      if (entry) entry.entity.position = groundPointPosition(viewer, point);
     };
 
     const pickHandleInfo = (screenPosition) => {
@@ -521,9 +536,9 @@ export default function DrawingEditHandlesLayer({
     // "active" until the next unrelated LEFT_DOWN happened to overwrite it.
     window.addEventListener("blur", cancelDrag);
 
-    // REGRESSION (reported: a handle stuck rendering at "dragging" size —
-    // 13px vs the normal 9px "idle" size — after a drag that never visibly
-    // ended): Cesium's LEFT_UP is scoped to the CANVAS element itself. If the
+    // REGRESSION (reported: a handle stuck rendering in its larger "dragging"
+    // state after a drag that never visibly ended): Cesium's LEFT_UP is scoped
+    // to the CANVAS element itself. If the
     // mouse is released while positioned over a SIBLING DOM element that
     // overlaps the map — most commonly one of the non-blocking
     // SidebarPopup-based detail panels (RouteDetailsPanel/ZoneDetailsPanel/
@@ -588,10 +603,9 @@ function VertexGoToButton({
     const update = () => {
       const el = elRef.current;
       if (!el) return;
-      const height = groundRenderHeightMeters(viewer, handle.coordinate) ?? 0;
       const win = Cesium.SceneTransforms.worldToWindowCoordinates(
         viewer.scene,
-        latLngToCartesian(handle.coordinate, height),
+        groundPointPosition(viewer, handle.coordinate),
       );
       if (!win) {
         el.style.display = "none";

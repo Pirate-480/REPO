@@ -17,6 +17,18 @@ import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
 import { MAP_CONFIG, CAMERA_CONFIG } from "../config/index.js";
 import { createConsoleLogger } from "@proxy/consoleLogger.js";
 
+// Not every Cesium imagery/terrain provider type implements `destroy()` (the
+// plain URL/quantized-mesh providers used here generally don't hold
+// resources that need it), so this guards defensively rather than asserting
+// its presence — used by every viewer owner (hooks/useCesiumViewer.js's
+// hot-swap, components/MissionHistoryPanel.jsx's cancelled-effect cleanup)
+// that replaces or discards an already-created provider.
+export function destroyProvider(provider) {
+  if (typeof provider?.destroy === "function" && !provider.isDestroyed?.()) {
+    provider.destroy();
+  }
+}
+
 // Vite `public/` dizinini site köküne aynen kopyalar — bu yüzden yol BAŞTA
 // `/` OLMADAN göreli bırakılıyor: tarayıcı bunu sayfanın kendi origin'ine
 // göre çözer (hem `npm run dev` hem alt-dizine deploy edilmiş bir build'de
@@ -438,7 +450,8 @@ async function createBundledOfflineImageryProvider() {
 // never probes the network (skips straight from local tiles to the bundled
 // NaturalEarthII fallback, so forcing this mode guarantees zero calls to
 // Google and is the only mode where hiding map attribution is legitimate —
-// see the credit-visibility effect in hooks/useCesiumViewer.js); "online"
+// see requiresImageryAttribution below and hooks/useCesiumViewer.js's
+// credit-visibility effect); "online"
 // skips the local-tile-first preference and requires the network satellite
 // source, reporting a distinct "online-unavailable" tier (rather than
 // silently reusing local tiles) if it can't be reached; "auto" (default)
@@ -504,6 +517,21 @@ export async function createImageryProvider(mode = "auto") {
     },
   );
   return { provider: await createBundledOfflineImageryProvider(), tier: "bundled-offline", prewarm: null };
+}
+
+// Attribution requirement is a property of which licensed dataset is
+// actually on screen, NOT of whether fetching it happened to need a network
+// request. "local" (locally mirrored EOX Sentinel-2, see
+// createLocalImageryProvider above) is served with zero network calls but
+// its own public/assets/tiles/coverage.json states "Attribution required"
+// and already carries that string as the provider's Cesium `credit`; hiding
+// the credit container for that tier suppressed a legitimately-required
+// attribution. "online" (Google) also requires it. "online-unavailable" and
+// "bundled-offline" both resolve to Cesium's own bundled NaturalEarthII
+// (createBundledOfflineImageryProvider) and carry no separate licensed-data
+// attribution obligation from this application.
+export function requiresImageryAttribution(imageryTier) {
+  return imageryTier === "online" || imageryTier === "local";
 }
 
 // Quantized-mesh formatındaki yerel arazi sunucusuna bağlanır. `fromUrl`,
@@ -615,5 +643,9 @@ export function applyTerrainAwareCameraSettings(viewer) {
   const ctrl = viewer.scene.screenSpaceCameraController;
   ctrl.enableCollisionDetection = true; // kamera zeminin altına inemez
   ctrl.minimumZoomDistance = CAMERA_CONFIG.minimumZoomDistanceMeters; // metre — zeminin içine girecek kadar yakınlaşmayı engeller
+  // Columbus View's projected map plane is finite — without a ceiling here,
+  // zooming out kept going past its edge into empty black space (see
+  // config/index.js CAMERA_CONFIG.maximumZoomDistanceMeters).
+  ctrl.maximumZoomDistance = CAMERA_CONFIG.maximumZoomDistanceMeters;
   viewer.scene.globe.depthTestAgainstTerrain = true; // arazi arkasında kalan noktalar/karolar gizlenir
 }

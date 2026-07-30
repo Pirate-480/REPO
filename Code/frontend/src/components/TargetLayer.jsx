@@ -15,6 +15,7 @@
 import { memo, useEffect } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { getTargetIconCanvas } from "../engine/iconCache.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -32,6 +33,7 @@ function TargetLayer({ viewer, targets, active, onMapClick, onCancel, visible = 
   // bu öneki tıklama yönlendirmesinde tanır.
   useEffect(() => {
     if (!viewer || !visible) return;
+    let cancelled = false;
     const entities = targets.map(t => viewer.entities.add({
       id: `target-${t.id}`,
       position: latLngToCartesian(t.coordinates),
@@ -49,7 +51,22 @@ function TargetLayer({ viewer, targets, active, onMapClick, onCancel, visible = 
         heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
       },
     }));
-    return () => removeCesiumEntities(viewer, entities);
+    // Targets never move, so once the real terrain height is known there's no
+    // reason to keep re-clamping every frame — see AirportLayer.jsx's
+    // identical fix and its comment on why CLAMP_TO_GROUND alone visibly
+    // drifts (re-samples whatever terrain LOD happens to be loaded THAT
+    // frame) as finer tiles stream in during a zoom.
+    entities.forEach((entity, index) => {
+      sampleTerrainHeight(viewer, targets[index].coordinates).then(result => {
+        if (cancelled || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
+        entity.position = latLngToCartesian(targets[index].coordinates, result.ellipsoidHeightMeters);
+        entity.billboard.heightReference = Cesium.HeightReference.NONE;
+      });
+    });
+    return () => {
+      cancelled = true;
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, targets, visible]);
 
   const labelItems = visible && showLabels ? targets.map(t => ({

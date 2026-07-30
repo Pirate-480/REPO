@@ -3,7 +3,10 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import SidebarPopup from "./SidebarPopup.jsx";
 import SidebarCollapseButton from "./SidebarCollapseButton.jsx";
-import MissionHistoryPanel from "./MissionHistoryPanel.jsx";
+// MissionHistoryPanel import intentionally removed while the HISTORY sidebar
+// category is disabled (see SYSTEM_CATEGORIES and the "HISTORY" case below) —
+// re-add `import MissionHistoryPanel from "./MissionHistoryPanel.jsx";` here
+// when restoring it. The component file itself is untouched.
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
@@ -90,7 +93,15 @@ const ASSET_CATEGORIES = [
 const SYSTEM_CATEGORIES = [
   { id:"LAYERS",  label:"Layers",  icon:"layers" },
   { id:"LOITER",  label:"Loiter",  icon:"orbit" },
-  { id:"HISTORY", label:"History", icon:"expander" },
+  // HISTORY (Mission History / Replay) temporarily disabled — see the
+  // matching `case "HISTORY"` below, still intact for restoration. Removing
+  // this array entry removes the icon, its tooltip, and its count badge as
+  // one unit (categoryRow renders straight off this list) and is also the
+  // ONLY path that ever adds "HISTORY" to openPopups (useState([]), not
+  // persisted), so the panel cannot open or mount through any other route.
+  // Do not confuse this with the UNRELATED "History" tab inside the Fleet
+  // Management hub (its own "Recent Activity" audit log, driven by
+  // `history`/`fleetHistory` further down this file) — that one stays active.
   { id:"ALERTS",  label:"Alerts",  icon:"warning" },
   { id:"ACTIONS", label:"Actions", icon:"more" },
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
@@ -165,7 +176,12 @@ const LAYER_PRESETS = [
 ];
 
 export default function SidePanel({
-  acs, missions = [], timeline = null,
+  acs, missions = [],
+  // Unused while HISTORY is disabled (see SYSTEM_CATEGORIES/getPopupContent
+  // above) — MapWindow.jsx still passes this prop, so it's ready to use again
+  // the moment the HISTORY case is restored; renamed with the linter's own
+  // `_`-prefix convention for an intentionally-unused parameter.
+  timeline: _timeline = null,
   selCount, movingCount, alertCount,
   onOpenReport, alertLogRef,
   onSelectMany = () => {},
@@ -807,7 +823,12 @@ export default function SidePanel({
       case "ALERTS":
         return { title: "Alerts", body: <AlertStrip logRef={alertLogRef} full max={50} filter={hudConfig.alertFilter}/> };
       case "HISTORY":
-        return { title: "Mission History / Replay", width: 780, body: <MissionHistoryPanel timeline={timeline}/> };
+        // Unreachable while the SYSTEM_CATEGORIES entry above stays removed —
+        // kept intact (not deleted) so the feature can be restored by
+        // un-commenting that one array entry, with no other change needed.
+        // Callers destructure {title, body, width} directly (no null-check),
+        // so this returns an empty object rather than null/undefined.
+        return {};
       case "ACTIONS":
         return { title: "Actions", body: (
           <div className="flyout-list" style={{ padding: 4 }}>

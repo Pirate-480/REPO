@@ -124,7 +124,6 @@ button, input, select, textarea { font-family: var(--font-ui); }
    geri bildirimi (bkz. MapLasso.jsx setGcsClass("pan-active")). */
 .gcs-root.pan-active .cesium-mount { cursor: grabbing; }
 .cesium-viewer, .cesium-widget, .cesium-widget canvas { width: 100% !important; height: 100% !important; background: var(--c-bg); }
-.cesium-viewer-bottom { display: none; } /* Cesium ion attribution şeridi */
 
 /* Cesium entity'lerine kalıcı DOM etiketi — scene.postRender'a senkronize
    (bkz. CesiumLabelOverlay.jsx). Tasarım sisteminin ".map-chip" dilini takip

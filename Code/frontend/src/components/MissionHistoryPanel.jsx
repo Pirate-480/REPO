@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { createImageryProvider } from "../engine/cesiumProviders.js";
+import { createImageryProvider, destroyProvider } from "../engine/cesiumProviders.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { feetToMeters } from "../engine/units.js";
 import { COLUMBUS_SCENE_MODE, columbusMapProjection } from "../engine/cesiumViewerOptions.js";
@@ -84,7 +84,13 @@ function MissionReplayMap({ record, sampleIndex, groupId, aircraftId }) {
     dataSourceRef.current = dataSource;
 
     createImageryProvider().then(({ provider }) => {
-      if (cancelled || viewer.isDestroyed()) return;
+      if (cancelled || viewer.isDestroyed()) {
+        // The panel closed (or record/filter changed, re-running this
+        // effect) before the async provider resolved — it was never
+        // installed on any viewer, so nothing else will ever destroy it.
+        destroyProvider(provider);
+        return;
+      }
       viewer.imageryLayers.addImageryProvider(provider);
       viewer.scene.requestRender();
     });
