@@ -1,6 +1,19 @@
 // hooks/usePointerActions.js
 // Always-on map actions: right-click cancel/details, middle-click commands,
 // middle-drag panning, and target hover detection.
+//
+// Middle-drag panning is NOT done here — Cesium's own Columbus-native
+// translation (screenSpaceCameraController.enableTranslate +
+// translateEventTypes = MIDDLE_DRAG, set once in useCesiumViewer.js via
+// engine/cesiumViewerOptions.js#applyColumbusTranslateController) moves the
+// camera directly off the same raw browser mouse events. This hook only
+// CLASSIFIES the gesture on those same MIDDLE_DOWN/MOUSE_MOVE/MIDDLE_UP
+// events — single click vs. double click vs. drag — so a completed drag
+// never also dispatches a target/context-menu click, and toggles the
+// "pan-active" cursor class while dragging. The former globe-rotation pan
+// math (rotating camera position/direction/up/right about an ECEF anchor)
+// was 3D-only and has been removed; there is nothing to adapt for Columbus
+// because Cesium now owns the actual camera movement.
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
@@ -13,23 +26,6 @@ const DOUBLE_CLICK_PX = INTERACTION_CONFIG.doubleClickPx;
 // config/index.js's INTERACTION_CONFIG comment.
 const DRAG_THRESHOLD_PX = INTERACTION_CONFIG.dragThresholdPx;
 const TARGET_HOVER_MARGIN_PX = INTERACTION_CONFIG.targetHoverMarginPx;
-
-function rotateCameraToKeepGroundAnchor(viewer, anchor, screenPosition) {
-  const currentGroundPoint = viewer.camera.pickEllipsoid(screenPosition, viewer.scene.globe.ellipsoid);
-  if (!currentGroundPoint) return;
-
-  const rotationAxis = Cesium.Cartesian3.cross(currentGroundPoint, anchor, new Cesium.Cartesian3());
-  if (Cesium.Cartesian3.magnitude(rotationAxis) < Cesium.Math.EPSILON10) return;
-
-  Cesium.Cartesian3.normalize(rotationAxis, rotationAxis);
-  const angle = Cesium.Cartesian3.angleBetween(currentGroundPoint, anchor);
-  const rotation = Cesium.Matrix3.fromQuaternion(Cesium.Quaternion.fromAxisAngle(rotationAxis, angle));
-
-  viewer.camera.position = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.position, new Cesium.Cartesian3());
-  viewer.camera.direction = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.direction, new Cesium.Cartesian3());
-  viewer.camera.up = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.up, new Cesium.Cartesian3());
-  viewer.camera.right = Cesium.Matrix3.multiplyByVector(rotation, viewer.camera.right, new Cesium.Cartesian3());
-}
 
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
@@ -50,7 +46,7 @@ export function usePointerActions({
     const suppressContextMenu = (event) => event.preventDefault();
     canvas.addEventListener("contextmenu", suppressContextMenu);
 
-    const pan = { down: null, anchor: null, dragging: false };
+    const pan = { down: null, dragging: false };
     let singleClickTimer = null;
     let lastClick = null;
     let lastHoverPickAt = 0;
@@ -65,7 +61,6 @@ export function usePointerActions({
 
     const resetPan = () => {
       pan.down = null;
-      pan.anchor = null;
       pan.dragging = false;
       setGcsClass("");
     };
@@ -133,12 +128,16 @@ export function usePointerActions({
 
     screenSpaceHandler.setInputAction((event) => {
       pan.down = { x: event.position.x, y: event.position.y };
-      pan.anchor = viewer.camera.pickEllipsoid(event.position, viewer.scene.globe.ellipsoid);
       pan.dragging = false;
     }, Cesium.ScreenSpaceEventType.MIDDLE_DOWN);
 
     screenSpaceHandler.setInputAction((event) => {
       if (pan.down) {
+        // Cesium's own screenSpaceCameraController already moves the camera
+        // for this drag (enableTranslate + MIDDLE_DRAG, set once in
+        // useCesiumViewer.js) — this branch only tracks drag state so a
+        // completed drag suppresses the pending single/double-click below
+        // and toggles the "pan-active" cursor class. No camera math here.
         const distanceFromDown = Math.hypot(event.endPosition.x - pan.down.x, event.endPosition.y - pan.down.y);
         if (!pan.dragging && distanceFromDown < DRAG_THRESHOLD_PX) return;
 
@@ -148,8 +147,6 @@ export function usePointerActions({
           pan.dragging = true;
           setGcsClass("pan-active");
         }
-
-        if (pan.anchor) rotateCameraToKeepGroundAnchor(viewer, pan.anchor, event.endPosition);
         return;
       }
 

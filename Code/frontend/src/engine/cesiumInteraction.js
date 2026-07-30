@@ -5,6 +5,27 @@
 // (MapLasso) aynı pick/proje işlemlerini paylaşır. Not: bu uygulamadaki
 // koordinat kuralı [lat, lng] iken Cesium lng-first çalışır — dönüşüm
 // SADECE bu dosyadaki fonksiyonlarda yapılır.
+//
+// Columbus View (2.5D): every picking/projection primitive below is
+// scene-mode-aware or scene-mode-independent in installed Cesium 1.143.0,
+// verified directly against Build/CesiumUnminified/Cesium.js rather than
+// assumed from the "3D-sounding" API names — none of it needed to change
+// for the Columbus-only transition (docs/COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md
+// Phase 5):
+//   - Globe.prototype.pick unprojects through scene.mapProjection whenever
+//     scene.mode !== SCENE3D, so it returns the correct ECEF point in
+//     Columbus View despite the name suggesting a 3D-only ray/globe test.
+//   - Camera.prototype.pickEllipsoid explicitly branches on scene.mode
+//     (pickEllipsoid3D / pickMap2D / pickMapColumbusView) — the Columbus
+//     branch intersects the projected map plane, not the literal WGS84
+//     ellipsoid, despite the function name.
+//   - Globe.prototype.getHeight operates purely on cartographic
+//     (lat/lng) coordinates over loaded terrain tiles and never touches the
+//     camera or scene mode at all.
+//   - SceneTransforms.worldToWindowCoordinates projects through the
+//     camera's current view/projection matrices, which Cesium's own scene
+//     update keeps correct for whatever mode is active — no mode branch
+//     needed on this module's side.
 
 import * as Cesium from "cesium";
 import { feetToMeters } from "./units.js";

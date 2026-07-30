@@ -1,0 +1,127 @@
+// engine/cesiumCamera.js
+// Columbus-specific camera framing helpers shared by the operational viewer
+// (hooks/useCesiumViewer.js), MapWindow.jsx's Center/Follow/multi-point focus
+// actions, and hooks/useCameraTiltControl.js. Kept separate from
+// engine/cesiumInteraction.js (picking and read-only world/screen
+// conversion) because this module actually mutates camera state.
+//
+// Every helper here uses camera.lookAt + lookAtTransform(IDENTITY) rather
+// than camera.setView with a raw position/orientation — lookAt derives the
+// eye position FROM the target point, so the target stays framed regardless
+// of pitch (a steep pitch with setView can push the target off the bottom of
+// the frustum — see useCesiumViewer.js's header comment). lookAt leaves the
+// camera in a target-relative transform; every helper below resets it to
+// IDENTITY before returning so world-frame code elsewhere (Cesium's own
+// wheel-zoom math, collision detection) keeps working correctly.
+
+import * as Cesium from "cesium";
+import { latLngToCartesian, groundRenderHeightMeters } from "./cesiumInteraction.js";
+import { CAMERA_CONFIG } from "../config/index.js";
+
+const DEFAULT_FOCUS_PITCH = Cesium.Math.toRadians(-45);
+
+// One-time initial framing at viewer construction — see
+// hooks/useCesiumViewer.js. `pitch` is required (no default) so every call
+// site states its own intended tilt explicitly rather than inheriting one
+// implicitly from this module.
+export function initialColumbusView(viewer, { latitude, longitude, rangeMeters, heading = 0, pitch }) {
+  viewer.camera.lookAt(
+    Cesium.Cartesian3.fromDegrees(longitude, latitude, 0),
+    new Cesium.HeadingPitchRange(heading, pitch, rangeMeters),
+  );
+  viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+}
+
+// Range is derived from the camera's CURRENT ellipsoid height (converted to
+// an equivalent range at this call's pitch) rather than a hardcoded value,
+// so it preserves whatever zoom the operator already set instead of
+// resetting it. This matters most for Follow, which re-invokes this every
+// engine tick (~30Hz) — a hardcoded range would compound and snap zoom back
+// to a fixed level within a fraction of a second.
+export function focusCameraOnPoint(viewer, coords, options = {}) {
+  if (!viewer) return;
+  const groundHeight = groundRenderHeightMeters(viewer, coords) ?? 0;
+  const pitch = options.pitch ?? DEFAULT_FOCUS_PITCH;
+  let range = options.range;
+  if (!Number.isFinite(range)) {
+    const currentHeight = viewer.camera.positionCartographic?.height;
+    range = Number.isFinite(currentHeight)
+      ? (currentHeight - groundHeight) / Math.sin(Math.abs(pitch))
+      : CAMERA_CONFIG.defaultCenterRangeMeters;
+    range = Math.min(CAMERA_CONFIG.maxCenterRangeMeters, Math.max(CAMERA_CONFIG.minCenterRangeMeters, range));
+  }
+  viewer.camera.lookAt(
+    latLngToCartesian(coords, groundHeight),
+    new Cesium.HeadingPitchRange(options.heading ?? 0, pitch, range),
+  );
+  viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+}
+
+// Multi-point geometry focus (route/zone/selection framing). Falls back to
+// focusCameraOnPoint for a single point or a degenerate (zero-radius)
+// bounding sphere — flyToBoundingSphere's offset math divides by radius, so
+// a collapsed sphere (all points coincide, or a floating-point coincidence)
+// must never reach it.
+export function focusCameraOnGeometry(viewer, coordinates, options = {}) {
+  if (!viewer) return;
+  const points = Array.isArray(coordinates?.[0]) ? coordinates : [coordinates];
+  const validPoints = points.filter(point =>
+    Array.isArray(point) && Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1]))
+  );
+  if (validPoints.length === 0) return;
+  if (validPoints.length === 1) {
+    focusCameraOnPoint(viewer, validPoints[0], options);
+    return;
+  }
+
+  const positions = validPoints.map(point =>
+    latLngToCartesian(point, groundRenderHeightMeters(viewer, point) ?? 0)
+  );
+  const bounds = Cesium.BoundingSphere.fromPoints(positions);
+  if (!(bounds.radius > 0)) {
+    focusCameraOnPoint(viewer, validPoints[0], options);
+    return;
+  }
+  viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+  viewer.camera.flyToBoundingSphere(bounds, {
+    duration: options.duration ?? 0.55,
+    offset: new Cesium.HeadingPitchRange(
+      options.heading ?? 0,
+      options.pitch ?? DEFAULT_FOCUS_PITCH,
+      Math.max(1200, bounds.radius * 3.2),
+    ),
+  });
+}
+
+// Tilts around the ground point currently under screen-center instead of
+// pivoting around the camera's own eye. A raw
+// camera.setView({destination: camera.position, orientation}) keeps the EYE
+// fixed and reorients around it — the ground point the operator was looking
+// at slides away as pitch changes. This anchors the same way Center/Follow
+// do (lookAt + identity reset), so tilt and Center/Follow share one "what
+// stays fixed" model.
+export function tiltAnchoredAtCenter(viewer, nextPitch, nextHeading) {
+  const canvas = viewer.scene.canvas;
+  const center = new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
+  const ray = viewer.camera.getPickRay(center);
+  const groundPoint = (ray && viewer.scene.globe.pick(ray, viewer.scene))
+    ?? viewer.camera.pickEllipsoid(center, viewer.scene.globe.ellipsoid);
+
+  if (!groundPoint) {
+    // Open sky under screen-center (steep pitch over an unloaded/off-map
+    // area) — nothing to anchor to. Falls back to pivoting around the eye,
+    // matching the pre-Columbus behavior for this edge case only.
+    viewer.camera.setView({
+      destination: viewer.camera.position,
+      orientation: { heading: nextHeading ?? viewer.camera.heading, pitch: nextPitch, roll: 0 },
+    });
+    return;
+  }
+
+  const range = Cesium.Cartesian3.distance(viewer.camera.positionWC, groundPoint);
+  viewer.camera.lookAt(
+    groundPoint,
+    new Cesium.HeadingPitchRange(nextHeading ?? viewer.camera.heading, nextPitch, range),
+  );
+  viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+}

@@ -3,6 +3,7 @@ import * as Cesium from "cesium";
 import { createImageryProvider } from "../engine/cesiumProviders.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { feetToMeters } from "../engine/units.js";
+import { COLUMBUS_SCENE_MODE, columbusMapProjection } from "../engine/cesiumViewerOptions.js";
 import Icon from "./icons/Icon.jsx";
 
 const SPEEDS = [0.5, 1, 2, 4, 8];
@@ -51,8 +52,15 @@ function MissionReplayMap({ record, sampleIndex, groupId, aircraftId }) {
     let cancelled = false;
     const viewer = new Cesium.Viewer(containerRef.current, {
       baseLayer: false,
+      // Ellipsoid-only terrain remains a deliberate, separate decision for
+      // replay (see docs/COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md Phase 9) —
+      // NOT silently adopted from the operational viewer's real terrain
+      // chain. sceneMode/mapProjection ARE shared with the operational
+      // viewer via engine/cesiumViewerOptions.js so both maps use the same
+      // Columbus/projection contract and can never diverge on that.
       terrainProvider: new Cesium.EllipsoidTerrainProvider(),
-      sceneMode: Cesium.SceneMode.COLUMBUS_VIEW,
+      sceneMode: COLUMBUS_SCENE_MODE,
+      mapProjection: columbusMapProjection(),
       requestRenderMode: true,
       animation: false,
       timeline: false,

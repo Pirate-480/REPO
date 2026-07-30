@@ -21,6 +21,11 @@ import { clearTerrainSampler } from "../engine/terrainSampling.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
 import { MAP_CONFIG } from "../config/index.js";
+import {
+  COLUMBUS_SCENE_MODE, columbusMapProjection,
+  applyColumbusTranslateController, logColumbusDiagnostics,
+} from "../engine/cesiumViewerOptions.js";
+import { initialColumbusView } from "../engine/cesiumCamera.js";
 
 export const GLOBE_TILE_CACHE_SIZE = FRONTEND_MEMORY_LIMITS.globeTileCache;
 
@@ -70,6 +75,15 @@ export function useCesiumViewer(
       // olarak düz zemin kullanılır, imagery/terrain effect'i hazır olunca
       // hot-swap eder.
       terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+      // Columbus View (2.5D) is the ONLY supported scene for this map — see
+      // docs/COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md. sceneMode/mapProjection
+      // are a fixed construction-time contract, not a runtime-selectable
+      // option; there is no scene picker, morph action, or SCENE3D branch
+      // anywhere in this application. mapProjection is shared with the
+      // replay viewer (components/MissionHistoryPanel.jsx) via
+      // engine/cesiumViewerOptions.js so the two can never diverge.
+      sceneMode: COLUMBUS_SCENE_MODE,
+      mapProjection: columbusMapProjection(),
       requestRenderMode: false, // uçaklar sürekli hareket ediyor, sahne asla idle değil
       animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
       homeButton: false, sceneModePicker: false, navigationHelpButton: false,
@@ -111,8 +125,12 @@ export function useCesiumViewer(
     const ctrl = v.scene.screenSpaceCameraController;
     ctrl.enableRotate = false;
     ctrl.enableTilt = false;
-    ctrl.enableTranslate = false;
     ctrl.enableLook = false;
+    // Middle-drag pan uses Cesium's own native Columbus translation instead
+    // of application rotation math — see engine/cesiumViewerOptions.js and
+    // hooks/usePointerActions.js (which only classifies the gesture on the
+    // same raw events; it no longer moves the camera itself).
+    applyColumbusTranslateController(v);
     ctrl.zoomEventTypes = [Cesium.CameraEventType.WHEEL, Cesium.CameraEventType.PINCH];
     // Cesium'un varsayılan tekerlek-zoom momentumu (inertiaZoom=0.8) her
     // tekerlek "tık"ından sonra kamerayı bir süre KENDİLİĞİNDEN kaymaya devam
@@ -142,25 +160,19 @@ export function useCesiumViewer(
     // far outside the frustum's vertical FOV, off the bottom of the screen.
     // lookAt is the correct primitive for "keep this point centered while
     // orbiting at a given heading/pitch/range" — it derives the eye position
-    // FROM the target instead, so ATATURK_COORDS stays framed in view.
+    // FROM the target instead, so ATATURK_COORDS stays framed in view. See
+    // engine/cesiumCamera.js#initialColumbusView for the shared
+    // lookAt+lookAtTransform(IDENTITY) pattern (KRİTİK: lookAt alone leaves
+    // the camera permanently in a target-relative transform — every
+    // world-frame consumer downstream, from Cesium's own wheel-zoom to any
+    // manual camera.position math, assumes IDENTITY).
     const initialView = GEODESY_CONFIG.initialView;
-    v.camera.lookAt(
-      Cesium.Cartesian3.fromDegrees(initialView.longitude, initialView.latitude, 0),
-      new Cesium.HeadingPitchRange(0, Cesium.Math.toRadians(-70), initialView.rangeMeters)
-    );
-    // KRİTİK: camera.lookAt() sadece BİR KERELİK bir çerçeveleme değil — kamerayı
-    // KALICI olarak bu hedefe göreli özel bir `camera.transform` moduna sokar.
-    // Bu transform sıfırlanmadan bırakılırsa: (1) Cesium'un varsayılan tekerlek-
-    // zoom'u bu göreli çerçeveye göre hesaplanır ve enableCollisionDetection/
-    // minimumZoomDistance ile etkileşime girip kamerayı geçersiz bir konuma
-    // sıkıştırıp haritayı kaybettirebilir; (2) MapLasso.jsx'in elle
-    // `camera.position += delta` yapan pan matematiği DÜNYA çerçevesinde bir
-    // delta varsayıyor — ama transform kimlik değilse `camera.position` artık
-    // dünya koordinatı DEĞİL, o özel çerçeveye görelidir, bu yüzden pan sadece
-    // belli bir eksende/açıda "akıyormuş" gibi yanlış davranır. Çözüm: lookAt
-    // ile hesaplanan konum/yönü DÜNYA çerçevesine "gömüp" transform'u hemen
-    // kimliğe (Identity) sıfırlamak — Cesium'un kendi dokümante ettiği desen.
-    v.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
+    initialColumbusView(v, {
+      latitude: initialView.latitude,
+      longitude: initialView.longitude,
+      rangeMeters: initialView.rangeMeters,
+      pitch: Cesium.Math.toRadians(-70),
+    });
 
     setViewer(v);
 
@@ -252,6 +264,13 @@ export function useCesiumViewer(
       || mapSource.terrain?.global?.delivery === "HYBRID";
     viewer.cesiumWidget.creditContainer.style.display = (usesOnlineImagery || usesOnlineTerrain) ? "block" : "none";
   }, [viewer, mapSource.imagery, mapSource.terrain]);
+
+  // Dev-only sanity check that the Columbus-only contract actually held —
+  // see engine/cesiumViewerOptions.js. No-ops (and logs nothing) outside
+  // development builds.
+  useEffect(() => {
+    logColumbusDiagnostics(viewer, mapSource);
+  }, [viewer, mapSource]);
 
   // ── Kapsayıcı boyutu CSS ile değişince (mini-PIP, komut çubuğu açılışı)
   // Cesium bunu kendiliğinden fark etmez — Leaflet'teki invalidateSize()'ın

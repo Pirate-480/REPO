@@ -7,9 +7,7 @@
 // useCesiumViewer'da, tick döngüsü/çarpışma tespiti/marker render'ı ve fare
 // yönetimi kendi modüllerinde (engine/, AircraftLayer, MapLasso) yaşıyor.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import * as Cesium from "cesium";
 import "cesium/Build/Cesium/Widgets/widgets.css";
-import { latLngToCartesian, groundRenderHeightMeters } from "../engine/cesiumInteraction.js";
 import Icon from "./icons/Icon.jsx";
 
 import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
@@ -47,7 +45,11 @@ import {
   DEFAULT_CHECKPOINT_MODE,
   missionConstraintsFromRecord,
 } from "../config/missionConstraints.js";
-import { CAMERA_CONFIG, UI_CONFIG } from "../config/index.js";
+import { UI_CONFIG } from "../config/index.js";
+import {
+  focusCameraOnPoint as cesiumFocusCameraOnPoint,
+  focusCameraOnGeometry as cesiumFocusCameraOnGeometry,
+} from "../engine/cesiumCamera.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
@@ -1061,14 +1063,12 @@ export default function MapWindow() {
   };
 
   // Kamerayı bir [lat,lng] noktasına kilitler — "HA Ortala" ve hedef "Haritada
-  // Göster" butonlarının paylaştığı TEK yer. useCesiumViewer.js'in mount-zamanı
-  // kurulumuyla AYNI heading=0/pitch=-45°/range=6000 üçlüsü (bilinen-iyi bir
-  // çerçeveleme, mevcut zoom/açıyı okumaya çalışmak yerine sabit bir varsayılana
-  // sıfırlar — basit ve öngörülebilir). lookAt'ın hemen ardından
-  // lookAtTransform(IDENTITY) ZORUNLU — aksi halde kamera kalıcı olarak göreli
-  // bir çerçeveye kilitlenir ve MapLasso'nun elle pan matematiği (camera.position
-  // += delta, dünya çerçevesi varsayar) bozulur (bkz. useCesiumViewer.js'in bu
-  // konudaki ayrıntılı yorumu).
+  // Göster" butonlarının paylaştığı TEK yer. Actual camera math lives in
+  // engine/cesiumCamera.js (shared with useCesiumViewer.js's initial framing
+  // and useCameraTiltControl.js's anchored tilt) — see that module's header
+  // comment for why lookAt+lookAtTransform(IDENTITY) is used instead of
+  // setView, and why range is derived from the camera's CURRENT height
+  // (zoom-adaptive Center/Follow) instead of a hardcoded constant.
   //
   // ÖNEMLİ: hedef nokta irtifası HER ZAMAN 0 (deniz seviyesi) VARSAYILIYORDU —
   // Türkiye geneli gerçek arazi verisi eklenmeden önce (düz EllipsoidTerrain)
@@ -1081,65 +1081,8 @@ export default function MapWindow() {
   // detection'ın lookAt sonucunu ezmesi önlenir (henüz o karonun arazi verisi
   // yüklenmemişse groundElevationMeters null döner, o durumda eski davranışa —
   // 0 — düşülür).
-  const CENTER_PITCH_RAD = Cesium.Math.toRadians(-45);
-  const DEFAULT_CENTER_RANGE_M = CAMERA_CONFIG.defaultCenterRangeMeters;
-  const MIN_CENTER_RANGE_M = CAMERA_CONFIG.minCenterRangeMeters;
-  const MAX_CENTER_RANGE_M = CAMERA_CONFIG.maxCenterRangeMeters;
-
-  // Zoom-adaptive Center/Follow: this used to hardcode range=6000 on every
-  // call, so both "Center" and "Follow" (which re-invokes this every engine
-  // tick, ~30Hz — see the effect below) snapped the view back to the same
-  // fixed zoom level regardless of whatever the operator had manually set,
-  // and Follow made it impossible to zoom in/out while tracking an aircraft.
-  // Fix: read the camera's CURRENT height above the ellipsoid and convert it
-  // back to an equivalent range at this function's fixed pitch (height =
-  // range * sin(|pitch|) for a camera placed via lookAt/HeadingPitchRange —
-  // see Cesium's HeadingPitchRange docs) — NOT height used directly as range,
-  // which would compound a ~0.71x shrink on every single Follow tick and
-  // zoom the camera in to nothing within a fraction of a second.
-  const focusCameraOnPoint = (coords, options = {}) => {
-    if (!viewer) return;
-    const groundHeight = groundRenderHeightMeters(viewer, coords) ?? 0;
-    let range = options.range;
-    if (!Number.isFinite(range)) {
-      const currentHeight = viewer.camera.positionCartographic?.height;
-      range = Number.isFinite(currentHeight)
-        ? (currentHeight - groundHeight) / Math.sin(Math.abs(CENTER_PITCH_RAD))
-        : DEFAULT_CENTER_RANGE_M;
-      range = Math.min(MAX_CENTER_RANGE_M, Math.max(MIN_CENTER_RANGE_M, range));
-    }
-    viewer.camera.lookAt(
-      latLngToCartesian(coords, groundHeight),
-      new Cesium.HeadingPitchRange(0, CENTER_PITCH_RAD, range)
-    );
-    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-  };
-  const focusCameraOnGeometry = (coordinates) => {
-    if (!viewer) return;
-    const points = Array.isArray(coordinates?.[0]) ? coordinates : [coordinates];
-    const validPoints = points.filter(point =>
-      Array.isArray(point) && Number.isFinite(Number(point[0])) && Number.isFinite(Number(point[1]))
-    );
-    if (validPoints.length === 0) return;
-    if (validPoints.length === 1) {
-      focusCameraOnPoint(validPoints[0]);
-      return;
-    }
-
-    const positions = validPoints.map(point =>
-      latLngToCartesian(point, groundRenderHeightMeters(viewer, point) ?? 0)
-    );
-    const bounds = Cesium.BoundingSphere.fromPoints(positions);
-    viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
-    viewer.camera.flyToBoundingSphere(bounds, {
-      duration: 0.55,
-      offset: new Cesium.HeadingPitchRange(
-        0,
-        Cesium.Math.toRadians(-45),
-        Math.max(1200, bounds.radius * 3.2),
-      ),
-    });
-  };
+  const focusCameraOnPoint = (coords, options = {}) => cesiumFocusCameraOnPoint(viewer, coords, options);
+  const focusCameraOnGeometry = (coordinates, options = {}) => cesiumFocusCameraOnGeometry(viewer, coordinates, options);
   const handleCenterAircraft = (coords) => focusCameraOnPoint(coords);
 
   // "Takip Et" toggle — aynı id'ye tekrar basmak takibi kapatır.
