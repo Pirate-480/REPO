@@ -5,7 +5,7 @@
 // (metre/m²) engine/geometry.js'teki saf fonksiyonlardan gelir — bu bileşen
 // sadece etkileşimi ve render'ı yönetir (Separation of Concerns).
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import {
   circleAreaM2,
@@ -18,7 +18,7 @@ import {
 } from "../engine/geometry.js";
 import { formatDistanceMeters, formatAreaM2, formatDatumAltitude } from "../engine/formatters.js";
 import {
-  groundPointPosition, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
+  groundPointPosition, groundRenderHeightMeters, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
 } from "../engine/cesiumInteraction.js";
 import {
   drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid, drawingAreaMeters, drawingVisiblePath,
@@ -451,6 +451,22 @@ function MeasureLayer({
   // polygon tracks fillHoverPoint instead of the fast hoverPoint.
   const fillPoints = mode === "AREA" && fillHoverPoint && !nearClose ? [...points, fillHoverPoint] : points;
 
+  // Each already-placed point's height is captured HERE, once, memoized on
+  // `points` identity — not recomputed on every hover tick. The live
+  // rubber-band line below, the placed-point markers effect, and the merge
+  // pulse indicator all read from this SAME array, so a committed segment
+  // and its own endpoint marker always agree, and neither drifts on its own
+  // just because the operator zoomed (changing which terrain LOD is
+  // currently loaded) without placing a new point. Only the still-moving
+  // hoverPoint segment is allowed to track the live terrain LOD — that's the
+  // one point genuinely still in motion (reported: "the vertex changing on
+  // screen should only be the one between the last point and the next
+  // future point").
+  const committedHeights = useMemo(
+    () => points.map(p => groundRenderHeightMeters(viewer, p) ?? 0),
+    [viewer, points],
+  );
+
   // Devam eden çizim önizlemesi — çizgi son tıklanan noktadan İMLECE kadar
   // uzatılır (rubber-band), sadece placed noktalar arasında değil.
   // Note: the AREA fill polygon is NOT built here — see the dedicated
@@ -469,15 +485,23 @@ function MeasureLayer({
     if (!viewer || !active || (points.length === 0 && !hoverPoint)) return;
     const entities = [];
     if (mode !== "CIRCLE") {
-      if (linePoints.length > 1) {
+      // No clampToGround here (unlike the persisted/saved measurement below)
+      // — every position is already an explicit height (committedHeights for
+      // placed points, a fresh live sample for the hover point), so
+      // continuous re-clamping would only reintroduce the drift this split
+      // exists to avoid.
+      const committedPositions = points.map((p, i) => latLngToCartesian(p, committedHeights[i]));
+      const rubberBandPositions = hoverPoint && !nearClose
+        ? [...committedPositions, groundPointPosition(viewer, hoverPoint)]
+        : committedPositions;
+      if (rubberBandPositions.length > 1) {
         entities.push(viewer.entities.add({
           polyline: {
-            positions: linePoints.map(p => latLngToCartesian(p)),
+            positions: rubberBandPositions,
             // AREA is a closed boundary (matches its finished solid border's
             // width once placed); LINEAR is an open path (matches Route's
             // width, live and finished alike — no width jump on finish).
              width: mode === "AREA" ? CLOSED_EDGE_WIDTH : OPEN_EDGE_WIDTH,
-             clampToGround: true,
              zIndex: DRAWING_Z_INDEX.liveLine,
              material: dashedLineMaterial(MEASURE_COLOR, 0.92),
           },
@@ -486,9 +510,8 @@ function MeasureLayer({
       if (nearClose && points.length >= 3) {
         entities.push(viewer.entities.add({
           polyline: {
-            positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
+            positions: [committedPositions[committedPositions.length - 1], committedPositions[0]],
              width: CLOSE_INDICATOR_WIDTH,
-             clampToGround: true,
              zIndex: DRAWING_Z_INDEX.liveLine,
              material: CLOSE_INDICATOR_COLOR,
           },
@@ -500,7 +523,7 @@ function MeasureLayer({
     } else {
       if (points.length === 1) {
         entities.push(viewer.entities.add({
-          position: groundPointPosition(viewer, points[0]),
+          position: latLngToCartesian(points[0], committedHeights[0]),
           point: drawingPointStyle({
             color: MEASURE_COLOR,
             fillColor: Cesium.Color.WHITE.withAlpha(0.9),
@@ -523,7 +546,7 @@ function MeasureLayer({
       }
     }
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, mode, points, hoverPoint, nearClose, linePoints, geometryMode]);
+  }, [viewer, active, mode, points, hoverPoint, nearClose, linePoints, geometryMode, committedHeights]);
 
   // Already-placed LINEAR/AREA point markers — split out from the live
   // preview above so they're rebuilt only when a point is actually added/
@@ -536,7 +559,7 @@ function MeasureLayer({
   useEffect(() => {
     if (!viewer || !active || mode === "CIRCLE" || points.length === 0) return;
     const entities = points.map((p, i) => viewer.entities.add({
-      position: groundPointPosition(viewer, p),
+      position: latLngToCartesian(p, committedHeights[i]),
       point: drawingPointStyle({
         color: MEASURE_COLOR,
         fillColor: i === 0 && nearClose
@@ -554,7 +577,7 @@ function MeasureLayer({
       }),
     }));
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, mode, points, nearClose, geometryMode]);
+  }, [viewer, active, mode, points, nearClose, geometryMode, committedHeights]);
 
   // AREA's translucent fill preview — split out from the outline/points
   // effect above so it re-renders on fillHoverPoint's own coarser cadence
@@ -603,7 +626,7 @@ function MeasureLayer({
     if (!viewer || !active || mode !== "AREA" || !nearClose || !points[0]) return undefined;
     const startedAt = performance.now();
     const indicator = viewer.entities.add({
-      position: groundPointPosition(viewer, points[0]),
+      position: latLngToCartesian(points[0], committedHeights[0]),
       point: {
         ...drawingPointStyle({
           color: CLOSE_INDICATOR_COLOR,
@@ -617,7 +640,7 @@ function MeasureLayer({
       },
     });
     return () => removeCesiumEntities(viewer, [indicator]);
-  }, [viewer, active, mode, nearClose, points, geometryMode]);
+  }, [viewer, active, mode, nearClose, points, geometryMode, committedHeights]);
   const labelItems = visible && showLabels ? measurements.flatMap(m => {
     const anchor = anchorFor(m, geometryMode, enforceBoundaryRules);
     return anchor ? [{

@@ -1,6 +1,10 @@
 import { memo, useEffect } from "react";
 import * as Cesium from "cesium";
 import { safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { COORDINATE_GRID_MODE } from "../config/hudConfig.js";
+import {
+  get100kSquareId, latitudeBandLetter, latLngToUtm, utmToLatLng, utmZoneNumber,
+} from "../engine/mgrs.js";
 
 const GRID_COLOR = Cesium.Color.fromCssColorString("#94a3b8");
 const EQUATOR_COLOR = Cesium.Color.fromCssColorString("#22d3ee");
@@ -203,6 +207,172 @@ function updateLabel(label, position, text, verticalOrigin) {
   label.show = true;
 }
 
+// ── MGRS grid mode ─────────────────────────────────────────────────────
+// A parallel snapshot/render pair to the lat/long one above — same pooled
+// PolylineCollection/LabelCollection primitives (ensurePolyline/ensureLabel/
+// hideUnused), but grid lines are generated in projected UTM meters (not
+// degrees) and each sampled point is inverse-projected back to lat/lng
+// (see engine/mgrs.js) before being handed to Cesium. The lat/long path
+// above is left completely untouched by this.
+const NICE_MGRS_STEPS_METERS = [1, 10, 100, 1000, 10000, 100000];
+const MGRS_LINE_SEGMENTS = 16;
+
+function mgrsSpacingForSpan(spanMeters) {
+  const raw = spanMeters / TARGET_LINES_ACROSS;
+  for (const step of NICE_MGRS_STEPS_METERS) {
+    if (step >= raw) return step;
+  }
+  return NICE_MGRS_STEPS_METERS[NICE_MGRS_STEPS_METERS.length - 1];
+}
+
+function valuesBetweenMeters(minimum, maximum, spacing) {
+  const first = Math.ceil((minimum - 1e-6) / spacing) * spacing;
+  const values = [];
+  for (let value = first; value <= maximum + 1e-6 && values.length < MAX_LINES_PER_AXIS; value += spacing) {
+    values.push(value);
+  }
+  return values;
+}
+
+// spacing>=100000 (a whole 100km square) has no digits to show — the label
+// falls back to the full zone+square-letter grid reference instead (see
+// renderMgrsGrid below).
+function mgrsDigitsForSpacing(spacing) {
+  if (spacing >= 100000) return 0;
+  return Math.max(1, Math.min(5, Math.round(5 - Math.log10(spacing))));
+}
+
+function mgrsCoordinateLabel(value, digits) {
+  const within100k = Math.floor(value) % 100000;
+  const scaled = Math.floor(within100k / 10 ** (5 - digits));
+  return String(scaled).padStart(digits, "0");
+}
+
+// Computes the visible span in a SINGLE UTM zone (the one at the view
+// center) and picks a "nice" MGRS grid interval for it. Deliberately does
+// not handle a view spanning multiple UTM zones or crossing the antimeridian
+// specially — see engine/mgrs.js's header comment for why that's an accepted
+// simplification: MGRS is most useful at the zoomed-in tactical scale this
+// grid already targets, where a view rarely spans more than one 6-degree
+// zone. A country-wide view should use the lat/long grid mode instead.
+function computeMgrsGridSnapshot(viewer, showLabels) {
+  const rectangle = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
+  if (!rectangle) return null;
+
+  const west = Cesium.Math.toDegrees(rectangle.west);
+  const east = Cesium.Math.toDegrees(rectangle.east);
+  const south = Math.max(-80, Cesium.Math.toDegrees(rectangle.south));
+  const north = Math.min(84, Cesium.Math.toDegrees(rectangle.north));
+  if (south >= north) return null;
+
+  const centerLat = (south + north) / 2;
+  const centerLng = east >= west ? (west + east) / 2 : (((west + east + 360) / 2) % 360) - 180;
+  const zoneNumber = utmZoneNumber(centerLng);
+  const zoneLetter = latitudeBandLetter(centerLat);
+  if (!zoneLetter) return null;
+
+  const cameraHeight = Math.max(0, viewer.camera.positionCartographic.height);
+
+  const cornerLatLngs = [
+    [south, west], [south, east], [north, west], [north, east],
+    [centerLat, west], [centerLat, east], [south, centerLng], [north, centerLng],
+    [centerLat, centerLng],
+  ];
+  const projected = cornerLatLngs.map(([lat, lng]) => latLngToUtm(lat, lng, zoneNumber));
+  const minEasting = Math.min(...projected.map(p => p.easting));
+  const maxEasting = Math.max(...projected.map(p => p.easting));
+  const minNorthing = Math.min(...projected.map(p => p.northing));
+  const maxNorthing = Math.max(...projected.map(p => p.northing));
+
+  const spacing = mgrsSpacingForSpan(Math.max(maxEasting - minEasting, maxNorthing - minNorthing, 1));
+  const eastings = valuesBetweenMeters(minEasting, maxEasting, spacing);
+  const northings = valuesBetweenMeters(minNorthing, maxNorthing, spacing);
+  const labelable = showLabels && cameraHeight < LABEL_VISIBILITY_HEIGHT_METERS;
+
+  return {
+    zoneNumber, zoneLetter, spacing, eastings, northings,
+    minEasting, maxEasting, minNorthing, maxNorthing, cameraHeight, labelable,
+    signature: [
+      "mgrs", zoneNumber, zoneLetter, spacing,
+      Math.floor(minEasting / spacing), Math.ceil(maxEasting / spacing),
+      Math.floor(minNorthing / spacing), Math.ceil(maxNorthing / spacing),
+      labelable ? 1 : 0,
+    ].join("|"),
+  };
+}
+
+function mgrsEastingLineCoordinates(zoneNumber, zoneLetter, easting, northingStart, northingEnd, heightMeters) {
+  const coordinates = [];
+  for (let index = 0; index <= MGRS_LINE_SEGMENTS; index += 1) {
+    const northing = northingStart + ((northingEnd - northingStart) * index) / MGRS_LINE_SEGMENTS;
+    const { lat, lon } = utmToLatLng(zoneNumber, zoneLetter, easting, northing);
+    coordinates.push(lon, lat, heightMeters);
+  }
+  return coordinates;
+}
+
+function mgrsNorthingLineCoordinates(zoneNumber, zoneLetter, northing, eastingStart, eastingEnd, heightMeters) {
+  const coordinates = [];
+  for (let index = 0; index <= MGRS_LINE_SEGMENTS; index += 1) {
+    const easting = eastingStart + ((eastingEnd - eastingStart) * index) / MGRS_LINE_SEGMENTS;
+    const { lat, lon } = utmToLatLng(zoneNumber, zoneLetter, easting, northing);
+    coordinates.push(lon, lat, heightMeters);
+  }
+  return coordinates;
+}
+
+function renderMgrsGrid(viewer, polylines, labels, lineMaterialKinds, snapshot) {
+  const gridHeight = gridHeightForCamera(snapshot.cameraHeight);
+  const { zoneNumber, zoneLetter } = snapshot;
+  let lineIndex = 0;
+
+  for (const northing of snapshot.northings) {
+    const line = ensurePolyline(polylines, lineIndex, lineMaterialKinds, LINE_MATERIAL_KIND.GRID);
+    line.positions = Cesium.Cartesian3.fromDegreesArrayHeights(
+      mgrsNorthingLineCoordinates(zoneNumber, zoneLetter, northing, snapshot.minEasting, snapshot.maxEasting, gridHeight),
+    );
+    line.width = 0.75;
+    line.show = true;
+    lineIndex += 1;
+  }
+  for (const easting of snapshot.eastings) {
+    const line = ensurePolyline(polylines, lineIndex, lineMaterialKinds, LINE_MATERIAL_KIND.GRID);
+    line.positions = Cesium.Cartesian3.fromDegreesArrayHeights(
+      mgrsEastingLineCoordinates(zoneNumber, zoneLetter, easting, snapshot.minNorthing, snapshot.maxNorthing, gridHeight),
+    );
+    line.width = 0.75;
+    line.show = true;
+    lineIndex += 1;
+  }
+  hideUnused(polylines, lineIndex);
+
+  let labelIndex = 0;
+  if (snapshot.labelable) {
+    const digits = mgrsDigitsForSpacing(snapshot.spacing);
+    const labelHeight = gridHeight + 10;
+    const labelNorthing = snapshot.minNorthing + (snapshot.maxNorthing - snapshot.minNorthing) * 0.08;
+    const labelEasting = snapshot.minEasting + (snapshot.maxEasting - snapshot.minEasting) * 0.08;
+
+    const labelEastings = snapshot.eastings.slice(0, MAX_LABELS_PER_AXIS);
+    const labelNorthings = snapshot.northings.slice(0, MAX_LABELS_PER_AXIS);
+
+    for (const easting of labelEastings) {
+      const { lat, lon } = utmToLatLng(zoneNumber, zoneLetter, easting, labelNorthing);
+      const text = digits > 0 ? mgrsCoordinateLabel(easting, digits) : `${zoneNumber}${zoneLetter}${get100kSquareId(easting, labelNorthing, zoneNumber)}`;
+      updateLabel(ensureLabel(labels, labelIndex), Cesium.Cartesian3.fromDegrees(lon, lat, labelHeight), text, Cesium.VerticalOrigin.BOTTOM);
+      labelIndex += 1;
+    }
+    for (const northing of labelNorthings) {
+      const { lat, lon } = utmToLatLng(zoneNumber, zoneLetter, labelEasting, northing);
+      const text = digits > 0 ? mgrsCoordinateLabel(northing, digits) : `${zoneNumber}${zoneLetter}${get100kSquareId(labelEasting, northing, zoneNumber)}`;
+      updateLabel(ensureLabel(labels, labelIndex), Cesium.Cartesian3.fromDegrees(lon, lat, labelHeight), text, Cesium.VerticalOrigin.CENTER);
+      labelIndex += 1;
+    }
+  }
+  hideUnused(labels, labelIndex);
+  viewer.scene.requestRender();
+}
+
 function renderGrid(viewer, polylines, labels, lineMaterialKinds, snapshot) {
   const gridHeight = gridHeightForCamera(snapshot.cameraHeight);
   let lineIndex = 0;
@@ -264,9 +434,10 @@ function renderGrid(viewer, polylines, labels, lineMaterialKinds, snapshot) {
   viewer.scene.requestRender();
 }
 
-function GraticuleLayer({ viewer, visible = false, showLabels = true }) {
+function GraticuleLayer({ viewer, visible = false, showLabels = true, gridMode = COORDINATE_GRID_MODE.LATLONG }) {
   useEffect(() => {
     if (!viewer || !visible) return undefined;
+    const isMgrs = gridMode === COORDINATE_GRID_MODE.MGRS;
 
     const polylines = new Cesium.PolylineCollection();
     const labels = new Cesium.LabelCollection({ scene: viewer.scene });
@@ -280,10 +451,13 @@ function GraticuleLayer({ viewer, visible = false, showLabels = true }) {
     const updateGrid = () => {
       if (timer) clearTimeout(timer);
       timer = null;
-      const snapshot = computeGridSnapshot(viewer, showLabels);
+      const snapshot = isMgrs
+        ? computeMgrsGridSnapshot(viewer, showLabels)
+        : computeGridSnapshot(viewer, showLabels);
       if (!snapshot || snapshot.signature === lastSignature) return;
       lastSignature = snapshot.signature;
-      renderGrid(viewer, polylines, labels, lineMaterialKinds, snapshot);
+      if (isMgrs) renderMgrsGrid(viewer, polylines, labels, lineMaterialKinds, snapshot);
+      else renderGrid(viewer, polylines, labels, lineMaterialKinds, snapshot);
     };
     const queueUpdate = () => {
       if (timer) return;
@@ -302,11 +476,11 @@ function GraticuleLayer({ viewer, visible = false, showLabels = true }) {
       viewer.scene.primitives.remove(labels);
       lineMaterialKinds.length = 0;
     });
-  }, [viewer, visible, showLabels]);
+  }, [viewer, visible, showLabels, gridMode]);
 
   return null;
 }
 
-// Only viewer/visible/showLabels as props, all trivially stable — see
-// TargetLayer.jsx's identical note.
+// Only viewer/visible/showLabels/gridMode as props, all trivially stable —
+// see TargetLayer.jsx's identical note.
 export default memo(GraticuleLayer);

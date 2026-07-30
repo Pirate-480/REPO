@@ -13,9 +13,12 @@ export const ZONE_KIND = Object.freeze({
   GROUND_START: "GROUND_START",
 });
 
+// `icon` is a components/icons/Icon.jsx name (see paths.js's "Zone type
+// palette" section) — was a raw platform emoji glyph before
+// (docs/IMPLEMENTATION_PROGRESS_AUDIT.md #29's flagged inconsistency).
 export const ZONE_KIND_DEFAULTS = Object.freeze({
-  [ZONE_KIND.RESTRICTED]: Object.freeze({ color: "#ff3b55", icon: "🚫", hatch: false }),
-  [ZONE_KIND.GROUND_START]: Object.freeze({ color: "#3b9eff", icon: "🅿️", hatch: true }),
+  [ZONE_KIND.RESTRICTED]: Object.freeze({ color: "#ff3b55", icon: "zone-restricted", hatch: false }),
+  [ZONE_KIND.GROUND_START]: Object.freeze({ color: "#3b9eff", icon: "zone-staging", hatch: true }),
 });
 
 // Display label only — the internal key stays GROUND_START (touching that
