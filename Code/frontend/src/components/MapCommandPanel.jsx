@@ -6,7 +6,6 @@
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { circlePolygon, rectanglePolygon } from "../engine/geometry.js";
-import { ZONE_KIND, ZONE_KIND_DEFAULTS } from "../config/zoneKinds.js";
 import ContextActionMenu from "./ContextActionMenu.jsx";
 import MeasurementDeleteMenu from "./MeasurementDeleteMenu.jsx";
 
@@ -44,9 +43,7 @@ export default function MapCommandPanel({
     const coords = shape === "rectangle"
       ? rectanglePolygon(contextMenu.latlng, params.halfWidthM, params.halfHeightM)
       : circlePolygon(contextMenu.latlng, params.radiusMeters);
-    // Same defaults a freshly-drawn No-Fly Zone gets (see zoneKinds.js) —
-    // this quick-create path shouldn't drift from that single source.
-    drawingStore.add("zone", coords, { ...ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED], name: "" });
+    drawingStore.add("zone", coords, { color: "#ff3b55", name: "", icon: "🚫", hatch: false });
   };
 
   return (

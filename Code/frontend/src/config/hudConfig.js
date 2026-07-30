@@ -15,17 +15,6 @@ export const PINPOINT_CAMERA_MODE = Object.freeze({
 });
 const PINPOINT_CAMERA_MODES = new Set(Object.values(PINPOINT_CAMERA_MODE));
 
-// Which coordinate system GraticuleLayer.jsx's grid/labels use — independent
-// of whether the grid is shown at all (that's layerVisibility.coordinateGrid).
-// MGRS is a projection-derived grid (see engine/mgrs.js) rather than a
-// straight lat/long overlay, so it needs its own explicit mode rather than
-// just relabeling the same lines.
-export const COORDINATE_GRID_MODE = Object.freeze({
-  LATLONG: "latlong",
-  MGRS: "mgrs",
-});
-const COORDINATE_GRID_MODES = new Set(Object.values(COORDINATE_GRID_MODE));
-
 // "auto" keeps the existing probe-based selection (local tiles -> online
 // satellite -> bundled offline; same for terrain). "online"/"offline" let the
 // operator force a source: offline never touches the network (no Google
@@ -100,7 +89,6 @@ export const DEFAULT_HUD_CONFIG = {
   drawingGeometryMode: DRAWING_GEOMETRY_MODE.TERRAIN,
   enforceDrawingBoundaryRules: true,
   pinpointCameraMode: PINPOINT_CAMERA_MODE.CONTEXT,
-  coordinateGridMode: COORDINATE_GRID_MODE.LATLONG,
   datumMode: DATUM_DISPLAY_MODE.COMBINED,
   mapMode: MAP_MODE.AUTO,
   preferRegionalTerrain: true,
@@ -163,7 +151,6 @@ function normalizedHudConfig(source = {}) {
     drawingGeometryMode: normalizeDrawingGeometryMode(source.drawingGeometryMode),
     enforceDrawingBoundaryRules: storedBoolean(source, "enforceDrawingBoundaryRules", defaults.enforceDrawingBoundaryRules),
     pinpointCameraMode: PINPOINT_CAMERA_MODES.has(source.pinpointCameraMode) ? source.pinpointCameraMode : defaults.pinpointCameraMode,
-    coordinateGridMode: COORDINATE_GRID_MODES.has(source.coordinateGridMode) ? source.coordinateGridMode : defaults.coordinateGridMode,
     datumMode: DATUM_MODES.has(source.datumMode) ? source.datumMode : defaults.datumMode,
     mapMode: MAP_MODES.has(source.mapMode) ? source.mapMode : defaults.mapMode,
     preferRegionalTerrain: storedBoolean(source, "preferRegionalTerrain", defaults.preferRegionalTerrain),

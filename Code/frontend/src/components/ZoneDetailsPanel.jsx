@@ -17,11 +17,7 @@ import EditReviewControls from "./EditReviewControls.jsx";
 import Icon from "./icons/Icon.jsx";
 import { FLEET_HUB_WIDTH, FLEET_CHILD_Z_BOOST } from "./SidePanel.jsx";
 
-// components/icons/Icon.jsx names (see paths.js's "Zone type palette"
-// section) — was raw platform emoji before (docs/IMPLEMENTATION_PROGRESS_AUDIT.md
-// #29's flagged inconsistency: every other icon in the app already followed
-// the tactical stroke-icon language).
-const ZONE_ICONS = ["zone-restricted", "warning", "zone-hard-stop", "zone-hazard", "zone-maritime", "zone-industrial"];
+const ZONE_ICONS = ["🚫", "⚠️", "🛑", "☣️", "🌊", "🏭"];
 
 function toPoints(zone) {
   const alts = zone.properties.altitudesM || [];
@@ -217,15 +213,13 @@ function identitySection({ name, setName, icon, setIcon, color, setColor, hatch,
               <button
                 key={candidate}
                 onClick={() => setIcon(candidate)}
-                title={candidate}
                 style={{
-                  display: "flex", padding: "7px 10px", borderRadius: 5, cursor: "pointer",
-                  color: candidate === icon ? "var(--c-accent)" : "var(--c-text)",
+                  fontSize: 16, padding: "5px 9px", borderRadius: 5, cursor: "pointer",
                   border: candidate === icon ? "1px solid var(--c-accent)" : "1px solid var(--c-border)",
                   background: candidate === icon ? "rgba(0,194,255,.2)" : "rgba(0,15,40,.6)",
                 }}
               >
-                <Icon name={candidate} size={16}/>
+                {candidate}
               </button>
             ))}
           </div>

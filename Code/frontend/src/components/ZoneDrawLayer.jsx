@@ -10,7 +10,7 @@
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import {
-  groundPointPosition, groundRenderHeightMeters, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
+  groundPointPosition, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
 } from "../engine/cesiumInteraction.js";
 import {
   drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid, drawingVisiblePath,
@@ -343,21 +343,6 @@ function ZoneDrawLayer({
     };
   }, [viewer, zones, visible, geometryMode, enforceBoundaryRules]);
 
-  // Each already-placed corner's height is captured HERE, once, memoized on
-  // `points` identity — not recomputed on every hover tick. The live
-  // rubber-band line below, the placed-corner markers effect, and the close
-  // pulse indicator all read from this SAME array, so a committed edge and
-  // its own endpoint marker always agree, and neither drifts on its own just
-  // because the operator zoomed (changing which terrain LOD is currently
-  // loaded) without adding a new corner. Only the still-moving hoverPoint
-  // segment is allowed to track the live terrain LOD — that's the one point
-  // genuinely still in motion (reported: "the vertex changing on screen
-  // should only be the one between the last point and the next future point").
-  const committedHeights = useMemo(
-    () => points.map(p => groundRenderHeightMeters(viewer, p) ?? 0),
-    [viewer, points],
-  );
-
   // Devam eden çizim önizlemesi — rubber-band çizgi + canlı imleç noktası.
   // Kapatma mesafesindeyken çizgi hoverPoint'e değil doğrudan ilk noktaya
   // kapanır, kullanıcı TAM OLARAK nasıl kapanacağını tıklamadan önce görür.
@@ -370,24 +355,18 @@ function ZoneDrawLayer({
   // separate effect right below this one. This effect reruns every hover
   // tick (~20Hz), so it must stay O(1) in point count: exactly the rubber-
   // band line(s) plus the one live hover marker, never per-placed-corner
-  // work. No clampToGround here (unlike the persisted/saved zone border
-  // below) — every position is already an explicit height (committedHeights
-  // for placed corners, a fresh live sample for the hover point), so
-  // continuous re-clamping would only reintroduce the drift this split
-  // exists to avoid.
+  // work.
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = [];
-    const committedPositions = points.map((p, i) => latLngToCartesian(p, committedHeights[i]));
-    const linePositions = hoverPoint && !nearClose
-      ? [...committedPositions, groundPointPosition(viewer, hoverPoint)]
-      : committedPositions;
+    const linePoints = hoverPoint && !nearClose ? [...points, hoverPoint] : points;
 
-    if (linePositions.length > 1) {
+    if (linePoints.length > 1) {
       entities.push(viewer.entities.add({
         polyline: {
-           positions: linePositions,
+           positions: linePoints.map(p => latLngToCartesian(p)),
            width: CLOSED_EDGE_WIDTH,
+           clampToGround: true,
            zIndex: DRAWING_Z_INDEX.liveLine,
            material: dashedLineMaterial(previewColor, 0.95),
         },
@@ -396,8 +375,9 @@ function ZoneDrawLayer({
     if (nearClose && points.length >= 3) {
       entities.push(viewer.entities.add({
         polyline: {
-           positions: [committedPositions[committedPositions.length - 1], committedPositions[0]],
+           positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
            width: CLOSE_INDICATOR_WIDTH,
+           clampToGround: true,
            zIndex: DRAWING_Z_INDEX.liveLine,
            material: CLOSE_INDICATOR_COLOR,
         },
@@ -417,7 +397,7 @@ function ZoneDrawLayer({
       }));
     }
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points, hoverPoint, nearClose, geometryMode, previewColor, committedHeights]);
+  }, [viewer, active, points, hoverPoint, nearClose, geometryMode, previewColor]);
 
   // Already-placed corner markers — split out from the live preview above
   // so they're rebuilt only when a corner is actually added/removed/undone
@@ -430,7 +410,7 @@ function ZoneDrawLayer({
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = points.map((p, i) => viewer.entities.add({
-      position: latLngToCartesian(p, committedHeights[i]),
+      position: groundPointPosition(viewer, p),
       point: drawingPointStyle({
         color: previewColor,
         fillColor: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor.withAlpha(0.86),
@@ -441,7 +421,7 @@ function ZoneDrawLayer({
       }),
     }));
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points, nearClose, geometryMode, previewColor, committedHeights]);
+  }, [viewer, active, points, nearClose, geometryMode, previewColor]);
 
   // The zone's translucent fill preview — split out from the outline/points
   // effect above so it re-renders on fillHoverPoint's own coarser cadence
@@ -491,7 +471,7 @@ function ZoneDrawLayer({
     if (!viewer || !active || !nearClose || !points[0]) return undefined;
     const startedAt = performance.now();
     const indicator = viewer.entities.add({
-      position: latLngToCartesian(points[0], committedHeights[0]),
+      position: groundPointPosition(viewer, points[0]),
       point: {
         ...drawingPointStyle({
           color: CLOSE_INDICATOR_COLOR,
@@ -505,7 +485,7 @@ function ZoneDrawLayer({
       },
     });
     return () => removeCesiumEntities(viewer, [indicator]);
-  }, [viewer, active, nearClose, points, geometryMode, committedHeights]);
+  }, [viewer, active, nearClose, points, geometryMode]);
 
   const labelItems = visible && showLabels ? zones.flatMap(z => {
     const visiblePath = drawingVisiblePath(z.coordinates);
