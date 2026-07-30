@@ -74,12 +74,19 @@ export function useBackendSwarmRegistry(fleetStore, { intervalMs = 1200 } = {}) 
       const mirror = mirrorByBackendId.get(record.swarm_id);
       const localId = Number(String(mirror?.id ?? "").split("-").at(-1));
       if (!Number.isFinite(localId)) continue;
-      record.member_ids.forEach(memberId => memberSwarmIds.set(String(memberId), localId));
+      record.member_ids.forEach(memberId => memberSwarmIds.set(String(memberId), {
+        localId, backendId: record.swarm_id,
+      }));
     }
     store.getByType("aircraft").forEach(aircraft => {
       const expected = memberSwarmIds.get(String(aircraft.id)) ?? null;
-      if ((aircraft.properties?.swarmId ?? null) !== expected) {
-        store.update(aircraft.id, { properties: { swarmId: expected } });
+      const expectedLocalId = expected?.localId ?? null;
+      const expectedBackendId = expected?.backendId ?? null;
+      if ((aircraft.properties?.swarmId ?? null) !== expectedLocalId ||
+          (aircraft.properties?.backendSwarmId ?? null) !== expectedBackendId) {
+        store.update(aircraft.id, { properties: {
+          swarmId: expectedLocalId, backendSwarmId: expectedBackendId,
+        } });
       }
     });
   }, []);

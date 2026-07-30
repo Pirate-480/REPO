@@ -63,6 +63,22 @@ export async function reformMission(missionId, payload, apiBaseUrl = DEFAULT_API
   return res.json();
 }
 
+// Stops a mission that no longer owns any aircraft in the UI (for example a
+// fully redirected loiter). The backend closes active telemetry streams and
+// releases mission-scoped memory as soon as those streams are gone.
+export async function cancelMission(missionId, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/${encodeURIComponent(missionId)}/cancel`, { method: "POST" });
+  if (!res.ok) {
+    let detail = `Mission cancellation rejected (HTTP ${res.status}).`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = body.detail;
+    } catch { /* Preserve the HTTP fallback message. */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
 // UI niyet ön-yüklemesi: kullanıcı bir uçak seçtiğinde start çevresini backend'e
 // önceden ısıttırır — ateş-et-unut, gerçek /plan isteğini hiçbir şekilde
 // değiştirmez, sadece o bölgenin tile/terrain'ini önceden yükler (bkz.
@@ -364,6 +380,15 @@ export async function fetchGroundInfrastructure(apiBaseUrl = DEFAULT_API_BASE_UR
 export async function fetchGroundAircraft(apiBaseUrl = DEFAULT_API_BASE_URL) {
   const res = await fetch(apiBaseUrl + "/ground/aircraft");
   if (!res.ok) throw new Error("Could not fetch static ground aircraft (HTTP " + res.status + ").");
+  return res.json();
+}
+
+export async function fetchGroundTaxiOptions(aircraftIds = [], apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const params = new URLSearchParams();
+  for (const aircraftId of aircraftIds) params.append("aircraft_id", String(aircraftId));
+  const suffix = params.size ? `?${params.toString()}` : "";
+  const res = await fetch(apiBaseUrl + "/ground/taxi-options" + suffix);
+  if (!res.ok) throw new Error("Could not fetch backend taxi options (HTTP " + res.status + ").");
   return res.json();
 }
 

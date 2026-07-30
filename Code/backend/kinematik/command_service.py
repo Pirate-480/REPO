@@ -18,6 +18,10 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 logger = logging.getLogger("skypath.commands")
 
 
+COMMAND_RECORD_MAX = 10_000
+COMMAND_RECORD_RETENTION_S = 3_600.0
+
+
 class CommandType(StrEnum):
     TAXI = "TAXI"
     TAKEOFF = "TAKEOFF"
@@ -67,7 +71,10 @@ class _CommandParameters(BaseModel):
 
 class TaxiParameters(_CommandParameters):
     airport_id: str = Field(min_length=1)
-    start_node_id: str = Field(min_length=1)
+    # The browser may echo a known node for operator context, but the backend
+    # verifies it against the aircraft's current authoritative ground state.
+    start_node_id: str | None = Field(default=None, min_length=1)
+    waypoint_node_ids: list[str] = Field(default_factory=list, max_length=64)
     destination_node_id: str = Field(min_length=1)
     max_ground_speed_mps: float = Field(default=7, gt=0, le=40)
     hold_short: bool = True
@@ -256,6 +263,8 @@ class CommandService:
         *,
         sim_time: Callable[[], float] | None = None,
         swarm_member_resolver: Callable[[str], list[str]] | None = None,
+        record_max: int = COMMAND_RECORD_MAX,
+        record_retention_s: float = COMMAND_RECORD_RETENTION_S,
     ) -> None:
         self._lock = RLock()
         self._commands: dict[str, CommandRecord] = {}
@@ -265,6 +274,8 @@ class CommandService:
         self._state_version = 0
         self._sim_time = sim_time or time.time
         self._swarm_member_resolver = swarm_member_resolver
+        self._record_max = max(0, int(record_max))
+        self._record_retention_s = max(0.0, float(record_retention_s))
 
     @staticmethod
     def _now() -> datetime:
@@ -299,6 +310,34 @@ class CommandService:
         if len(self._events) > 10_000:
             self._events = self._events[-10_000:]
 
+    def _prune_records_locked(self) -> None:
+        """Retain only a bounded window of terminal command records.
+
+        Pending and executing commands are operational state, so they are never
+        discarded by retention. Their client idempotency keys disappear together
+        with their terminal record, preventing the index from outliving it.
+        """
+        terminal = {CommandStatus.COMPLETED, CommandStatus.FAILED, CommandStatus.CANCELLED, CommandStatus.REJECTED}
+        cutoff = self._now().timestamp() - self._record_retention_s
+        removable = [
+            record for record in self._commands.values()
+            if record.status in terminal and record.updated_at.timestamp() <= cutoff
+        ] if self._record_retention_s > 0 else []
+
+        remaining = len(self._commands) - len(removable)
+        if self._record_max > 0 and remaining > self._record_max:
+            already_selected = {record.command_id for record in removable}
+            overflow = sorted(
+                (record for record in self._commands.values() if record.status in terminal and record.command_id not in already_selected),
+                key=lambda record: (record.updated_at, record.command_id),
+            )[:remaining - self._record_max]
+            removable.extend(overflow)
+
+        for record in removable:
+            self._commands.pop(record.command_id, None)
+            if self._client_index.get(record.client_command_id) == record.command_id:
+                self._client_index.pop(record.client_command_id, None)
+
     def _resolve_aircraft_ids(self, request: CommandCreateRequest) -> list[str]:
         if request.swarm_id is None:
             return list(request.aircraft_ids)
@@ -317,6 +356,7 @@ class CommandService:
 
     def submit(self, request: CommandCreateRequest) -> CommandRecord:
         with self._lock:
+            self._prune_records_locked()
             fingerprint = self._fingerprint(request)
             existing_id = self._client_index.get(request.client_command_id)
             if existing_id:
@@ -375,6 +415,7 @@ class CommandService:
             record.status = CommandStatus.COMPLETED
             self._touch(record)
             self._event(record, "COMMAND_COMPLETED")
+            self._prune_records_locked()
 
     def fail(self, command_id: str, reason: str) -> None:
         with self._lock:
@@ -385,6 +426,7 @@ class CommandService:
             record.failure_reason = reason
             self._touch(record)
             self._event(record, "COMMAND_FAILED", reason=reason)
+            self._prune_records_locked()
 
     def outcomes(self, command_id: str, outcomes: dict[str, str]) -> CommandRecord:
         """Persist per-aircraft validation/execution results in audit history."""
@@ -420,6 +462,7 @@ class CommandService:
         commands that have not yet been bound to a mission.
         """
         with self._lock:
+            self._prune_records_locked()
             records = [
                 record.model_copy(deep=True)
                 for record in self._commands.values()
@@ -438,6 +481,7 @@ class CommandService:
             record.cancel_requested = True
             self._touch(record)
             self._event(record, "COMMAND_CANCELLED")
+            self._prune_records_locked()
             return record.model_copy(deep=True)
 
     def phase(self, command_id: str, flight_phase: str, **payload: Any) -> None:

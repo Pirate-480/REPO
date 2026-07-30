@@ -26,14 +26,14 @@ class GroundOperationsTests(unittest.TestCase):
         self.assertEqual(events[0].phase, GroundPhase.TAXI_OUT)
         self.assertEqual(self.service.aircraft_states()[0].phase, GroundPhase.TAXI_OUT)
         self.assertEqual(self.service.tick(110), [])
-        completed = self.service.tick(140)
+        completed = self.service.tick(250)
         self.assertEqual(completed[-1].phase, GroundPhase.HOLD_SHORT)
         self.assertTrue(completed[-1].completed)
 
     def test_takeoff_is_sequential_and_waits_at_hold_short(self):
         self.service.start_taxi("cmd-taxi-1", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
         self.service.start_taxi("cmd-taxi-2", ["uav-2"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
-        self.service.tick(10)
+        self.service.tick(20)
         events = self.service.start_takeoff("cmd-takeoff", ["uav-1", "uav-2"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=15, now=20)
         self.assertEqual([event.phase for event in events], [GroundPhase.QUEUED_FOR_TAKEOFF, GroundPhase.QUEUED_FOR_TAKEOFF])
         states = {state.aircraft_id: state for state in self.service.aircraft_states()}
@@ -49,7 +49,7 @@ class GroundOperationsTests(unittest.TestCase):
 
     def test_takeoff_completes_to_airborne_loiter_at_departure_position(self):
         self.service.start_taxi("cmd-taxi", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
-        self.service.tick(10)
+        self.service.tick(20)
         self.service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
         self.service.tick(20)
         events = self.service.tick(100)
@@ -72,7 +72,7 @@ class GroundOperationsTests(unittest.TestCase):
 
     def test_default_loiter_transitions_idempotently_to_executing_command_and_audits(self):
         self.service.start_taxi("cmd-taxi", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
-        self.service.tick(10)
+        self.service.tick(20)
         self.service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
         self.service.tick(100)
         first = self.service.engage_command(GroundEngageCommandRequest(aircraft_ids=["uav-1"], command_label="ROUTE"))
@@ -83,20 +83,21 @@ class GroundOperationsTests(unittest.TestCase):
         self.assertIn("STAGING_APPLIED", audit_types)
         self.assertIn("RUNWAY_QUEUE_ENTERED", audit_types)
         self.assertIn("COMMAND_EXECUTION_ENTERED", audit_types)
-    def test_takeoff_rejects_unavailable_or_unlinked_runway(self):
+    def test_takeoff_returns_per_aircraft_reason_for_unlinked_runway(self):
         self.service.start_taxi("cmd-taxi", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
-        self.service.tick(10)
-        zone = self.service._zone("stg-marmara-01")
-        zone.linked_runway_ids = ["NOT-LINKED"]
+        self.service.tick(20)
+        self.service._zone("stg-marmara-01").linked_runway_ids = ["NOT-LINKED"]
+        events = self.service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
+        self.assertEqual(events, [])
+        self.assertIn("STAGING_NOT_LINKED", self.service.command_outcomes("cmd-takeoff")["uav-1"])
+
+    def test_taxi_rejects_browser_start_node_that_disagrees_with_backend_state(self):
         with self.assertRaises(GroundOperationError):
-            self.service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
-    def test_taxi_uses_actual_staged_apron_instead_of_ui_default(self):
-        events = self.service.start_taxi(
-            "cmd-apron", ["uav-1"], airport_id=self.airport,
-            start_node_id="APRON-B", destination_node_id="HOLD-09",
-            max_speed_mps=8, now=0,
-        )
-        self.assertEqual(events[0].phase, GroundPhase.TAXI_OUT)
+            self.service.start_taxi(
+                "cmd-apron", ["uav-1"], airport_id=self.airport,
+                start_node_id="APRON-B", destination_node_id="HOLD-09",
+                max_speed_mps=8, now=0,
+            )
 
     def test_cancel_taxi_stops_aircraft_at_current_ground_position(self):
         self.service.start_taxi(
@@ -127,7 +128,7 @@ class GroundOperationsTests(unittest.TestCase):
 
     def test_climb_completes_to_loiter_at_requested_altitude(self):
         self.service.start_taxi("cmd-taxi", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
-        self.service.tick(10)
+        self.service.tick(20)
         self.service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
         self.service.tick(100)
 
@@ -139,6 +140,49 @@ class GroundOperationsTests(unittest.TestCase):
         self.assertTrue(completed[-1].completed)
         self.assertEqual(state.phase, GroundPhase.LOITERING)
         self.assertEqual(state.position.alt, 1800)
+
+    def test_taxi_chain_exposes_backend_waypoint_progress_and_stable_loiter(self):
+        options = self.service.taxi_options(["uav-1"])
+        self.assertIn("HOLD-09", options["aircraft"][0]["destination_node_ids"])
+        self.service.start_taxi(
+            "cmd-chain", ["uav-1"], airport_id=self.airport, start_node_id=None,
+            waypoint_node_ids=["TAXI-1", "TAXI-2"], destination_node_id="HOLD-09",
+            max_speed_mps=100, now=0,
+        )
+        self.service.tick(1)
+        taxiing = next(item for item in self.service.aircraft_states() if item.aircraft_id == "uav-1")
+        self.assertGreater(len(taxiing.remaining_route), 0)
+        self.assertIsNotNone(taxiing.active_waypoint_node_id)
+        self.service.tick(20)
+        self.service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
+        self.service.tick(100)
+        loiter = next(item for item in self.service.aircraft_states() if item.aircraft_id == "uav-1")
+        centre = loiter.loiter_center.model_dump()
+        geometry = [point.model_dump() for point in loiter.loiter_route]
+        self.assertEqual(loiter.phase, GroundPhase.LOITERING)
+        self.assertEqual(loiter.wait_reason, "AWAITING_CLIMB_OR_ROUTE_COMMAND")
+        self.service.tick(110)
+        updated = next(item for item in self.service.aircraft_states() if item.aircraft_id == "uav-1")
+        self.assertEqual(updated.loiter_center.model_dump(), centre)
+        self.assertEqual([point.model_dump() for point in updated.loiter_route], geometry)
+
+    def test_ten_uav_takeoff_uses_single_runway_queue_and_separation(self):
+        service = GroundOperationsService()
+        aircraft_ids = [f"uav-{index}" for index in range(10)]
+        service.start_taxi(
+            "cmd-taxi-ten", aircraft_ids, airport_id=self.airport, start_node_id=None,
+            destination_node_id="HOLD-09", max_speed_mps=100, now=0,
+        )
+        service.tick(20)
+        queued = service.start_takeoff(
+            "cmd-takeoff-ten", aircraft_ids, airport_id=self.airport, runway_id="RWY-09-27",
+            target_altitude_msl=1200, separation_seconds=15, now=20,
+        )
+        self.assertEqual(len(queued), 10)
+        operations = [item for item in service._operations if item.command_id == "cmd-takeoff-ten"]
+        self.assertEqual(len(operations), 10)
+        self.assertEqual([operation.begin_at for operation in operations], [20 + 15 * index for index in range(10)])
+        self.assertTrue(all(result == "APPLIED" for result in service.command_outcomes("cmd-takeoff-ten").values()))
 
 if __name__ == "__main__":
     unittest.main()

@@ -87,7 +87,7 @@ import { WS_STATUS } from "@proxy/wsStatus.js";
 import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
   fetchMissionFollowedRoute, fetchMissionAlarms, fetchMissionTelemetryExtra, reformMission,
-  engageGroundAircraftCommand, DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
+  cancelMission, engageGroundAircraftCommand, DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
 } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
 import { mergeFrame } from "@proxy/telemetryReconciler.js";
@@ -111,9 +111,11 @@ const MAX_BACKEND_N = 50;
 const HOLD_RADIUS_M = 150;
 const ALARM_POLL_INTERVAL_MS = 2000;
 const ALERT_LOG_MAX = 100;
+const BLACKBOX_ALERT_MAX = 2_000;
 const MAX_SEEN_ALARM_KEYS = 5000;
 const BLACKBOX_RECORD_MAX = 20_000;
 const BLACKBOX_SAMPLE_INTERVAL_MS = 1000;
+const STALE_AIRCRAFT_RETENTION_MS = 5 * 60 * 1000;
 const STATUS_PRIORITY = [WS_STATUS.OPEN, WS_STATUS.CONNECTING, WS_STATUS.FAILED];
 const MAVLINK_SUPPORT = Object.freeze({ protocolVersions: [2], dialects: ["common"] });
 
@@ -152,27 +154,6 @@ function restrictedAreasFromDrawings(drawings) {
     )
   );
   return zones.length > 0 ? zones.map(zoneToRestrictedFeature) : null;
-}
-
-function buildGroundLoiterRoute(state, segments = 48) {
-  // The aircraft itself moves around the circle. Its current position is not
-  // the circle centre; use the centre emitted by GroundOperations so the
-  // ring does not visually chase the aircraft every status frame.
-  const center = state?.loiter_center ?? state?.loiter_pattern?.center ?? state?.position;
-  const radiusMeters = Number(state?.loiter_pattern?.radius_m) || 300;
-  const altitude = Number(state?.loiter_pattern?.altitude_msl) || Number(center?.alt) || 0;
-  if (!Number.isFinite(center?.lat) || !Number.isFinite(center?.lon) || radiusMeters <= 0) return null;
-  const metersPerDegreeLat = 111_320;
-  const cosLatitude = Math.cos((center.lat * Math.PI) / 180);
-  if (Math.abs(cosLatitude) < 1e-6) return null;
-  return Array.from({ length: segments + 1 }, (_, index) => {
-    const angle = (index / segments) * Math.PI * 2;
-    return [
-      center.lat + (radiusMeters * Math.cos(angle)) / metersPerDegreeLat,
-      center.lon + (radiusMeters * Math.sin(angle)) / (metersPerDegreeLat * cosLatitude),
-      altitude,
-    ];
-  });
 }
 
 function findFreeSystemId(fleetStore) {
@@ -231,6 +212,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   const missionSwarmCounterRef = useRef(0);
   const seenAlarmKeysRef = useRef(new Set());
   const lastBlackboxSampleAtRef = useRef(new Map());
+  const staleAircraftSinceRef = useRef(new Map());
   const listenersRef = useRef(new Set());
   const notifyRafRef = useRef(null);
   const weatherRef = useRef(null);
@@ -295,16 +277,20 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
       key: `ground-profile-${commandKey}`,
       waypoints: state.active_route.map(point => [point.lat, point.lon, point.alt]),
       groundProfile: true,
+      swarmId: state.swarm_id ?? null,
       phase: state.phase,
       progress: Number(state.route_progress) || 0,
+      activeWaypointIndex: state.active_waypoint_index ?? null,
+      remainingWaypoints: (state.remaining_route ?? []).map(point => [point.lat, point.lon, point.alt]),
     }));
     groundLoiterRoutesRef.current = states
-      .filter(state => state?.phase === "LOITERING")
-      .map(state => {
-        const waypoints = buildGroundLoiterRoute(state);
-        return waypoints ? { key: `ground-loiter-${state.aircraft_id}`, waypoints, groundLoiter: true } : null;
-      })
-      .filter(Boolean);
+      .filter(state => state?.phase === "LOITERING" && Array.isArray(state?.loiter_route) && state.loiter_route.length > 1)
+      .map(state => ({
+        key: `ground-loiter-${state.aircraft_id}`,
+        waypoints: state.loiter_route.map(point => [point.lat, point.lon, point.alt]),
+        groundLoiter: true,
+        swarmId: state.swarm_id ?? null,
+      }));
     // This callback receives the backend's 250 ms ground-state frame, while
     // no mission WebSocket exists during static loiter. Publish the circle
     // immediately so MissionRouteLayer can render it without waiting for a
@@ -322,7 +308,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     twinRoutesRef.current = aircraft
       .filter(item => item?.is_route_leader !== false && Array.isArray(item.route) && item.route.length > 1)
       .map(item => ({
-        key: `twin-${item.aircraft_id}`, twinRoute: true, state: item.state,
+        key: `twin-${item.aircraft_id}`, twinRoute: true, swarmId: item.swarm_id ?? null, state: item.state,
         waypoints: item.route.map(point => [point.lat, point.lon, point.alt]),
         remainingWaypoints: (item.remaining_route ?? []).map(point => [point.lat, point.lon, point.alt]),
         activeWaypointIndex: item.active_waypoint_index ?? 0,
@@ -336,6 +322,9 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   const pushAlert = useCallback((msg, type = "warning") => {
     const entry = { msg, type, timestamp: Date.now(), time: new Date().toLocaleTimeString("en-GB", { hour12: false }) };
     blackboxRef.current.alerts.push(entry);
+    if (blackboxRef.current.alerts.length > BLACKBOX_ALERT_MAX) {
+      blackboxRef.current.alerts.splice(0, blackboxRef.current.alerts.length - BLACKBOX_ALERT_MAX);
+    }
     alertLogRef.current = [...alertLogRef.current, entry].slice(-ALERT_LOG_MAX);
     notify({ type: "alert", alert: entry });
   }, [notify]);
@@ -360,7 +349,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     missionRoutesRef.current = Array.from(missionsRef.current.values())
       .filter(m => m.routeWaypoints)
       .map(m => ({
-        key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints,
+        key: m.localKey, swarmId: m.routeSwarmId ?? m.swarmId, waypoints: m.routeWaypoints,
         // Follower-model prediction (see the fetchMissionFollowedRoute fire-
         // and-forget above) — absent until the backend's background thread
         // finishes building it, sometimes never (best-effort).
@@ -382,20 +371,38 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
   }, [notify]);
 
   // Cleans up bookkeeping for a mission whose socket closed (naturally
-  // finished, or disconnected) WITHOUT touching missionByIdRef — the
-  // aircraft stays visible at its last known real position rather than
-  // vanishing. Ids already redirected away to a different mission are left
-  // alone (that mission now owns their cleanup).
+  // finished, or disconnected). Keep its last position briefly for a stable
+  // UI handoff, then reclaim every unowned aircraft and sample timestamp.
+  // Ids already redirected away to a different mission are left alone.
   const handleMissionSocketClosed = useCallback((localKey) => {
     const meta = missionsRef.current.get(localKey);
     if (!meta) return;
     meta.dispatchedIdSet.forEach(id => {
-      if (missionOwnerRef.current.get(id) === localKey) missionOwnerRef.current.delete(id);
+      if (missionOwnerRef.current.get(id) === localKey) {
+        missionOwnerRef.current.delete(id);
+        staleAircraftSinceRef.current.set(id, Date.now());
+      }
     });
     missionsRef.current.delete(localKey);
     recomputeWsStatus();
     recombine();
   }, [recomputeWsStatus, recombine]);
+
+  useEffect(() => {
+    const purgeStaleAircraft = () => {
+      const cutoff = Date.now() - STALE_AIRCRAFT_RETENTION_MS;
+      let changed = false;
+      for (const [id, disconnectedAt] of staleAircraftSinceRef.current) {
+        if (disconnectedAt > cutoff || missionOwnerRef.current.has(id)) continue;
+        staleAircraftSinceRef.current.delete(id);
+        lastBlackboxSampleAtRef.current.delete(id);
+        changed = missionByIdRef.current.delete(id) || changed;
+      }
+      if (changed) recombine();
+    };
+    const timer = setInterval(purgeStaleAircraft, 60_000);
+    return () => clearInterval(timer);
+  }, [recombine]);
 
   // localKey: which mission this batch of decoded frames belongs to — no
   // need to search for it, each mission's onMessages closure already knows.
@@ -405,7 +412,10 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
 
     if (!meta.handedOff) {
       meta.handedOff = true;
-      meta.dispatchedIdSet.forEach(id => missionOwnerRef.current.set(id, localKey));
+      meta.dispatchedIdSet.forEach(id => {
+        missionOwnerRef.current.set(id, localKey);
+        staleAircraftSinceRef.current.delete(id);
+      });
     }
 
     // Backend assigns sysid = i+1 (fixed index into swarm.uavs) — stable for
@@ -594,6 +604,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
           id: numericId, name: liveAc.name, tailNumber: liveAc.tailNumber,
           assignedGcsId: liveAc.assignedGcsId ?? null, startPosition: liveAc.currentCoords,
           heading: liveAc.heading, speed: liveAc.speed, altitudeMslFt: liveAc.altitudeMslFt,
+          backendSwarmId: liveAc.backendSwarmId ?? liveAc.fleetConfig?.backendSwarmId ?? null,
         });
         liveRedirectSources.set(numericId, ownerMeta);
         continue;
@@ -657,6 +668,7 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
         groundPhase: hasGroundPosition ? groundState?.phase ?? null : null,
         operationalSource: useGroundPosition ? "ground" : hasTelemetryPosition ? "telemetry" : "configured",
         groundAircraftId: hasGroundPosition ? String(configured.id) : null,
+        backendSwarmId: configured.properties?.backendSwarmId ?? null,
       });
     }
 
@@ -747,6 +759,11 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     const restrictedAreas = restrictedAreasFromDrawings(drawingsRef?.current);
 
     const missionSwarmId = MISSION_SWARM_ID_BASE + (++missionSwarmCounterRef.current);
+    // The mission-dispatch id is internal telemetry bookkeeping. A route for
+    // an operator-created swarm instead carries that swarm's canonical id so
+    // AircraftLayer and MissionRouteLayer resolve the same colour.
+    const selectedBackendSwarmIds = new Set(selected.map(aircraft => aircraft.backendSwarmId).filter(Boolean));
+    const routeSwarmId = selectedBackendSwarmIds.size === 1 ? [...selectedBackendSwarmIds][0] : null;
     const dispatchedIdSet = new Set(selected.map(ac => ac.id));
 
     // Redirected aircraft are pulled out of their OLD mission's
@@ -759,7 +776,8 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
     const localKey = ++missionKeyCounterRef.current;
     const abortController = new AbortController();
     const meta = {
-      localKey, missionId: null, originalAircraft: selected, dispatchedIdSet, swarmId: missionSwarmId,
+      localKey, missionId: null, originalAircraft: selected, dispatchedIdSet,
+      swarmId: missionSwarmId, routeSwarmId,
       socket: null, abortController, handedOff: false, status: WS_STATUS.CONNECTING,
       // viaPoints: the SPARSE points this mission was actually dispatched
       // with (as opposed to routeWaypoints below — the backend's dense,
@@ -852,6 +870,14 @@ export function useBackendTelemetryEngine(active, fleetStore, drawingsRef) {
           aircraft_ids: remainingSysids,
           formation: toBackendFormationName(ownerMeta.formationMode),
         }, DEFAULT_API_BASE_URL).catch(() => {});
+      }
+
+      // A fully redirected source mission has no browser-owned aircraft left.
+      // Stop its backend loop too; otherwise an abandoned loiter remains live
+      // forever even though its frames are no longer rendered.
+      for (const ownerMeta of new Set(liveRedirectSources.values())) {
+        if (!ownerMeta.missionId || ownerMeta.dispatchedIdSet.size !== 0) continue;
+        cancelMission(ownerMeta.missionId, DEFAULT_API_BASE_URL).catch(() => {});
       }
 
       return { ok: true, acknowledged: true, missionId };

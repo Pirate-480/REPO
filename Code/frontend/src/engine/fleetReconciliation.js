@@ -38,7 +38,7 @@
 //   fleetConfig  — the configured record's raw properties, or null.
 //   fleetEntityId — the fleetStore record id backing this aircraft, or null.
 
-const RELATIONSHIP_FIELDS = ["assignedGcsId", "assignedStartZoneId", "swarmId"];
+const RELATIONSHIP_FIELDS = ["assignedGcsId", "assignedStartZoneId", "swarmId", "backendSwarmId"];
 const LIMIT_FIELDS = ["safetyRadiusMeters", "minSeparationMeters", "maxSpeedKmh", "maxAltitudeM"];
 
 function applyFleetOverlay(liveAc, configured) {
@@ -82,6 +82,7 @@ function buildConfiguredOnlyAircraft(configured, systemId) {
     systemId,
     componentIds: [],
     swarmId: props.swarmId ?? null,
+    backendSwarmId: props.backendSwarmId ?? null,
     assignedGcsId: props.assignedGcsId ?? null,
     assignedStartZoneId: props.assignedStartZoneId ?? null,
     name: props.name || configured.id.toUpperCase(),

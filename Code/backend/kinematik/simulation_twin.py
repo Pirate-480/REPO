@@ -56,6 +56,7 @@ class SimulationTwin:
 
     MIN_DIVE_ALTITUDE_M = 120.0
     MIN_SEPARATION_M = 25.0
+    FORMATION_EVENT_MAX = 2_000
 
     def __init__(self) -> None:
         self._lock = RLock()
@@ -78,6 +79,26 @@ class SimulationTwin:
     def reset(self) -> None:
         with self._lock:
             self._vehicles.clear(); self._audit.clear(); self._formation_events.clear()
+
+    def cancel_command(self, command_id: str) -> list[str]:
+        """Stop a simulated route without preserving a stale route geometry.
+
+        This is used for explicit cancellation and SAFE_REPLACE.  It affects
+        only the in-memory digital twin and never sends a vehicle command.
+        """
+        with self._lock:
+            affected: list[str] = []
+            for vehicle in self._vehicles.values():
+                if vehicle.active_command_id != command_id:
+                    continue
+                vehicle.active_command_id = None
+                vehicle.route = []
+                vehicle.route_index = 0
+                vehicle.state = "LOITERING"
+                affected.append(vehicle.aircraft_id)
+            if affected:
+                self._audit_event("COMMAND_CANCELLED", command_id=command_id, aircraft_ids=affected)
+            return affected
 
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
@@ -106,8 +127,7 @@ class SimulationTwin:
                     continue
                 try:
                     if command_type == "FOLLOW_ROUTE":
-                        route = [_point(point) for point in parameters["waypoints"]]
-                        if not route: raise ValueError("ROUTE_EMPTY")
+                        route = self._route_from_current_position(vehicle, parameters["waypoints"])
                         self._set_route(vehicle, command_id, route, "FOLLOWING_ROUTE")
                     elif command_type in {"GO_TO_POINT", "GO_TO_TARGET"}:
                         target = parameters.get("point") or parameters.get("target")
@@ -168,9 +188,7 @@ class SimulationTwin:
 
     def _route_for_command(self, vehicle: TwinVehicle, command_type: str, parameters: dict[str, Any], runway_lookup) -> tuple[list[dict[str, float]], str]:
         if command_type == "FOLLOW_ROUTE":
-            route = [_point(point) for point in parameters["waypoints"]]
-            if not route: raise ValueError("ROUTE_EMPTY")
-            return route, "FOLLOWING_ROUTE"
+            return self._route_from_current_position(vehicle, parameters["waypoints"]), "FOLLOWING_ROUTE"
         if command_type in {"GO_TO_POINT", "GO_TO_TARGET"}:
             target = parameters.get("point") or parameters.get("target")
             if not target: raise ValueError("TARGET_COORDINATE_MISSING")
@@ -222,6 +240,22 @@ class SimulationTwin:
             outcomes[aircraft_id] = "APPLIED_OFFSET_FOLLOWER"
         self._audit_event("SWARM_LEADER_ROUTE_APPLIED", command_id=command_id, command_type=command_type, swarm_id=swarm_id, leader_id=leader_id, outcomes=outcomes)
         return outcomes
+    @staticmethod
+    def _route_from_current_position(vehicle: TwinVehicle, raw_waypoints: list[dict[str, Any]]) -> list[dict[str, float]]:
+        """Validate the selected route and attach it to the live backend pose.
+
+        Saved map routes are destination geometry, never a position authority.
+        The first leg therefore starts at the twin's current server-side pose;
+        when the selected route already starts there, it is not duplicated.
+        """
+        selected = [_point(point) for point in raw_waypoints]
+        if not selected:
+            raise ValueError("ROUTE_EMPTY")
+        current = dict(vehicle.position)
+        if _distance_m(current, selected[0]) <= 1.0 and abs(current["alt"] - selected[0]["alt"]) <= 1.0:
+            return [current, *selected[1:]] if len(selected) > 1 else [current]
+        return [current, *selected]
+
     def _set_route(self, vehicle: TwinVehicle, command_id: str, route: list[dict[str, float]], state: str) -> None:
         vehicle.route = route; vehicle.route_index = 0; vehicle.active_command_id = command_id; vehicle.state = state
 
@@ -297,4 +331,7 @@ class SimulationTwin:
                 previous = member.formation_status; member.formation_slot = member.formation_slot if member.formation_slot is not None else slot; member.formation_status = status if not degraded else "FORMATION_REFORMING"
                 if previous != member.formation_status:
                     event = {"type": member.formation_status, "swarm_id": swarm_id, "aircraft_id": member.aircraft_id}
-                    self._formation_events.append(event); self._audit_event("FORMATION_STATUS", **event)
+                    self._formation_events.append(event)
+                    if len(self._formation_events) > self.FORMATION_EVENT_MAX:
+                        del self._formation_events[:len(self._formation_events) - self.FORMATION_EVENT_MAX]
+                    self._audit_event("FORMATION_STATUS", **event)

@@ -83,6 +83,19 @@ class MissionRetentionTests(unittest.TestCase):
         self.assertEqual(main._cleanup_retained_missions(now=10.0, force=True), 1)
         self.assertNotIn("streamed", main.active_missions)
 
+    def test_cancelled_active_mission_is_evicted_without_waiting_for_retention(self):
+        main.active_missions["cancelled"] = object()
+        main.mission_route_packets["cancelled"] = b"route"
+        main.mission_statuses["cancelled"] = "READY"
+
+        evicted = main._cancel_mission("cancelled")
+
+        self.assertTrue(evicted)
+        self.assertNotIn("cancelled", main.active_missions)
+        self.assertNotIn("cancelled", main.mission_route_packets)
+        self.assertEqual(main.mission_expired_tombstones["cancelled"]["terminal_status"], "CANCELLED")
+        self.assertEqual(main.mission_eviction_stats["cancelled"], 1)
+
     def test_memory_budget_evicts_oldest_terminal_mission_first(self):
         main.MISSION_RETENTION_S = 10_000.0
         main.MISSION_TERMINAL_MEMORY_BUDGET_BYTES = 150

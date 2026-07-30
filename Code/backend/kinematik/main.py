@@ -285,7 +285,8 @@ def _env_non_negative_int(name: str, default: int) -> int:
 
 
 # Terminal missions remain queryable for this interval. A zero budget disables
-# early budget eviction; active missions are never evicted by this policy.
+# early budget eviction. Explicitly cancelled active missions are evicted as
+# soon as their telemetry streams close, rather than waiting for retention.
 MISSION_RETENTION_S = _env_non_negative_float("SKYPATH_MISSION_RETENTION_S", 300.0)
 MISSION_TERMINAL_MEMORY_BUDGET_BYTES = _env_non_negative_int(
     "SKYPATH_MISSION_TERMINAL_MEMORY_BUDGET_BYTES", 64 * 1024 * 1024
@@ -300,7 +301,7 @@ mission_state_lock = threading.RLock()
 mission_terminal_states: dict[str, dict[str, Any]] = {}
 mission_ws_connections: dict[str, int] = {}
 mission_expired_tombstones: dict[str, dict[str, Any]] = {}
-mission_eviction_stats = {"total": 0, "retention": 0, "memory_budget": 0}
+mission_eviction_stats = {"total": 0, "retention": 0, "memory_budget": 0, "cancelled": 0}
 _mission_cleanup_last_monotonic = 0.0
 
 
@@ -533,6 +534,11 @@ def _mark_mission_terminal(mission_id: str, reason: str, status: str | None = No
     return True
 
 
+def _mission_is_terminal(mission_id: str) -> bool:
+    with mission_state_lock:
+        return mission_id in mission_terminal_states
+
+
 def _mission_retention_expired(mission_id: str, now: float | None = None) -> bool:
     now = time.monotonic() if now is None else now
     with mission_state_lock:
@@ -549,6 +555,37 @@ def _terminal_cached_packet_bytes() -> int:
             total += len(mission_followed_route_packets.get(mission_id, b""))
             total += sum(int(entry.get("bytes") or 0) for entry in mission_packet_log.get(mission_id, ()))
         return total
+
+
+def _cancel_mission(mission_id: str) -> bool:
+    """Mark a mission cancelled and release it immediately when unstreamed.
+
+    A planning worker cannot be forcibly interrupted safely, so a mission that
+    is still planning is discarded by plan_mission_task when that worker returns.
+    """
+    with mission_state_lock:
+        known = mission_id in mission_statuses or mission_id in active_missions or mission_id in mission_terminal_states
+        if not known:
+            raise KeyError(mission_id)
+        if mission_id in mission_terminal_states:
+            raise ValueError("MISSION_ALREADY_TERMINAL")
+        mission_terminal_states[mission_id] = {
+            "reason": "cancelled",
+            "status": "CANCELLED",
+            "finished_at_monotonic": time.monotonic(),
+        }
+        mission_statuses[mission_id] = "CANCELLED"
+        active = mission_id in active_missions
+        swarm_id = mission_swarm_ids.get(mission_id)
+
+    if not active:
+        if swarm_id is not None:
+            try:
+                swarm_registry.complete_mission(swarm_id, mission_id, ready=False)
+            except (SwarmNotFoundError, SwarmConflictError) as exc:
+                logger.warning("Cancelled mission %s could not release swarm: %s", mission_id, exc)
+        return False
+    return _evict_mission(mission_id, "cancelled")
 
 
 def _open_mission_stream(mission_id: str) -> "SwarmEngine | None":
@@ -572,6 +609,10 @@ def _close_mission_stream(mission_id: str) -> None:
         performance_counters["telemetry_ws_connections"] = max(
             0, performance_counters["telemetry_ws_connections"] - 1
         )
+        terminal = mission_terminal_states.get(mission_id)
+        evict_cancelled = terminal is not None and terminal["reason"] == "cancelled" and mission_ws_connections.get(mission_id, 0) == 0
+    if evict_cancelled:
+        _evict_mission(mission_id, "cancelled")
 
 
 def _remember_expired_mission(mission_id: str, terminal: dict[str, Any]) -> None:
@@ -2025,6 +2066,11 @@ def _finish_mission_timing(mission_id: str, compute_started: float) -> None:
 
 
 def plan_mission_task(mission_id: str, payload: MissionPayload, command_id: str | None = None):
+    # A cancelled request may still have a queued background task. Do not let
+    # it create a new engine or resurrect its cached mission data.
+    if _mission_is_terminal(mission_id):
+        _evict_mission(mission_id, "cancelled")
+        return
     # A timeline command may be accepted well before its execution window.
     # Keep route planning behind that window, rather than silently completing a
     # future command as soon as the HTTP request returns.
@@ -2041,6 +2087,9 @@ def plan_mission_task(mission_id: str, payload: MissionPayload, command_id: str 
                 break
     lock_requested = time.perf_counter()
     with planning_lock:
+        if _mission_is_terminal(mission_id):
+            _evict_mission(mission_id, "cancelled")
+            return
         t_plan = time.perf_counter()
         metrics = mission_planning_metrics.setdefault(mission_id, {})
         queued_at = metrics.get("queue_enqueued_at", lock_requested)
@@ -2065,11 +2114,8 @@ def plan_mission_task(mission_id: str, payload: MissionPayload, command_id: str 
             worker_started = time.perf_counter()
             future = _get_planner_pool().submit(_run_skypath_planner, mission_id, payload, csv_path)
             meta = future.result()
-            mission_planning_metrics[mission_id]["planner_worker_ms"] = round(
-                (time.perf_counter() - worker_started) * 1000, 3
-            )
-            mission_route_packets[mission_id] = meta.pop("_route_packet_bytes")
-            active_missions[mission_id] = SwarmEngine(
+            route_packet = meta.pop("_route_packet_bytes")
+            swarm = SwarmEngine(
                 csv_path,
                 N=payload.N,
                 formation_name=payload.formation,
@@ -2084,14 +2130,26 @@ def plan_mission_task(mission_id: str, payload: MissionPayload, command_id: str 
                 terminal_line_switch_m=meta.get("terminal_line_switch_m"),
                 max_altitude_m=payload.mission_ceiling_msl,
             )
-            mission_planning_seconds[mission_id] = round(time.perf_counter() - t_plan, 3)
-            _finish_mission_timing(mission_id, t_plan)
-            mission_statuses[mission_id] = "READY"
+            planning_seconds = round(time.perf_counter() - t_plan, 3)
+            with mission_state_lock:
+                cancelled = mission_id in mission_terminal_states
+                if not cancelled:
+                    mission_planning_metrics.setdefault(mission_id, {})["planner_worker_ms"] = round(
+                        (time.perf_counter() - worker_started) * 1000, 3
+                    )
+                    mission_route_packets[mission_id] = route_packet
+                    active_missions[mission_id] = swarm
+                    mission_planning_seconds[mission_id] = planning_seconds
+                    _finish_mission_timing(mission_id, t_plan)
+                    mission_statuses[mission_id] = "READY"
+            if cancelled:
+                _evict_mission(mission_id, "cancelled")
+                return
             if command_id is not None:
                 command_service.complete(command_id)
             if payload.swarm_id is not None:
                 swarm_registry.complete_mission(payload.swarm_id, mission_id, ready=True)
-            leader = active_missions[mission_id].center_uav
+            leader = swarm.center_uav
             threading.Thread(
                 target=build_followed_route_packet_async,
                 args=(mission_id, csv_path, meta["dst_crs"], meta.get("orbit_loop_start_idx"), leader.yaw, leader.speed),
@@ -2101,8 +2159,8 @@ def plan_mission_task(mission_id: str, payload: MissionPayload, command_id: str 
             logger.info(
                 "SkyPath gorevi %s planlandi: %s waypoint, packet=%s byte, plan=%s sn.",
                 mission_id, meta.get('waypoints'),
-                len(mission_route_packets.get(mission_id, b'')),
-                mission_planning_seconds[mission_id],
+                len(route_packet),
+                planning_seconds,
             )
             # 2D yukselti haritasi + rota PNG'si (artifacts/route_maps/) — ayri
             # daemon thread'de, planning_lock'u ve gorev akisini bloklamaz.
@@ -2165,6 +2223,12 @@ async def api_ground_aircraft():
         "staging_zones": ground_operations.staging_zone_statuses(),
         "history": ground_operations.audit_history(),
     }
+
+
+@app.get("/ground/taxi-options")
+async def api_ground_taxi_options(aircraft_id: list[str] | None = None):
+    """Backend-defined taxi graph choices and each aircraft's valid hold-shorts."""
+    return ground_operations.taxi_options(aircraft_id)
 
 
 @app.get("/ground/status")
@@ -2305,6 +2369,14 @@ async def api_get_command(command_id: str):
 @app.post("/commands/{command_id}/cancel")
 async def api_cancel_command(command_id: str):
     try:
+        # Timeline route cancellation must stop both backend layers. The
+        # operation service returns the aircraft to a fixed loiter; the twin
+        # clears its geometry so polling cannot redraw a cancelled route.
+        twin_aircraft_ids = simulation_twin.cancel_command(command_id)
+        if twin_aircraft_ids:
+            ground_operations.abort_airborne_command(
+                command_id, twin_aircraft_ids, current_sim_time(), "COMMAND_CANCELLED",
+            )
         ground_events = ground_operations.cancel_command(command_id)
         for ground_event in ground_events:
             command_service.phase(
@@ -2351,6 +2423,18 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
     mission_statuses[mission_id] = "ACCEPTED"
     bg_tasks.add_task(plan_mission_task, mission_id, payload)
     return {"mission_id": mission_id, "status": "ACCEPTED", "swarm_id": payload.swarm_id}
+
+
+@app.post("/plan/{mission_id}/cancel")
+async def api_cancel_plan(mission_id: str):
+    """Cancel an active or queued mission and reclaim its live simulation state."""
+    try:
+        evicted = _cancel_mission(mission_id)
+        return {"mission_id": mission_id, "status": "CANCELLED", "evicted": evicted}
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail="Mission bulunamadi.") from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
 
 
 @app.post("/plan/reform/{mission_id}")
@@ -3180,6 +3264,11 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
 
     try:
         while True:
+            with mission_state_lock:
+                terminal = mission_terminal_states.get(mission_id)
+            if terminal is not None:
+                await websocket.close(code=1000, reason=f"Mission {terminal['reason']}")
+                break
             if _mission_retention_expired(mission_id):
                 await websocket.close(code=1001, reason="Mission retention expired")
                 break
@@ -3227,6 +3316,11 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
 
     try:
         while True:
+            with mission_state_lock:
+                terminal = mission_terminal_states.get(mission_id)
+            if terminal is not None:
+                await websocket.close(code=1000, reason=f"Mission {terminal['reason']}")
+                break
             if _mission_retention_expired(mission_id):
                 await websocket.close(code=1001, reason="Mission retention expired")
                 break
@@ -3314,9 +3408,11 @@ async def simulation_loop():
                     ground_events = ground_operations.start_taxi(
                         started_command.command_id, started_command.aircraft_ids,
                         airport_id=parameters["airport_id"],
-                        start_node_id=parameters["start_node_id"],
+                        start_node_id=parameters.get("start_node_id"),
+                        waypoint_node_ids=parameters.get("waypoint_node_ids"),
                         destination_node_id=parameters["destination_node_id"],
                         max_speed_mps=parameters["max_ground_speed_mps"],
+                        hold_short=parameters.get("hold_short", True),
                         now=current_sim_time(),
                     )
                 elif started_command.type.value == "TAKEOFF":
@@ -3342,6 +3438,10 @@ async def simulation_loop():
                     CommandType.GO_TO_POINT, CommandType.GO_TO_TARGET, CommandType.DIVE_NOW,
                     CommandType.RETURN_TO_RUNWAY,
                 }:
+                    route_command = started_command.type in {
+                        CommandType.FOLLOW_ROUTE, CommandType.GO_TO_POINT, CommandType.GO_TO_TARGET,
+                        CommandType.DIVE_NOW, CommandType.RETURN_TO_RUNWAY, CommandType.LEAVE_SWARM,
+                    }
                     swarm_context = None
                     if started_command.swarm_id:
                         record = swarm_registry.get(started_command.swarm_id)
@@ -3349,28 +3449,133 @@ async def simulation_loop():
                             "leader_id": record.leader_id, "member_ids": record.member_ids,
                             "formation_type": record.formation_type, "formation_spacing_m": record.formation_spacing_m,
                         }
-                    outcomes = simulation_twin.apply(
-                        started_command.command_id, started_command.type.value, started_command.aircraft_ids,
-                        started_command.parameters, swarm_id=started_command.swarm_id, swarm_context=swarm_context,
-                        runway_lookup=_simulation_runway_target,
-                        join=swarm_registry.simulation_join_member,
-                        leave=swarm_registry.simulation_leave_member,
-                    )
+
+                    # A Timeline command has no browser-origin coordinate. For a
+                    # route-capable command, the ground/twin bridge selects only
+                    # aircraft that are really airborne and starts them from the
+                    # latest backend loiter position. A swarm whose leader is
+                    # unavailable is deliberately rejected rather than silently
+                    # electing a new leader mid-command.
+                    handoff_outcomes: dict[str, str] = {}
+                    eligible_aircraft_ids = list(started_command.aircraft_ids)
+                    if route_command and started_command.parameters.get("replan_policy", "SAFE_REPLACE") == "SAFE_REPLACE":
+                        replaced: dict[str, list[str]] = {}
+                        for aircraft_id in started_command.aircraft_ids:
+                            previous = ground_operations.aircraft_state(aircraft_id)
+                            if previous is None or previous.phase.value != "EXECUTING_COMMAND":
+                                continue
+                            if previous.active_command_id and previous.active_command_id != started_command.command_id:
+                                replaced.setdefault(previous.active_command_id, []).append(aircraft_id)
+                        for previous_command_id, aircraft_ids in replaced.items():
+                            # A replacement never leaves an obsolete route on
+                            # the map. All members of that old route are
+                            # stopped together so follower state cannot remain
+                            # attached to a replaced leader route.
+                            cancelled_ids = simulation_twin.cancel_command(previous_command_id)
+                            ground_operations.abort_airborne_command(
+                                previous_command_id, cancelled_ids or aircraft_ids,
+                                current_sim_time(), "ROUTE_REPLACED",
+                            )
+                            try:
+                                command_service.cancel(previous_command_id)
+                            except (CommandNotFoundError, CommandConflictError):
+                                pass
+                    if route_command:
+                        airborne_states = ground_operations.begin_airborne_command(
+                            started_command.command_id, started_command.aircraft_ids, started_command.type.value,
+                        )
+                        handoff_outcomes = ground_operations.command_outcomes(started_command.command_id)
+                        eligible_aircraft_ids = [state.aircraft_id for state in airborne_states]
+                        if swarm_context and str(swarm_context["leader_id"]) not in eligible_aircraft_ids:
+                            ground_operations.abort_airborne_command(
+                                started_command.command_id, eligible_aircraft_ids, current_sim_time(), "LEADER_UNAVAILABLE",
+                            )
+                            for aircraft_id in eligible_aircraft_ids:
+                                handoff_outcomes[aircraft_id] = "REJECTED: LEADER_NOT_AIRBORNE"
+                            eligible_aircraft_ids = []
+                        if eligible_aircraft_ids:
+                            simulation_twin.register([
+                                {"aircraft_id": state.aircraft_id, "position": state.position.model_dump(), "state": state.phase.value}
+                                for state in airborne_states
+                                if state.aircraft_id in eligible_aircraft_ids
+                            ])
+
+                    if route_command and not eligible_aircraft_ids:
+                        outcomes = handoff_outcomes or {
+                            aircraft_id: "REJECTED: NO_AIRBORNE_UAV_AVAILABLE"
+                            for aircraft_id in started_command.aircraft_ids
+                        }
+                    else:
+                        twin_outcomes = simulation_twin.apply(
+                            started_command.command_id, started_command.type.value,
+                            eligible_aircraft_ids if route_command else started_command.aircraft_ids,
+                            started_command.parameters, swarm_id=started_command.swarm_id, swarm_context=swarm_context,
+                            runway_lookup=_simulation_runway_target,
+                            join=swarm_registry.simulation_join_member,
+                            leave=swarm_registry.simulation_leave_member,
+                        )
+                        outcomes = {**handoff_outcomes, **twin_outcomes}
+                        if route_command:
+                            rejected_aircraft_ids = [
+                                aircraft_id for aircraft_id in eligible_aircraft_ids
+                                if not outcomes.get(aircraft_id, "").startswith("APPLIED")
+                            ]
+                            if rejected_aircraft_ids:
+                                ground_operations.abort_airborne_command(
+                                    started_command.command_id, rejected_aircraft_ids, current_sim_time(), "ROUTE_COMMAND_REJECTED",
+                                )
                     command_service.outcomes(started_command.command_id, outcomes)
+                    twin_rows = {
+                        str(item.get("aircraft_id")): item
+                        for item in simulation_twin.snapshot()["aircraft"]
+                    }
                     for aircraft_id, outcome in outcomes.items():
-                        command_service.phase(started_command.command_id, "SIMULATION_APPLIED" if outcome.startswith("APPLIED") else "SIMULATION_REJECTED", aircraft_id=aircraft_id, outcome=outcome)
+                        twin_row = twin_rows.get(str(aircraft_id), {})
+                        command_service.phase(
+                            started_command.command_id,
+                            "SIMULATION_APPLIED" if outcome.startswith("APPLIED") else "SIMULATION_REJECTED",
+                            aircraft_id=aircraft_id, outcome=outcome,
+                            route_waypoint_count=len(twin_row.get("route") or []),
+                            active_waypoint_index=twin_row.get("active_waypoint_index"),
+                            backend_state=twin_row.get("state"),
+                        )
                     if not any(outcome.startswith("APPLIED") for outcome in outcomes.values()):
-                        command_service.fail(started_command.command_id, "; ".join(f"{aircraft_id}: {reason}" for aircraft_id, reason in outcomes.items()))
+                        command_service.fail(
+                            started_command.command_id,
+                            "; ".join(f"{aircraft_id}: {reason}" for aircraft_id, reason in outcomes.items()),
+                        )
                     elif started_command.type in {CommandType.JOIN_SWARM, CommandType.LEAVE_SWARM}:
                         command_service.complete(started_command.command_id)
                     continue
                 else:
                     command_service.fail(started_command.command_id, f"{started_command.type.value} has no simulator execution adapter.")
                     continue
+                if started_command.swarm_id:
+                    ground_operations.set_command_swarm(started_command.aircraft_ids, started_command.swarm_id)
+                ground_outcomes = ground_operations.command_outcomes(started_command.command_id)
+                if ground_outcomes:
+                    command_service.outcomes(started_command.command_id, ground_outcomes)
+                    for aircraft_id, outcome in ground_outcomes.items():
+                        command_service.phase(
+                            started_command.command_id,
+                            "GROUND_OPERATION_ACCEPTED" if outcome == "APPLIED" else "GROUND_OPERATION_REJECTED",
+                            aircraft_id=aircraft_id, outcome=outcome,
+                        )
+                    if not any(outcome == "APPLIED" for outcome in ground_outcomes.values()):
+                        command_service.fail(started_command.command_id, "; ".join(
+                            f"{aircraft_id}: {outcome}" for aircraft_id, outcome in ground_outcomes.items()
+                        ))
+                        continue
                 for ground_event in ground_events:
+                    ground_state = ground_operations.aircraft_state(ground_event.aircraft_id)
                     command_service.phase(
                         ground_event.command_id, ground_event.phase.value,
                         aircraft_id=ground_event.aircraft_id, runway_id=ground_event.runway_id,
+                        airport_id=ground_state.airport_id if ground_state else None,
+                        staging_zone_id=ground_state.staging_zone_id if ground_state else None,
+                        active_waypoint_node_id=ground_state.active_waypoint_node_id if ground_state else None,
+                        remaining_waypoint_count=len(ground_state.remaining_route) if ground_state else 0,
+                        wait_reason=ground_state.wait_reason if ground_state else None,
                     )
             except (GroundOperationError, SwarmNotFoundError, SwarmConflictError) as exc:
                 command_service.fail(started_command.command_id, str(exc))
@@ -3403,10 +3608,20 @@ async def simulation_loop():
             sim_clock["time"] += dt_sim
         for completed_command_id in simulation_twin.tick(dt_sim):
             command_service.complete(completed_command_id)
+        # The twin's route state feeds the same backend-owned operational
+        # snapshot that drives ground/taxi/loiter rendering; no browser
+        # position is used during a handoff or after route completion.
+        ground_operations.sync_twin_aircraft(simulation_twin.snapshot()["aircraft"], current_sim_time())
         for ground_event in ground_operations.tick(current_sim_time()):
+            ground_state = ground_operations.aircraft_state(ground_event.aircraft_id)
             command_service.phase(
                 ground_event.command_id, ground_event.phase.value,
                 aircraft_id=ground_event.aircraft_id, runway_id=ground_event.runway_id,
+                airport_id=ground_state.airport_id if ground_state else None,
+                staging_zone_id=ground_state.staging_zone_id if ground_state else None,
+                active_waypoint_node_id=ground_state.active_waypoint_node_id if ground_state else None,
+                remaining_waypoint_count=len(ground_state.remaining_route) if ground_state else 0,
+                wait_reason=ground_state.wait_reason if ground_state else None,
             )
             if ground_event.completed and ground_operations.command_complete(ground_event.command_id):
                 command_service.complete(ground_event.command_id)

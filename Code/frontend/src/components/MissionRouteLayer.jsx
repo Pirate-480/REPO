@@ -1,4 +1,4 @@
-﻿// components/MissionRouteLayer.jsx
+// components/MissionRouteLayer.jsx
 // Renders the backend-driven telemetry engine's per-mission route lines —
 // same imperative subscribe/mutate pattern as SwarmCentroidLayer.jsx/
 // DivePredictionLayer.jsx (React never reconciles these entities, engine.
@@ -23,6 +23,7 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
+import { getSwarmColor } from "../engine/swarmColors.js";
 
 const PLANNED_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 const FOLLOWED_COLOR = Cesium.Color.fromCssColorString("#ffb020");
@@ -32,6 +33,21 @@ const GROUND_PROFILE_COLOR = Cesium.Color.fromCssColorString("#25d9ff");
 // the one thing on the map that always means "this is where the loiter
 // circle is entered", nothing else uses this color.
 const ENTRANCE_COLOR = Cesium.Color.fromCssColorString("#ff2fd6");
+const SWARM_ROUTE_COLOR_CACHE_MAX = 500;
+const swarmRouteColorCache = new Map();
+
+function routeColor(swarmId, fallback) {
+  if (swarmId == null) return fallback;
+  let color = swarmRouteColorCache.get(swarmId);
+  if (!color) {
+    color = Cesium.Color.fromCssColorString(getSwarmColor(swarmId));
+    if (swarmRouteColorCache.size >= SWARM_ROUTE_COLOR_CACHE_MAX) {
+      swarmRouteColorCache.delete(swarmRouteColorCache.keys().next().value);
+    }
+    swarmRouteColorCache.set(swarmId, color);
+  }
+  return color;
+}
 
 // The entrance point itself carries no altitude (it's a pure lat/lon
 // computed client-side before the backend resolves a safe height) — use
@@ -98,7 +114,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true }) {
     const removeFor = (key) => {
       const group = entitiesByKeyRef.current.get(key);
       if (!group) return;
-      removeCesiumEntities(viewer, [...group.planned, ...group.followed, ...group.entrance]);
+      removeCesiumEntities(viewer, [...group.planned, ...group.followed, ...group.entrance, ...group.active]);
       entitiesByKeyRef.current.delete(key);
     };
 
@@ -116,8 +132,8 @@ export default function MissionRouteLayer({ viewer, engine, visible = true }) {
         let group = entitiesByKeyRef.current.get(route.key);
         if (!group) {
           group = {
-            planned: [], followed: [], entrance: [],
-            plannedSignature: null, followedSignature: null, entranceSignature: null,
+            planned: [], followed: [], entrance: [], active: [],
+            plannedSignature: null, followedSignature: null, entranceSignature: null, activeSignature: null,
           };
           entitiesByKeyRef.current.set(route.key, group);
         }
@@ -125,37 +141,64 @@ export default function MissionRouteLayer({ viewer, engine, visible = true }) {
         // Waypoint count is a cheap-enough signature to avoid rebuilding a
         // (possibly hundreds-of-points) polyline every tick when nothing
         // about this mission's route has actually changed.
-        const plannedSignature = route.waypoints?.length ?? 0;
+        const plannedWaypointCount = route.waypoints?.length ?? 0;
+        const plannedSignature = `${plannedWaypointCount}:${route.swarmId ?? ""}:${route.groundProfile ? "ground" : "flight"}`;
         if (plannedSignature !== group.plannedSignature) {
           removeCesiumEntities(viewer, group.planned);
           group.planned = [];
           group.plannedSignature = plannedSignature;
-          if (plannedSignature > 1) {
+          if (plannedWaypointCount > 1) {
             const positions = toPositions(route.waypoints);
             group.planned.push(viewer.entities.add({
               id: `missionroute-${route.key}-planned`,
               polyline: {
                 positions, width: route.groundProfile ? 4 : route.groundLoiter ? 3 : 2,
                 material: route.groundProfile
-                  ? new Cesium.PolylineDashMaterialProperty({ color: GROUND_PROFILE_COLOR.withAlpha(0.95), dashLength: 14 })
-                  : (route.groundLoiter ? GROUND_LOITER_COLOR : PLANNED_COLOR).withAlpha(0.9),
+                  ? new Cesium.PolylineDashMaterialProperty({ color: routeColor(route.swarmId, GROUND_PROFILE_COLOR).withAlpha(0.95), dashLength: 14 })
+                  : routeColor(route.swarmId, route.groundLoiter ? GROUND_LOITER_COLOR : PLANNED_COLOR).withAlpha(0.9),
               },
             }));
           }
         }
 
-        const followedSignature = route.followedWaypoints?.length ?? 0;
+        // Active waypoint comes from the backend ground/twin snapshot. It is
+        // a display marker only: Cesium never advances it or invents a route.
+        const activeIndex = Number.isInteger(route.activeWaypointIndex) ? route.activeWaypointIndex : null;
+        const activeWaypoint = activeIndex !== null ? route.waypoints?.[activeIndex] : null;
+        const activeSignature = Array.isArray(activeWaypoint) ? `${route.swarmId ?? ""}:${activeIndex}:${activeWaypoint.join(",")}` : null;
+        if (activeSignature !== group.activeSignature) {
+          removeCesiumEntities(viewer, group.active);
+          group.active = [];
+          group.activeSignature = activeSignature;
+          if (activeWaypoint) {
+            group.active.push(viewer.entities.add({
+              id: `missionroute-${route.key}-active-waypoint`,
+              position: latLngToCartesian(activeWaypoint, activeWaypoint[2] ?? 0, HEIGHT_DATUM.EGM96_MSL),
+              point: {
+                pixelSize: 9, color: routeColor(route.swarmId, Cesium.Color.YELLOW), outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+              label: {
+                text: "ACTIVE WP", font: "600 10px sans-serif", fillColor: routeColor(route.swarmId, Cesium.Color.YELLOW),
+                pixelOffset: new Cesium.Cartesian2(0, -14), disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+            }));
+          }
+        }
+
+        const followedWaypointCount = route.followedWaypoints?.length ?? 0;
+        const followedSignature = `${followedWaypointCount}:${route.swarmId ?? ""}`;
         if (followedSignature !== group.followedSignature) {
           removeCesiumEntities(viewer, group.followed);
           group.followed = [];
           group.followedSignature = followedSignature;
-          if (followedSignature > 1) {
+          if (followedWaypointCount > 1) {
             const positions = toPositions(route.followedWaypoints);
             group.followed.push(viewer.entities.add({
               id: `missionroute-${route.key}-followed`,
               polyline: {
                 positions, width: 2,
-                material: new Cesium.PolylineDashMaterialProperty({ color: FOLLOWED_COLOR.withAlpha(0.85), dashLength: 12 }),
+                material: new Cesium.PolylineDashMaterialProperty({ color: routeColor(route.swarmId, FOLLOWED_COLOR).withAlpha(0.85), dashLength: 12 }),
               },
             }));
           }

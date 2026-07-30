@@ -64,6 +64,7 @@ class DefaultLoiterPattern(BaseModel):
     model_config = ConfigDict(extra="forbid")
     radius_m: float = Field(default=300, gt=25, le=20_000)
     altitude_msl: float = Field(default=1200, gt=0, le=100_000)
+    direction: Literal["CW", "CCW"] = "CW"
     # When omitted, the final departure point becomes the loiter center.
     center: GeoPoint | None = None
 
@@ -125,6 +126,9 @@ class AirportGroundSite(BaseModel):
 class GroundAircraftState(BaseModel):
     aircraft_id: str
     airport_id: str
+    # Canonical backend swarm identity for map colour grouping. It is optional
+    # because individually-operated aircraft have no swarm assignment.
+    swarm_id: str | None = None
     staging_zone_id: str
     parking_slot_id: str
     current_node_id: str
@@ -137,8 +141,13 @@ class GroundAircraftState(BaseModel):
     # Authoritative, map-facing profile. The frontend only renders these; it
     # never computes a route or advances an aircraft by itself.
     active_route: list[GeoPoint] = Field(default_factory=list)
+    remaining_route: list[GeoPoint] = Field(default_factory=list)
+    active_waypoint_index: int | None = None
+    active_waypoint_node_id: str | None = None
     route_progress: float = Field(default=0.0, ge=0.0, le=1.0)
+    wait_reason: str | None = None
     loiter_center: GeoPoint | None = None
+    loiter_route: list[GeoPoint] = Field(default_factory=list)
 
 
 class StageAircraftRequest(BaseModel):
@@ -209,6 +218,7 @@ class _TimedGroundOperation:
     loiter_pattern: DefaultLoiterPattern | None = None
     path_points: list[GeoPoint] = field(default_factory=list)
     path_distances_m: list[float] = field(default_factory=list)
+    route_node_ids: list[str | None] = field(default_factory=list)
     kind: str = "taxi"
     target_altitude_msl: float | None = None
 
@@ -295,6 +305,7 @@ class GroundOperationsService:
         self._loiter_origins: dict[str, tuple[GeoPoint, float]] = {}
         self._audit: list[GroundAuditEvent] = []
         self._next_audit_id = 0
+        self._command_outcomes: dict[str, dict[str, str]] = {}
 
     def infrastructure(self) -> list[AirportGroundSite]:
         with self._lock:
@@ -303,6 +314,154 @@ class GroundOperationsService:
     def aircraft_states(self) -> list[GroundAircraftState]:
         with self._lock:
             return [state.model_copy(deep=True) for state in self._aircraft.values()]
+
+    def aircraft_state(self, aircraft_id: str) -> GroundAircraftState | None:
+        """Read one backend-owned operational snapshot for command auditing."""
+        with self._lock:
+            state = self._aircraft.get(str(aircraft_id))
+            return state.model_copy(deep=True) if state is not None else None
+
+    def set_command_swarm(self, aircraft_ids: list[str], swarm_id: str | None) -> None:
+        """Attach the backend swarm identity to map-facing operation state."""
+        with self._lock:
+            for aircraft_id in aircraft_ids:
+                state = self._aircraft.get(str(aircraft_id))
+                if state is not None:
+                    state.swarm_id = str(swarm_id) if swarm_id is not None else None
+
+    def taxi_options(self, aircraft_ids: list[str] | None = None) -> dict[str, object]:
+        """Return backend-owned selectable taxi graph data and valid hold-shorts.
+
+        This is intentionally an operation API, not a frontend graph cache: the
+        current node and available destinations are derived from server state.
+        """
+        with self._lock:
+            requested = {str(item) for item in aircraft_ids or []}
+            airports = []
+            for site in self._sites.values():
+                hold_short_nodes = [runway.hold_short_node_id for runway in site.runways if runway.active]
+                airports.append({
+                    "airport_id": site.airport_id,
+                    "nodes": [{"node_id": node.node_id, "point": node.point.model_dump()} for node in site.taxi_nodes],
+                    "segments": [{"segment_id": segment.segment_id, "from_node_id": segment.from_node_id, "to_node_id": segment.to_node_id} for segment in site.taxi_segments],
+                    "hold_short_nodes": hold_short_nodes,
+                })
+            aircraft = []
+            for state in self._aircraft.values():
+                if requested and state.aircraft_id not in requested:
+                    continue
+                site = self._sites.get(state.airport_id)
+                destinations = [] if site is None else [
+                    runway.hold_short_node_id for runway in site.runways
+                    if runway.active and runway.runway_id in self._zone(state.staging_zone_id).linked_runway_ids
+                ]
+                aircraft.append({
+                    "aircraft_id": state.aircraft_id,
+                    "airport_id": state.airport_id,
+                    "current_node_id": state.current_node_id,
+                    "phase": state.phase.value,
+                    "destination_node_ids": destinations,
+                })
+            return {"airports": airports, "aircraft": aircraft}
+
+    def command_outcomes(self, command_id: str) -> dict[str, str]:
+        with self._lock:
+            return dict(self._command_outcomes.get(command_id, {}))
+
+    def _record_command_outcomes(self, command_id: str, outcomes: dict[str, str]) -> None:
+        self._command_outcomes[command_id] = dict(outcomes)
+        if len(self._command_outcomes) > 10_000:
+            self._command_outcomes.pop(next(iter(self._command_outcomes)), None)
+
+    def begin_airborne_command(self, command_id: str, aircraft_ids: list[str], command_label: str) -> list[GroundAircraftState]:
+        """Hand eligible loitering aircraft to the twin without trusting the UI.
+
+        A swarm can contain an unavailable member.  Keep valid members in the
+        backend route handoff and retain a precise per-aircraft rejection for
+        the Timeline instead of failing the whole request before it can be
+        audited.
+        """
+        with self._lock:
+            result: list[GroundAircraftState] = []
+            outcomes: dict[str, str] = {}
+            for aircraft_id in [str(item) for item in aircraft_ids]:
+                state = self._aircraft.get(aircraft_id)
+                if state is None:
+                    outcomes[aircraft_id] = "REJECTED: NOT_STAGED_IN_SIMULATION"
+                    continue
+                if state.phase not in (GroundPhase.LOITERING, GroundPhase.AIRBORNE, GroundPhase.EXECUTING_COMMAND):
+                    outcomes[aircraft_id] = f"REJECTED: PHASE_{state.phase.value}"
+                    continue
+                if state.phase == GroundPhase.EXECUTING_COMMAND and state.active_command_id not in (None, command_id):
+                    outcomes[aircraft_id] = f"REJECTED: COMMAND_{state.active_command_id}_ALREADY_EXECUTING"
+                    continue
+                state.phase = GroundPhase.EXECUTING_COMMAND
+                state.active_command_id = command_id
+                state.active_route = []
+                state.remaining_route = []
+                state.active_waypoint_index = None
+                state.active_waypoint_node_id = None
+                state.route_progress = 0.0
+                state.wait_reason = None
+                state.loiter_route = []
+                self._loiter_origins.pop(aircraft_id, None)
+                outcomes[aircraft_id] = "APPLIED"
+                self._audit_event(
+                    "COMMAND_EXECUTION_ENTERED", aircraft_ids=[aircraft_id],
+                    staging_zone_id=state.staging_zone_id, command_id=command_id,
+                    command_label=command_label,
+                )
+                result.append(state.model_copy(deep=True))
+            self._record_command_outcomes(command_id, outcomes)
+            return result
+
+    def abort_airborne_command(self, command_id: str, aircraft_ids: list[str], now: float, reason: str) -> None:
+        """Safely return rejected twin handoffs to backend-controlled loiter."""
+        with self._lock:
+            for aircraft_id in {str(item) for item in aircraft_ids}:
+                state = self._aircraft.get(aircraft_id)
+                if state is None or state.active_command_id != command_id:
+                    continue
+                self._enter_loiter(state, now, reason)
+                self._audit_event(
+                    "COMMAND_EXECUTION_REVERTED", aircraft_ids=[aircraft_id],
+                    staging_zone_id=state.staging_zone_id, command_id=command_id, reason=reason,
+                )
+
+    def sync_twin_aircraft(self, aircraft: list[dict[str, object]], now: float) -> None:
+        """Mirror the backend twin's route result into authoritative operation state."""
+        with self._lock:
+            for item in aircraft:
+                state = self._aircraft.get(str(item.get("aircraft_id")))
+                if state is None or state.phase != GroundPhase.EXECUTING_COMMAND:
+                    continue
+                if "swarm_id" in item:
+                    raw_swarm_id = item.get("swarm_id")
+                    state.swarm_id = str(raw_swarm_id) if raw_swarm_id is not None else None
+                position = item.get("position")
+                if isinstance(position, dict):
+                    try:
+                        state.position = GeoPoint(**position)
+                    except (TypeError, ValueError):
+                        continue
+                route = item.get("route")
+                if isinstance(route, list):
+                    state.active_route = [GeoPoint(**point) for point in route if isinstance(point, dict)]
+                    index = item.get("active_waypoint_index")
+                    state.active_waypoint_index = int(index) if isinstance(index, int) else None
+                    state.active_waypoint_node_id = (
+                        f"ROUTE_WP_{state.active_waypoint_index}"
+                        if state.active_waypoint_index is not None else None
+                    )
+                    state.remaining_route = state.active_route[state.active_waypoint_index or 0:]
+                if state.active_route:
+                    route_index = state.active_waypoint_index or 0
+                    state.route_progress = min(1.0, max(0.0, route_index / max(1, len(state.active_route) - 1)))
+                else:
+                    state.route_progress = 1.0
+                if not item.get("active_command_id") and str(item.get("state")) == GroundPhase.LOITERING.value:
+                    state.active_command_id = None
+                    self._enter_loiter(state, now, "AWAITING_ROUTE_COMMAND")
 
     def audit_history(self, limit: int = 500) -> list[GroundAuditEvent]:
         with self._lock:
@@ -394,7 +553,12 @@ class GroundOperationsService:
                 state.phase = GroundPhase.EXECUTING_COMMAND
                 state.active_command_id = None
                 state.active_route = []
+                state.remaining_route = []
+                state.active_waypoint_index = None
+                state.active_waypoint_node_id = None
                 state.route_progress = 0.0
+                state.wait_reason = None
+                state.loiter_route = []
                 self._loiter_origins.pop(aircraft_id, None)
                 self._audit_event("COMMAND_EXECUTION_ENTERED", aircraft_ids=[aircraft_id], staging_zone_id=state.staging_zone_id, command_label=request.command_label)
                 result.append(state.model_copy(deep=True))
@@ -426,14 +590,21 @@ class GroundOperationsService:
             self._audit_event("STAGING_APPLIED", aircraft_ids=[state.aircraft_id], staging_zone_id=zone.staging_zone_id, parking_slot_id=slot.slot_id)
             return state.model_copy(deep=True)
 
-    def start_taxi(self, command_id: str, aircraft_ids: list[str], *, airport_id: str, start_node_id: str, destination_node_id: str, max_speed_mps: float, now: float) -> list[GroundLifecycleEvent]:
+    def start_taxi(self, command_id: str, aircraft_ids: list[str], *, airport_id: str, start_node_id: str | None, waypoint_node_ids: list[str] | None = None, destination_node_id: str, max_speed_mps: float, now: float, hold_short: bool = True) -> list[GroundLifecycleEvent]:
         with self._lock:
             site = self._site(airport_id)
             known_nodes = {node.node_id: node for node in site.taxi_nodes}
-            if start_node_id not in known_nodes:
+            if start_node_id is not None and start_node_id not in known_nodes:
                 raise GroundOperationError(f"Taxi start {start_node_id} is not part of airport {airport_id}.")
             if destination_node_id not in known_nodes:
                 raise GroundOperationError(f"Taxi destination {destination_node_id} is not part of airport {airport_id}.")
+            requested_chain = [str(node_id) for node_id in (waypoint_node_ids or [])]
+            unknown_chain_nodes = [node_id for node_id in requested_chain if node_id not in known_nodes]
+            if unknown_chain_nodes:
+                raise GroundOperationError(f"Taxi waypoint(s) are not part of airport {airport_id}: {', '.join(unknown_chain_nodes)}.")
+            hold_short_nodes = {runway.hold_short_node_id for runway in site.runways}
+            if hold_short and destination_node_id not in hold_short_nodes:
+                raise GroundOperationError(f"Taxi destination {destination_node_id} is not a valid hold-short node at {airport_id}.")
             events: list[GroundLifecycleEvent] = []
             for aircraft_id in aircraft_ids:
                 state = self._aircraft.get(aircraft_id)
@@ -447,42 +618,65 @@ class GroundOperationsService:
                     raise GroundOperationError(f"Aircraft {aircraft_id} must be {GroundPhase.PARKED.value}; current phase is {state.phase.value}.")
                 if state.active_command_id:
                     raise GroundOperationError(f"Aircraft {aircraft_id} already has ground command {state.active_command_id}.")
-                # A batch may occupy APRON-A and APRON-B. The current ground state wins over the UI default.
-                route = self._shortest_taxi_route(site, state.current_node_id, destination_node_id)
+                # A batch may occupy APRON-A and APRON-B. The current backend
+                # state is authoritative; any echoed browser start node must
+                # agree with it. The selected node chain is connected with
+                # server-planned safe graph legs, never client geometry.
+                if start_node_id and start_node_id != state.current_node_id:
+                    raise GroundOperationError(f"Aircraft {aircraft_id} is at {state.current_node_id}, not requested taxi start {start_node_id}.")
+                route = self._taxi_route_through_nodes(site, state.current_node_id, [*requested_chain, destination_node_id])
                 if route is None:
-                    raise GroundOperationError(f"No static taxi path exists from {state.current_node_id} to {destination_node_id}.")
+                    raise GroundOperationError(f"No static taxi path exists through the selected node chain for aircraft {aircraft_id}.")
                 path_points = [state.position.model_copy(deep=True), *[known_nodes[node_id].point.model_copy(deep=True) for node_id in route]]
                 path_distances = self._path_distances(path_points)
                 distance = path_distances[-1] if path_distances else 0.0
                 state.phase = GroundPhase.TAXI_OUT
                 state.active_command_id = command_id
                 state.active_route = [point.model_copy(deep=True) for point in path_points]
+                state.remaining_route = [point.model_copy(deep=True) for point in path_points[1:]]
+                state.active_waypoint_index = 1 if len(path_points) > 1 else None
+                state.active_waypoint_node_id = route[0] if route else None
                 state.route_progress = 0.0
+                state.wait_reason = None
                 self._operations.append(_TimedGroundOperation(
                     command_id=command_id, aircraft_id=aircraft_id, target_phase=GroundPhase.HOLD_SHORT,
                     complete_at=now + max(distance / max(max_speed_mps, 0.1), 0.1), next_node_id=destination_node_id,
                     begin_at=now, path_points=path_points, path_distances_m=path_distances,
+                    route_node_ids=[state.current_node_id, *route],
                 ))
                 events.append(GroundLifecycleEvent(command_id, aircraft_id, GroundPhase.TAXI_OUT))
-                self._audit_event("GROUND_PHASE_CHANGED", aircraft_ids=[aircraft_id], staging_zone_id=state.staging_zone_id, phase=GroundPhase.TAXIING.value, command_id=command_id)
+                self._audit_event("GROUND_PHASE_CHANGED", aircraft_ids=[aircraft_id], staging_zone_id=state.staging_zone_id, phase=GroundPhase.TAXIING.value, command_id=command_id, route_node_ids=route)
+            self._record_command_outcomes(command_id, {aircraft_id: "APPLIED" for aircraft_id in aircraft_ids})
             return events
+
     def start_takeoff(self, command_id: str, aircraft_ids: list[str], *, airport_id: str, runway_id: str, target_altitude_msl: float, separation_seconds: float, now: float) -> list[GroundLifecycleEvent]:
         with self._lock:
             runway = self._runway(airport_id, runway_id)
             if not runway.active:
                 raise GroundOperationError(f"Runway {runway_id} is inactive.")
             existing_queue = sum(1 for operation in self._operations if operation.runway_id == runway_id)
-            if existing_queue + len(aircraft_ids) > runway.max_queue:
-                raise GroundOperationError(f"Runway {runway_id} queue is full ({existing_queue}/{runway.max_queue}).")
-            states: list[GroundAircraftState] = []
+            outcomes: dict[str, str] = {}
+            states: list[tuple[str, GroundAircraftState]] = []
             for aircraft_id in aircraft_ids:
-                state = self._require_aircraft(aircraft_id, airport_id, GroundPhase.QUEUED_FOR_TAKEOFF)
-                zone = self._zone(state.staging_zone_id)
-                if runway_id not in zone.linked_runway_ids:
-                    raise GroundOperationError(f"Aircraft {aircraft_id} staging zone {zone.staging_zone_id} is not linked to runway {runway_id}.")
-                if state.current_node_id != runway.hold_short_node_id:
-                    raise GroundOperationError(f"Aircraft {aircraft_id} is not at runway {runway.runway_id} hold-short.")
-                states.append(state)
+                try:
+                    state = self._require_aircraft(aircraft_id, airport_id, GroundPhase.QUEUED_FOR_TAKEOFF)
+                    zone = self._zone(state.staging_zone_id)
+                    if runway_id not in zone.linked_runway_ids:
+                        raise GroundOperationError(f"STAGING_NOT_LINKED_TO_{runway_id}")
+                    if state.current_node_id != runway.hold_short_node_id:
+                        raise GroundOperationError(f"NOT_AT_HOLD_SHORT_{runway.hold_short_node_id}")
+                    states.append((aircraft_id, state))
+                except GroundOperationError as exc:
+                    outcomes[aircraft_id] = f"REJECTED: {exc}"
+            available_slots = max(0, runway.max_queue - existing_queue)
+            if len(states) > available_slots:
+                accepted, rejected = states[:available_slots], states[available_slots:]
+                states = accepted
+                for aircraft_id, _ in rejected:
+                    outcomes[aircraft_id] = f"REJECTED: RUNWAY_QUEUE_FULL ({existing_queue}/{runway.max_queue})"
+            if not states:
+                self._record_command_outcomes(command_id, outcomes or {aircraft_id: "REJECTED: RUNWAY_UNAVAILABLE" for aircraft_id in aircraft_ids})
+                return []
             events: list[GroundLifecycleEvent] = []
             available_at = max(now, self._runway_available_at.get(runway.runway_id, now))
             target_altitude = max(float(target_altitude_msl), 1.0)
@@ -500,7 +694,7 @@ class GroundOperationsService:
                 lon=runway.threshold_b.lon + (runway.threshold_b.lon - runway.threshold_a.lon) * extension_ratio,
                 alt=target_altitude,
             )
-            for aircraft_id, state in zip(aircraft_ids, states):
+            for aircraft_id, state in states:
                 zone = self._zone(state.staging_zone_id)
                 roll_at = available_at
                 available_at = roll_at + max(separation_seconds, runway.takeoff_roll_seconds)
@@ -513,7 +707,11 @@ class GroundOperationsService:
                 ]
                 state.active_command_id = command_id
                 state.active_route = [point.model_copy(deep=True) for point in path_points]
+                state.remaining_route = [point.model_copy(deep=True) for point in path_points[1:]]
+                state.active_waypoint_index = 1 if len(path_points) > 1 else None
+                state.active_waypoint_node_id = runway.takeoff_entry_node_id
                 state.route_progress = 0.0
+                state.wait_reason = "RUNWAY_SEPARATION"
                 self._operations.append(_TimedGroundOperation(
                     command_id=command_id, aircraft_id=aircraft_id, target_phase=GroundPhase.AIRBORNE_LOITER,
                     complete_at=roll_at + runway.takeoff_roll_seconds + climb_seconds,
@@ -522,11 +720,14 @@ class GroundOperationsService:
                     post_takeoff_behavior="LOITER",
                     loiter_pattern=zone.default_loiter_pattern.model_copy(deep=True),
                     path_points=path_points, path_distances_m=self._path_distances(path_points),
+                    route_node_ids=[runway.hold_short_node_id, runway.takeoff_entry_node_id, "ROTATION", "RUNWAY_END", f"{runway.runway_id}-DEPARTURE"],
                 ))
                 state.post_takeoff_behavior = "LOITER"
                 state.loiter_pattern = zone.default_loiter_pattern.model_copy(deep=True)
+                outcomes[aircraft_id] = "APPLIED"
                 events.append(GroundLifecycleEvent(command_id, aircraft_id, GroundPhase.QUEUED_FOR_TAKEOFF, runway_id=runway.runway_id))
                 self._audit_event("RUNWAY_QUEUE_ENTERED", aircraft_ids=[aircraft_id], staging_zone_id=state.staging_zone_id, runway_id=runway.runway_id, command_id=command_id)
+            self._record_command_outcomes(command_id, outcomes)
             self._runway_available_at[runway.runway_id] = available_at
             return events
 
@@ -559,16 +760,22 @@ class GroundOperationsService:
                     state.position.model_copy(deep=True),
                     state.position.model_copy(update={"alt": target_altitude}),
                 ]
+                state.remaining_route = [state.active_route[-1].model_copy(deep=True)]
+                state.active_waypoint_index = 1
+                state.active_waypoint_node_id = "CLIMB_TARGET"
                 state.route_progress = 0.0
+                state.wait_reason = "CLIMBING_TO_ASSIGNED_ALTITUDE"
                 self._operations.append(_TimedGroundOperation(
                     command_id=command_id, aircraft_id=state.aircraft_id,
                     target_phase=GroundPhase.LOITERING, complete_at=now + duration,
                     next_node_id=state.current_node_id, begin_at=now, kind="climb",
                     target_altitude_msl=target_altitude,
                     path_points=[state.position.model_copy(deep=True), state.position.model_copy(update={"alt": target_altitude})],
+                    route_node_ids=[state.current_node_id, "CLIMB_TARGET"],
                 ))
                 events.append(GroundLifecycleEvent(command_id, state.aircraft_id, GroundPhase.CLIMBING))
-                self._audit_event("GROUND_PHASE_CHANGED", aircraft_ids=[state.aircraft_id], staging_zone_id=state.staging_zone_id, phase=GroundPhase.CLIMBING.value, command_id=command_id)
+                self._audit_event("GROUND_PHASE_CHANGED", aircraft_ids=[state.aircraft_id], staging_zone_id=state.staging_zone_id, phase=GroundPhase.CLIMBING.value, command_id=command_id, target_altitude_msl=target_altitude, rate_limit_mps=rate)
+            self._record_command_outcomes(command_id, {state.aircraft_id: "APPLIED" for state in states})
             return events
 
     def tick(self, now: float) -> list[GroundLifecycleEvent]:
@@ -583,15 +790,13 @@ class GroundOperationsService:
                 if operation.kind == "climb":
                     duration = max(operation.complete_at - operation.begin_at, 0.001)
                     progress = min(max((now - operation.begin_at) / duration, 0.0), 1.0)
-                    state.route_progress = progress
+                    self._update_route_snapshot(state, operation, progress)
                     start_altitude = operation.path_points[0].alt if operation.path_points else state.position.alt
                     target_altitude = operation.target_altitude_msl if operation.target_altitude_msl is not None else start_altitude
                     state.position = state.position.model_copy(update={"alt": start_altitude + (target_altitude - start_altitude) * progress})
                     if operation.complete_at <= now:
                         state.position = state.position.model_copy(update={"alt": target_altitude})
-                        state.phase = GroundPhase.LOITERING
-                        state.active_command_id = None
-                        self._loiter_origins.setdefault(operation.aircraft_id, (state.position.model_copy(deep=True), now))
+                        self._enter_loiter(state, now, "AWAITING_ROUTE_COMMAND")
                         events.append(GroundLifecycleEvent(operation.command_id, operation.aircraft_id, GroundPhase.LOITERING, completed=True))
                     else:
                         remaining.append(operation)
@@ -607,6 +812,10 @@ class GroundOperationsService:
                         state.route_progress = 1.0
                         state.phase = operation.target_phase
                         state.active_command_id = None
+                        state.remaining_route = []
+                        state.active_waypoint_index = None
+                        state.active_waypoint_node_id = None
+                        state.wait_reason = "AWAITING_TAKEOFF_COMMAND"
                         events.append(GroundLifecycleEvent(
                             operation.command_id, operation.aircraft_id, operation.target_phase,
                             completed=True,
@@ -615,7 +824,7 @@ class GroundOperationsService:
                         if operation.path_points:
                             duration = max(operation.complete_at - operation.begin_at, 0.001)
                             progress = min(max((now - operation.begin_at) / duration, 0.0), 1.0)
-                            state.route_progress = progress
+                            self._update_route_snapshot(state, operation, progress)
                             state.position = self._point_along_path(
                                 operation.path_points, operation.path_distances_m, progress,
                             )
@@ -628,6 +837,7 @@ class GroundOperationsService:
                 if not operation.began and operation.begin_at <= now:
                     operation.began = True
                     state.phase = GroundPhase.TAKING_OFF
+                    state.wait_reason = None
                     events.append(GroundLifecycleEvent(
                         operation.command_id, operation.aircraft_id, GroundPhase.TAKING_OFF,
                         runway_id=operation.runway_id,
@@ -651,12 +861,8 @@ class GroundOperationsService:
                         operation.command_id, operation.aircraft_id, GroundPhase.AIRBORNE,
                         runway_id=operation.runway_id,
                     ))
-                    state.phase = GroundPhase.LOITERING
-                    state.active_command_id = None
-                    pattern = operation.loiter_pattern or state.loiter_pattern
-                    centre = (pattern.center.model_copy(deep=True) if pattern and pattern.center else state.position.model_copy(deep=True))
-                    self._loiter_origins[operation.aircraft_id] = (centre, now)
-                    state.loiter_center = centre.model_copy(deep=True)
+                    state.loiter_pattern = operation.loiter_pattern or state.loiter_pattern
+                    self._enter_loiter(state, now, "AWAITING_CLIMB_OR_ROUTE_COMMAND")
                     events.append(GroundLifecycleEvent(
                         operation.command_id, operation.aircraft_id, GroundPhase.LOITERING,
                         completed=True, runway_id=operation.runway_id,
@@ -665,7 +871,7 @@ class GroundOperationsService:
                     if operation.began and operation.path_points:
                         duration = max(operation.complete_at - operation.begin_at, 0.001)
                         progress = min(max((now - operation.begin_at) / duration, 0.0), 1.0)
-                        state.route_progress = progress
+                        self._update_route_snapshot(state, operation, progress)
                         state.position = self._point_along_path(
                             operation.path_points, operation.path_distances_m, progress,
                         )
@@ -690,7 +896,8 @@ class GroundOperationsService:
                 # advances between status frames. Stable per-aircraft phase
                 # offsets prevent a swarm's members from overlapping.
                 phase_offset = (sum(ord(char) for char in aircraft_id) % 360) * math.pi / 180.0
-                angle = phase_offset + (elapsed / 75.0) * 2.0 * math.pi
+                direction = -1.0 if pattern.direction == "CW" else 1.0
+                angle = phase_offset + direction * (elapsed / 75.0) * 2.0 * math.pi
                 radius = pattern.radius_m
                 lat_scale = 111_320.0
                 lon_scale = lat_scale * math.cos(math.radians(centre.lat))
@@ -734,6 +941,70 @@ class GroundOperationsService:
                 ))
             self._operations = [operation for operation in self._operations if operation.command_id != command_id]
             return events
+    def _enter_loiter(self, state: GroundAircraftState, now: float, reason: str) -> None:
+        base_pattern = state.loiter_pattern or DefaultLoiterPattern(altitude_msl=max(state.position.alt, 1.0))
+        # The hold altitude follows the authoritative completed maneuver (for
+        # example a CLIMB target), while its centre remains fixed for the full
+        # wait period and never follows the moving aircraft symbol.
+        pattern = base_pattern.model_copy(update={"altitude_msl": max(state.position.alt, 1.0)})
+        centre = (pattern.center.model_copy(deep=True) if pattern.center else state.position.model_copy(deep=True))
+        state.phase = GroundPhase.LOITERING
+        state.active_command_id = None
+        state.active_route = []
+        state.remaining_route = []
+        state.active_waypoint_index = None
+        state.active_waypoint_node_id = None
+        state.route_progress = 1.0
+        state.wait_reason = reason
+        state.loiter_pattern = pattern
+        state.loiter_center = centre.model_copy(deep=True)
+        state.loiter_route = self._loiter_geometry(centre, pattern)
+        self._loiter_origins[state.aircraft_id] = (centre, now)
+
+    @staticmethod
+    def _loiter_geometry(centre: GeoPoint, pattern: DefaultLoiterPattern, segments: int = 48) -> list[GeoPoint]:
+        direction = -1.0 if pattern.direction == "CW" else 1.0
+        lat_scale = 111_320.0
+        lon_scale = max(lat_scale * math.cos(math.radians(centre.lat)), 1e-9)
+        return [GeoPoint(
+            lat=centre.lat + math.cos(direction * (index / segments) * 2.0 * math.pi) * pattern.radius_m / lat_scale,
+            lon=centre.lon + math.sin(direction * (index / segments) * 2.0 * math.pi) * pattern.radius_m / lon_scale,
+            alt=pattern.altitude_msl,
+        ) for index in range(segments + 1)]
+
+    @staticmethod
+    def _taxi_route_through_nodes(site: AirportGroundSite, start: str, stops: list[str]) -> list[str] | None:
+        full_route = [start]
+        current = start
+        for stop in stops:
+            leg = GroundOperationsService._shortest_taxi_route(site, current, stop)
+            if leg is None:
+                return None
+            full_route.extend(leg[1:])
+            current = stop
+        return full_route
+
+    @staticmethod
+    def _update_route_snapshot(state: GroundAircraftState, operation: _TimedGroundOperation, progress: float) -> None:
+        state.route_progress = progress
+        points = operation.path_points
+        if not points:
+            state.active_waypoint_index = None
+            state.active_waypoint_node_id = None
+            state.remaining_route = []
+            return
+        distances = operation.path_distances_m
+        total = distances[-1] if distances else 0.0
+        travelled = total * progress
+        waypoint = len(points) - 1
+        for index in range(1, len(points)):
+            if not distances or travelled <= distances[index]:
+                waypoint = index
+                break
+        state.active_waypoint_index = waypoint
+        state.active_waypoint_node_id = operation.route_node_ids[waypoint] if waypoint < len(operation.route_node_ids) else None
+        state.remaining_route = [point.model_copy(deep=True) for point in points[waypoint:]]
+
     def _site(self, airport_id: str) -> AirportGroundSite:
         site = self._sites.get(airport_id)
         if site is None:

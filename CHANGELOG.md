@@ -10,6 +10,16 @@
 - Added REST clients and frontend integration for simulation state, ground aircraft/infrastructure, swarm records, command timelines and mission telemetry extras.
 - Added mission-retention, simulation-twin, ground-operations, command-service and formation-slot test coverage.
 
+### Digital-twin operational command flow
+
+- Made TAXI, TAKEOFF and CLIMB execute from the backend-owned ground state machine. Taxi now exposes server-defined graph/hold-short options, validates a connected optional waypoint chain, and returns active/remaining waypoint progress.
+- Made runway admission backend-authoritative: staging-link, hold-short phase, queue capacity and sequential separation are verified per UAV. Swarm takeoff keeps valid members queued and returns explicit per-UAV rejection reasons for unavailable members.
+- Added a ground-to-twin handoff for FOLLOW_ROUTE, GO_TO_TARGET, GO_TO_POINT, DIVE, RETURN and LEAVE_SWARM. The twin is seeded from the latest backend loiter position, never from browser coordinates; rejected handoffs safely return to backend loiter.
+- Connected selected FOLLOW_ROUTE geometry to the live backend pose, preserving one leader route for a swarm while followers move from backend formation-slot offsets. SAFE_REPLACE cancels the prior twin geometry before a new handoff. Direct target routes contain no injected loiter leg; completed routes return to a fixed-center backend loiter.
+- Extended ground/twin snapshots, command audit events and Timeline rendering with active phase, runway/staging context, wait/error reasons, active/remaining waypoint references and per-UAV outcomes. Client command IDs retain server idempotency semantics.
+- Added a backend taxi-options endpoint, backend-rendered loiter geometry and an active-waypoint map marker. The frontend polls and renders these snapshots only; it does not calculate route progress or aircraft motion.
+- Added coverage for taxi-chain to hold-short/takeoff/loiter, ten-UAV sequential runway queues, backend-origin route attachment, leader-only swarm routes and repeated client-command IDs.
+
 ### Columbus View / 2.5D map
 
 - Switched the Cesium viewer to Columbus View with Cesium's geographic projection.
@@ -24,6 +34,14 @@
 - Removed the camera-feed launcher, full-screen/PIP map behavior, component and styling.
 - Removed the Fleet History tab and its history feed input from the sidebar.
 
+### Memory lifecycle and retention
+
+- Added mission cancellation (`POST /plan/{mission_id}/cancel`) and frontend redirect cleanup: a source mission with no remaining UI-owned aircraft now stops its telemetry loop and releases mission-scoped state instead of leaving an orbit running indefinitely.
+- Made mission WebSockets close when a mission reaches any terminal state; cancelled missions are evicted immediately after their final stream disconnects, while completed missions retain the existing diagnostic retention window.
+- Bounded backend command-record retention by both terminal-record age (one hour) and count (10,000); active, scheduled and executing commands remain protected from pruning.
+- Capped simulation-twin formation events at 2,000 records.
+- Capped frontend blackbox alerts at 2,000 records and reclaim disconnected, unowned aircraft telemetry/sample state after five minutes.
+
 ### Map performance and lifecycle
 
 - Bounded imagery prewarm and terrain-sampling caches and clear them during viewer teardown/provider changes to prevent stale tile and sample accumulation.
@@ -34,6 +52,7 @@
 - Verified FastAPI/SkyPath backend startup on `127.0.0.1:8000` and frontend backend polling.
 - Submitted a real planning request; mission `4b2fd8e0` reached `READY` and its route packet endpoint returned HTTP 200.
 - Ran frontend lint successfully; the only remaining warning is the pre-existing unused `FLOATING_RAIL_SUBTOOLS` declaration.
+- Verified command-record pruning and immediate cancelled-mission eviction with backend unit tests; verified the proxy cancellation client with Vitest.
 
 ## UI/UX Timeline + Sidebar
 

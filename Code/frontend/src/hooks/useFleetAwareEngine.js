@@ -205,7 +205,7 @@ export function useFleetAwareEngine(engine, fleetStore) {
       const record = await createSwarm({ name: name?.trim() || undefined, member_ids: members.map(member => member.id), leader_id: members[0].id, formation_type: "FREE" });
       const swarmEntityId = store.add("swarm", { name: record.name, backendSwarmId: record.swarm_id, stateVersion: record.state_version, leaderId: record.leader_id, backupLeaderId: record.backup_leader_id, formationType: record.formation_type, memberIds: record.member_ids });
       const swarmId = parseFleetNumericId(swarmEntityId);
-      store.updateMany(members.map(member => ({ id: member.id, patch: { properties: { swarmId } } })));
+      store.updateMany(members.map(member => ({ id: member.id, patch: { properties: { swarmId, backendSwarmId: record.swarm_id } } })));
       recompute();
       return { ok: true, acknowledged: true, swarmId, swarmEntityId, backendSwarmId: record.swarm_id };
     } catch (error) {
@@ -255,7 +255,7 @@ export function useFleetAwareEngine(engine, fleetStore) {
         backup_leader_id: backupLeaderId,
         expected_state_version: current.stateVersion,
       });
-      store.update(member.id, { properties: { swarmId: null } });
+      store.update(member.id, { properties: { swarmId: null, backendSwarmId: null } });
       store.update(swarmEntity.id, { properties: {
         memberIds: record.member_ids,
         leaderId: record.leader_id,
@@ -288,7 +288,7 @@ export function useFleetAwareEngine(engine, fleetStore) {
       const source = result.source;
       const target = result.target;
       const targetLocalId = parseFleetNumericId(targetSwarm.id);
-      store.update(member.id, { properties: { swarmId: targetLocalId } });
+      store.update(member.id, { properties: { swarmId: targetLocalId, backendSwarmId: target.swarm_id } });
       store.update(sourceSwarm.id, { properties: { memberIds: source.member_ids, leaderId: source.leader_id, backupLeaderId: source.backup_leader_id, stateVersion: source.state_version } });
       store.update(targetSwarm.id, { properties: { memberIds: target.member_ids, leaderId: target.leader_id, backupLeaderId: target.backup_leader_id, stateVersion: target.state_version } });
       recompute();

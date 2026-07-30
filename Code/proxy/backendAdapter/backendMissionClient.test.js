@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MavLinkProtocolV2 } from "node-mavlink";
 import { common } from "mavlink-mappings";
-import { planMission, pollMissionStatus, waitForMissionReady, createMissionSocket } from "./backendMissionClient.js";
+import { cancelMission, planMission, pollMissionStatus, waitForMissionReady, createMissionSocket } from "./backendMissionClient.js";
 
 const { GlobalPositionInt } = common;
 
@@ -48,6 +48,18 @@ describe("planMission", () => {
   it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
     await expect(planMission({}, API)).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("cancelMission", () => {
+  let originalFetch;
+  beforeEach(() => { originalFetch = global.fetch; });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it("mission iptali için doğru uca POST atar", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ mission_id: "m1", status: "CANCELLED", evicted: true }));
+    await expect(cancelMission("m1", API)).resolves.toMatchObject({ status: "CANCELLED", evicted: true });
+    expect(global.fetch).toHaveBeenCalledWith(`${API}/plan/m1/cancel`, { method: "POST" });
   });
 });
 

@@ -50,3 +50,55 @@ def test_dive_and_rtb_safety_and_reset():
     assert route[2]["alt"] >= twin.MIN_DIVE_ALTITUDE_M
     twin.reset()
     assert twin.snapshot()["aircraft"] == []
+
+
+def test_loitering_vehicle_route_starts_from_backend_pose_without_loiter_leg():
+    twin = SimulationTwin()
+    current = {"lat": 40.0, "lon": 29.0, "alt": 1400}
+    twin.register([{"aircraft_id": "u1", "position": current, "state": "LOITERING"}])
+    outcome = twin.apply("target", "GO_TO_TARGET", ["u1"], {
+        "target": {"lat": 40.004, "lon": 29.005, "alt": 1500},
+    })
+    assert outcome == {"u1": "APPLIED"}
+    state = twin.snapshot()["aircraft"][0]
+    assert state["route"][0] == current
+    assert len(state["route"]) == 2
+    for _ in range(20):
+        twin.tick(10)
+    completed = twin.snapshot()["aircraft"][0]
+    assert completed["state"] == "LOITERING"
+    assert completed["route"] == []
+
+
+def test_follow_route_connects_current_pose_and_swarm_has_one_leader_route():
+    twin = twin_with_two()
+    leader_start = next(row for row in twin.snapshot()["aircraft"] if row["aircraft_id"] == "u1")["position"]
+    outcomes = twin.apply("swarm-route", "FOLLOW_ROUTE", ["u1", "u2"], {
+        "waypoints": [
+            {"lat": 40.01, "lon": 29.01, "alt": 1300},
+            {"lat": 40.02, "lon": 29.02, "alt": 1300},
+        ],
+    }, swarm_id="s1", swarm_context={
+        "leader_id": "u1", "member_ids": ["u1", "u2"],
+        "formation_type": "V", "formation_spacing_m": 20,
+    })
+    assert outcomes == {"u1": "APPLIED", "u2": "APPLIED_OFFSET_FOLLOWER"}
+    rows = {row["aircraft_id"]: row for row in twin.snapshot()["aircraft"]}
+    assert rows["u1"]["route"][0] == leader_start
+    assert len(rows["u1"]["route"]) == 3
+    assert rows["u2"]["route"] == []
+    assert rows["u2"]["is_route_leader"] is False
+
+
+def test_safe_replace_clears_previous_backend_route_geometry():
+    twin = twin_with_two()
+    twin.apply("old-route", "GO_TO_POINT", ["u1"], {
+        "point": {"lat": 40.02, "lon": 29.02, "alt": 1200},
+    })
+    twin.tick(1)
+    affected = twin.cancel_command("old-route")
+    state = next(row for row in twin.snapshot()["aircraft"] if row["aircraft_id"] == "u1")
+    assert affected == ["u1"]
+    assert state["route"] == []
+    assert state["active_command_id"] is None
+    assert state["state"] == "LOITERING"

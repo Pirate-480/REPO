@@ -91,13 +91,13 @@ const OWN_UNIT_COLOR = Cesium.Color.fromCssColorString("#64b5ff");
 // bu durum Alarm sekmesi/istatistik kartından takip edilir.
 function colorForState(ac) {
   if (ac.rtb) return RTB_COLOR;
-  return swarmColorObj(ac.swarmId);
+  return swarmColorObj(ac.backendSwarmId ?? ac.swarmId);
 }
 
 function colorForStateSelected(ac, isSelected) {
   if (ac.rtb) return RTB_COLOR;
   if (isSelected) return SELECTED_COLOR;
-  return swarmColorObj(ac.swarmId);
+  return swarmColorObj(ac.backendSwarmId ?? ac.swarmId);
 }
 
 // ── Tahsis azaltma — Cesium scratch nesneleri ───────────────────────────────
@@ -448,10 +448,10 @@ export default function AircraftLayer({
           billboard.setImage(`aircraft-${key}`, AIRCRAFT_ICON_CANVASES[key]);
           stateKeyByIdRef.current.set(ac.id, key);
         }
-        // Own-air symbols use one stable light-blue identity. Swarm membership
-        // remains visible through trails and summaries without turning a dense
-        // formation into a field of competing marker colors.
-        billboard.color = key === "idle" ? OWN_UNIT_COLOR : Cesium.Color.WHITE;
+        // A swarm is one operational object: its symbols, trails and route
+        // use the same deterministic colour. Selection/RTB remain higher
+        // priority visual states so urgent operator feedback is not hidden.
+        billboard.color = colorForStateSelected(ac, isSel);
         // Sürü-değiştirme önizlemesi (SwarmSwapModal.jsx) EN YÜKSEK öncelikle
         // yukarıdaki idle/selected/rtb tint'ini ezer — geçici, en fazla 2 uçak.
         if (swapPreviewIdsRef.current?.has(ac.id)) billboard.color = SWAP_PREVIEW_COLOR;

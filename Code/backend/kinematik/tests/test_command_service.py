@@ -39,6 +39,17 @@ class CommandServiceTests(unittest.TestCase):
         self.service.process_due()
         self.assertEqual(self.service.get(record.command_id).status, CommandStatus.EXECUTING)
 
+    def test_repeated_client_command_id_is_idempotent_and_conflicts_when_payload_changes(self):
+        first = self.service.submit(self.request(client_command_id="repeatable"))
+        repeated = self.service.submit(self.request(client_command_id="repeatable"))
+        self.assertEqual(repeated.command_id, first.command_id)
+        self.assertEqual(len(self.service.records()), 1)
+        with self.assertRaises(CommandConflictError):
+            self.service.submit(self.request(
+                client_command_id="repeatable",
+                parameters={"point": point(lat=42.0)},
+            ))
+
     def test_state_version_conflict_and_reschedule(self):
         record = self.service.submit(self.request(execute_at=1_020.0))
         with self.assertRaises(CommandConflictError):
@@ -68,6 +79,28 @@ class CommandServiceTests(unittest.TestCase):
         records = self.service.records()
         self.assertEqual({record.command_id for record in records}, {first.command_id, second.command_id})
         self.assertEqual(self.service.records("unknown-mission"), [])
+
+    def test_terminal_command_records_are_bounded_and_release_idempotency_keys(self):
+        service = CommandService(sim_time=lambda: self.clock[0], record_max=2, record_retention_s=86_400)
+        first = service.submit(self.request(client_command_id="bounded-1"))
+        second = service.submit(self.request(client_command_id="bounded-2"))
+        third = service.submit(self.request(client_command_id="bounded-3"))
+        service.complete(first.command_id)
+        service.complete(second.command_id)
+        service.complete(third.command_id)
+
+        records = service.records()
+        self.assertEqual({record.command_id for record in records}, {second.command_id, third.command_id})
+        self.assertNotIn("bounded-1", service._client_index)
+
+    def test_terminal_command_records_expire_by_age(self):
+        service = CommandService(sim_time=lambda: self.clock[0], record_max=100, record_retention_s=1)
+        record = service.submit(self.request(client_command_id="aged"))
+        service.complete(record.command_id)
+        service._commands[record.command_id].updated_at = service._commands[record.command_id].updated_at.replace(year=2000)
+
+        self.assertEqual(service.records(), [])
+        self.assertNotIn("aged", service._client_index)
 
     def test_takeoff_waits_for_an_earlier_taxi_in_the_timeline(self):
         taxi = self.service.submit(CommandCreateRequest(

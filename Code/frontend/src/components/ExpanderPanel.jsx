@@ -3,10 +3,10 @@ import { createPortal } from "react-dom";
 import Icon from "./icons/Icon.jsx";
 import {
   fetchCommandTimeline,
+  fetchGroundTaxiOptions,
   fetchSimTime,
   rescheduleCommand,
   submitCommand,
-  syncSimulationFleet,
 } from "@proxy/backendMissionClient.js";
 
 const COMMANDS = [
@@ -23,7 +23,7 @@ const COMMANDS = [
 ].map(([type, label, tone]) => ({ type, label, tone }));
 
 const DEFAULT_PARAMETERS = {
-  TAXI: { airport_id: "TR-MARMARA-01", start_node_id: "APRON-A", destination_node_id: "HOLD-09", max_ground_speed_mps: 12, hold_short: true },
+  TAXI: { airport_id: "TR-MARMARA-01", start_node_id: null, waypoint_node_ids: [], destination_node_id: "HOLD-09", max_ground_speed_mps: 12, hold_short: true },
   TAKEOFF: { airport_id: "TR-MARMARA-01", runway_id: "RWY-09-27", target_altitude_msl: 1200, initial_heading_deg: 90, formation_takeoff_mode: "SEQUENTIAL", separation_seconds: 15 },
   CLIMB: { target_altitude_msl: 2000, target_speed_mps: 25, rate_limit_mps: 3, resume_route: true },
   FOLLOW_ROUTE: { route_id: "", waypoints: [], restricted_areas: [], formation: "V", replan_policy: "SAFE_REPLACE" },
@@ -71,55 +71,6 @@ function makeEntities(acs, swarmRecords) {
     .map(aircraft => ({ id: String(aircraft.id), label: aircraft.name ?? `UAV-${aircraft.id}`, kind: "aircraft", aircraft }));
   return [...swarms, ...singles];
 }
-function hasScheduledTaxiBefore(target, commands, executeAt) {
-  return commands.some(command =>
-    command.type === "TAXI"
-    && ["ACCEPTED", "SCHEDULED", "EXECUTING"].includes(command.status)
-    && command.scheduledFor <= executeAt
-    && (target.kind === "swarm"
-      ? command.swarmId === target.id
-      : !command.swarmId && command.aircraftIds.includes(target.id))
-  );
-}
-
-function takeoffContext(target, groundOperationStatus, taxiScheduledBefore = false) {
-  const members = target.kind === "swarm" ? target.members : [target.aircraft].filter(Boolean);
-  const states = groundOperationStatus?.aircraft ?? [];
-  const runways = groundOperationStatus?.runways ?? [];
-  const stagingZones = groundOperationStatus?.staging_zones ?? [];
-  const waiting = [];
-  const linkedRunwaySets = [];
-  const stagingZoneIds = new Set();
-  for (const aircraft of members) {
-    const state = states.find(item => String(item.aircraft_id) === String(aircraft.fleetEntityId ?? aircraft.id) || String(item.aircraft_id) === String(aircraft.id));
-    if (!state) {
-      if (!taxiScheduledBefore) waiting.push(`${aircraft.name ?? aircraft.id}: not applied to staging simulation`);
-    } else if (state.phase !== "QUEUED_FOR_TAKEOFF") {
-      if (!taxiScheduledBefore) waiting.push(`${aircraft.name ?? aircraft.id}: ${state.phase}`);
-    } else {
-      const staging = stagingZones.find(item => item.staging_zone_id === state.staging_zone_id);
-      const linkedRunways = staging?.linked_runways ?? [];
-      if (linkedRunways.length === 0) waiting.push(`${aircraft.name ?? aircraft.id}: no linked runway in staging zone`);
-      else {
-        linkedRunwaySets.push(new Set(linkedRunways.map(runway => runway.runway_id)));
-        stagingZoneIds.add(state.staging_zone_id);
-      }
-    }
-  }
-  if (waiting.length) return { ok: false, reason: waiting.join("; ") };
-  const commonRunwayIds = linkedRunwaySets.reduce((common, ids) => new Set([...common].filter(id => ids.has(id))), linkedRunwaySets[0] ?? new Set());
-  const available = runways.find(runway => commonRunwayIds.has(runway.runway_id) && runway.available);
-  if (linkedRunwaySets.length > 0 && !available) return { ok: false, reason: "No common linked active runway with available queue capacity" };
-  if (taxiScheduledBefore) {
-    return {
-      ok: true,
-      runway: available ?? null,
-      message: "Taxi is scheduled first. Takeoff will wait at hold-short, then proceed to the configured runway and default loiter.",
-    };
-  }
-  return { ok: true, runway: available, message: `Staging ${[...stagingZoneIds].join(", ")} → Runway ${available.runway_id} · no destination selected — will loiter after takeoff.` };
-}
-
 function replayCommands(events) {
   const records = new Map();
   for (const event of [...events].sort((a, b) => a.event_id - b.event_id)) {
@@ -133,12 +84,22 @@ function replayCommands(events) {
         aircraftIds: event.aircraft_ids ?? [],
         scheduledFor: payload.scheduled_for ?? event.sim_time,
         status: payload.command_status ?? "ACCEPTED", stateVersion: payload.state_version,
+        parameters: payload.parameters ?? {}, phase: null, failureReason: null,
+        runwayId: null, stagingZoneId: null, waitReason: null,
       };
       records.set(event.command_id, record);
     }
     if (!record) continue;
     if (Number.isFinite(payload.scheduled_for)) record.scheduledFor = payload.scheduled_for;
-    if (payload.command_status) record.status = payload.command_status; if (payload.outcomes) record.aircraftOutcomes = payload.outcomes; if (Number.isInteger(payload.state_version)) record.stateVersion = payload.state_version;
+    if (payload.command_status) record.status = payload.command_status;
+    if (payload.parameters) record.parameters = payload.parameters;
+    if (payload.flight_phase) record.phase = payload.flight_phase;
+    if (payload.reason) record.failureReason = payload.reason;
+    if (payload.runway_id) record.runwayId = payload.runway_id;
+    if (payload.staging_zone_id) record.stagingZoneId = payload.staging_zone_id;
+    if (payload.wait_reason) record.waitReason = payload.wait_reason;
+    if (payload.outcomes) record.aircraftOutcomes = payload.outcomes;
+    if (Number.isInteger(payload.state_version)) record.stateVersion = payload.state_version;
   }
   return [...records.values()];
 }
@@ -146,6 +107,7 @@ function replayCommands(events) {
 export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targets = [], markers = [], groundOperationStatus = { aircraft: [], runways: [] }, onReset, onClose }) {
   const [events, setEvents] = useState([]);
   const [simTime, setSimTime] = useState(null);
+  const [taxiOptions, setTaxiOptions] = useState({ airports: [], aircraft: [] });
   const [menu, setMenu] = useState(null);
   const [editor, setEditor] = useState(null);
   const [previews, setPreviews] = useState({});
@@ -196,8 +158,11 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
   }, [timelineHeight]);
 
   const refresh = async () => {
-    const [clock, replay] = await Promise.all([fetchSimTime(), fetchCommandTimeline(latestEventId.current)]);
+    const [clock, replay, taxi] = await Promise.all([
+      fetchSimTime(), fetchCommandTimeline(latestEventId.current), fetchGroundTaxiOptions(),
+    ]);
     setSimTime(clock.time);
+    setTaxiOptions(taxi);
     if (replay.events?.length) {
       latestEventId.current = Math.max(latestEventId.current, ...replay.events.map(event => event.event_id));
       setEvents(previous => {
@@ -214,33 +179,15 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
     return () => window.clearInterval(timer);
   }, []);
 
-  const twinFleetPayload = acs.map((aircraft, index) => {
-    const coords = aircraft.currentCoords ?? aircraft.position;
-    return {
-      aircraft_id: String(aircraft.fleetEntityId ?? aircraft.id),
-      position: Array.isArray(coords) && Number.isFinite(coords[0]) && Number.isFinite(coords[1])
-        ? { lat: coords[0], lon: coords[1], alt: Number(coords[2]) || Number(aircraft.altitudeMslFt) / 3.280839895 || 1200 }
-        : { lat: 40.976 + index * 0.0001, lon: 28.814, alt: 1200 },
-    };
-  });
   const dispatch = async (definition, target, executeAt, parameters) => {
-    const takeoff = definition.type === "TAKEOFF" ? takeoffContext(target, groundOperationStatus, hasScheduledTaxiBefore(target, commands, executeAt)) : null;
-    if (takeoff && !takeoff.ok) {
-      setNotice(`TAKEOFF BLOCKED · ${takeoff.reason}`);
-      return;
-    }
-    const resolvedParameters = takeoff?.runway
-      ? { ...parameters, runway_id: takeoff.runway.runway_id }
-      : parameters;
     const envelope = {
       client_command_id: `timeline-${stableId()}`,
       type: definition.type,
       execute_at: executeAt,
-      parameters: resolvedParameters,
+      parameters,
       ...(target.kind === "swarm" ? { swarm_id: target.id } : { aircraft_ids: [target.id] }),
     };
     try {
-      await syncSimulationFleet(twinFleetPayload);
       await submitCommand(envelope);
       setNotice("BACKEND ACCEPTED · replay updated");
       setEditor(null);
@@ -284,12 +231,6 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
       ? command.swarmId === entity.id
       : command.aircraftIds.includes(entity.id) && !command.swarmId
   );
-  const getTakeoffContext = (target, executeAt) => takeoffContext(
-    target,
-    groundOperationStatus,
-    hasScheduledTaxiBefore(target, commands, executeAt),
-  );
-
   return <section className={`expander-panel expander-panel--timeline${isResizing ? " is-resizing" : ""}`} style={{ "--timeline-height": `${timelineHeight}px` }}>
     <div
       className="timeline-resize-handle"
@@ -339,8 +280,9 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
         </div>)}
       </main>
     </div>
-    {menu && createPortal(<CommandMenu menu={menu} takeoff={getTakeoffContext(menu.target, menu.executeAt)} onChoose={definition => { setEditor({ ...menu, definition }); setMenu(null); }}/>, document.body)}
-    {editor && <CommandEditor editor={editor} takeoff={editor.definition.type === "TAKEOFF" ? getTakeoffContext(editor.target, editor.executeAt) : null} routes={routes} targets={targets} markers={markers} swarms={swarms} onCancel={() => setEditor(null)} onConfirm={parameters => dispatch(editor.definition, editor.target, editor.executeAt, parameters)}/>}
+    {menu && createPortal(<CommandMenu menu={menu} onChoose={definition => { setEditor({ ...menu, definition }); setMenu(null); }}/>, document.body)}
+    {editor && <CommandEditor editor={editor} taxiOptions={taxiOptions} groundOperationStatus={groundOperationStatus} routes={routes} targets={targets} markers={markers} swarms={swarms} onCancel={() => setEditor(null)} onConfirm={parameters => dispatch(editor.definition, editor.target, editor.executeAt, parameters)}/>}
+
   </section>;
 }
 
@@ -359,18 +301,22 @@ function TimelineLane({ target, commands, startTime, span, pixelsPerSecond, prev
       const scheduledFor = previews[command.commandId] ?? command.scheduledFor;
       const left = (scheduledFor - startTime) / span * 100;
       const definition = COMMANDS.find(item => item.type === command.type);
-      const failed = Object.entries(command.aircraftOutcomes ?? {}).filter(([, outcome]) => outcome !== "APPLIED"); const outcomeText = failed.map(([id, outcome]) => `${id}: ${outcome}`).join("; "); return <div key={command.commandId} draggable onDragStart={event => event.dataTransfer.setData("text/timeline-command", command.commandId)} className={`timeline-command timeline-command--${definition?.tone ?? "flight"} timeline-command--${command.status.toLowerCase()}`} style={{ left: `${left}%`, width: "146px" }} title={`${definition?.label ?? command.type} · ${command.status}${outcomeText ? ` · ${outcomeText}` : ""} · ${labelTime(scheduledFor)}`}><Icon name={failed.length ? "warning" : "route"} size={10}/><span>{definition?.label ?? command.type}</span><small>{failed.length ? `${failed.length} UAV blocked` : command.status}</small></div>;
+      const context = command.runwayId ?? command.parameters?.runway_id ?? command.parameters?.destination_node_id ?? command.stagingZoneId ?? command.parameters?.airport_id ?? "";
+      const failed = Object.entries(command.aircraftOutcomes ?? {}).filter(([, outcome]) => !String(outcome).startsWith("APPLIED"));
+      const outcomeText = failed.map(([id, outcome]) => `${id}: ${outcome}`).join("; ");
+      const title = [
+        definition?.label ?? command.type, command.status, command.phase, context,
+        command.stagingZoneId, command.waitReason, command.failureReason, outcomeText, labelTime(scheduledFor),
+      ].filter(Boolean).join(" | ");
+      return <div key={command.commandId} draggable onDragStart={event => event.dataTransfer.setData("text/timeline-command", command.commandId)} className={`timeline-command timeline-command--${definition?.tone ?? "flight"} timeline-command--${command.status.toLowerCase()}`} style={{ left: `${left}%`, width: "146px" }} title={title}><Icon name={failed.length ? "warning" : "route"} size={10}/><span>{definition?.label ?? command.type}</span><small>{failed.length ? `${failed.length} UAV blocked` : [command.phase ?? command.status, command.waitReason].filter(Boolean).join(" | ")}</small></div>;
     })}
   </div>;
 }
 
-function CommandMenu({ menu, takeoff, onChoose }) {
+function CommandMenu({ menu, onChoose }) {
   return <div className="timeline-command-menu" style={{ left: menu.x, top: menu.y }}>
-    <small>{menu.target.label} · {labelTime(menu.executeAt)}</small>
-    {COMMANDS.map(command => {
-      const blocked = command.type === "TAKEOFF" && !takeoff?.ok;
-      return <button key={command.type} disabled={blocked} title={blocked ? takeoff.reason : command.type === "TAKEOFF" ? takeoff.message : ""} className={command.tone === "emergency" ? "is-emergency" : ""} onClick={() => onChoose(command)}><i className={`tone-${command.tone}`}/>{command.label}{blocked ? " · unavailable" : ""}</button>;
-    })}
+    <small>{menu.target.label} | {labelTime(menu.executeAt)}</small>
+    {COMMANDS.map(command => <button key={command.type} title="Backend validates operational eligibility when this command executes." className={command.tone === "emergency" ? "is-emergency" : ""} onClick={() => onChoose(command)}><i className={`tone-${command.tone}`}/>{command.label}</button>)}
   </div>;
 }
 
@@ -396,7 +342,7 @@ function routeWaypoints(route) {
     .filter(Boolean);
 }
 
-function CommandEditor({ editor, takeoff, routes = [], targets = [], markers = [], swarms = [], onCancel, onConfirm }) {
+function CommandEditor({ editor, taxiOptions = { airports: [] }, groundOperationStatus = { runways: [] }, routes = [], targets = [], markers = [], swarms = [], onCancel, onConfirm }) {
   const [value, setValue] = useState(() => JSON.stringify(DEFAULT_PARAMETERS[editor.definition.type], null, 2));
   const [error, setError] = useState("");
   const parameters = (() => { try { return JSON.parse(value); } catch { return {}; } })();
@@ -416,10 +362,30 @@ function CommandEditor({ editor, takeoff, routes = [], targets = [], markers = [
     ...targets.map(item => ({ item, label: `Target - ${drawingLabel(item, "Target")}` })),
     ...markers.map(item => ({ item, label: `Marker - ${drawingLabel(item, "Marker")}` })),
   ].filter(option => drawingPoint(option.item));
+  const taxiAirport = (taxiOptions.airports ?? []).find(item => item.airport_id === parameters.airport_id) ?? taxiOptions.airports?.[0];
+  const taxiNodes = taxiAirport?.nodes ?? [];
+  const holdShortNodes = taxiAirport?.hold_short_nodes ?? [];
+  const targetAircraftIds = editor.target.kind === "swarm"
+    ? (editor.target.members ?? []).map(member => String(member.fleetEntityId ?? member.id))
+    : [String(editor.target.aircraft?.fleetEntityId ?? editor.target.id)];
+  const stagedTargetRows = (taxiOptions.aircraft ?? []).filter(row => targetAircraftIds.includes(String(row.aircraft_id)));
+  const taxiDestinations = stagedTargetRows.length
+    ? stagedTargetRows.map(row => new Set(row.destination_node_ids ?? [])).reduce((common, nodes) => new Set([...common].filter(node => nodes.has(node))))
+    : new Set(holdShortNodes);
+  const backendRunways = groundOperationStatus.runways ?? [];
+  const selectableRunwayIds = stagedTargetRows.length
+    ? stagedTargetRows.map(row => new Set((groundOperationStatus.staging_zones ?? []).find(zone => zone.staging_zone_id === row.staging_zone_id)?.linked_runways?.map(runway => runway.runway_id) ?? [])).reduce((common, runways) => new Set([...common].filter(runway => runways.has(runway))))
+    : new Set(backendRunways.map(runway => runway.runway_id));
+  const selectableRunways = backendRunways.filter(runway => selectableRunwayIds.has(runway.runway_id));
   return <div className="timeline-editor-backdrop"><form className="timeline-editor" onSubmit={submit}>
     <header><span><Icon name="target" size={14}/>{editor.definition.label}</span><button type="button" onClick={onCancel}><Icon name="close" size={12}/></button></header>
-    <p>Target: <b>{editor.target.label}</b> - execution: <b>{labelTime(editor.executeAt)}</b>. The backend validates these parameters before accepting the command.</p>
-    {takeoff?.ok && <p><Icon name="runway" size={12}/> {takeoff.message} The linked runway is selected automatically.</p>}
+    <p>Target: <b>{editor.target.label}</b> - execution: <b>{labelTime(editor.executeAt)}</b>. The backend validates the command and remains the sole owner of state, origin and route progress.</p>
+    {editor.definition.type === "TAXI" && <>
+      <label>BACKEND HOLD-SHORT NODE<select aria-label="Backend hold-short node" value={parameters.destination_node_id ?? ""} onChange={event => updateParameters({ airport_id: taxiAirport?.airport_id ?? parameters.airport_id, destination_node_id: event.target.value, start_node_id: null, hold_short: true })}><option value="">Select a backend hold-short node</option>{[...taxiDestinations].map(nodeId => <option key={nodeId} value={nodeId}>{nodeId}</option>)}</select></label>
+      <label>OPTIONAL TAXI WAYPOINT CHAIN<select aria-label="Backend taxi waypoint chain" multiple value={parameters.waypoint_node_ids ?? []} onChange={event => updateParameters({ waypoint_node_ids: Array.from(event.target.selectedOptions, option => option.value).filter(nodeId => nodeId !== parameters.destination_node_id) })}>{taxiNodes.filter(node => node.node_id !== parameters.destination_node_id).map(node => <option key={node.node_id} value={node.node_id}>{node.node_id}</option>)}</select></label>
+      <p>Staging origin is read from the backend snapshot; the selected chain is connected and validated on the static taxi graph by the backend.</p>
+    </>}
+    {editor.definition.type === "TAKEOFF" && <label>BACKEND RUNWAY<select aria-label="Backend runway" value={parameters.runway_id ?? ""} onChange={event => updateParameters({ runway_id: event.target.value })}>{selectableRunways.map(runway => <option key={runway.runway_id} value={runway.runway_id}>{runway.runway_id} - {runway.available ? "available" : runway.reason ?? "unavailable"} ({runway.queue_length}/{runway.capacity})</option>)}</select></label>}
     {editor.definition.type === "FOLLOW_ROUTE" && <label>MAP ROUTE<select aria-label="Map route" value={parameters.route_id ?? ""} onChange={event => { const route = routes.find(item => String(item.id) === event.target.value); if (route) updateParameters({ route_id: String(route.id), waypoints: routeWaypoints(route) }); }}><option value="">Select a saved route</option>{routes.map(route => <option key={route.id} value={route.id}>{drawingLabel(route, "Route")}</option>)}</select></label>}
     {editor.definition.type === "GO_TO_TARGET" && <label>MAP TARGET<select aria-label="Map target" value={parameters.target_id ?? ""} onChange={event => { const target = targets.find(item => String(item.id) === event.target.value); const point = drawingPoint(target); if (target && point) updateParameters({ target_id: String(target.id), target: point }); }}><option value="">Select a map target</option>{targets.map(target => <option key={target.id} value={target.id}>{drawingLabel(target, "Target")}</option>)}</select></label>}
     {editor.definition.type === "GO_TO_POINT" && <label>MAP POINT<select aria-label="Map point" value="" onChange={event => { const option = mapPoints.find(item => String(item.item.id) === event.target.value); const point = drawingPoint(option?.item); if (point) updateParameters({ point }); }}><option value="">Select a target or marker</option>{mapPoints.map(option => <option key={option.item.id} value={option.item.id}>{option.label}</option>)}</select></label>}
