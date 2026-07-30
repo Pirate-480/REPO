@@ -700,7 +700,8 @@ Add or extend focused tests near:
 
 - `Code/frontend/src/engine/cesiumInteraction.test.js` — proposed if absent;
 - `Code/frontend/src/engine/terrainSampling.test.js`;
-- `Code/frontend/src/engine/verticalDatum.test.js`;
+- `Code/frontend/src/engine/verticalDatum.test.js` — proposed; no dedicated
+  vertical-datum test file exists in the baseline;
 - provider/fallback/datum tests already present in the engine test set.
 
 #### Acceptance
