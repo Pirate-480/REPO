@@ -1623,7 +1623,6 @@ export default function MapWindow() {
               viewer={viewer}
               visible={layerVisibility.coordinateGrid}
               showLabels={layerVisibility.coordinateGridLabels}
-              gridMode={hudConfig.coordinateGridMode}
             />
 
             <DrawingEditHandlesLayer

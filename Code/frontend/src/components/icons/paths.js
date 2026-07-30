@@ -3,12 +3,10 @@
 // stroke-tabanlı, currentColor'a bağlı çizgi-ikon dilini takip eder. Her giriş
 // birincil (araç çubuğu/eylem butonu) emoji glyph'lerin yerini alan basit
 // geometrik primitiflerden oluşur — Icon.jsx bunları jenerik olarak render eder.
-// Kapsam KASITLI olarak sınırlı: gezinme okları (◀▶▾▸) ve cümle içi "→"
-// ayraçları burada YOK — bunlar birer "araç ikonu" değil, tipografik kontrol.
-// ZoneDetailsPanel'in bölge ikon paleti (ZONE_ICONS) ARTIK burada — daha
-// önce platform emoji'siydi (docs/IMPLEMENTATION_PROGRESS_AUDIT.md #29'un
-// işaretlediği tutarsızlık: harita içeriği veri seçimi olsa da, aynı
-// "tactical HUD" çizgi-ikon dilini takip etmesi gerekiyordu).
+// Kapsam KASITLI olarak sınırlı: gezinme okları (◀▶▾▸), cümle içi "→" ayraçları
+// ve kullanıcının haritada seçtiği bölge ikon paleti (ZoneDetailsPanel'in
+// ZONE_ICONS'u) burada YOK — bunlar birer "araç ikonu" değil, sırasıyla
+// tipografik kontrol ve harita-içeriği veri seçimi (bkz. proje raporu).
 export const ICON_PATHS = {
   // ── Ana araç rayı ──
   select: { filled: true, shapes: [
@@ -245,36 +243,5 @@ export const ICON_PATHS = {
     { t: "line", x1: 3, y1: 12, x2: 21, y2: 12 },
     { t: "path", d: "M4.5 7 L19.5 7", fill: false },
     { t: "path", d: "M4.5 17 L19.5 17", fill: false },
-  ]},
-
-  // ── Zone type palette (ZoneDetailsPanel's ZONE_ICONS) ──
-  "zone-restricted": { shapes: [
-    { t: "circle", cx: 12, cy: 12, r: 9 },
-    { t: "line", x1: 5.6, y1: 5.6, x2: 18.4, y2: 18.4 },
-  ]},
-  "zone-staging": { shapes: [
-    { t: "line", x1: 12, y1: 3, x2: 12, y2: 15 },
-    { t: "polyline", points: "8,11 12,15 16,11" },
-    { t: "rect", x: 4, y: 17.5, width: 16, height: 2.5, rx: 1, fill: true },
-  ]},
-  // "caution" reuses the existing `warning` icon above (identical shape) —
-  // no zone-caution duplicate needed.
-  "zone-hard-stop": { shapes: [
-    { t: "path", d: "M8 3 L16 3 L21 8 L21 16 L16 21 L8 21 L3 16 L3 8 Z" },
-  ]},
-  "zone-hazard": { shapes: [
-    { t: "circle", cx: 12, cy: 12, r: 2.2, fill: true },
-    { t: "circle", cx: 12, cy: 6, r: 3.2 },
-    { t: "circle", cx: 6.8, cy: 15, r: 3.2 },
-    { t: "circle", cx: 17.2, cy: 15, r: 3.2 },
-  ]},
-  "zone-maritime": { shapes: [
-    { t: "path", d: "M3 9 C5 6 7 6 9 9 C11 12 13 12 15 9 C17 6 19 6 21 9", fill: false },
-    { t: "path", d: "M3 16 C5 13 7 13 9 16 C11 19 13 19 15 16 C17 13 19 13 21 16", fill: false },
-  ]},
-  "zone-industrial": { shapes: [
-    { t: "rect", x: 3, y: 11, width: 18, height: 10 },
-    { t: "rect", x: 6, y: 4, width: 3, height: 8 },
-    { t: "rect", x: 14, y: 7, width: 3, height: 5 },
   ]},
 };
