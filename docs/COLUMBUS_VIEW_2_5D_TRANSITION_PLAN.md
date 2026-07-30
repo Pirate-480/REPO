@@ -27,16 +27,21 @@ and command workflows. The work is primarily a viewer, camera, interaction,
 visibility, and verification migration. It is not a rewrite to Leaflet,
 MapLibre, OpenLayers, or another rendering engine.
 
-The recommended rollout is:
+This is a **single-mode replacement**. The completed application will support
+only Columbus View for the operational map. It will not contain a 3D runtime
+path, scene-mode feature flag, environment override, operator toggle, scene
+picker, morph action, or fallback. Any reference to `SCENE3D` in this document
+describes only the pre-transition baseline that is being removed.
 
-1. establish a reproducible 3D baseline;
+The recommended transition sequence is:
+
+1. capture the existing behavior as archival comparison evidence;
 2. prove the Columbus-specific camera and terrain contracts in a bounded spike;
-3. add a startup-only scene policy and a rollback switch;
-4. migrate camera and pointer behavior;
+3. construct every application-owned map directly in Columbus View;
+4. remove globe-only camera and pointer behavior;
 5. certify every layer and screen-space overlay;
 6. run automated, visual, real-mouse, performance, and memory acceptance;
-7. make Columbus View the production default;
-8. remove the temporary 3D rollback path only after an agreed stability period.
+7. cut over to the Columbus-only build and fix forward within that architecture.
 
 Do **not** begin by changing only the `Cesium.Viewer` constructor. That would
 make the canvas report Columbus View while leaving globe-rotation pan math,
@@ -125,8 +130,8 @@ roll. Its behavior must be demonstrated in Columbus View before it is retained.
 - pixel-distance hit tests;
 - aircraft display height.
 
-In the installed Cesium 1.143.0 source, `camera.pickEllipsoid` is
-scene-mode-aware: in Columbus View it intersects the projected map and
+In the installed Cesium 1.143.0 source, `camera.pickEllipsoid` explicitly
+supports Columbus View: it intersects the projected map and
 unprojects the result. This means the function name is misleading but the API
 itself is not automatically 3D-only. The application still must verify the
 combined `globe.pick` → `pickEllipsoid` fallback at all supported pitch and
@@ -162,7 +167,7 @@ it does not select a Cesium scene. The transition must not overload
 Use explicit terms:
 
 - **map source mode** for `auto` / `online` / `offline`;
-- **scene mode** or **view mode** for `SCENE3D` / `COLUMBUS_VIEW`.
+- **2.5D view** or **Columbus View** for the only supported operational scene.
 
 ## 3. Target architecture
 
@@ -172,21 +177,21 @@ The production operational viewer should have these properties:
 
 - created with `sceneMode: Cesium.SceneMode.COLUMBUS_VIEW`;
 - created with an explicit projection decision;
-- no user-triggered morph animation during normal operations;
+- no runtime scene switch or morph API;
 - provider and datum behavior identical to the verified main-map contract;
 - middle-drag translates the projected map while preserving click/double-click
   semantics;
 - camera pitch remains bounded and operationally useful;
-- Center, Follow, multi-point focus, and initial framing are mode-aware;
+- Center, Follow, multi-point focus, and initial framing are
+  Columbus-specific;
 - all ground drawings remain aligned with loaded terrain;
 - aircraft, mission routes, predictions, and centroids preserve non-zero
   altitude;
 - layer culling and prefetch use a shared, tested viewport contract;
 - screen-space selection and DOM overlays match the rendered pixels;
-- the mission replay viewer uses the same explicit scene/projection policy
-  where practical;
-- the temporary rollback switch can select `SCENE3D` only at application
-  startup.
+- the mission replay viewer uses the same explicit Columbus/projection
+  contract;
+- application source contains no selectable alternative scene.
 
 ### 3.2 Projection decision
 
@@ -204,8 +209,7 @@ Reasons:
   change at the same time as the scene transition;
 - the application and airport pyramid already reason in latitude/longitude and
   equirectangular bounds;
-- it keeps the transition reversible and makes the projection contract visible
-  in source.
+- it makes the projection contract visible and directly testable in source.
 
 `WebMercatorProjection` should be evaluated as a separate, evidence-driven
 decision only if the product requires Web Mercator planar geometry or visual
@@ -213,33 +217,30 @@ alignment semantics. It must not be introduced merely because the imagery
 URLs use XYZ/Web Mercator tiles; Cesium already reprojects imagery through its
 rendering pipeline.
 
-The projection choice is construction-time policy. Do not persist a mutable
-projection in the HUD and do not try to swap projection on an existing scene.
+The projection choice is a construction-time contract. Do not persist it in
+the HUD and do not try to swap projection on an existing scene.
 
-### 3.3 Startup policy and rollback
+### 3.3 Single-mode enforcement
 
-Add a narrowly scoped scene policy with two allowed values:
+Both application-owned viewers must declare Columbus View in their constructor
+options. The main viewer and replay viewer may share a small immutable options
+helper if that prevents drift, but there is no scene-mode value to normalize or
+select.
 
-- `columbus` — production target and eventual default;
-- `3d` — temporary rollback/diagnostic path.
+The shipped application must have:
 
-Recommended configuration precedence during rollout:
+- no scene-mode environment variable;
+- no scene-mode local-storage value;
+- no scene-mode URL/query override;
+- no operator scene control;
+- no `morphTo3D` or `morphTo2D` command;
+- no `Cesium.SceneMode.SCENE3D` production branch;
+- no viewer recreation for scene switching.
 
-1. a validated build-time environment value such as
-   `VITE_CESIUM_SCENE_MODE`;
-2. a checked-in default of `columbus`.
-
-Do not add it to `gcs.hud-config.v1` unless product requirements later demand
-an operator-facing choice. A startup-only policy avoids:
-
-- destroying and recreating the viewer during a mission;
-- migrating live Cesium entities and primitive collections between viewers;
-- handling input during morph animations;
-- persisting different map behavior per browser unexpectedly;
-- confusing scene choice with online/offline source choice.
-
-After the stabilization window, remove the 3D branch and its environment
-override if Columbus View is confirmed as the sole supported operational mode.
+Build/test checks should assert that every application-owned `Cesium.Viewer`
+constructor receives `Cesium.SceneMode.COLUMBUS_VIEW`. If a Columbus
+implementation fails a release gate, hold the release or fix it forward; do
+not retain the removed scene as a hidden escape hatch.
 
 ### 3.4 Minimal ownership boundaries
 
@@ -248,7 +249,7 @@ Retain the existing composition shape:
 ```text
 MapWindow
   -> useCesiumViewer
-       -> viewer construction and scene policy
+       -> Columbus-only viewer construction
        -> providers and terrain
        -> controller configuration
        -> initial camera
@@ -261,9 +262,9 @@ MapWindow
 Introduce one small camera/viewport boundary only where reuse justifies it.
 Recommended responsibilities:
 
-- scene-policy validation: existing configuration layer or a small new
-  `Code/frontend/src/config/cesiumScene.js`;
-- mode-aware initial/focus/pan/scale helpers: a small new
+- immutable Columbus viewer options: local helper in the viewer owner or a
+  small shared helper used by both application-owned viewers;
+- Columbus-specific initial/focus/pan/scale helpers: a small new
   `Code/frontend/src/engine/cesiumCamera.js`;
 - ground picking and world/screen conversion: continue in
   `Code/frontend/src/engine/cesiumInteraction.js`.
@@ -282,8 +283,8 @@ multi-engine interface. The target still uses Cesium.
 - imagery, terrain, prewarm, region filters, and zoom ceiling;
 - every layer mounted by `MapWindow`;
 - screen-space DOM overlays and clustering;
-- replay viewer policy alignment;
-- configuration, diagnostics, tests, documentation, rollout, and rollback;
+- replay viewer contract alignment;
+- diagnostics, tests, documentation, cutover, and fix-forward handling;
 - performance, memory, network, and real-mouse acceptance.
 
 ### 4.2 Out of scope
@@ -296,7 +297,7 @@ multi-engine interface. The target still uses Cesium.
 - changing vertical datum policy;
 - creating a new basemap or terrain dataset;
 - implementing `SCENE2D`;
-- adding 3D Tiles, buildings, photogrammetry, or glTF aircraft;
+- adding buildings, photogrammetry, or glTF aircraft;
 - redesigning Fleet, drawing, mission, or command UI;
 - fixing unrelated audit findings unless they block Columbus acceptance.
 
@@ -318,14 +319,17 @@ The implementation must preserve:
     left-selection semantics.
 12. Viewer/provider cleanup on replacement or unmount.
 13. No claim of UAV/backend integration from map rendering alone.
+14. Columbus View is the only supported application scene; no alternative
+    scene path remains.
 
 ## 6. Delivery phases
 
-### Phase 0 — Freeze the baseline and define evidence
+### Phase 0 — Archive the pre-transition baseline and define evidence
 
 #### Objectives
 
-- make current 3D behavior reproducible;
+- capture current behavior for comparison without retaining it as a product
+  option;
 - capture the evidence needed for an honest before/after comparison;
 - prevent a visually pleasing Columbus result from hiding functional
   regressions.
@@ -336,7 +340,7 @@ The implementation must preserve:
    browser versions, GPU/driver, display resolution, device-pixel ratio, and
    map-source environment.
 2. Run the existing frontend unit suite and production build.
-3. Capture 3D baseline screenshots at:
+3. Capture pre-transition screenshots at:
    - initial load;
    - top-down operational view;
    - the minimum and maximum supported pitch;
@@ -361,6 +365,8 @@ The implementation must preserve:
 - baseline build/tests are either green or every pre-existing failure is
   recorded;
 - every planned after-state comparison has a baseline;
+- baseline artifacts are evidence only and do not become a supported runtime
+  path;
 - no source transition begins with an unknown dirty-worktree overlap.
 
 ### Phase 1 — Run a Columbus feasibility spike
@@ -441,42 +447,40 @@ The spike must prove a viable path for real terrain, the custom middle-button
 contract, Center/Follow, ground picking, and altitude rendering. If any of
 those fails, stop and revise the design before modifying all layers.
 
-### Phase 2 — Add scene policy and construct the viewer correctly
+### Phase 2 — Enforce the Columbus-only viewer contract
 
 #### Primary files
 
 - `Code/frontend/src/hooks/useCesiumViewer.js`
-- `Code/frontend/src/config/index.js`, or proposed
-  `Code/frontend/src/config/cesiumScene.js`
 - `Code/frontend/src/components/MissionHistoryPanel.jsx`
 
 #### Tasks
 
-1. Define a validated application scene-policy value.
-2. Map only recognized policy strings to Cesium constants.
-3. Default to `columbus` for the transition branch.
-4. Pass `sceneMode` and `mapProjection` directly to the main
+1. Pass `sceneMode` and `mapProjection` directly to the main
    `Cesium.Viewer` constructor.
-5. Keep `sceneModePicker:false`.
-6. Keep `scene3DOnly` false or unset.
-7. Emit one structured development diagnostic containing:
-   - requested scene policy;
+2. Keep `sceneModePicker:false`.
+3. Keep `scene3DOnly` false or unset because Cesium documents that `true`
+   disables Columbus View.
+4. Emit one structured development diagnostic containing:
    - actual `viewer.scene.mode`;
    - projection class;
    - imagery tier;
    - terrain source/provenance.
-8. Do not include credentials, signed URLs, full provider objects, or large
+5. Do not include credentials, signed URLs, full provider objects, or large
    scene graphs in logs.
-9. Align replay with the same explicit projection helper so operational and
+6. Align replay with the same explicit projection helper so operational and
    replay maps do not silently diverge.
-10. Preserve the current provider hot-swap, credit visibility, resize, prewarm,
-    and teardown effects.
+7. Preserve the current provider hot-swap, credit visibility, resize, prewarm,
+   and teardown effects.
+8. Remove or reject any application path that can construct a different scene.
 
 #### Acceptance
 
 - Columbus is active at the first rendered frame;
-- 3D rollback works only after a reload;
-- invalid override values fall back safely and produce a bounded warning;
+- both application-owned viewers explicitly construct Columbus View;
+- no environment, storage, URL, UI, or command path can select another scene;
+- source contains no `morphTo3D`, `morphTo2D`, or production
+  `Cesium.SceneMode.SCENE3D` branch;
 - changing map source does not recreate the viewer or reset the camera;
 - unmount still destroys the viewer and clears terrain/prewarm state.
 
@@ -503,9 +507,8 @@ ctrl.inertiaTranslate = 0;
 
 Continue using application handlers to classify the gesture and run
 operational click/double-click behavior. Remove
-`rotateCameraToKeepGroundAnchor` from the Columbus path. If the temporary 3D
-rollback remains, isolate its old pan behavior behind the explicit scene
-policy; do not branch on incidental camera values.
+`rotateCameraToKeepGroundAnchor` and its globe-rotation path rather than
+retaining it behind a branch.
 
 #### Gesture state machine
 
@@ -596,7 +599,7 @@ Move the `MapWindow` camera math into a tested helper. Center and Follow must:
 
 The current approximation derives range from
 `positionCartographic.height / sin(|pitch|)`. Treat that formula as a
-3D-specific candidate until the spike proves it accurately represents
+pre-transition camera formula until the spike proves it accurately represents
 Columbus scale.
 
 For Follow, do not call a heavy camera flight or allocate new Cesium objects
@@ -652,8 +655,7 @@ focus range, and collision clearance without tests showing the equivalence.
 - geometry focus includes every valid point with expected padding;
 - tilt preserves center and does not expose invalid blank regions;
 - camera never becomes NaN, points away indefinitely, or remains in a
-  non-identity transform;
-- rollback 3D behavior remains unchanged while the rollback path exists.
+  non-identity transform.
 
 ### Phase 5 — Certify the terrain, altitude, and picking contract
 
@@ -678,9 +680,9 @@ focus range, and collision clearance without tests showing the equivalence.
    - pick source/provenance;
    - unavailable state.
 3. Verify terrain-first picking in Columbus View.
-4. Verify the mode-aware `camera.pickEllipsoid` fallback returns a geographic
+4. Verify the Columbus `camera.pickEllipsoid` fallback returns a geographic
    map point and does not fabricate terrain elevation.
-5. Clear the short pick memo whenever viewer identity or scene policy changes.
+5. Clear the short pick memo whenever viewer identity changes.
 6. Verify `globe.getHeight` and terrain sampling at the same coordinate agree
    within the provider/LOD tolerance selected by the test owner.
 7. Verify `depthTestAgainstTerrain` with:
@@ -711,7 +713,7 @@ Add or extend focused tests near:
 - target, GCS, airport, marker, drawing vertex, and edit-handle picks land on
   the rendered feature;
 - aircraft altitude remains visibly non-zero;
-- known datum fixtures remain unchanged from the 3D baseline;
+- known datum fixtures remain unchanged from the pre-transition baseline;
 - no new terrain request loop or unbounded sampling queue appears.
 
 ### Phase 6 — Migrate view-dependent loading and prewarm
@@ -858,7 +860,7 @@ airspace, graticule, and Fleet trails.
 
 #### Tasks
 
-1. Reuse the explicit Columbus scene/projection policy.
+1. Reuse the explicit Columbus scene/projection contract.
 2. Decide deliberately whether replay remains ellipsoid-only or adopts the
    operational terrain provider. Do not silently change it as part of main-map
    migration.
@@ -879,37 +881,35 @@ airspace, graticule, and Fleet trails.
 - the independent replay terrain decision is visible in documentation/UI where
   necessary.
 
-### Phase 10 — Configuration, UI, diagnostics, and terminology
+### Phase 10 — UI, diagnostics, and terminology
 
 #### Primary files
 
 - `Code/frontend/src/config/hudConfig.js`
-- `Code/frontend/src/config/index.js`
 - `Code/frontend/src/components/MapWindow.jsx`
 - map-source controls in the Side Panel
 - `Code/frontend/src/index.css`
-- environment examples and deployment documentation, if present
+- operator/deployment documentation, if present
 
 #### Tasks
 
 1. Preserve `MAP_MODE` as source delivery only.
-2. Name the new startup value `sceneMode`, `cesiumSceneMode`, or
-   `operationalViewMode`; do not call it `mapMode`.
-3. Do not add a scene picker to the production HUD for a mandatory transition.
-4. During rollout, show scene/projection in development diagnostics or a
+2. Do not add a scene-mode configuration value or operator control.
+3. Keep the Cesium scene picker disabled.
+4. During validation, show the fixed scene/projection in development
+   diagnostics or a
    bounded diagnostic panel.
 5. Update operator-facing help so “2.5D” describes the view, not the accuracy
    of terrain or UAV altitude.
 6. Keep map-source attribution visible and unobstructed in Columbus View.
-7. Document the rollback environment value and planned removal date/criterion.
-8. If configuration is added to local storage despite this plan, increment the
-   HUD config version, normalize legacy values, and test corrupted storage.
+7. Document that Columbus View is the only supported map view.
 
 #### Acceptance
 
-- operators cannot confuse offline/online with 3D/2.5D;
+- operators understand that online/offline changes data delivery, not the fixed
+  2.5D view;
 - production starts predictably in Columbus View;
-- invalid configuration is safe;
+- no scene selector or override is exposed;
 - attribution remains readable;
 - diagnostic output is useful, sanitized, and bounded.
 
@@ -917,9 +917,9 @@ airspace, graticule, and Fleet trails.
 
 #### Unit tests
 
-Add focused tests for pure policy/math:
+Add focused tests for the fixed contract and camera/viewport math:
 
-- scene policy normalization and default;
+- the single Columbus viewer-options invariant;
 - projection selection;
 - geographic rectangle normalization;
 - antimeridian splitting;
@@ -927,11 +927,11 @@ Add focused tests for pure policy/math:
 - Center/Follow range bounds;
 - gesture state transitions;
 - finite-coordinate guards;
-- mode-aware fallback decisions;
+- Columbus-specific fallback decisions;
 - cleanup/idempotency helpers.
 
-Do not duplicate Cesium's implementation tests. Test application policy and
-the application's transformations.
+Do not duplicate Cesium's implementation tests. Test the application's fixed
+scene contract and transformations.
 
 #### Component tests
 
@@ -1065,9 +1065,11 @@ At minimum:
 
 #### Baseline principle
 
-Compare the same build type, dataset, camera path, browser, hardware, and
-duration between 3D rollback and Columbus View. Do not compare a development
-build to a production build or a warm cache to a cold cache.
+Compare the Columbus build against the archived pre-transition measurements
+using the same build type, dataset, camera path, browser, hardware, and
+duration. The old scene is not kept executable for this comparison. Do not
+compare a development build to a production build or a warm cache to a cold
+cache.
 
 #### Workloads
 
@@ -1124,24 +1126,28 @@ gate without an explicit tradeoff decision.
 4. Verify active online imagery/terrain credits remain visible.
 5. Verify scene/projection diagnostics expose no secret, token, authorization
    header, or signed URL.
-6. Verify no new public runtime endpoint is required for scene selection.
+6. Verify no public runtime endpoint or configuration channel exists for scene
+   selection.
 7. Verify errors do not dump large provider/scene objects into persistent logs.
 8. Keep Cesium and data-source license/attribution obligations unchanged and
    documented.
 
-### Phase 15 — Rollout and rollback
+### Phase 15 — Cutover and fix-forward
 
-#### Rollout stages
+#### Cutover stages
 
-1. **Developer opt-in:** Columbus behind startup override; 3D remains default.
-2. **Internal default:** Columbus default for development/test; 3D rollback
-   remains.
-3. **Operational trial:** approved users run Columbus with evidence capture.
-4. **Production default:** Columbus is the checked-in default.
-5. **Rollback removal:** delete the 3D switch after the stability criterion is
-   met.
+1. **Implementation branch:** change both viewer constructors to the fixed
+   Columbus contract and remove obsolete globe-only branches.
+2. **Internal validation:** execute every earlier phase against the same
+   Columbus-only build intended for release.
+3. **Release gate:** block deployment until all critical acceptance checks pass
+   or an explicit waiver is approved.
+4. **Production cutover:** deploy Columbus View as the only operational map.
+5. **Post-cutover:** fix defects forward in Columbus View. If an unrelated
+   release regression requires redeployment, only a prior Columbus-only
+   artifact may be used; the former 3D release is not an option.
 
-#### Rollback trigger examples
+#### Release-blocking and fix-forward triggers
 
 - lost or incorrect command-point placement;
 - selection/edit gestures dispatch unintended actions;
@@ -1153,17 +1159,18 @@ gate without an explicit tradeoff decision.
 - sustained frame-time or memory regression beyond the approved gate;
 - unrecovered blank map, invalid camera, or WebGL lifecycle leak.
 
-#### Rollback mechanics
+#### Fix-forward mechanics
 
-- change the startup scene override to `3d`;
-- reload the application;
+- before cutover, hold the release and correct the Columbus implementation;
+- after cutover, keep the last known-good Columbus-only artifact available;
+- do not reintroduce a removed scene path to mask a defect;
 - do not mutate stored drawings, Fleet state, missions, or telemetry;
 - retain diagnostic/evidence logs;
-- open a defect with scene policy, projection, camera state, provider source,
+- open a defect with projection, camera state, provider source,
   geographic location, interaction sequence, and reproduction capture.
 
-The rollback must not require database migration because scene choice is a
-rendering policy, not persisted operational data.
+The cutover requires no database migration because the fixed view is a
+rendering contract, not persisted operational data.
 
 ## 7. Detailed file change map
 
@@ -1171,9 +1178,9 @@ rendering policy, not persisted operational data.
 
 | File | Planned change |
 |---|---|
-| `Code/frontend/src/hooks/useCesiumViewer.js` | Constructor scene/projection, mode-aware controller setup, initial camera helper, diagnostics |
-| `Code/frontend/src/hooks/usePointerActions.js` | Remove globe rotation from Columbus path; consolidate middle gesture state |
-| `Code/frontend/src/hooks/useCameraTiltControl.js` | Mode-aware anchored tilt |
+| `Code/frontend/src/hooks/useCesiumViewer.js` | Fixed Columbus scene/projection, controller setup, initial camera helper, diagnostics |
+| `Code/frontend/src/hooks/usePointerActions.js` | Delete globe rotation; consolidate middle gesture state |
+| `Code/frontend/src/hooks/useCameraTiltControl.js` | Columbus-specific anchored tilt |
 | `Code/frontend/src/components/MapWindow.jsx` | Delegate Center/Follow/focus math; expose diagnostics if approved |
 | `Code/frontend/src/engine/cesiumInteraction.js` | Explicit pick provenance/guards and Columbus tests |
 | `Code/frontend/src/engine/imageryPrefetch.js` | Shared/tested Columbus viewport handling |
@@ -1183,10 +1190,9 @@ rendering policy, not persisted operational data.
 | `Code/frontend/src/components/AircraftLayer.jsx` | Screen-space/altitude/clustering validation/adaptation |
 | `Code/frontend/src/components/CesiumLabelOverlay.jsx` | Projected visibility/finite-coordinate guards |
 | `Code/frontend/src/components/TargetGoToButton.jsx` | Projected visibility/anchor guards |
-| `Code/frontend/src/components/MissionHistoryPanel.jsx` | Shared projection policy and lifecycle cleanup |
-| `Code/frontend/src/config/index.js` or proposed `config/cesiumScene.js` | Validated startup scene policy |
-| relevant frontend tests | Policy, camera math, gestures, viewport, cleanup, component contracts |
-| environment/deployment docs | Temporary override and rollback |
+| `Code/frontend/src/components/MissionHistoryPanel.jsx` | Shared fixed Columbus/projection contract and lifecycle cleanup |
+| relevant frontend tests | Single-scene invariant, camera math, gestures, viewport, cleanup, component contracts |
+| operator/deployment docs | Columbus-only view contract and fix-forward procedure |
 
 ### Files that should normally remain behaviorally unchanged
 
@@ -1208,7 +1214,7 @@ areas, require a separate justification and contract review.
 Baseline evidence
   -> feasibility spike
       -> projection + pan + focus decisions
-          -> viewer construction policy
+          -> fixed Columbus viewer contract
               -> camera and pointer migration
                   -> picking/terrain certification
                       -> viewport/loaders
@@ -1237,20 +1243,20 @@ shared interaction handlers without an explicit ownership split.
 | Tilt moves map away from intended center | Medium | High | Center-anchor tilt | Pitch sweep at three scales |
 | `computeViewRectangle` fails at oblique angles | Medium | High | Shared fallback and bounded requests | Network/view matrix |
 | Camera height thresholds misclassify density | High | Medium | Separate ground-clearance/span helpers | Airport/graticule screenshots and counts |
-| Terrain pick differs from visible map | Medium | Critical | Terrain-first mode-aware tests | Known-point picks at multiple LODs |
+| Terrain pick differs from visible map | Medium | Critical | Terrain-first Columbus tests | Known-point picks at multiple LODs |
 | Ground-clamped geometry z-fights or disappears | Medium | High | Per-layer classification/depth checks | Layer screenshot matrix |
 | Aircraft altitude appears flattened or hidden | Medium | Critical | Preserve ellipsoid height and depth policy | Known-altitude fixtures |
 | DOM labels/hover/selection are offset | High | High | Canonical world-to-window contract | Pixel-alignment captures |
 | Antimeridian causes global requests | Medium | High | Rectangle normalization/splitting | Request-count test |
 | Projection choice distorts expected operations | Medium | Medium | Explicit Geographic baseline; separate Mercator ADR | Geographic comparison |
 | Replay leaks provider/viewer resources | Medium | Medium | Cancellation ownership and lifecycle stress | Repeated open/close memory trace |
-| Dual startup paths diverge | Medium | Medium | Short rollback lifetime; shared helpers | Both-path CI/runtime matrix |
+| Obsolete scene branches remain reachable | Low | High | Delete alternative branches and add source/constructor checks | Static scan plus viewer-construction test |
 | Offline or attribution behavior regresses | Low | Critical | Preserve provider effects and network/credit tests | HAR and screenshots |
 | Performance appears better while memory grows | Medium | High | Long soak plus heap/GPU evidence | Stabilized memory curves |
 
 ## 10. Architecture decision records required
 
-Record these decisions before production-default rollout:
+Record these decisions before production cutover:
 
 1. **ADR-CV-001: Projection**  
    Geographic versus Web Mercator, with operational reasons and comparison
@@ -1261,8 +1267,9 @@ Record these decisions before production-default rollout:
    The canonical values for Center/Follow and layer density thresholds.
 4. **ADR-CV-004: Replay terrain**  
    Ellipsoid-only versus operational terrain parity.
-5. **ADR-CV-005: Rollback lifetime**  
-   Entry criteria for enabling 3D rollback and exit criteria for deleting it.
+5. **ADR-CV-005: Single-mode enforcement**
+   Record that Columbus View is the only supported scene and identify the
+   static/runtime checks that prevent an alternative path from returning.
 
 These may be short Markdown records. They should capture the chosen option,
 alternatives, evidence, and consequences, not repeat this entire plan.
@@ -1299,7 +1306,7 @@ Review:
 - default-off layers;
 - replay lifecycle.
 
-### Checkpoint D — before production default
+### Checkpoint D — before production cutover
 
 Review:
 
@@ -1307,7 +1314,7 @@ Review:
 - browser/runtime matrix;
 - offline/attribution;
 - performance/memory;
-- rollback drill;
+- fix-forward and last-known-good Columbus artifact procedure;
 - outstanding risks and waivers.
 
 ## 12. Definition of done
@@ -1317,7 +1324,9 @@ The transition is complete only when all of the following are true:
 - the operational viewer starts directly in
   `Cesium.SceneMode.COLUMBUS_VIEW`;
 - the projection is explicit and documented;
-- the temporary override, if still present, is documented and tested;
+- both application-owned viewers use the fixed Columbus contract;
+- no feature flag, environment value, storage value, URL value, UI control,
+  command, morph action, or production branch can select another scene;
 - map-source mode remains independent of scene mode;
 - initial framing, Center, Follow, focus, tilt, zoom, and middle-drag pass;
 - single/double-click and drag never cross-dispatch;
@@ -1335,7 +1344,7 @@ The transition is complete only when all of the following are true:
 - no new unbounded listener, timer, request, provider, primitive, viewer,
   worker, heap, or GPU lifecycle is observed;
 - user/operator documentation describes the final interaction model;
-- rollback has been exercised;
+- the fix-forward and prior-Columbus-artifact procedure is documented;
 - every accepted limitation has an owner and explicit approval;
 - the final report distinguishes static proof, automated proof, runtime proof,
   and anything still unverified.
@@ -1344,12 +1353,12 @@ The transition is complete only when all of the following are true:
 
 The first implementation increment should be intentionally small:
 
-1. add the validated startup scene policy;
-2. construct the main viewer in Columbus View with explicit
+1. construct the main viewer in Columbus View with explicit
    `GeographicProjection`;
-3. configure native middle-drag translation behind the Columbus path;
+2. align replay to the same fixed projection contract;
+3. delete globe-rotation pan and configure Columbus middle-drag translation;
 4. refactor middle gesture classification so drag cannot dispatch a click;
-5. add focused scene-policy and gesture tests;
+5. add focused single-scene invariant and gesture tests;
 6. manually verify initial view, pan, zoom, Center, Follow, coordinate pick,
    one ground drawing, one altitude aircraft, and provider cleanup;
 7. stop for Checkpoint A/B review.
