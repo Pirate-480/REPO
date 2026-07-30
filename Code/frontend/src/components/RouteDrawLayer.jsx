@@ -8,10 +8,10 @@
 // "route-" önekiyle etiketlenir, MapLasso bu öneki tıklama yönlendirmesinde
 // tanır (RouteDetailsPanel'i açmak için).
 
-import { memo, useEffect, useRef, useState } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import {
-  groundPointPosition, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
+  groundPointPosition, groundRenderHeightMeters, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
 } from "../engine/cesiumInteraction.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import { DRAWING_Z_INDEX, OPEN_EDGE_WIDTH, dashedLineMaterial } from "../engine/drawingLineStyle.js";
@@ -191,30 +191,49 @@ function RouteDrawLayer({
     }),
   });
 
+  // Each already-placed waypoint's height is captured HERE, once, memoized
+  // on `points` identity — not recomputed on every hover tick. The live
+  // rubber-band line below AND the placed-waypoint markers effect both read
+  // from this SAME array, so a committed segment and its own endpoint marker
+  // always agree, and neither drifts on its own just because the operator
+  // zoomed (changing which terrain LOD is currently loaded) without adding a
+  // new point. Only the still-moving hoverPoint segment is allowed to track
+  // the live terrain LOD — that's the one point genuinely still in motion
+  // (reported: "the vertex changing on screen should only be the one between
+  // the last point and the next future point").
+  const committedHeights = useMemo(
+    () => points.map(p => groundRenderHeightMeters(viewer, p) ?? 0),
+    [viewer, points],
+  );
+
   // Live preview — rubber-band line(s) + the hover marker. Runs every hover
   // tick (~20Hz), so kept O(1) in waypoint count — see the placed-waypoint-
   // markers effect below for why the numbered markers are handled
-  // separately instead of being rebuilt here too.
+  // separately instead of being rebuilt here too. No clampToGround here
+  // (unlike the persisted/saved route below) — every position is already an
+  // explicit height (committedHeights for placed points, a fresh live sample
+  // for the hover point), so continuous re-clamping would only reintroduce
+  // the drift this split exists to avoid.
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = [];
-    const linePoints = hoverPoint && points.length > 0 ? [...points, hoverPoint] : points;
-    if (linePoints.length > 1) {
-      const positions = linePoints.map(p => latLngToCartesian(p));
+    const committedPositions = points.map((p, i) => latLngToCartesian(p, committedHeights[i]));
+    const linePositions = hoverPoint
+      ? [...committedPositions, groundPointPosition(viewer, hoverPoint)]
+      : committedPositions;
+    if (linePositions.length > 1) {
       entities.push(viewer.entities.add({
         polyline: {
-          positions,
+          positions: linePositions,
            width: 1.25,
-           clampToGround: true,
            zIndex: DRAWING_Z_INDEX.liveLine - 1,
            material: ROUTE_COLOR.withAlpha(0.46),
         },
       }));
       entities.push(viewer.entities.add({
         polyline: {
-          positions,
+          positions: linePositions,
            width: OPEN_EDGE_WIDTH,
-           clampToGround: true,
            zIndex: DRAWING_Z_INDEX.liveLine,
            material: dashedLineMaterial(ROUTE_COLOR, 0.82),
         },
@@ -224,7 +243,7 @@ function RouteDrawLayer({
       entities.push(viewer.entities.add(previewPoint(groundPointPosition(viewer, hoverPoint))));
     }
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points, hoverPoint]);
+  }, [viewer, active, points, hoverPoint, committedHeights]);
 
   // Placed-waypoint markers — split out from the live preview above so
   // they're rebuilt only when a waypoint is actually added/removed/undone,
@@ -236,13 +255,13 @@ function RouteDrawLayer({
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = points.map((p, i) => viewer.entities.add(
-      numberedPoint(groundPointPosition(viewer, p), i, {
+      numberedPoint(latLngToCartesian(p, committedHeights[i]), i, {
         activeVertex: i === points.length - 1,
         count: points.length,
       })
     ));
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points]);
+  }, [viewer, active, points, committedHeights]);
 
   // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.
   // clampToGround: true — bkz. ZoneDrawLayer.jsx'in CLAMP_TO_GROUND yorumu,

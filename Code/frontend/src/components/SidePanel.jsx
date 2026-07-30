@@ -13,7 +13,7 @@ import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
 import { DRAWING_GEOMETRY_MODE } from "../config/drawingGeometry.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import {
-  DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY, MAP_MODE, PINPOINT_CAMERA_MODE,
+  DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY, MAP_MODE, PINPOINT_CAMERA_MODE, COORDINATE_GRID_MODE,
   DEFAULT_ZOOM_CEILING, MIN_ZOOM_CEILING_LEVEL, MAX_ZOOM_CEILING_LEVEL, clampZoomCeilingLevel,
 } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
@@ -1351,6 +1351,27 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
           </div>
         </HudConfigSection>
 
+        <HudConfigSection title="Coordinate Grid">
+          <div className="hud-barometer-modes" role="group" aria-label="Coordinate grid mode">
+            {[
+              { id: COORDINATE_GRID_MODE.LATLONG, label: "Lat / Lon" },
+              { id: COORDINATE_GRID_MODE.MGRS, label: "MGRS" },
+            ].map(option => (
+              <button
+                key={option.id}
+                type="button"
+                className={`hud-barometer-mode ${hudConfig.coordinateGridMode === option.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ coordinateGridMode: option.id })}
+              >
+                {option.label}
+              </button>
+            ))}
+          </div>
+          <div className="hud-cfg-inline-note">
+            Which coordinate system the Lat / Lon Grid layer (Layers panel) draws and labels. MGRS derives from the current UTM zone at the view's center — most useful zoomed in; a country-wide view is easier to read in Lat / Lon.
+          </div>
+        </HudConfigSection>
+
         <HudConfigSection title="Map Source">
           <div className="hud-barometer-modes" role="group" aria-label="Map source mode">
             {[
@@ -1683,7 +1704,7 @@ const LAYER_ROW_DEFS = [
   ["swarmCentroids", "Swarm Center of Mass", "\"+\" marker at the centroid of a selected swarm's members", "orbit", "Fleet"],
   ["airports", "Airports", "Airport and heliport reference markers", "locate", "Reference"],
   ["airspaces", "Real Airspace", "Published CTR, TMA, restricted, and controlled polygons from configured GeoJSON", "hexagon-outline", "Reference"],
-  ["coordinateGrid", "Lat / Lon Grid", "Adaptive WGS84 graticule for 2D and 2.5D map views", "layers", "Map Overlays"],
+  ["coordinateGrid", "Coordinate Grid", "Adaptive WGS84 graticule — Lat/Lon or MGRS, set in HUD CFG > Coordinate Grid", "layers", "Map Overlays"],
   ["coordinateGridLabels", "Grid Labels", "Adaptive latitude and longitude labels", "list", "Map Overlays"],
   ["labels", "Labels", "Route, zone, target, marker, measurement, and airport text", "expander", "Map Overlays"],
   ["trails", "Aircraft Trails", "Recent aircraft path traces", "move", "Map Overlays"],
