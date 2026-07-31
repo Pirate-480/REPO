@@ -268,13 +268,22 @@ function ZoneDrawLayer({
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");
       const isValid = validIds.has(z.id);
       const visiblePath = drawingVisiblePath(z.coordinates);
+      // Granularity for every face's fill is derived from the WHOLE
+      // boundary's own size, not each individual face's — a self-crossing
+      // zone's lobes can each be meaningfully smaller than the boundary they
+      // came from (see groundPolygonGranularity/groundPolylineGranularity-
+      // Meters' shared header), which previously gave the fill a FINER
+      // tessellation than the border right at the crossing they're supposed
+      // to agree on. Same boundary reference the border below uses, so the
+      // two can never independently pick two different segment sizes again.
+      const zoneGranularity = groundPolygonGranularity(visiblePath);
       const fills = isValid ? drawingAreaFaces(z.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
         id: `zone-${z.id}#face${faceIndex}`,
         polygon: {
           hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
           classificationType: Cesium.ClassificationType.BOTH,
           arcType: GROUND_DRAWING_ARC_TYPE,
-          granularity: groundPolygonGranularity(face),
+          granularity: zoneGranularity,
           zIndex: DRAWING_Z_INDEX.zoneFill,
           material: z.properties.hatch
             ? new Cesium.StripeMaterialProperty({
@@ -466,12 +475,15 @@ function ZoneDrawLayer({
     let entities = [];
     const frame = requestAnimationFrame(() => {
       const fillPoints = fillHoverPoint && !nearClose ? [...points, fillHoverPoint] : points;
+      // Same boundary reference the live rubber-band line above uses for its
+      // own granularity — see the persisted-render effect's identical note.
+      const liveGranularity = groundPolygonGranularity(fillPoints);
       entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
         polygon: {
            hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
            classificationType: Cesium.ClassificationType.BOTH,
            arcType: GROUND_DRAWING_ARC_TYPE,
-           granularity: groundPolygonGranularity(face),
+           granularity: liveGranularity,
            zIndex: DRAWING_Z_INDEX.liveFill,
            material: previewColor.withAlpha(0.2),
           outline: false,

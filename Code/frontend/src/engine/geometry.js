@@ -151,6 +151,16 @@ const GEODESIC_TARGET_STEP_METERS = 5000;
 const GEODESIC_MIN_STEPS = 8;
 const GEODESIC_MAX_STEPS = 400;
 
+// Two independent geodesicSegmentIntersection() calls that rediscover the
+// SAME true crossing — e.g. once when a boundary is first split (see
+// boundaryWithIntersectionPoints below), then again by filledPolygonFaces
+// re-detecting it from a different, already-split edge pairing — land a few
+// metres apart, not bit-for-bit identical (each subdivides its own edge
+// independently; see geodesicSegmentIntersection's own comment). Every place
+// that needs to recognize "this is the same crossing as that other point"
+// shares this one tolerance so they never disagree with each other about it.
+const CROSSING_DEDUP_METERS = 25;
+
 function geodesicStepCount(a, b) {
   const steps = Math.ceil(haversineMeters(a, b) / GEODESIC_TARGET_STEP_METERS);
   return Math.min(GEODESIC_MAX_STEPS, Math.max(GEODESIC_MIN_STEPS, steps));
@@ -263,8 +273,21 @@ export function filledPolygonFaces(points) {
         boundary[second], boundary[(second + 1) % edgeCount]
       );
       if (!hit) continue;
-      splits[first].push({ t: hit.t, point: hit.point });
-      splits[second].push({ t: hit.u, point: hit.point });
+      // If this crossing is already an explicit vertex somewhere in the
+      // boundary — most commonly because boundaryWithIntersectionPoints()
+      // already spliced it in for this very crossing, on a DIFFERENT
+      // (longer, pre-split) edge pairing than the one just re-detected it
+      // here — snap onto that exact vertex rather than trusting this
+      // independently-recomputed point. Without this, the face graph below
+      // (which merges vertices via pointKey's sub-millimetre-exact hash)
+      // would build a second, almost-but-not-quite-coincident vertex right
+      // next to the real one, and the fill's lobe corner would sit a few
+      // metres off from the border's own kink at that same crossing —
+      // invisible until zoomed in close enough to see it.
+      const known = boundary.find(vertex => haversineMeters(vertex, hit.point) < CROSSING_DEDUP_METERS);
+      const point = known ?? hit.point;
+      splits[first].push({ t: hit.t, point });
+      splits[second].push({ t: hit.u, point });
     }
   }
 
@@ -394,7 +417,6 @@ export function boundaryWithIntersectionPoints(points) {
   // edge pairings can land a few metres apart from each other, not
   // sub-millimetre apart — a degree-tight check treated those as two
   // different points and kept re-adding them without ever converging.
-  const CROSSING_DEDUP_METERS = 25;
   const isSameCrossing = (a, b) => haversineMeters(a, b) < CROSSING_DEDUP_METERS;
   const isExistingVertex = (point) => boundary.some(vertex => isSameCrossing(vertex, point));
 

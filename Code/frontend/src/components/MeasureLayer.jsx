@@ -598,12 +598,15 @@ function MeasureLayer({
     if (!viewer || !active || mode !== "AREA" || (points.length === 0 && !fillHoverPoint)) return;
     let entities = [];
     const frame = requestAnimationFrame(() => {
+      // Same boundary reference the live rubber-band line uses for its own
+      // granularity — see addMeasurementEntities' identical note.
+      const liveGranularity = groundPolygonGranularity(fillPoints);
       entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
         polygon: {
            hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
            classificationType: Cesium.ClassificationType.BOTH,
            arcType: GROUND_DRAWING_ARC_TYPE,
-           granularity: groundPolygonGranularity(face),
+           granularity: liveGranularity,
            zIndex: DRAWING_Z_INDEX.liveFill,
            material: MEASURE_COLOR.withAlpha(0.16),
           outline: false,
@@ -764,13 +767,18 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
   // so a sidebar record cannot silently disappear from the map.
   if (kind === "AREA") {
     const isValid = hasValidRing(m.coordinates, geometryMode, enforceBoundaryRules);
+    // Same boundary reference the border below uses for its own granularity
+    // — see ZoneDrawLayer.jsx's identical note on why a self-crossing
+    // shape's individual faces must not each pick their own (smaller,
+    // finer) segment size independently of the border.
+    const areaGranularity = groundPolygonGranularity(visiblePath);
     const polygons = isValid ? drawingAreaFaces(m.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
       id: `${id}#face${faceIndex}`,
       polygon: {
         hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
         classificationType: Cesium.ClassificationType.BOTH,
         arcType: GROUND_DRAWING_ARC_TYPE,
-        granularity: groundPolygonGranularity(face),
+        granularity: areaGranularity,
         zIndex: DRAWING_Z_INDEX.measurementFill,
         // Matches ZoneDrawLayer.jsx's identical Filled/Hatched material
         // choice — see MeasurementDetailsPanel.jsx's Appearance toggle.

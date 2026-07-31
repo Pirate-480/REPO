@@ -89,6 +89,26 @@ describe("boundaryWithIntersectionPoints", () => {
     const split = boundaryWithIntersectionPoints(bowtie);
     expect(filledPolygonFaces(split).length).toBe(filledPolygonFaces(bowtie).length);
   });
+
+  it("makes filledPolygonFaces land its own crossing vertex EXACTLY on the already-explicit inserted point", () => {
+    // Theater-scale, like ZONE-27 — filledPolygonFaces re-detects this same
+    // crossing from a DIFFERENT (shorter, post-split) edge pairing than the
+    // one that originally produced it, so the two independent geodesic
+    // estimates don't land bit-for-bit identical on their own; only the
+    // snap-to-known-vertex step in filledPolygonFaces makes them agree. This
+    // is the fill-vs-border consistency itself, not just a proxy for it.
+    const bowtie = [[36, 26], [42, 45], [42, 26], [36, 45]];
+    const split = boundaryWithIntersectionPoints(bowtie);
+    const inserted = split.find(point => !bowtie.some(corner => corner[0] === point[0] && corner[1] === point[1]));
+    const faces = filledPolygonFaces(split);
+    expect(faces.length).toBe(2);
+    for (const face of faces) {
+      const nearCrossing = face.find(p => haversineMeters(p, inserted) < 1000);
+      expect(nearCrossing).toBeDefined();
+      expect(nearCrossing[0]).toBe(inserted[0]);
+      expect(nearCrossing[1]).toBe(inserted[1]);
+    }
+  });
 });
 
 describe("polygonAreaM2", () => {
