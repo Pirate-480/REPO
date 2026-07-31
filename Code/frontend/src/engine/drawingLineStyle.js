@@ -16,7 +16,6 @@
 //   - OPEN paths (route, linear ruler) — a line you travel along. Dashed in
 //     both states; there's no "closed vs open" transition to signal.
 import * as Cesium from "cesium";
-import { boundaryDiagonalMeters } from "./geometry.js";
 
 export const CLOSED_EDGE_WIDTH = 2.2;
 export const OPEN_EDGE_WIDTH = 2.5;
@@ -28,51 +27,21 @@ export const CLOSE_INDICATOR_WIDTH = 2.4;
 export const CLOSE_INDICATOR_COLOR = Cesium.Color.fromCssColorString("#4ade80");
 
 // Ground polygons and ground polylines drape terrain through DIFFERENT
-// Cesium mechanisms with DIFFERENT granularity units — get them out of sync
-// and a fill's edge visibly disagrees with its own border line ("filling
-// problem not being consistent through different zooming levels"):
-//   - A ground-clamped POLYLINE (clampToGround: true, every border/underlay/
-//     hit-line here) is a GroundPolylinePrimitive built from a
-//     GroundPolylineGeometry, which DOES read `granularity` (confirmed by
-//     reading PolylineGeometryUpdater's own
-//     `_groundGeometryOptions.granularity = Property.getValueOrDefault
-//     (polyline._granularity, time, 9999)` in Cesium's source — contrary to
-//     an earlier read of a DIFFERENT class's doc comment) as a METRES
-//     surface-distance step along the true geodesic; leaving it unset
-//     silently falls back to Cesium's own 9999m (~10km) default, which a
-//     small zone never notices but a theater-scale one (hundreds of km)
-//     visibly does.
-//   - A ground-clamped POLYGON (classificationType: BOTH, every fill here)
-//     tessellates its boundary using `granularity` too, but as RADIANS
-//     (angular), not metres.
-// Both need to trace the SAME resolution for the fill and its own border to
-// agree at every zoom level, and it can't be one fixed number either way:
-// coarse enough to stay cheap for a huge zone leaves a visible seam on a
-// small one; fine enough for a small zone would over-tessellate a huge one.
-// groundSegmentMeters below scales the segment length to each shape's OWN
-// size once; groundPolygonGranularity and groundPolylineGranularityMeters
-// just convert that same number into whichever unit their own Cesium
-// primitive expects, so fill and border can never drift apart from each
-// other again purely from picking two different defaults.
+// Cesium mechanisms — a GROUND-clamped POLYLINE (clampToGround: true) is a
+// GroundPolylinePrimitive whose surface-distance-based tessellation and a
+// ground-clamped POLYGON's (classificationType: BOTH) angular tessellation
+// are two DIFFERENT algorithms. An earlier fix here fed both the same
+// `granularity` value, on the theory that would keep them in sync — it
+// helped, but the two algorithms still don't reliably place their
+// subdivision points at the same spots, which only became visible at
+// extreme close zoom. The actual fix now lives in
+// engine/geometry.js#boundaryGeodesicSubdivided: pre-subdivide the boundary
+// ourselves and hand BOTH the polygon hierarchy and the polyline positions
+// the exact same dense point list, so there's no Cesium-internal
+// subdivision left to disagree — see that function's own header for the
+// full reasoning. Every fill/border pair in ZoneDrawLayer.jsx/
+// MeasureLayer.jsx uses it instead of a granularity property now.
 export const GROUND_DRAWING_ARC_TYPE = Cesium.ArcType.GEODESIC;
-const MIN_GROUND_SEGMENT_METERS = 25;
-const MAX_GROUND_SEGMENT_METERS = 10_000;
-const TARGET_SEGMENTS_ACROSS_BOUNDARY = 200;
-
-function groundSegmentMeters(boundary) {
-  const diagonalMeters = boundaryDiagonalMeters(boundary);
-  return diagonalMeters > 0
-    ? Math.min(MAX_GROUND_SEGMENT_METERS, Math.max(MIN_GROUND_SEGMENT_METERS, diagonalMeters / TARGET_SEGMENTS_ACROSS_BOUNDARY))
-    : MAX_GROUND_SEGMENT_METERS;
-}
-
-export function groundPolygonGranularity(boundary) {
-  return groundSegmentMeters(boundary) / Cesium.Ellipsoid.WGS84.maximumRadius;
-}
-
-export function groundPolylineGranularityMeters(boundary) {
-  return groundSegmentMeters(boundary);
-}
 
 // Cesium batches all constant ground geometry by zIndex. An explicit drawing
 // stack prevents a later-created zone fill from covering an earlier border,

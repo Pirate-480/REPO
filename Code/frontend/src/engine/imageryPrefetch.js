@@ -34,7 +34,7 @@ function longitudeSpanDegrees(west, east) {
   return span >= 0 ? span : 360 + span;
 }
 
-function rectangleToDegrees(rectangle) {
+export function rectangleToDegrees(rectangle) {
   return {
     west: Cesium.Math.toDegrees(rectangle.west),
     east: Cesium.Math.toDegrees(rectangle.east),
@@ -129,6 +129,32 @@ export function zoomLevelForBounds(bounds, canvasWidthPx, minimumLevel = 0, maxi
   const rawZoom = Math.max(...[horizontalZoom, verticalZoom].filter(Number.isFinite));
   if (!Number.isFinite(rawZoom)) return minimumLevel;
   return clampInteger(rawZoom, minimumLevel, maximumLevel);
+}
+
+// Rough "what does this zoom level actually show" translation — approximate
+// by design (ground coverage per tile varies with latitude), a UI aid rather
+// than a geodetic claim. Shared by the Zoom Ceiling slider (SidePanel.jsx)
+// and the map's live zoom-level HUD readout (MapOrientationHud.jsx) so both
+// describe the same level with the same word.
+const ZOOM_LEVEL_SCALE = [
+  { level: 2, label: "Continent" },
+  { level: 4, label: "Country" },
+  { level: 6, label: "Region" },
+  { level: 8, label: "Metro Area" },
+  { level: 10, label: "City" },
+  { level: 12, label: "District" },
+  { level: 14, label: "Neighborhood" },
+  { level: 16, label: "Street" },
+  { level: 18, label: "Building" },
+  { level: 20, label: "Object" },
+];
+
+export function zoomLevelScaleLabel(level) {
+  let best = ZOOM_LEVEL_SCALE[0].label;
+  for (const entry of ZOOM_LEVEL_SCALE) {
+    if (entry.level <= level) best = entry.label;
+  }
+  return best;
 }
 
 export function imageryTileKeysForBounds(bounds, zoom, options = {}) {

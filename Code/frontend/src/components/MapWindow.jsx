@@ -95,6 +95,7 @@ import MarkerLayer    from "./MarkerLayer.jsx";
 import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
+import MapOrientationHud from "./MapOrientationHud.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import MissionTimelineView from "./MissionTimelineView.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
@@ -1710,6 +1711,7 @@ export default function MapWindow() {
         />
 
         {hudConfig.showSwarmSummary && <SwarmSummary acs={acs} swarmNames={swarmNames}/>}
+        {hudConfig.showMapOrientationHud && <MapOrientationHud viewer={viewer}/>}
       </div>
 
       {swarmCreateOpen && (

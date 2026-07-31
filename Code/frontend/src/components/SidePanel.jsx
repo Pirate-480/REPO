@@ -19,36 +19,11 @@ import {
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import { UI_CONFIG } from "../config/index.js";
+import { zoomLevelScaleLabel } from "../engine/imageryPrefetch.js";
 import DisclosureSection from "./DisclosureSection.jsx";
 import RegionFilterPicker from "./RegionFilterPicker.jsx";
 import Icon from "./icons/Icon.jsx";
 import FleetBulkControls from "./FleetBulkControls.jsx";
-
-// Raw tile-pyramid zoom levels (0-20) mean nothing to an operator who isn't
-// fluent in Cesium/slippy-map internals — this maps the HUD CFG zoom ceiling
-// onto the same rough real-world scale words a map application's zoom
-// control would use, so "14" reads as "≈ Neighborhood" instead of a bare
-// number. Approximate by design (ground coverage per tile varies with
-// latitude) — a UI aid, not a geodetic claim.
-const ZOOM_LEVEL_SCALE = [
-  { level: 2, label: "Continent" },
-  { level: 4, label: "Country" },
-  { level: 6, label: "Region" },
-  { level: 8, label: "Metro Area" },
-  { level: 10, label: "City" },
-  { level: 12, label: "District" },
-  { level: 14, label: "Neighborhood" },
-  { level: 16, label: "Street" },
-  { level: 18, label: "Building" },
-  { level: 20, label: "Object" },
-];
-function zoomLevelScaleLabel(level) {
-  let best = ZOOM_LEVEL_SCALE[0].label;
-  for (const entry of ZOOM_LEVEL_SCALE) {
-    if (entry.level <= level) best = entry.label;
-  }
-  return best;
-}
 
 const MEASURE_MODES = [
   { id:"LINEAR", label:"Linear", icon:"measure-linear" },
@@ -1244,6 +1219,8 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
             checked={hudConfig.showCommandHint} onChange={v => setHudConfig({ showCommandHint: v })}/>
           <ToggleRow label="Bottom Bar Hint" hint="Interaction hint in the footer"
             checked={hudConfig.showBottomHint} onChange={v => setHudConfig({ showBottomHint: v })}/>
+          <ToggleRow label="Compass & Zoom" hint="Top-left orientation compass and zoom-level readout"
+            checked={hudConfig.showMapOrientationHud} onChange={v => setHudConfig({ showMapOrientationHud: v })}/>
         </HudConfigSection>
 
         <HudConfigSection title="Editing">

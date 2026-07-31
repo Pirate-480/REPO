@@ -241,6 +241,7 @@ export const INTERACTION_CONFIG = Object.freeze({
   closeHitPx: 16, // "close ring" hit-test pixel radius
   fillPreviewThrottleMs: 120, // AREA/zone fill-preview update throttle
   snapThresholdPx: 14, // vertex snap pixel radius (engine/snapGeometry.js)
+  mapOrientationHudThrottleMs: 200, // compass/zoom-level HUD readout throttle (components/MapOrientationHud.jsx)
 });
 
 // ---------------------------------------------------------------------------

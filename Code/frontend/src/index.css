@@ -48,6 +48,7 @@
   --z-commandbar:        820;
   --z-weatherhud:        820;
   --z-swarmsummary:      820;
+  --z-orientation-hud:   820;
   --z-camera-mini:       900;
   --z-goto-btn:          900;
   --z-expander:          850;
@@ -1936,6 +1937,44 @@ div.hud-cfg-rules-info__note {
 .swarm-summary__bat { font-family:var(--font-mono); font-weight:700; color:var(--c-success); font-size:10px; min-width:30px; text-align:right; font-variant-numeric: tabular-nums; }
 .swarm-summary__bat.warn { color:var(--c-warning); }
 .swarm-summary__alert { color:var(--c-danger); font-size:10px; font-weight:700; display:inline-flex; align-items:center; gap:2px; }
+
+/* ── Compass & Zoom HUD ── */
+.map-orientation-hud {
+  position: absolute; top: 50px; left: calc(var(--sidebar-w) + 10px);
+  z-index: var(--z-orientation-hud);
+  display: flex; flex-direction: column; align-items: center; gap: 6px;
+  pointer-events: none; /* pure readout — never intercepts map drag/click */
+  transition: left .22s ease;
+}
+.map-orientation-hud__compass {
+  position: relative; width: 58px; height: 58px; border-radius: 50%;
+  background: var(--c-panel); border: 1px solid var(--c-border);
+  backdrop-filter: var(--blur); box-shadow: 0 4px 14px rgba(0,0,0,.4);
+}
+.map-orientation-hud__compass-pointer {
+  position: absolute; top: -1px; left: 50%; transform: translateX(-50%);
+  width: 0; height: 0; border-left: 4px solid transparent; border-right: 4px solid transparent;
+  border-bottom: 6px solid var(--c-accent);
+}
+.map-orientation-hud__compass-dial { position: absolute; inset: 0; transition: transform .2s var(--ease-ui); }
+.map-orientation-hud__compass-label {
+  position: absolute; font: 700 9px var(--font-mono); color: var(--c-muted); letter-spacing: .02em;
+}
+.map-orientation-hud__compass-label--n { top: 5px; left: 50%; transform: translateX(-50%); color: var(--c-accent); }
+.map-orientation-hud__compass-label--e { right: 5px; top: 50%; transform: translateY(-50%); }
+.map-orientation-hud__compass-label--s { bottom: 5px; left: 50%; transform: translateX(-50%); }
+.map-orientation-hud__compass-label--w { left: 5px; top: 50%; transform: translateY(-50%); }
+.map-orientation-hud__compass-center {
+  position: absolute; top: 50%; left: 50%; width: 4px; height: 4px;
+  transform: translate(-50%, -50%); border-radius: 50%; background: var(--c-border-strong);
+}
+.map-orientation-hud__zoom {
+  display: flex; align-items: baseline; gap: 5px; padding: 3px 9px;
+  background: var(--c-panel); border: 1px solid var(--c-border); backdrop-filter: var(--blur);
+  box-shadow: 0 4px 14px rgba(0,0,0,.4);
+}
+.map-orientation-hud__zoom-value { font: 800 12px var(--font-mono); color: var(--c-text); font-variant-numeric: tabular-nums; }
+.map-orientation-hud__zoom-label { font: 700 8px var(--font-ui); color: var(--c-muted); letter-spacing: .06em; text-transform: uppercase; }
 
 /* ── Expander / Zaman Çizelgesi ── */
 .expander-panel { position:absolute; left:var(--sidebar-w); right:var(--sidebar-right-w, 0px); bottom:28px; height:min(340px, 38vh); min-height:260px; background:var(--c-panel); border-top:1px solid var(--c-border); backdrop-filter:var(--blur); z-index: var(--z-expander); display:flex; flex-direction:column; transition:left .22s ease, right .22s ease; }

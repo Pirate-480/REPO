@@ -18,11 +18,11 @@ import {
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import {
   CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH,
-  DRAWING_Z_INDEX, GROUND_DRAWING_ARC_TYPE, groundPolygonGranularity, groundPolylineGranularityMeters,
+  DRAWING_Z_INDEX, GROUND_DRAWING_ARC_TYPE,
   dashedLineMaterial, solidLineMaterial,
 } from "../engine/drawingLineStyle.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
-import { boundaryWithIntersectionPoints, centroid } from "../engine/geometry.js";
+import { boundaryGeodesicSubdivided, boundaryWithIntersectionPoints, centroid } from "../engine/geometry.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
@@ -268,22 +268,17 @@ function ZoneDrawLayer({
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");
       const isValid = validIds.has(z.id);
       const visiblePath = drawingVisiblePath(z.coordinates);
-      // Granularity for every face's fill is derived from the WHOLE
-      // boundary's own size, not each individual face's — a self-crossing
-      // zone's lobes can each be meaningfully smaller than the boundary they
-      // came from (see groundPolygonGranularity/groundPolylineGranularity-
-      // Meters' shared header), which previously gave the fill a FINER
-      // tessellation than the border right at the crossing they're supposed
-      // to agree on. Same boundary reference the border below uses, so the
-      // two can never independently pick two different segment sizes again.
-      const zoneGranularity = groundPolygonGranularity(visiblePath);
       const fills = isValid ? drawingAreaFaces(z.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
         id: `zone-${z.id}#face${faceIndex}`,
         polygon: {
-          hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+          // Pre-subdivided ourselves rather than left to Cesium's own
+          // granularity — see boundaryGeodesicSubdivided's header for why:
+          // its polygon and polyline tessellation are different algorithms
+          // that don't reliably agree at extreme close zoom even given the
+          // same granularity value.
+          hierarchy: new Cesium.PolygonHierarchy(boundaryGeodesicSubdivided(face).map(p => latLngToCartesian(p))),
           classificationType: Cesium.ClassificationType.BOTH,
           arcType: GROUND_DRAWING_ARC_TYPE,
-          granularity: zoneGranularity,
           zIndex: DRAWING_Z_INDEX.zoneFill,
           material: z.properties.hatch
             ? new Cesium.StripeMaterialProperty({
@@ -302,9 +297,10 @@ function ZoneDrawLayer({
       const isStartZone = zoneKindOf(z) === ZONE_KIND.GROUND_START;
       const borderEntities = [];
       if (visiblePath.length >= 2) {
-        const boundaryPath = visiblePath.length >= 3 ? [...visiblePath, visiblePath[0]] : visiblePath;
+        const boundaryPath = visiblePath.length >= 3
+          ? [...boundaryGeodesicSubdivided(visiblePath), visiblePath[0]]
+          : visiblePath;
         const positions = boundaryPath.map(p => latLngToCartesian(p));
-        const borderGranularity = groundPolylineGranularityMeters(visiblePath);
         const underlayEntity = viewer.entities.add({
           id: `zone-${z.id}#border-underlay`,
           polyline: {
@@ -312,7 +308,6 @@ function ZoneDrawLayer({
             width: CLOSED_EDGE_WIDTH + 2,
             clampToGround: true,
             arcType: GROUND_DRAWING_ARC_TYPE,
-            granularity: borderGranularity,
             zIndex: DRAWING_Z_INDEX.zoneBorderUnderlay,
             material: Cesium.Color.BLACK.withAlpha(0.72),
           },
@@ -324,7 +319,6 @@ function ZoneDrawLayer({
             width: CLOSED_EDGE_WIDTH,
             clampToGround: true,
             arcType: GROUND_DRAWING_ARC_TYPE,
-            granularity: borderGranularity,
             zIndex: DRAWING_Z_INDEX.zoneBorder,
             material: isStartZone || !isValid
               ? dashedLineMaterial(color, 0.98)
@@ -389,7 +383,6 @@ function ZoneDrawLayer({
            width: CLOSED_EDGE_WIDTH,
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
-           granularity: groundPolylineGranularityMeters(linePoints),
            zIndex: DRAWING_Z_INDEX.liveLine,
            material: dashedLineMaterial(previewColor, 0.95),
         },
@@ -402,7 +395,6 @@ function ZoneDrawLayer({
            width: CLOSE_INDICATOR_WIDTH,
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
-           granularity: groundPolylineGranularityMeters(points),
            zIndex: DRAWING_Z_INDEX.liveLine,
            material: CLOSE_INDICATOR_COLOR,
         },
@@ -475,15 +467,11 @@ function ZoneDrawLayer({
     let entities = [];
     const frame = requestAnimationFrame(() => {
       const fillPoints = fillHoverPoint && !nearClose ? [...points, fillHoverPoint] : points;
-      // Same boundary reference the live rubber-band line above uses for its
-      // own granularity — see the persisted-render effect's identical note.
-      const liveGranularity = groundPolygonGranularity(fillPoints);
       entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
         polygon: {
            hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
            classificationType: Cesium.ClassificationType.BOTH,
            arcType: GROUND_DRAWING_ARC_TYPE,
-           granularity: liveGranularity,
            zIndex: DRAWING_Z_INDEX.liveFill,
            material: previewColor.withAlpha(0.2),
           outline: false,

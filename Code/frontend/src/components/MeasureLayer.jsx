@@ -8,6 +8,7 @@
 import { memo, useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import {
+  boundaryGeodesicSubdivided,
   boundaryWithIntersectionPoints,
   circleAreaM2,
   circlePolygon,
@@ -27,7 +28,7 @@ import {
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import {
   CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH, OPEN_EDGE_WIDTH,
-  DRAWING_Z_INDEX, GROUND_DRAWING_ARC_TYPE, groundPolygonGranularity, groundPolylineGranularityMeters,
+  DRAWING_Z_INDEX, GROUND_DRAWING_ARC_TYPE,
   dashedLineMaterial, solidLineMaterial,
 } from "../engine/drawingLineStyle.js";
 import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
@@ -108,7 +109,15 @@ export function anchorFor(m, geometryMode, enforceBoundaryRules) {
 // a measured line, not just an implied circle boundary.
 function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, id) {
   const ring = circlePolygon(center, radiusMeters);
-  const borderGranularity = groundPolylineGranularityMeters(ring);
+  // circlePolygon's fixed 28-side approximation is coarse for a large-radius
+  // circle (visibly faceted, not round) — pre-subdividing the same way
+  // zones/areas do (see boundaryGeodesicSubdivided) both smooths it at any
+  // radius and keeps fill and border sharing the identical dense point set.
+  // Persisted only (id set): this same function also drives the LIVE
+  // radius-drag preview at ~20Hz (no id), where a fresh dense subdivision on
+  // every hover tick would reintroduce exactly the per-tick recompute cost
+  // this app's live-drawing paths have already been tuned to avoid.
+  const denseRing = id ? boundaryGeodesicSubdivided(ring) : ring;
   const entities = [];
   const fillZIndex = id ? DRAWING_Z_INDEX.measurementFill : DRAWING_Z_INDEX.liveFill;
   const lineZIndex = id ? DRAWING_Z_INDEX.measurementLine : DRAWING_Z_INDEX.liveLine;
@@ -118,10 +127,9 @@ function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, i
   entities.push(viewer.entities.add({
     id: id ? `${id}#fill` : undefined,
     polygon: {
-      hierarchy: new Cesium.PolygonHierarchy(ring.map(p => latLngToCartesian(p))),
+      hierarchy: new Cesium.PolygonHierarchy(denseRing.map(p => latLngToCartesian(p))),
       classificationType: Cesium.ClassificationType.BOTH,
       arcType: GROUND_DRAWING_ARC_TYPE,
-      granularity: groundPolygonGranularity(ring),
       zIndex: fillZIndex,
       material: MEASURE_COLOR.withAlpha(0.1),
       outline: false,
@@ -130,11 +138,10 @@ function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, i
   entities.push(viewer.entities.add({
     id: id ? `${id}#border-underlay` : undefined,
     polyline: {
-      positions: [...ring, ring[0]].map(p => latLngToCartesian(p)),
+      positions: [...denseRing, denseRing[0]].map(p => latLngToCartesian(p)),
       width: CLOSED_EDGE_WIDTH + 2,
       clampToGround: true,
       arcType: GROUND_DRAWING_ARC_TYPE,
-      granularity: borderGranularity,
       zIndex: underlayZIndex,
       material: Cesium.Color.BLACK.withAlpha(0.72),
     },
@@ -142,11 +149,10 @@ function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, i
   entities.push(viewer.entities.add({
     id: id ? `${id}#border` : undefined,
     polyline: {
-      positions: [...ring, ring[0]].map(p => latLngToCartesian(p)),
+      positions: [...denseRing, denseRing[0]].map(p => latLngToCartesian(p)),
       width: CLOSED_EDGE_WIDTH,
       clampToGround: true,
       arcType: GROUND_DRAWING_ARC_TYPE,
-      granularity: borderGranularity,
       zIndex: lineZIndex,
       material: solidLineMaterial(MEASURE_COLOR, 0.85),
     },
@@ -493,7 +499,6 @@ function MeasureLayer({
              width: mode === "AREA" ? CLOSED_EDGE_WIDTH : OPEN_EDGE_WIDTH,
              clampToGround: true,
              arcType: GROUND_DRAWING_ARC_TYPE,
-             granularity: groundPolylineGranularityMeters(linePoints),
              zIndex: DRAWING_Z_INDEX.liveLine,
              material: dashedLineMaterial(MEASURE_COLOR, 0.92),
           },
@@ -506,7 +511,6 @@ function MeasureLayer({
              width: CLOSE_INDICATOR_WIDTH,
              clampToGround: true,
              arcType: GROUND_DRAWING_ARC_TYPE,
-             granularity: groundPolylineGranularityMeters(points),
              zIndex: DRAWING_Z_INDEX.liveLine,
              material: CLOSE_INDICATOR_COLOR,
           },
@@ -598,15 +602,11 @@ function MeasureLayer({
     if (!viewer || !active || mode !== "AREA" || (points.length === 0 && !fillHoverPoint)) return;
     let entities = [];
     const frame = requestAnimationFrame(() => {
-      // Same boundary reference the live rubber-band line uses for its own
-      // granularity — see addMeasurementEntities' identical note.
-      const liveGranularity = groundPolygonGranularity(fillPoints);
       entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
         polygon: {
            hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
            classificationType: Cesium.ClassificationType.BOTH,
            arcType: GROUND_DRAWING_ARC_TYPE,
-           granularity: liveGranularity,
            zIndex: DRAWING_Z_INDEX.liveFill,
            material: MEASURE_COLOR.withAlpha(0.16),
           outline: false,
@@ -767,18 +767,16 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
   // so a sidebar record cannot silently disappear from the map.
   if (kind === "AREA") {
     const isValid = hasValidRing(m.coordinates, geometryMode, enforceBoundaryRules);
-    // Same boundary reference the border below uses for its own granularity
-    // — see ZoneDrawLayer.jsx's identical note on why a self-crossing
-    // shape's individual faces must not each pick their own (smaller,
-    // finer) segment size independently of the border.
-    const areaGranularity = groundPolygonGranularity(visiblePath);
+    // Pre-subdivided ourselves rather than left to Cesium's own granularity
+    // — see boundaryGeodesicSubdivided's header for why: its polygon and
+    // polyline tessellation are different algorithms that don't reliably
+    // agree at extreme close zoom even given the same granularity value.
     const polygons = isValid ? drawingAreaFaces(m.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
       id: `${id}#face${faceIndex}`,
       polygon: {
-        hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+        hierarchy: new Cesium.PolygonHierarchy(boundaryGeodesicSubdivided(face).map(p => latLngToCartesian(p))),
         classificationType: Cesium.ClassificationType.BOTH,
         arcType: GROUND_DRAWING_ARC_TYPE,
-        granularity: areaGranularity,
         zIndex: DRAWING_Z_INDEX.measurementFill,
         // Matches ZoneDrawLayer.jsx's identical Filled/Hatched material
         // choice — see MeasurementDetailsPanel.jsx's Appearance toggle.
@@ -791,9 +789,10 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
       },
     })) : [];
     if (visiblePath.length < 2) return [...polygons, ...vertices];
-    const boundaryPath = visiblePath.length >= 3 ? [...visiblePath, visiblePath[0]] : visiblePath;
+    const boundaryPath = visiblePath.length >= 3
+      ? [...boundaryGeodesicSubdivided(visiblePath), visiblePath[0]]
+      : visiblePath;
     const positions = boundaryPath.map(p => latLngToCartesian(p));
-    const borderGranularity = groundPolylineGranularityMeters(visiblePath);
     const underlay = viewer.entities.add({
       id: `${id}#border-underlay`,
       polyline: {
@@ -801,7 +800,6 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
         width: CLOSED_EDGE_WIDTH + 2,
         clampToGround: true,
         arcType: GROUND_DRAWING_ARC_TYPE,
-        granularity: borderGranularity,
         zIndex: DRAWING_Z_INDEX.measurementBorderUnderlay,
         material: Cesium.Color.BLACK.withAlpha(0.72),
       },
@@ -813,7 +811,6 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
         width: CLOSED_EDGE_WIDTH,
         clampToGround: true,
         arcType: GROUND_DRAWING_ARC_TYPE,
-        granularity: borderGranularity,
         zIndex: DRAWING_Z_INDEX.measurementLine,
         material: isValid
           ? solidLineMaterial(MEASURE_COLOR, 0.98)

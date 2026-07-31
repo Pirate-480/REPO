@@ -128,6 +128,50 @@ function geodesicPoint(a, b, f) {
   return [Math.atan2(z, Math.sqrt(x * x + y * y)) * 180 / Math.PI, Math.atan2(y, x) * 180 / Math.PI];
 }
 
+// Cesium's polygon tessellation (PolygonGeometry, angular/radian-granularity)
+// and its ground-polyline tessellation (GroundPolylineGeometry, surface-
+// distance/metre-granularity — see groundPolylineGranularityMeters' own
+// comment) are two DIFFERENT algorithms. Even handed the exact same nominal
+// granularity value, they are not guaranteed to place their subdivision
+// points at the same spots along an edge — invisible at ordinary zoom, but
+// at extreme close zoom (individual buildings, sub-metre screen scale) that
+// divergence shows up as the fill's facet edges not quite lining up with the
+// border's. This sidesteps the problem entirely rather than trying to keep
+// two separate algorithms in sync: subdivide the boundary ourselves, once,
+// per edge, and hand BOTH the polygon hierarchy and the polyline positions
+// the exact same dense point list. There is no Cesium-internal subdivision
+// left to disagree, because there's nothing left for Cesium to subdivide.
+//
+// Segment length is a FIXED target (not scaled to the whole shape's size,
+// unlike boundaryDiagonalMeters-based sizing) applied per EDGE — the whole
+// point is that the same physical edge, whether walked as part of one face
+// or as part of the whole boundary, always gets subdivided identically.
+// MAX_SEGMENTS_PER_EDGE bounds a single edge's cost for a theater-scale
+// zone; MIN_SEGMENTS_PER_EDGE avoids pointlessly subdividing an edge
+// already shorter than the target.
+const DENSE_TARGET_SEGMENT_METERS = 4;
+const DENSE_MIN_SEGMENTS_PER_EDGE = 1;
+const DENSE_MAX_SEGMENTS_PER_EDGE = 250;
+
+export function boundaryGeodesicSubdivided(boundary) {
+  if (!Array.isArray(boundary) || boundary.length < 2) return Array.isArray(boundary) ? boundary : [];
+  const points = [boundary[0]];
+  for (let i = 0; i < boundary.length; i++) {
+    const start = boundary[i];
+    const end = boundary[(i + 1) % boundary.length];
+    const edgeMeters = haversineMeters(start, end);
+    const segments = Math.min(
+      DENSE_MAX_SEGMENTS_PER_EDGE,
+      Math.max(DENSE_MIN_SEGMENTS_PER_EDGE, Math.ceil(edgeMeters / DENSE_TARGET_SEGMENT_METERS)),
+    );
+    for (let s = 1; s <= segments; s++) {
+      points.push(s === segments ? end : geodesicPoint(start, end, s / segments));
+    }
+  }
+  points.pop(); // last pushed point is boundary[0] again (the wraparound edge's end) — stays an OPEN ring, matching this codebase's boundary convention
+  return points;
+}
+
 function boundsOverlap(aStart, aEnd, bStart, bEnd) {
   const aMinLat = Math.min(aStart[0], aEnd[0]), aMaxLat = Math.max(aStart[0], aEnd[0]);
   const aMinLng = Math.min(aStart[1], aEnd[1]), aMaxLng = Math.max(aStart[1], aEnd[1]);
@@ -392,8 +436,19 @@ export function filledPolygonFaces(points) {
 // consumer (faces, area, centroid, labels, edit handles) reads the boundary
 // AFTER this runs, so they all agree on the crossing as an ordinary corner
 // with no separate "adjust for intersections" step needed anywhere else.
-export function boundaryWithIntersectionPoints(points) {
-  const boundary = normalizeBoundary(points);
+// A single pass tests every ORIGINAL edge pair against its full extent, so
+// it already finds every crossing the CURRENT boundary contains — splicing a
+// point onto an edge at a spot already on that edge's own straight/geodesic
+// path doesn't change the path's shape at all (A split into A-X and X-B
+// traces the exact same line A-B did), so it can't manufacture a crossing
+// that wasn't already there. One pass is therefore provably enough for any
+// STATIC boundary. boundaryWithIntersectionPoints below still loops this to
+// an explicit fixed point rather than relying on that argument alone —
+// cheap insurance against any numerical-precision edge case, and it turns
+// "should be idempotent" into a structural guarantee instead of a hopeful
+// one: calling it again on an already-normalized boundary costs one more
+// full scan that's immediately confirmed to find nothing new.
+function singleIntersectionPass(boundary) {
   const edgeCount = boundary.length;
   if (edgeCount < 3) return boundary;
 
@@ -462,6 +517,22 @@ export function boundaryWithIntersectionPoints(points) {
     }
   }
   return result;
+}
+
+// Generous — real input converges in a single extra confirmation pass (see
+// singleIntersectionPass's own comment for why); this just bounds the loop
+// so a pathological or corrupted boundary can never spin forever instead of
+// returning its best-effort result.
+const MAX_NORMALIZATION_PASSES = 10;
+
+export function boundaryWithIntersectionPoints(points) {
+  let boundary = normalizeBoundary(points);
+  for (let pass = 0; pass < MAX_NORMALIZATION_PASSES; pass++) {
+    const next = singleIntersectionPass(boundary);
+    if (next.length === boundary.length) return next;
+    boundary = next;
+  }
+  return boundary;
 }
 
 export function isFillableBoundary(points) {
