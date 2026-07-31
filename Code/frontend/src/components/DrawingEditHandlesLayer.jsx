@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { groundPointPosition, pickGroundLatLng } from "../engine/cesiumInteraction.js";
 import { drawingAreaIsValid } from "../engine/drawingGeometry.js";
+import { boundaryWithIntersectionPoints } from "../engine/geometry.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { createHeightLockGroup, lockPointToSampledHeight } from "../engine/terrainSampling.js";
@@ -534,7 +535,24 @@ export default function DrawingEditHandlesLayer({
       } else {
         // Guarantee the committed position is exactly where the mouse was
         // released, not up-to-32ms stale from the last throttled tick.
-        if (lastPoint) commit(drag, lastPoint);
+        const committedOk = lastPoint ? commit(drag, lastPoint) : false;
+        // Dragging a vertex can introduce a brand new self-crossing that
+        // didn't exist when the shape was first drawn — same treatment as
+        // ZoneDrawLayer.jsx/MeasureLayer.jsx's own finish() (see
+        // boundaryWithIntersectionPoints in geometry.js). Only safe to run
+        // once the gesture is FULLY over: splicing a point in mid-drag would
+        // shift every later index out from under drag.index while the
+        // MOUSE_MOVE handler above is still using it to target this same
+        // vertex. boundaryWithIntersectionPoints is idempotent and a no-op
+        // when nothing crosses, so this is safe to call after every drag,
+        // not just ones that happen to end near another edge.
+        if (committedOk && lastPoint && needsBoundaryValidation(drag.type, drawingRefs[drag.type].current)) {
+          const settled = replacePoint(drawingRefs[drag.type].current, drag.index, lastPoint);
+          const withCrossings = boundaryWithIntersectionPoints(settled);
+          if (withCrossings.length !== settled.length) {
+            onUpdateRefs[drag.type].current(drag.drawingId, withCrossings, { historyMode: "replace" });
+          }
+        }
         applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle");
       }
       if (rejectedInvalidPoint) {

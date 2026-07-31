@@ -319,9 +319,25 @@ function relockPointToRenderedHeight(viewer, entity, coordinate) {
   if (entity.label) entity.label.heightReference = Cesium.HeightReference.NONE;
 }
 
+// moveEnd only fires once camera motion FULLY stops. During one continuous
+// zoom gesture (the operator scrolling/pinching all the way in without a
+// pause, rather than one discrete step at a time) that can be seconds away —
+// every finer terrain tile that streams in along the way goes unused by the
+// locked points until then, while the clamped line next to them keeps
+// re-rendering against each new tile immediately (reported: consistent right
+// after a fix, but drifting again "if I zoom in to the end"). This catches
+// points up DURING the motion too, at a cadence cheap enough to never
+// reintroduce the original per-frame reclamp/lag problem this whole locking
+// scheme exists to avoid (see relockPointToRenderedHeight's own comment) —
+// RELOCK_INTERVAL_MS, not every rendered frame. The existing moveEnd handler
+// still fires its own final relock right as motion stops, so the point never
+// waits up to a full interval past settling either.
+export const RELOCK_INTERVAL_MS = 250;
+
 // Batches every persisted vertex/handle point a drawing layer's current
-// render pass creates, so ONE shared camera.moveEnd listener re-syncs all of
-// them together (one listener per render pass, not one per point) — see
+// render pass creates, so ONE shared camera.moveEnd listener (plus the
+// interval above, while the camera is actively moving) re-syncs all of them
+// together (one listener per render pass, not one per point) — see
 // relockPointToRenderedHeight above for why this needs to keep running after
 // the initial lockPointToSampledHeight call. Usage: call track() for each
 // point right after its own lockPointToSampledHeight call, then dispose()
@@ -331,13 +347,28 @@ export function createHeightLockGroup(viewer) {
   const relockAll = () => {
     points.forEach(({ entity, coordinate }) => relockPointToRenderedHeight(viewer, entity, coordinate));
   };
+  let intervalId = null;
+  const startInterval = () => {
+    if (intervalId != null) return;
+    intervalId = setInterval(relockAll, RELOCK_INTERVAL_MS);
+  };
+  const stopInterval = () => {
+    if (intervalId == null) return;
+    clearInterval(intervalId);
+    intervalId = null;
+  };
+  viewer.camera.moveStart.addEventListener(startInterval);
   viewer.camera.moveEnd.addEventListener(relockAll);
+  viewer.camera.moveEnd.addEventListener(stopInterval);
   return {
     track(entity, coordinate) {
       points.push({ entity, coordinate });
     },
     dispose() {
+      viewer.camera.moveStart.removeEventListener(startInterval);
       viewer.camera.moveEnd.removeEventListener(relockAll);
+      viewer.camera.moveEnd.removeEventListener(stopInterval);
+      stopInterval();
     },
   };
 }

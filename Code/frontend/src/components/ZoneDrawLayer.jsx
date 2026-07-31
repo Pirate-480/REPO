@@ -18,10 +18,11 @@ import {
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import {
   CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH,
-  DRAWING_Z_INDEX, dashedLineMaterial, solidLineMaterial,
+  DRAWING_Z_INDEX, GROUND_DRAWING_ARC_TYPE, groundPolygonGranularity, groundPolylineGranularityMeters,
+  dashedLineMaterial, solidLineMaterial,
 } from "../engine/drawingLineStyle.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
-import { centroid } from "../engine/geometry.js";
+import { boundaryWithIntersectionPoints, centroid } from "../engine/geometry.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
@@ -163,7 +164,12 @@ function ZoneDrawLayer({
       onInvalidRef.current("The boundary cannot close yet. Add points until it encloses an area.");
       return;
     }
-    const finished = candidatePoints;
+    // A self-crossing boundary is accepted (see the comment above), but the
+    // crossing itself has only ever existed inside filledPolygonFaces' own
+    // graph up to this point — splicing it into the saved coordinates here
+    // turns it into a real, draggable corner instead of a virtual point that
+    // silently reappears in the same place every time faces are recomputed.
+    const finished = boundaryWithIntersectionPoints(candidatePoints);
     pointsRef.current = [];
     setPoints([]);
     setHoverPoint(null);
@@ -267,7 +273,8 @@ function ZoneDrawLayer({
         polygon: {
           hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
           classificationType: Cesium.ClassificationType.BOTH,
-          arcType: Cesium.ArcType.GEODESIC,
+          arcType: GROUND_DRAWING_ARC_TYPE,
+          granularity: groundPolygonGranularity(face),
           zIndex: DRAWING_Z_INDEX.zoneFill,
           material: z.properties.hatch
             ? new Cesium.StripeMaterialProperty({
@@ -288,12 +295,15 @@ function ZoneDrawLayer({
       if (visiblePath.length >= 2) {
         const boundaryPath = visiblePath.length >= 3 ? [...visiblePath, visiblePath[0]] : visiblePath;
         const positions = boundaryPath.map(p => latLngToCartesian(p));
+        const borderGranularity = groundPolylineGranularityMeters(visiblePath);
         const underlayEntity = viewer.entities.add({
           id: `zone-${z.id}#border-underlay`,
           polyline: {
             positions,
             width: CLOSED_EDGE_WIDTH + 2,
             clampToGround: true,
+            arcType: GROUND_DRAWING_ARC_TYPE,
+            granularity: borderGranularity,
             zIndex: DRAWING_Z_INDEX.zoneBorderUnderlay,
             material: Cesium.Color.BLACK.withAlpha(0.72),
           },
@@ -304,6 +314,8 @@ function ZoneDrawLayer({
             positions,
             width: CLOSED_EDGE_WIDTH,
             clampToGround: true,
+            arcType: GROUND_DRAWING_ARC_TYPE,
+            granularity: borderGranularity,
             zIndex: DRAWING_Z_INDEX.zoneBorder,
             material: isStartZone || !isValid
               ? dashedLineMaterial(color, 0.98)
@@ -367,6 +379,8 @@ function ZoneDrawLayer({
            positions: linePoints.map(p => latLngToCartesian(p)),
            width: CLOSED_EDGE_WIDTH,
            clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
+           granularity: groundPolylineGranularityMeters(linePoints),
            zIndex: DRAWING_Z_INDEX.liveLine,
            material: dashedLineMaterial(previewColor, 0.95),
         },
@@ -378,6 +392,8 @@ function ZoneDrawLayer({
            positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
            width: CLOSE_INDICATOR_WIDTH,
            clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
+           granularity: groundPolylineGranularityMeters(points),
            zIndex: DRAWING_Z_INDEX.liveLine,
            material: CLOSE_INDICATOR_COLOR,
         },
@@ -454,7 +470,8 @@ function ZoneDrawLayer({
         polygon: {
            hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
            classificationType: Cesium.ClassificationType.BOTH,
-           arcType: Cesium.ArcType.GEODESIC,
+           arcType: GROUND_DRAWING_ARC_TYPE,
+           granularity: groundPolygonGranularity(face),
            zIndex: DRAWING_Z_INDEX.liveFill,
            material: previewColor.withAlpha(0.2),
           outline: false,

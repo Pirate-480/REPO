@@ -14,7 +14,10 @@ import {
   groundPointPosition, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
 } from "../engine/cesiumInteraction.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
-import { DRAWING_Z_INDEX, OPEN_EDGE_WIDTH, dashedLineMaterial } from "../engine/drawingLineStyle.js";
+import {
+  DRAWING_Z_INDEX, GROUND_DRAWING_ARC_TYPE,
+  OPEN_EDGE_WIDTH, dashedLineMaterial,
+} from "../engine/drawingLineStyle.js";
 import { isValidLine } from "../engine/geometry.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
@@ -206,6 +209,7 @@ function RouteDrawLayer({
           positions,
            width: 1.25,
            clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.liveLine - 1,
            material: ROUTE_COLOR.withAlpha(0.46),
         },
@@ -215,6 +219,7 @@ function RouteDrawLayer({
           positions,
            width: OPEN_EDGE_WIDTH,
            clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.liveLine,
            material: dashedLineMaterial(ROUTE_COLOR, 0.82),
         },
@@ -270,6 +275,7 @@ function RouteDrawLayer({
           positions,
            width: 1.25,
            clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.routeUnderlay,
            material: ROUTE_COLOR.withAlpha(0.42),
         },
@@ -280,6 +286,7 @@ function RouteDrawLayer({
           positions,
            width: OPEN_EDGE_WIDTH,
            clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.routeLine,
            material: dashedLineMaterial(ROUTE_COLOR, 0.78),
         },
@@ -298,6 +305,7 @@ function RouteDrawLayer({
           positions,
            width: 22,
            clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.hitTarget,
            material: Cesium.Color.WHITE.withAlpha(0.01),
         },

@@ -3,7 +3,8 @@ import {
   haversineMeters, polylineLengthMeters, polygonAreaM2, circleAreaM2,
   centroid, destinationPoint, circlePolygon, pointInPolygon,
   segmentIntersectsPolygon, routeAroundZones, buildAvoidingRoute, isSimplePolygon,
-  canAppendPolygonVertex, zonesNearRoute, isValidLine,
+  canAppendPolygonVertex, zonesNearRoute, isValidLine, boundaryDiagonalMeters,
+  boundaryWithIntersectionPoints, filledPolygonFaces,
 } from "./geometry.js";
 
 const SQUARE = [[0, 0], [0, 1], [1, 1], [1, 0]]; // ~111km x 111km kaba kare
@@ -24,6 +25,69 @@ describe("haversineMeters / polylineLengthMeters", () => {
     const leg1 = haversineMeters([40, 29], [41, 29]);
     const leg2 = haversineMeters([41, 29], [41, 30]);
     expect(total).toBeCloseTo(leg1 + leg2, 5);
+  });
+});
+
+describe("boundaryDiagonalMeters", () => {
+  it("degenerate (<2 point) input returns 0", () => {
+    expect(boundaryDiagonalMeters([])).toBe(0);
+    expect(boundaryDiagonalMeters([[0, 0]])).toBe(0);
+    expect(boundaryDiagonalMeters(null)).toBe(0);
+  });
+
+  it("returns the bounding-box diagonal, matching the corner-to-corner haversine distance", () => {
+    const boundary = [[40, 29], [41, 29], [41, 30], [40, 30]];
+    expect(boundaryDiagonalMeters(boundary)).toBeCloseTo(haversineMeters([40, 29], [41, 30]), 5);
+  });
+});
+
+describe("boundaryWithIntersectionPoints", () => {
+  it("returns a simple (non-crossing) boundary unchanged", () => {
+    const boundary = [[0, 0], [0, 1], [1, 1], [1, 0]];
+    expect(boundaryWithIntersectionPoints(boundary)).toEqual(boundary);
+  });
+
+  it("splices exactly one vertex per crossing into a self-intersecting (bowtie) boundary", () => {
+    const bowtie = [[0, 0], [1, 1], [0, 1], [1, 0]]; // two diagonals crossing near (0.5, 0.5)
+    const split = boundaryWithIntersectionPoints(bowtie);
+    expect(split).toHaveLength(5);
+    // Geodesic-accurate, not the flat chord midpoint — see the large-scale
+    // test below for why exact-midpoint math isn't good enough here.
+    const crossing = split.filter(([lat, lng]) => Math.abs(lat - 0.5) < 0.01 && Math.abs(lng - 0.5) < 0.01);
+    expect(crossing).toHaveLength(1);
+  });
+
+  it("places a large (theater-scale) crossing on the true geodesic, not the flat-chord approximation", () => {
+    // A bowtie spanning ~35 degrees of longitude at mid-latitude (comparable
+    // to ZONE-27: a self-intersecting zone spanning hundreds of km) — flat
+    // lat/lng chord math and true great-circle geodesics visibly diverge at
+    // this scale, which is exactly what made a straight flat-math crossing
+    // land tens of km from where the rendered (geodesic) edges actually
+    // cross on screen.
+    const bowtie = [[36, 26], [42, 45], [42, 26], [36, 45]];
+    const split = boundaryWithIntersectionPoints(bowtie);
+    expect(split).toHaveLength(5);
+    const inserted = split.find(point => !bowtie.some(corner => corner[0] === point[0] && corner[1] === point[1]));
+    expect(inserted).toBeDefined();
+    const flatChordMidpoint = [39, 35.5];
+    // The geodesic crossing is measurably off the flat chord midpoint — this
+    // is the regression check: it must NOT collapse back to flat math.
+    expect(haversineMeters(inserted, flatChordMidpoint)).toBeGreaterThan(1000);
+    // ...but it must still land near the shape's own middle, not somewhere
+    // wildly wrong.
+    expect(haversineMeters(inserted, flatChordMidpoint)).toBeLessThan(150000);
+  });
+
+  it("is idempotent — re-running on an already-split boundary adds nothing new", () => {
+    const bowtie = [[0, 0], [1, 1], [0, 1], [1, 0]];
+    const split = boundaryWithIntersectionPoints(bowtie);
+    expect(boundaryWithIntersectionPoints(split)).toHaveLength(split.length);
+  });
+
+  it("keeps face decomposition identical before and after the crossing is made explicit", () => {
+    const bowtie = [[0, 0], [1, 1], [0, 1], [1, 0]];
+    const split = boundaryWithIntersectionPoints(bowtie);
+    expect(filledPolygonFaces(split).length).toBe(filledPolygonFaces(bowtie).length);
   });
 });
 
