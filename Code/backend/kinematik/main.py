@@ -294,6 +294,12 @@ MISSION_TERMINAL_MEMORY_BUDGET_BYTES = _env_non_negative_int(
 MISSION_CLEANUP_INTERVAL_S = _env_non_negative_float("SKYPATH_MISSION_CLEANUP_INTERVAL_S", 1.0)
 MISSION_EXPIRED_TOMBSTONE_MAX = _env_non_negative_int("SKYPATH_MISSION_EXPIRED_TOMBSTONE_MAX", 200)
 
+# Packet inspector snapshots materialize nested Python objects for every UAV and
+# telemetry frame. They are diagnostic-only and must never occupy the normal
+# 10 Hz operational path. Set SKYPATH_DEBUG_PACKET_CAPTURE=1 only during a
+# short, targeted packet investigation.
+DEBUG_PACKET_CAPTURE_ENABLED = os.getenv("SKYPATH_DEBUG_PACKET_CAPTURE", "0").strip().lower() in {"1", "true", "yes", "on"}
+
 # Mission lifecycle metadata lives outside SwarmEngine: engine physics remains
 # independent from backend retention policy. The RLock also covers writes from
 # planning/preview worker threads and reads from asyncio handlers.
@@ -1052,29 +1058,28 @@ class CoordinatedUAVEngine:
     # SwarmEngine._fly_towards ile göreli formasyon offsetini takip ederler —
     # lider sonsuza dek dönerse takipçiler de (mevcut rotate_offset/feedforward
     # mekanizmasıyla, bkz. SwarmEngine.update) doğal olarak onunla dönmeye devam eder.
-    def __init__(self, utm_csv_path: str, orbit_loop_start_idx: int | None = None):
+    def __init__(self, utm_csv_path: str, orbit_loop_start_idx: int | None = None, route_geometry=None):
         """utm_csv_path: `_run_skypath_planner`'ın yazdığı x,y,z (metrik/UTM)
         rota CSV'si — rota noktaları ve "rota sonuna kalan yatay mesafe"
         suffix dizisi burada bir kez önceden hesaplanır. orbit_loop_start_idx
         verilirse (bkz. yukarıdaki sınıf-öncesi yorum) rota bitince bu
         indekse sarılır; None ise normal doğrusal rota (sonda durur)."""
-        self.df_utm = pd.read_csv(utm_csv_path)
-        self.total_points = len(self.df_utm)
+        # The route is immutable mission geometry. Followers never execute
+        # route-following, so sharing this avoids N identical pandas frames
+        # and NumPy arrays for an N-aircraft swarm.
+        if route_geometry is None:
+            df_utm = pd.read_csv(utm_csv_path)
+            route_xyz = df_utm[['x', 'y', 'z']].to_numpy(dtype=float)
+            remaining_xy_m = np.zeros(len(df_utm), dtype=float)
+            if len(df_utm) > 1:
+                leg_xy = np.diff(route_xyz[:, :2], axis=0)
+                remaining_xy_m[:-1] = np.cumsum(np.hypot(leg_xy[:, 0], leg_xy[:, 1])[::-1])[::-1]
+            route_geometry = (df_utm, route_xyz, remaining_xy_m)
+        self.route_geometry = route_geometry
+        self.df_utm, self.route_xyz, self.remaining_xy_m = route_geometry
+        self.total_points = len(self.route_xyz)
         self.orbit_loop_start_idx = orbit_loop_start_idx
-        # Rota takip dongusu her telemetri karesinde calisir; pandas satir
-        # erisimini bu sicak yoldan cikarip metrik koordinatlari tek seferde
-        # diziye aliyoruz.
-        self.route_xyz = self.df_utm[['x', 'y', 'z']].to_numpy(dtype=float)
-        # Terminal formasyon kararinda her telemetri tick'inde tum rotayi
-        # yeniden toplamamak icin, her index'ten sona kalan yatay mesafeyi bir
-        # kez suffix dizisi olarak hesapla.
-        self.remaining_xy_m = np.zeros(self.total_points, dtype=float)
-        if self.total_points > 1:
-            leg_xy = np.diff(self.route_xyz[:, :2], axis=0)
-            leg_lengths = np.hypot(leg_xy[:, 0], leg_xy[:, 1])
-            self.remaining_xy_m[:-1] = np.cumsum(leg_lengths[::-1])[::-1]
-        self.route_remaining_m = float(self.remaining_xy_m[0]) if self.total_points else 0.0
-        # Rotanın bakış (lookahead) mesafesi boyunca biriken mutlak yön
+        self.route_remaining_m = float(self.remaining_xy_m[0]) if self.total_points else 0.0        # Rotanın bakış (lookahead) mesafesi boyunca biriken mutlak yön
         # değişimi / kat edilen mesafe (rad/m) — SADECE rota geometrisine
         # bakar, aracın o anki başına BAĞLI DEĞİLDİR. update()'in koordineli
         # dönüş hız sınırı bunu kullanır (bkz. _route_lookahead_target).
@@ -1488,7 +1493,7 @@ class SwarmEngine:
         # .update()'lerini hiç çağırmaz (bkz. CoordinatedUAVEngine'in dosya
         # başı yorumu), o yüzden onlara orbit_loop_start_idx VERİLMEZ.
         self.center_uav = CoordinatedUAVEngine(utm_csv_path, orbit_loop_start_idx=orbit_loop_start_idx)
-        self.uavs = [CoordinatedUAVEngine(utm_csv_path) for _ in range(N)]
+        self.uavs = [CoordinatedUAVEngine(utm_csv_path, route_geometry=self.center_uav.route_geometry) for _ in range(N)]
         # ÖNEMLİ (DÜZELTME 3 — asıl kök neden): takipçiler eskiden liderle
         # AYNI V_max'a (25.0) sahipti. Lider tepe hızda seyrederken bir
         # takipçinin (formasyon slotuna göre) yanal/boyuna KONUM HATASINI
@@ -3284,7 +3289,8 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
             if last_sent_at is not None:
                 _record_performance_metric("telemetry_interval_ms", (sent_at - last_sent_at) * 1000)
             last_sent_at = sent_at
-            capture_swarm_packet_snapshot(mission_id, swarm, len(batch))
+            if DEBUG_PACKET_CAPTURE_ENABLED:
+                capture_swarm_packet_snapshot(mission_id, swarm, len(batch))
             next_deadline, missed_periods = next_periodic_deadline(next_deadline, sent_at, TELEMETRY_UI_TICK_S)
             _record_performance_metric(
                 "telemetry_schedule_lag_ms", max(0.0, sent_at - (next_deadline - TELEMETRY_UI_TICK_S)) * 1000,

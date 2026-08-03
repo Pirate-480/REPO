@@ -26,6 +26,7 @@ export function createRuntimePerformanceMonitor() {
   const cesiumFrameMs = [];
   let lastCesiumFrameAt = null;
   let reactCommitCount = 0;
+  let resourceSnapshot = null;
 
   return {
     recordReactCommit(actualDuration) {
@@ -36,11 +37,15 @@ export function createRuntimePerformanceMonitor() {
       if (lastCesiumFrameAt !== null) addSample(cesiumFrameMs, now - lastCesiumFrameAt);
       lastCesiumFrameAt = now;
     },
+    recordResources(resources) {
+      resourceSnapshot = { capturedAt: new Date().toISOString(), ...resources };
+    },
     reset() {
       reactCommitMs.length = 0;
       cesiumFrameMs.length = 0;
       lastCesiumFrameAt = null;
       reactCommitCount = 0;
+      resourceSnapshot = null;
     },
     snapshot() {
       const frames = summarize(cesiumFrameMs);

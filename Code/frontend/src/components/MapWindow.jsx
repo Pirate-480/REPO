@@ -22,6 +22,7 @@ import { useBackendSwarmRegistry } from "../hooks/useBackendSwarmRegistry.js";
 import { useMapInteractions } from "../hooks/useMapInteractions.js";
 import { useCesiumViewer } from "../hooks/useCesiumViewer.js";
 import { useCesiumFramePerformance } from "../hooks/useCesiumFramePerformance.js";
+import { useRuntimeMemoryDiagnostics } from "../hooks/useRuntimeMemoryDiagnostics.js";
 import { useInteractionMode } from "../hooks/useInteractionMode.js";
 import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
@@ -743,6 +744,7 @@ export default function MapWindow() {
     hudConfig.zoomCeiling, hudConfig.preferRegionalTerrain,
   );
   useCesiumFramePerformance(viewer);
+  useRuntimeMemoryDiagnostics(viewer, engine);
   const verticalDatum = useVerticalDatum();
   const [routePreflightById, setRoutePreflightById] = useState({});
   useEffect(() => {
