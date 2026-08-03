@@ -85,4 +85,21 @@ describe("MissionRouteLayer synchronized route projection", () => {
 
     expect(entities.remove).toHaveBeenCalledTimes(2);
   });
+
+  it("disables depth testing for ground-hugging (Taxi/Takeoff) routes but not flight routes", () => {
+    const entities = { add: vi.fn(specification => ({ specification })), remove: vi.fn() };
+    const viewer = { entities };
+    const engine = { missionRoutesRef: { current: [] }, subscribe: vi.fn(() => () => {}) };
+    const routes = [
+      { key: "taxi-mission", commandType: "TAXI", waypoints: [[40, 29, 100], [41, 30, 100]] },
+      { key: "flight-mission", commandType: "GOTO_POINT", waypoints: [[40, 29, 300], [41, 30, 300]] },
+    ];
+
+    render(<MissionRouteLayer viewer={viewer} engine={engine} routes={routes} />);
+
+    const taxiCall = entities.add.mock.calls.find(call => call[0].id === "missionroute-taxi-mission-planned");
+    const flightCall = entities.add.mock.calls.find(call => call[0].id === "missionroute-flight-mission-planned");
+    expect(taxiCall[0].polyline.disableDepthTestDistance).toBe(Number.POSITIVE_INFINITY);
+    expect(flightCall[0].polyline.disableDepthTestDistance).toBeUndefined();
+  });
 });

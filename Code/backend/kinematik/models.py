@@ -8,12 +8,23 @@ from config import get_backend_config
 _VALIDATION_LIMITS = get_backend_config().validation_limits
 
 # Timeline swim-lane komut turleri (bkz. MissionPayload.command_type,
-# state.py#record_command) — backend'in gercekten calistirdigi bes ucus
-# komutu ve mevcut mission uzerindeki REFORM islemi. PROJECT-UAV spec'inin
-# diger alti turu (Taxi/Takeoff/Climb/Immediate Dive/Join/Leave Swarm) bu
-# backend'de hicbir fizik/durum karsiligi olmadigi icin burada yoktur;
-# frontend bunlari "Phase 2" olarak devre disi gosterir.
-COMMAND_TYPES = ("GOTO_POINT", "GOTO_TARGET", "RTB", "LOITER", "FOLLOW_ROUTE", "REFORM")
+# state.py#record_command) — backend'in gercekten calistirdigi ucus
+# komutlari ve mevcut mission uzerinde calisan REFORM/IMMEDIATE_DIVE/
+# LEAVE_SWARM/JOIN_SWARM islemleri. TAXI/TAKEOFF/CLIMB, GOTO_POINT/
+# FOLLOW_ROUTE ile AYNI /plan(MissionPayload) yolunu kullanir — start/
+# goal/waypoints rotayi, command_type ise validate_mission_payload'in
+# komuta-ozgu dogrulamasini (taxi duz irtifa, takeoff pist uzunlugu,
+# climb acisi fizibilite) ve mission_tasks.py'nin SwarmEngine fizik
+# ayarini (bkz. physics.py#TAXI_MAX_SPEED_MPS) tetikler. LEAVE_SWARM/
+# JOIN_SWARM ise IMMEDIATE_DIVE/REFORM gibi MissionPayload UZERINDEN
+# DEGIL, kendi LeaveSwarmPayload/JoinSwarmPayload'i ve
+# /plan/leave|join/{mission_id} uzerinden calisir — bkz.
+# docs/MISSION_COMMAND_CONTRACT.md.
+COMMAND_TYPES = (
+    "GOTO_POINT", "GOTO_TARGET", "RTB", "LOITER", "FOLLOW_ROUTE",
+    "REFORM", "IMMEDIATE_DIVE", "LEAVE_SWARM", "JOIN_SWARM",
+    "TAXI", "TAKEOFF", "CLIMB",
+)
 
 
 class GeoPoint(BaseModel):
@@ -102,3 +113,40 @@ class ReformPayload(BaseModel):
     (bkz. routes.py#api_reform_remaining, physics.py#SwarmEngine.reform_remaining)."""
     aircraft_ids: List[int]
     formation: str
+
+
+class DivePayload(BaseModel):
+    """Immediate Dive komutu (bkz. routes.py#api_immediate_dive,
+    physics.py#SwarmEngine.begin_immediate_dive) — ReformPayload ile AYNI
+    mission-ici 1-tabanli aircraft_ids konvansiyonu. REFORM gibi var olan
+    mission_id'nin UCUS PROFILINI degistirir, yeni bir mission YARATMAZ.
+    terminal_altitude_m verilmezse HER ucak icin kendi o anki
+    irtifasina goreceli bir varsayilan inis miktari kullanilir; verilirse
+    HER ucagin kendi irtifasindan gercek bir inis olmasi dogrulanir (bkz.
+    SwarmEngine.begin_immediate_dive'in bu davranisi aciklayan yorumu)."""
+    aircraft_ids: List[int] = Field(min_length=1)
+    dive_angle_deg: float
+    terminal_altitude_m: Optional[float] = None
+
+
+class LeaveSwarmPayload(BaseModel):
+    """Leave Swarm komutu (bkz. routes.py#api_leave_swarm,
+    physics.py#SwarmEngine.leave_swarm) — DivePayload/ReformPayload ile
+    AYNI mission-ici 1-tabanli aircraft_ids konvansiyonu. Ayrilan
+    ucak(lar)i active_uav_indices'ten cikarir ve HER birini guvenli bir
+    bekleme (holding pattern) donusune sokar — REFORM'un "donmus kal"
+    davranisindan BILEREK farkli."""
+    aircraft_ids: List[int] = Field(min_length=1)
+
+
+class JoinSwarmPayload(BaseModel):
+    """Join Swarm komutu (bkz. routes.py#api_join_swarm,
+    physics.py#SwarmEngine.absorb_aircraft) — DIGER komutlardan farkli
+    olarak IKI CANLI mission'i birden adreler: source_mission_id KENDI
+    1-tabanli aircraft_ids'ini tasir (bu mission-ici sysid'ler URL'deki
+    HEDEF mission'in DEGIL, source_mission_id'nin numaralandirmasidir).
+    formation verilmezse hedef mission'in mevcut cruise formasyonu
+    korunur."""
+    source_mission_id: str
+    aircraft_ids: List[int] = Field(min_length=1)
+    formation: Optional[str] = None

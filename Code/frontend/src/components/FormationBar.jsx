@@ -28,6 +28,9 @@ export default function FormationBar({
   onOpenSwarmCreate,// () => void — opens SwarmCreateModal.jsx
   diveEnabled,      // boolean
   onToggleDive,     // () => void
+  onOpenImmediateDive, // () => void — opens ImmediateDiveConfirmModal.jsx
+  onLeaveSwarm,     // () => void — issues the Leave Swarm flight command
+  onOpenJoinSwarm = () => {}, // () => void — opens JoinSwarmModal.jsx
   showHint = true,  // HUD CFG — "Command Bar Hint" visibility toggle
   commandCapabilities = {},
   missionCeilingMsl = null,
@@ -166,11 +169,35 @@ export default function FormationBar({
           <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Disband Swarm</span>
         </button>
         <button
+          className="cmd-btn ghost"
+          onClick={onLeaveSwarm}
+          disabled={!commandCapabilities.leaveSwarm}
+          title={commandCapabilities.leaveSwarm ? "Fly the selected in-formation aircraft out to a safe holding pattern, distinct from the formation" : commandCapabilities.reason}
+        >
+          <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Leave Swarm</span>
+        </button>
+        <button
+          className="cmd-btn ghost"
+          onClick={onOpenJoinSwarm}
+          disabled={!commandCapabilities.joinSwarm}
+          title={commandCapabilities.joinSwarm ? "Fly the selected aircraft into an existing flying swarm's formation" : commandCapabilities.reason}
+        >
+          <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Join Swarm</span>
+        </button>
+        <button
           className={`cmd-btn ghost ${diveEnabled ? "active" : ""}`}
           onClick={onToggleDive}
           title="Show/hide where and when the selected unit(s) would impact if they dove at 25° now"
         >
           <Icon name="dive" size={11}/><span className="cmd-btn__label">Dive Prediction</span>
+        </button>
+        <button
+          className="cmd-btn warn"
+          onClick={onOpenImmediateDive}
+          disabled={!commandCapabilities.dive}
+          title={commandCapabilities.dive ? "Issue an immediate steep-descent command to the selected UAV(s)" : commandCapabilities.reason}
+        >
+          <Icon name="dive" size={11}/><span className="cmd-btn__label">Immediate Dive</span>
         </button>
         <button className="cmd-btn ghost" onClick={onEditRoute} disabled={!commandCapabilities.editRoute} title={commandCapabilities.editRoute ? "Insert, delete, reorder, or move waypoints on the selection's active mission" : commandCapabilities.reason}><Icon name="route" size={11}/><span className="cmd-btn__label">Edit Route</span></button>
         <button className="cmd-btn ghost" onClick={onHold} disabled={!commandCapabilities.hold} title={commandCapabilities.hold ? "Cancel the remaining route and loiter at the current position" : commandCapabilities.reason}><Icon name="orbit" size={11}/><span className="cmd-btn__label">Hold Position</span></button>

@@ -74,6 +74,72 @@ export async function reformMission(missionId, payload, apiBaseUrl = DEFAULT_API
   return res.json();
 }
 
+// Immediate Dive — reformMission ile AYNI mission-ici 1-tabanli aircraft_ids
+// konvansiyonu. Yanit, backend'in GERCEK dalis fizigiyle onceden
+// hesapladigi "trajectories" (aircraft_id -> lat/lon/alt dizisi) tasir —
+// bkz. kinematik/physics.py#SwarmEngine.begin_immediate_dive,
+// routes.py#api_immediate_dive, docs/MISSION_COMMAND_CONTRACT.md #7.
+export async function diveMission(missionId, payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/dive/${missionId}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `Immediate Dive request rejected (HTTP ${res.status}).`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = body.detail;
+    } catch { /* genel HTTP mesajı kullanılır */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+// Leave Swarm — reformMission/diveMission ile AYNI mission-ici 1-tabanli
+// aircraft_ids konvansiyonu. Yanit, ayrilan HER ucagin GERCEK bekleme
+// (holding pattern) merkezini (lat/lon+radius_m) tasir — bkz.
+// kinematik/physics.py#SwarmEngine.leave_swarm, routes.py#api_leave_swarm.
+export async function leaveSwarmMission(missionId, payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/leave/${missionId}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `Leave Swarm request rejected (HTTP ${res.status}).`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = body.detail;
+    } catch { /* genel HTTP mesajı kullanılır */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
+// Join Swarm — IKI canli mission'i birden adresler: missionId HEDEF
+// (katilinacak) mission, payload.source_mission_id ayrilan ucagin O ANKI
+// mission'i. aircraft_ids source_mission_id'nin KENDI 1-tabanli
+// sysid'leridir (hedefin degil). Yanit, katilan ucaklarin HEDEF mission'da
+// aldigi YENI 1-tabanli sysid'leri tasir — bkz.
+// kinematik/physics.py#SwarmEngine.absorb_aircraft, routes.py#api_join_swarm.
+export async function joinSwarmMission(missionId, payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/join/${missionId}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(payload),
+  });
+  if (!res.ok) {
+    let detail = `Join Swarm request rejected (HTTP ${res.status}).`;
+    try {
+      const body = await res.json();
+      if (body?.detail) detail = body.detail;
+    } catch { /* genel HTTP mesajı kullanılır */ }
+    throw new Error(detail);
+  }
+  return res.json();
+}
+
 // UI niyet ön-yüklemesi: kullanıcı bir uçak seçtiğinde start çevresini backend'e
 // önceden ısıttırır — ateş-et-unut, gerçek /plan isteğini hiçbir şekilde
 // değiştirmez, sadece o bölgenin tile/terrain'ini önceden yükler (bkz.

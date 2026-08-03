@@ -89,7 +89,7 @@ import { WS_STATUS } from "@proxy/wsStatus.js";
 import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
   fetchMissionFollowedRoute, fetchMissionAlarms, fetchMissionTelemetryExtra,
-  fetchMissionCommands, reformMission,
+  fetchMissionCommands, reformMission, diveMission, leaveSwarmMission, joinSwarmMission,
   DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
 } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
@@ -115,6 +115,11 @@ const KMH_PER_MPS = 3.6; // DroneStateManager.js writes ac.speed in km/h (cm/s -
 const MISSION_REQUEST_ALTITUDE = BACKEND_CONFIG.missionRequestAltitudeM;
 const MISSION_SWARM_ID_BASE = BACKEND_CONFIG.missionSwarmIdBase;
 const MAX_BACKEND_N = BACKEND_CONFIG.maxAircraftPerMission;
+// Taxi-specific override for missionConstraints.js's DEFAULT_CHECKPOINT_
+// CAPTURE_RADIUS_M (250m) — see sendTaxi's own comment. Ground taxi legs
+// are tens-to-hundreds of meters; a flight-route-scale capture radius
+// smooths the whole path away.
+const TAXI_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M = 8;
 // "Hold Position" loiter radius — fixed-wing aircraft can't hover, so
 // canceling the remaining route means a small circle at the current spot
 // instead (see sendHold).
@@ -349,7 +354,7 @@ export function useBackendTelemetryEngine(
     missionRoutesRef.current = Array.from(missionsRef.current.values())
       .filter(m => m.routeWaypoints)
       .map(m => ({
-        key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints,
+        key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints, commandType: m.commandType,
         // Follower-model prediction (see the fetchMissionFollowedRoute fire-
         // and-forget above) — absent until the backend's background thread
         // finishes building it, sometimes never (best-effort).
@@ -630,6 +635,25 @@ export function useBackendTelemetryEngine(
     orbitOptions = null,
     commandType = "GOTO_POINT",
     missionConstraints = null,
+    // Climb (and optionally Takeoff) need the GOAL at a DIFFERENT absolute
+    // MSL altitude than the default AGL-0 every other point uses — see
+    // sendClimb's own comment. null for every other command (unchanged
+    // default-AGL behavior).
+    goalAltitudeOverrideM = null,
+    // Taxi/Takeoff/Climb draw the WHOLE ground/climb path, including its own
+    // start point — unlike Route/GoToPoint/Loiter, where `points` is
+    // understood to be "the path AFTER the aircraft's current position"
+    // (mission `start` always comes from `leader.startPosition` below,
+    // never from `points[0]`). Without this override, a ground-phase
+    // command's first drawn point silently became a PHANTOM waypoint
+    // inserted after the aircraft's real position — for Takeoff (exactly 2
+    // drawn points) this always produced a 1-element `waypoints` array and
+    // tripped validate_mission_payload's "Takeoff does not support
+    // waypoints" rejection; for Taxi it meant the real dispatched start
+    // rarely matched the drawn path's literal starting point. When set,
+    // `points[0]` becomes the mission `start` and is EXCLUDED from the
+    // goal/viaPoints computation below (see sendTaxi/sendTakeoff/sendClimb).
+    startPositionOverride = null,
   }) => {
     let effectiveMissionConstraints;
     try {
@@ -737,10 +761,20 @@ export function useBackendTelemetryEngine(
     // models.py#GeoPoint.alt_reference). Overridden below only for an
     // explicit-altitude loiter.
     const defaultAltSpec = { alt: MISSION_REQUEST_ALTITUDE, alt_reference: "AGL" };
+    // For ground-phase commands, points[0] IS the mission start (drawn by
+    // the operator, not the aircraft's real telemetry position) — see this
+    // function's startPositionOverride param comment. Every use of "the
+    // mission's start position" below reads effectiveStartPosition, never
+    // leader.startPosition directly, so orbit-entrance math, the restricted-
+    // zone bounding box, and the actual /plan request all agree on the same
+    // point.
+    const effectiveStartPosition = startPositionOverride ?? leader.startPosition;
+    const pathPoints = startPositionOverride ? points.slice(1) : points;
+
     let goal, viaPoints, orbitCenter = null, entrancePoint = null, orbitAltSpec = defaultAltSpec;
     const radiusMeters = orbitOptions?.radiusMeters ?? null;
     if (radiusMeters != null) {
-      orbitCenter = orbitOptions.center ?? leader.startPosition;
+      orbitCenter = orbitOptions.center ?? effectiveStartPosition;
       if (orbitOptions?.altitude != null) {
         orbitAltSpec = { alt: orbitOptions.altitude, alt_reference: orbitOptions.altitudeReference ?? "AGL" };
       }
@@ -753,8 +787,8 @@ export function useBackendTelemetryEngine(
       // e.g. loitering in place right where it already sits).
       const cosLat = Math.cos((orbitCenter[0] * Math.PI) / 180);
       const metersPerDegLat = 111_320;
-      const dLat = leader.startPosition[0] - orbitCenter[0];
-      const dLon = (leader.startPosition[1] - orbitCenter[1]) * cosLat;
+      const dLat = effectiveStartPosition[0] - orbitCenter[0];
+      const dLon = (effectiveStartPosition[1] - orbitCenter[1]) * cosLat;
       const approachLen = Math.hypot(dLat, dLon);
       const [unitLat, unitLon] = approachLen > 1e-6 ? [dLat / approachLen, dLon / approachLen] : [1, 0];
       entrancePoint = [
@@ -764,13 +798,16 @@ export function useBackendTelemetryEngine(
       goal = entrancePoint;
       viaPoints = [];
     } else {
-      goal = points[points.length - 1];
-      viaPoints = points.slice(0, -1);
+      goal = pathPoints[pathPoints.length - 1];
+      viaPoints = pathPoints.slice(0, -1);
+      if (goalAltitudeOverrideM != null) {
+        orbitAltSpec = { alt: goalAltitudeOverrideM, alt_reference: "MSL" };
+      }
     }
 
     const backendFormation = toBackendFormationName(formationMode);
     const restrictedZones = (drawingsRef?.current ?? []).filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
-    const routePointsForZoneCheck = [leader.startPosition, ...viaPoints, goal];
+    const routePointsForZoneCheck = [effectiveStartPosition, ...viaPoints, goal];
     const nearbyZones = zonesNearRoute(routePointsForZoneCheck, restrictedZones);
     const restrictedAreas = nearbyZones.length > 0 ? nearbyZones.map(zoneToRestrictedFeature) : null;
 
@@ -794,7 +831,7 @@ export function useBackendTelemetryEngine(
       // terrain-resampled polyline, render-only). Kept so "Edit Route" has
       // something meaningful to show/mutate instead of hundreds of
       // resampled points (see resolveSelectionMission/getMissionRouteForEdit).
-      goal, viaPoints, formationMode, orbitCenter, entrancePoint,
+      goal, viaPoints, formationMode, orbitCenter, entrancePoint, commandType,
       missionConstraints: effectiveMissionConstraints,
     };
     missionsRef.current.set(localKey, meta);
@@ -803,7 +840,7 @@ export function useBackendTelemetryEngine(
 
     try {
       const { missionId } = await planMission({
-        start: { lat: leader.startPosition[0], lon: leader.startPosition[1], ...defaultAltSpec },
+        start: { lat: effectiveStartPosition[0], lon: effectiveStartPosition[1], ...defaultAltSpec },
         goal: { lat: goal[0], lon: goal[1], ...orbitAltSpec },
         waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, ...defaultAltSpec })) : null,
         formation: backendFormation,
@@ -948,6 +985,68 @@ export function useBackendTelemetryEngine(
       formationMode,
       commandType: "FOLLOW_ROUTE",
       missionConstraints,
+    });
+  }, [dispatchToBackend]);
+
+  // Taxi/Takeoff/Climb — all three reuse dispatchToBackend's FULL /plan
+  // pipeline (mission tracking, WS connection, live-redirect handling,
+  // restricted-zone bounding-box lookup), exactly like sendRoute above,
+  // differentiated by commandType (which drives kinematik/validation.py's
+  // per-command checks and, for Taxi, kinematik/physics.py's
+  // ground_speed_cap_mps physics override — see
+  // docs/MISSION_COMMAND_CONTRACT.md).
+  //
+  // startPositionOverride: waypoints[0] IS the drawn path's own start (the
+  // operator draws the WHOLE ground/climb path) — see dispatchToBackend's
+  // own comment on why this must be excluded from the goal/viaPoints
+  // computation rather than folded in as a phantom waypoint. None of the
+  // three attempt the backend-planner-with-client-fallback zone avoidance
+  // useRouteTool.js does for Follow Route — a deliberate, smaller scope for
+  // a first cut (ground/near-ground legs are short and operator-drawn, not
+  // long cross-country routes where automatic avoidance matters most).
+
+  const sendTaxi = useCallback((waypoints, selectedIds, formationMode, missionConstraints = null) => {
+    if (!Array.isArray(waypoints) || waypoints.length < 2) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Taxi requires at least two path points." });
+    }
+    return dispatchToBackend({
+      points: waypoints, selectedIds, formationMode, commandType: "TAXI",
+      startPositionOverride: waypoints[0],
+      // Taxi legs are tens-to-hundreds of meters, not the km-scale flight
+      // routes DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M (250m) was sized for —
+      // left at that default, the backend's checkpoint smoothing "captures"
+      // every intermediate taxi waypoint and the aircraft cuts nearly
+      // straight from start to goal instead of following the drawn ground
+      // path. Applied AFTER spreading the caller's missionConstraints (not
+      // before) — MapWindow.jsx always passes a fully-populated object with
+      // checkpointCaptureRadiusM already set to the global 250m default, so
+      // merging the other way around would make this override permanently
+      // dead code (the caller's explicit-but-generic 250 would always win).
+      missionConstraints: { ...missionConstraints, checkpointCaptureRadiusM: TAXI_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M },
+    });
+  }, [dispatchToBackend]);
+
+  const sendTakeoff = useCallback((twoPoints, selectedIds, formationMode, missionConstraints = null) => {
+    if (!Array.isArray(twoPoints) || twoPoints.length !== 2) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Takeoff requires exactly a runway-threshold point and a liftoff point." });
+    }
+    return dispatchToBackend({
+      points: twoPoints, selectedIds, formationMode, commandType: "TAKEOFF", missionConstraints,
+      startPositionOverride: twoPoints[0],
+    });
+  }, [dispatchToBackend]);
+
+  const sendClimb = useCallback((waypoints, selectedIds, formationMode, targetAltitudeM, missionConstraints = null) => {
+    if (!Array.isArray(waypoints) || waypoints.length < 2) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Climb requires at least two path points." });
+    }
+    if (!Number.isFinite(targetAltitudeM)) {
+      return Promise.resolve({ ok: false, acknowledged: false, error: "Climb requires a target altitude." });
+    }
+    return dispatchToBackend({
+      points: waypoints, selectedIds, formationMode, commandType: "CLIMB", missionConstraints,
+      goalAltitudeOverrideM: targetAltitudeM,
+      startPositionOverride: waypoints[0],
     });
   }, [dispatchToBackend]);
 
@@ -1131,6 +1230,191 @@ export function useBackendTelemetryEngine(
     });
   }, [dispatchToBackend, resolveSelectionMission]);
 
+  // Immediate Dive — reformMission ile AYNI mission-ici 1-tabanli sysid
+  // cikarim deseni (bkz. dispatchToBackend'in "remainingSysids" hesabi):
+  // resolveSelectionMission ZATEN secimin TEK bir canli mission'a ait
+  // olmasini garanti ediyor, o mission'in originalAircraft dizisindeki
+  // index+1 mission-ici sysid'dir. terminalAltitudeMByAircraft/
+  // trajectoriesByAircraft backend'in DivePayload yanitindan (aircraft_id
+  // -> deger) GELDIGI GIBI dondurulur — cagiran (confirm modal/dive layer)
+  // frontend aircraft id'lerine geri esler.
+  //
+  // ÖNEMLİ: resolved.aircraftIds (resolveSelectionMission'in dönüşü)
+  // mission'in TÜM roster'ıdır (dispatchedIdSet) — sendHold/
+  // getMissionRouteForEdit için doğru (bunlar mission-geneli işlemler),
+  // ama dive/leave-swarm sadece OPERATÖRÜN GERÇEKTEN seçtiği alt-kümeyi
+  // hedeflemeli. Bu yüzden filtre burada resolved.aircraftIds DEĞİL,
+  // çağıranın kendi selectedIds'i (sayısallaştırılmış) üzerinden yapılır.
+  const sendImmediateDive = useCallback((selectedIds, diveAngleDeg, terminalAltitudeM = null) => {
+    const resolved = resolveSelectionMission(selectedIds);
+    if (!resolved) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Select one or more currently-flying aircraft from a single mission for Immediate Dive.",
+      });
+    }
+    const requestedIds = new Set([...(selectedIds ?? [])].map(Number).filter(Number.isFinite));
+    const sysidByAircraftId = new Map(
+      resolved.meta.originalAircraft
+        .map((ac, idx) => [ac.id, idx + 1])
+        .filter(([id]) => requestedIds.has(id)),
+    );
+    if (sysidByAircraftId.size === 0) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Could not resolve mission-local aircraft ids for Immediate Dive.",
+      });
+    }
+    return diveMission(resolved.meta.missionId, {
+      aircraft_ids: [...sysidByAircraftId.values()],
+      dive_angle_deg: diveAngleDeg,
+      terminal_altitude_m: terminalAltitudeM,
+    }, DEFAULT_API_BASE_URL).then(result => {
+      const sysidToAircraftId = new Map([...sysidByAircraftId].map(([id, sysid]) => [String(sysid), id]));
+      const toAircraftKeyedMap = bySysid => {
+        const out = new Map();
+        for (const [sysid, value] of Object.entries(bySysid ?? {})) {
+          const aircraftId = sysidToAircraftId.get(String(sysid));
+          if (aircraftId != null) out.set(aircraftId, value);
+        }
+        return out;
+      };
+      return {
+        ok: true, acknowledged: true,
+        missionId: resolved.meta.missionId,
+        terminalAltitudeMByAircraft: toAircraftKeyedMap(result.terminal_altitude_m),
+        trajectoriesByAircraft: toAircraftKeyedMap(result.trajectories),
+      };
+    }).catch(err => {
+      const error = `Immediate Dive failed: ${err.message}`;
+      pushAlert(error, "danger");
+      return { ok: false, acknowledged: false, error };
+    });
+  }, [resolveSelectionMission, pushAlert]);
+
+  // Leave Swarm — sendImmediateDive ile AYNI mission-ici sysid cikarim
+  // deseni (ve AYNI "resolved.aircraftIds mission-geneli, gercek filtre
+  // selectedIds'in kendisi" duzeltmesi — bkz. sendImmediateDive'in bu
+  // konudaki yorumu). Secim TEK bir canli mission'a ait olmali
+  // (resolveSelectionMission zaten bunu garanti eder) — "ayrilma"
+  // kavraminin anlamli olmasi icin secilen ucaklarin AYNI formasyonun
+  // uyesi olmasi gerekir.
+  const sendLeaveSwarm = useCallback((selectedIds) => {
+    const resolved = resolveSelectionMission(selectedIds);
+    if (!resolved) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Select one or more currently-flying aircraft from a single mission to leave the swarm.",
+      });
+    }
+    const requestedIds = new Set([...(selectedIds ?? [])].map(Number).filter(Number.isFinite));
+    const sysidByAircraftId = new Map(
+      resolved.meta.originalAircraft
+        .map((ac, idx) => [ac.id, idx + 1])
+        .filter(([id]) => requestedIds.has(id)),
+    );
+    if (sysidByAircraftId.size === 0) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Could not resolve mission-local aircraft ids for Leave Swarm.",
+      });
+    }
+    return leaveSwarmMission(resolved.meta.missionId, {
+      aircraft_ids: [...sysidByAircraftId.values()],
+    }, DEFAULT_API_BASE_URL).then(result => {
+      const sysidToAircraftId = new Map([...sysidByAircraftId].map(([id, sysid]) => [String(sysid), id]));
+      const holdCentersByAircraft = new Map();
+      for (const [sysid, center] of Object.entries(result.hold_centers ?? {})) {
+        const aircraftId = sysidToAircraftId.get(String(sysid));
+        if (aircraftId != null) holdCentersByAircraft.set(aircraftId, center);
+      }
+      return {
+        ok: true, acknowledged: true,
+        missionId: resolved.meta.missionId,
+        holdCentersByAircraft,
+      };
+    }).catch(err => {
+      const error = `Leave Swarm failed: ${err.message}`;
+      pushAlert(error, "danger");
+      return { ok: false, acknowledged: false, error };
+    });
+  }, [resolveSelectionMission, pushAlert]);
+
+  // Join Swarm — TEK degil IKI mission'i adresler: kaynak (secilen ucaklarin
+  // O ANKI mission'i, resolveSelectionMission ile) ve hedef (targetAircraftId'nin
+  // ZATEN uye oldugu mission, missionOwnerRef uzerinden). Basari sonrasi
+  // ownership defterini (missionOwnerRef/dispatchedIdSet/originalAircraft)
+  // GERCEKTEN GUNCELLER — backend'in absorb_aircraft'i target_swarm.N'i
+  // GERCEKTEN buyuttugu icin (bkz. o metodun docstring'i, bu backend'deki
+  // sabit-N mimarisinin TEK istisnasi), frontend'in kendi "hangi ucak hangi
+  // mission'a ait" defteri de ayni sekilde guncellenmezse WS telemetrisi
+  // katilan ucagi hicbir zaman gostermez. targetMeta.sysidToAircraftId
+  // ÖZELLİKLE silinir (handleMavlinkMessages'in "bir kere kur, hic
+  // yenileme" onbellegi, bkz. o fonksiyonun yorumu) — aksi halde hedef
+  // mission'in BIR SONRAKI telemetri karesi yeni ucagin sysid'ini
+  // TANIMAYAN eski haritayla gelir.
+  const sendJoinSwarm = useCallback((selectedIds, targetAircraftId) => {
+    const resolved = resolveSelectionMission(selectedIds);
+    if (!resolved) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Select one or more currently-flying aircraft from a single mission to join a swarm.",
+      });
+    }
+    const targetOwnerKey = missionOwnerRef.current.get(Number(targetAircraftId));
+    const targetMeta = targetOwnerKey != null ? missionsRef.current.get(targetOwnerKey) : null;
+    if (!targetMeta || !targetMeta.missionId) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Could not resolve the target swarm's mission — pick a currently-flying aircraft already in that swarm.",
+      });
+    }
+    if (targetMeta.localKey === resolved.localKey) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Selected aircraft are already part of that swarm.",
+      });
+    }
+    const requestedIds = new Set([...(selectedIds ?? [])].map(Number).filter(Number.isFinite));
+    const sysidByAircraftId = new Map(
+      resolved.meta.originalAircraft
+        .map((ac, idx) => [ac.id, idx + 1])
+        .filter(([id]) => requestedIds.has(id)),
+    );
+    if (sysidByAircraftId.size === 0) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Could not resolve mission-local aircraft ids for Join Swarm.",
+      });
+    }
+    const joiningAircraft = [...sysidByAircraftId.keys()]
+      .map(id => resolved.meta.originalAircraft.find(ac => ac.id === id))
+      .filter(Boolean);
+
+    return joinSwarmMission(targetMeta.missionId, {
+      source_mission_id: resolved.meta.missionId,
+      aircraft_ids: [...sysidByAircraftId.values()],
+    }, DEFAULT_API_BASE_URL).then(result => {
+      for (const id of sysidByAircraftId.keys()) resolved.meta.dispatchedIdSet.delete(id);
+      joiningAircraft.forEach(ac => {
+        targetMeta.originalAircraft.push(ac);
+        targetMeta.dispatchedIdSet.add(ac.id);
+        missionOwnerRef.current.set(ac.id, targetMeta.localKey);
+      });
+      targetMeta.sysidToAircraftId = null;
+      recombine();
+      return {
+        ok: true, acknowledged: true,
+        missionId: targetMeta.missionId,
+        aircraftIds: result.aircraft_ids,
+      };
+    }).catch(err => {
+      const error = `Join Swarm failed: ${err.message}`;
+      pushAlert(error, "danger");
+      return { ok: false, acknowledged: false, error };
+    });
+  }, [resolveSelectionMission, pushAlert, recombine]);
+
   // Backend command/route-planning access never needs authorization or an
   // open transport to be "available" the way the mock engine's real MAVLink
   // command channel does — POST /plan and the mission WS are always directly
@@ -1141,7 +1425,8 @@ export function useBackendTelemetryEngine(
   // (resolveSelectionMission/getMissionRouteForEdit), same as rtb/loiter
   // already do — these flags just mean "the command exists on this engine".
   const commandCapabilities = useMemo(() => Object.freeze({
-    target: true, route: true, rtb: true, loiter: true, editRoute: true, hold: true,
+    target: true, route: true, rtb: true, loiter: true, editRoute: true, hold: true, dive: true,
+    leaveSwarm: true, taxi: true, takeoff: true, climb: true, joinSwarm: true,
     swarmManagement: false, reason: "",
   }), []);
 
@@ -1149,11 +1434,15 @@ export function useBackendTelemetryEngine(
     acRef, subscribe, blackboxRef, alertLogRef,
     missionsRef: derivedMissionsRef,
     weatherRef, centerOfMassRef, missionRoutesRef, alarmsRef,
-    sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold,
+    sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, sendImmediateDive, sendLeaveSwarm,
+    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm,
     getMissionRouteForEdit,
     fleetVersion, wsStatus,
     telemetryUrl: DEFAULT_WS_BASE_URL,
     commandCapabilities,
     mavlinkSupport: MAVLINK_SUPPORT,
-  }), [subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities]);
+  }), [
+    subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, sendImmediateDive, sendLeaveSwarm,
+    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities,
+  ]);
 }

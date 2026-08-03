@@ -3,6 +3,7 @@
 import math
 
 from formation import FORMATIONS
+from physics import MIN_TAKEOFF_DISTANCE_M
 
 from models import COMMAND_TYPES, MissionPayload
 from config import get_backend_config
@@ -10,6 +11,35 @@ from config import get_backend_config
 _VALIDATION_LIMITS = get_backend_config().validation_limits
 
 MAX_RESTRICTED_AREA_VERTICES = _VALIDATION_LIMITS.max_restricted_area_vertices
+
+# Taxi (bkz. physics.py#TAXI_MAX_SPEED_MPS) — bir taksi rotasinin uctan uca
+# irtifa farki bu payi asarsa reddedilir: taksi TANIM GEREGI yerde, sabit
+# irtifada bir manevradir, kucuk GPS/DEM gurultusu payi disinda bir
+# yukseklik degisimi operator hatasini (yanlislikla Climb/Takeoff cizmek)
+# isaret eder.
+TAXI_MAX_ALTITUDE_SPREAD_M = 10.0
+# Climb (bkz. spec'in "Feasibility... Required climb angle" istegi) —
+# CoordinatedUAVEngine.gamma_max (physics.py) ile AYNI 15° ucus yolu acisi
+# tavani; backend bu acinin USTUNDE bir tirmanis TALEP EDEN bir Climb
+# komutunu SESSIZCE kirpmak yerine ACIKCA reddeder.
+CLIMB_MAX_GAMMA_DEG = 15.0
+
+
+def _haversine_distance_m(a, b) -> float:
+    """İki GeoPoint arasi buyuk daire (great-circle) mesafesi (metre) —
+    bu noktada henuz UTM izdusumu YAPILMAMIS (bkz. uav_bridge.plan'in
+    projeksiyonu ASIL planlamadan hemen once yaptigi), taxi/takeoff/climb
+    dogrulamasi HAM lat/lon uzerinde calisir."""
+    earth_radius_m = 6_371_000.0
+    lat1, lat2 = math.radians(a.lat), math.radians(b.lat)
+    dlat = math.radians(b.lat - a.lat)
+    dlon = math.radians(b.lon - a.lon)
+    h = math.sin(dlat / 2) ** 2 + math.cos(lat1) * math.cos(lat2) * math.sin(dlon / 2) ** 2
+    return 2 * earth_radius_m * math.asin(min(1.0, math.sqrt(h)))
+
+
+def _path_points(payload: MissionPayload) -> list:
+    return [payload.start, *(payload.waypoints or []), payload.goal]
 
 
 def _count_coordinate_vertices(value) -> int:
@@ -63,6 +93,40 @@ def validate_mission_payload(payload: MissionPayload):
     if payload.command_type is not None and payload.command_type not in COMMAND_TYPES:
         allowed = ", ".join(COMMAND_TYPES)
         raise ValueError(f"Gecersiz command_type: {payload.command_type}. Izin verilenler: {allowed}")
+    if payload.command_type == "TAXI":
+        altitudes = [point.alt for point in _path_points(payload)]
+        spread = max(altitudes) - min(altitudes)
+        if spread > TAXI_MAX_ALTITUDE_SPREAD_M:
+            raise ValueError(
+                f"Taxi rotasinin ucdan uca irtifa farki ({spread:.0f}m) "
+                f"{TAXI_MAX_ALTITUDE_SPREAD_M:.0f}m'yi asamaz — taksi sabit irtifada bir yer manevrasidir."
+            )
+    elif payload.command_type == "TAKEOFF":
+        if payload.waypoints:
+            raise ValueError(
+                "Takeoff ara nokta desteklemez — start pist esigi, goal kalkis (liftoff) noktasidir."
+            )
+        distance_m = _haversine_distance_m(payload.start, payload.goal)
+        if distance_m < MIN_TAKEOFF_DISTANCE_M:
+            raise ValueError(
+                f"Kalkis mesafesi ({distance_m:.0f}m) asgari pist uzunlugundan "
+                f"({MIN_TAKEOFF_DISTANCE_M:.0f}m) kisa."
+            )
+    elif payload.command_type == "CLIMB":
+        points = _path_points(payload)
+        horizontal_m = sum(
+            _haversine_distance_m(points[i], points[i + 1]) for i in range(len(points) - 1)
+        )
+        altitude_delta_m = payload.goal.alt - payload.start.alt
+        if horizontal_m <= 0:
+            raise ValueError("Climb rotasi sifir olmayan bir yatay mesafe icermeli.")
+        required_gamma_deg = math.degrees(math.atan2(altitude_delta_m, horizontal_m))
+        if abs(required_gamma_deg) > CLIMB_MAX_GAMMA_DEG:
+            raise ValueError(
+                f"Bu Climb komutu {required_gamma_deg:.1f}° gerektirir, "
+                f"izin verilen azami tirmanis/alcalis acisi {CLIMB_MAX_GAMMA_DEG:.0f}°'dir "
+                f"— irtifa hedefini dusurun ya da yatay mesafeyi artirin."
+            )
     restricted_vertex_count = 0
     for feature in payload.restricted_areas or []:
         geometry = feature.get("geometry")

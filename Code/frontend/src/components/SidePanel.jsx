@@ -178,6 +178,9 @@ export default function SidePanel({
   targetTool = {},
   gcsTool = {},
   measureTool = {},
+  taxiTool = {},
+  takeoffTool = {},
+  climbTool = {},
   markerTool = {},
   expanderOpen = false,
   onToggleExpander = () => {},
@@ -241,6 +244,14 @@ export default function SidePanel({
     active: measureActive = false, toggleDraw: onToggleMeasure = () => {},
   } = measureTool;
   const { items: markers = [], remove: onRemoveMarker = () => {} } = markerTool;
+  // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
+  // useGroundPhaseTool.js), "Draw" flyoutunun bir parcasi olarak Route/Zone
+  // ile AYNI subtool desenini kullanir; drawingStore'da kalici bir "items"
+  // listeleri OLMADIGI icin (bkz. o hook'un dosya basi yorumu) buradan
+  // SADECE active/toggleDraw okunur.
+  const { active: taxiDrawActive = false, toggleDraw: onToggleTaxiDraw = () => {} } = taxiTool;
+  const { active: takeoffDrawActive = false, toggleDraw: onToggleTakeoffDraw = () => {} } = takeoffTool;
+  const { active: climbDrawActive = false, toggleDraw: onToggleClimbDraw = () => {} } = climbTool;
 
   // Zone/Route/Target/Measurement Details panels are a separate popup system
   // from this component's own openPopups (they're opened by clicking a
@@ -288,8 +299,10 @@ export default function SidePanel({
   // cancel, another tool's toggle, etc.), a still-open sub-mode row would show
   // a stale state (e.g. "Draw" sub-modes visible while no draw tool is active).
   useEffect(() => {
-    if (!zoneDrawActive && !routeDrawActive && !measureActive) setOpenFlyout(null);
-  }, [zoneDrawActive, routeDrawActive, measureActive]);
+    if (!zoneDrawActive && !routeDrawActive && !measureActive && !taxiDrawActive && !takeoffDrawActive && !climbDrawActive) {
+      setOpenFlyout(null);
+    }
+  }, [zoneDrawActive, routeDrawActive, measureActive, taxiDrawActive, takeoffDrawActive, climbDrawActive]);
 
   useEffect(() => {
     if (!collapsed) setCollapsedFlyoutTop(null);
@@ -365,6 +378,9 @@ export default function SidePanel({
   const handleZoneSubClick    = () => { setOpenFlyout(null); onToggleZoneDraw(ZONE_KIND.RESTRICTED); };
   const handleStartZoneSubClick = () => { setOpenFlyout(null); onToggleZoneDraw(ZONE_KIND.GROUND_START); };
   const handleRouteSubClick   = () => { setOpenFlyout(null); onToggleRouteDraw(); };
+  const handleTaxiSubClick    = () => { setOpenFlyout(null); onToggleTaxiDraw(); };
+  const handleTakeoffSubClick = () => { setOpenFlyout(null); onToggleTakeoffDraw(); };
+  const handleClimbSubClick   = () => { setOpenFlyout(null); onToggleClimbDraw(); };
 
   // Opening a popup keeps any PINNED popups around and drops the rest — pin
   // is the escape hatch for "let me compare two of these side by side".
@@ -559,7 +575,7 @@ export default function SidePanel({
         </button>
         <button
           ref={drawButtonRef}
-          className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")}
+          className={btnCls((zoneDrawActive || routeDrawActive || taxiDrawActive || takeoffDrawActive || climbDrawActive) ? "active" : "")}
           data-tool={zoneDrawActive ? "zone" : "route"}
           onClick={handleDrawMainClick}
           title="Draw"
@@ -583,6 +599,30 @@ export default function SidePanel({
               title={selCount === 0 ? "Draw route (saved even without a selection, assign it later)" : "Draw Custom Route"}
             >
               <Icon name="route" size={12}/><SubLabel>Custom Route</SubLabel>
+            </button>
+            <button
+              className={subBtnCls(taxiDrawActive)}
+              data-tool="taxi"
+              onClick={handleTaxiSubClick}
+              title={selCount === 0 ? "Draw taxi path (select aircraft first to dispatch)" : "Draw Taxi Path"}
+            >
+              <Icon name="route" size={12}/><SubLabel>Taxi</SubLabel>
+            </button>
+            <button
+              className={subBtnCls(takeoffDrawActive)}
+              data-tool="takeoff"
+              onClick={handleTakeoffSubClick}
+              title={selCount === 0 ? "Draw takeoff run: runway threshold, then liftoff point (select aircraft first to dispatch)" : "Draw Takeoff Run"}
+            >
+              <Icon name="route" size={12}/><SubLabel>Takeoff</SubLabel>
+            </button>
+            <button
+              className={subBtnCls(climbDrawActive)}
+              data-tool="climb"
+              onClick={handleClimbSubClick}
+              title={selCount === 0 ? "Draw climb path (select aircraft first to dispatch)" : "Draw Climb Path"}
+            >
+              <Icon name="chart" size={12}/><SubLabel>Climb</SubLabel>
             </button>
           </div>
         )}
@@ -948,6 +988,33 @@ export default function SidePanel({
               aria-label="Draw Custom Route"
             >
               <Icon name="route" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${taxiDrawActive ? "active" : ""}`.trim()}
+              data-tool="taxi"
+              onClick={handleTaxiSubClick}
+              title="Draw Taxi Path"
+              aria-label="Draw Taxi Path"
+            >
+              <Icon name="route" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${takeoffDrawActive ? "active" : ""}`.trim()}
+              data-tool="takeoff"
+              onClick={handleTakeoffSubClick}
+              title="Draw Takeoff Run"
+              aria-label="Draw Takeoff Run"
+            >
+              <Icon name="route" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${climbDrawActive ? "active" : ""}`.trim()}
+              data-tool="climb"
+              onClick={handleClimbSubClick}
+              title="Draw Climb Path"
+              aria-label="Draw Climb Path"
+            >
+              <Icon name="chart" size={13}/>
             </button>
           </>
         )}

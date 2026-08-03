@@ -31,6 +31,13 @@ def plan(mission_id: str, payload: MissionPayload, csv_path: str, formation_enve
         "orbit_radius_m": payload.orbit_radius_m,
         "formation_envelope": formation_envelope,
         "mission_ceiling_msl": payload.mission_ceiling_msl,
+        # Taxi VE Takeoff (bkz. uav_adapter.py#_clamp_alt'in ground_hugging
+        # parametresi) — normal ucus icin var olan dikey emniyet payi/irtifa-
+        # katman atlaması bir yer manevrasina uygulanirsa ucak "taksi"/
+        # "kalkis" sirasinda yuzlerce/binlerce metre yukselir. command_type
+        # buraya SADECE bu ayrimi yapabilmek icin tasinir, baska hicbir
+        # planlama karari onu okumaz.
+        "command_type": payload.command_type,
         **{k: v for k, v in extra.items() if v is not None},
     }
     meta = plan_uav_mission_auto(mission_id, request, csv_path)

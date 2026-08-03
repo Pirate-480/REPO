@@ -27,7 +27,7 @@ import state
 from formation import formation_envelope
 from mavlink_codec import encode_route_packet, make_display_route_rows
 from models import MissionPayload
-from physics import CoordinatedUAVEngine, SwarmEngine
+from physics import TAXI_MAX_SPEED_MPS, CoordinatedUAVEngine, SwarmEngine
 from uav_adapter import UAVError
 from validation import validate_mission_payload
 
@@ -249,6 +249,11 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             takeoff_line_switch_m=meta.get("takeoff_line_switch_m"),
             terminal_line_switch_m=meta.get("terminal_line_switch_m"),
             max_altitude_m=payload.mission_ceiling_msl,
+            # Taxi (bkz. physics.py#TAXI_MAX_SPEED_MPS/SwarmEngine.__init__'in
+            # ground_speed_cap_mps yorumu) — SADECE command_type=="TAXI"
+            # icin filonun ucus hizi/donus siniri yer-tasima degerlerine
+            # cekilir; diger her komut icin None (davranis degismez).
+            ground_speed_cap_mps=TAXI_MAX_SPEED_MPS if payload.command_type == "TAXI" else None,
         )
         state.mission_statuses[mission_id] = "READY"
         state.mission_completed_at[mission_id] = time.time()

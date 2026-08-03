@@ -63,6 +63,47 @@ SIM_ALPHA_MAX = math.radians(14.0)  # stall-öncesi güvenlik kırpma sınırı
 # CoordinatedUAVEngine.glide_without_thrust).
 SIM_GLIDE_SPEED_MPS = 18.0
 SIM_GLIDE_ANGLE_DEG = 5.0
+# Immediate Dive (bkz. CoordinatedUAVEngine.begin_dive/_apply_dive,
+# SwarmEngine.begin_immediate_dive) — glide_without_thrust'in itkisiz/
+# sabit-5° arizasindan farkli olarak KOMUTLANABILIR, itkili, dik bir
+# alcalis. Alt sinir (20°) sigin acilarin bu komutu "Climb"in ~15°'lik
+# gamma_max'indan anlamli sekilde ayirt edilemez kilmasini engeller;
+# ust sinir (80°) neredeyse dikey bir dalisin ustunde hicbir fiziksel
+# gerekce yok, sadece guvenlik/anlamlilik tavani.
+MIN_DIVE_ANGLE_DEG = 20.0
+MAX_DIVE_ANGLE_DEG = 80.0
+# terminal_altitude_m verilmediginde kullanilan varsayilan inis miktari, ve
+# verildiginde zorunlu asgari inis miktari — HER ikisi de ucagin O ANKI
+# irtifasina GORECELIDIR, mutlak bir zemin/DEM tabanina degil (bkz.
+# begin_immediate_dive'in bunu aciklayan yorumu: ana surec canli bir
+# terrain sorgusu YAPAMAZ). route_xyz'in z-sutunu rotanin PLANLANAN UCUS
+# irtifasidir, zemin yuksekligi DEGILDIR — bu ikisini karistirmak (ilk
+# tasarim denemesinde oldugu gibi) duz bir rotada "zemine" HIC inemeyen
+# ya da irtifayi YUKARI sicratan bir varsayilan taban uretir.
+DIVE_DEFAULT_DESCENT_M = 300.0
+DIVE_MIN_DESCENT_M = 30.0
+# Leave Swarm (bkz. CoordinatedUAVEngine.begin_hold/_apply_hold,
+# SwarmEngine.leave_swarm) — ayrilan ucagin GUVENLI, tanimli bir
+# bekleme (holding pattern) donusune girdigi sabit yaricap/hiz. Mevcut
+# LOITER komutunun varsayilan yaricapina (frontend'in HOLD_RADIUS_M'i,
+# useBackendTelemetryEngine.js) yakin, ama BAGIMSIZ bir sabit — bu ikisi
+# ayni "guvenli bekleme" fikrini ayri kod yollarinda uygular.
+LEAVE_SWARM_HOLD_RADIUS_M = 200.0
+LEAVE_SWARM_HOLD_SPEED_MPS = 15.0
+# Taxi (bkz. SwarmEngine.__init__'in ground_speed_cap_mps parametresi) —
+# ucus hizindan (V_max=25) COK dusuk, gercekci bir yer tasima hizi. Donus
+# yaricapini da sikilastirmak icin roll_max ARTIRILIR (TAXI_ROLL_MAX_DEG >
+# normal 30°) — GERCEK bir yer araci direksiyon/burun tekeri geometrisi
+# DEGIL, mevcut koordineli-donus formulunu (R = V²/(g·tan(phi))) dusuk
+# hizda daha siki bir yaricap uretmesi icin KASITLI, belgeli bir yerine
+# gecen (stand-in) basitlestirme — bkz. docs/WEEK4_GAP_ANALYSIS.md'nin
+# "Reusable primitives" notu.
+TAXI_MAX_SPEED_MPS = 8.0
+TAXI_ROLL_MAX_DEG = 60.0
+# Takeoff (bkz. validation.py#validate_mission_payload) — gercek ucak tipi/
+# agirlik/ruzgar performans hesabi YERINE, "bu kalkis mesafesi fiziksel
+# olarak anlamsiz kisa mi" sorusuna cevap veren basit, sabit bir taban.
+MIN_TAKEOFF_DISTANCE_M = 150.0
 # motor_rpm modeli — alarms/rules.py#MotorFailureRule'un "is_flying && rpm==0"
 # koşulunu GERÇEK bir sinyalle besler: rpm itki gücüyle orantılı, arızada 0.
 SIM_MOTOR_RPM_IDLE = 1800.0
@@ -200,6 +241,25 @@ class CoordinatedUAVEngine:
         # fault_motor: itki kaybı — rota/slot takibi bırakılır, uçak
         # glide_without_thrust ile süzülerek alçalır, motor_rpm=0 olur
         # (MotorFailureRule'u gerçek sinyalle tetikler).
+        # --- Immediate Dive durumu (bkz. begin_dive/_apply_dive) ---
+        # fault_motor'dan (yukarida) BILEREK ayri: dive KOMUTLANIR (operator
+        # istegiyle baslar/biter), fault_motor ise bir ARIZA enjeksiyonudur —
+        # ikisi ayni tick'te teorik olarak cakisabilir, SwarmEngine.update()'in
+        # takipci dongusu dive_active'i fault_motor'dan ONCE kontrol eder.
+        self.dive_active = False
+        self.dive_angle_rad = 0.0
+        self.dive_terminal_z = 0.0
+
+        # --- Leave Swarm bekleme (hold) durumu (bkz. begin_hold/_apply_hold) ---
+        # dive_active gibi KOMUTLANIR (SwarmEngine.leave_swarm baslatir);
+        # active_uav_indices'in DISINDA kalan ama donmus DEGIL, sabit
+        # yaricapli bir daire ucan bir ucagi temsil eder.
+        self.hold_active = False
+        self.hold_center_x = 0.0
+        self.hold_center_y = 0.0
+        self.hold_radius_m = 0.0
+        self.hold_angle_rad = 0.0
+
         self.fault_motor = False
         # fault_gps: telemetriye SON SAĞLIKLI konum gönderilmeye devam eder
         # (gerçek GCS'in GPS kaybında gördüğü "donmuş fix" davranışı), uçuş
@@ -258,6 +318,129 @@ class CoordinatedUAVEngine:
         self.motor_rpm = 0.0
         self.fuel_rate_pct_s = 0.0
         self.battery = max(0.0, self.battery - BATTERY_DRAIN_PER_SECOND * dt)
+
+    def begin_dive(self, angle_deg: float, terminal_z: float) -> None:
+        """Bir Immediate Dive komutunu bu ucaga uygular (bkz.
+        SwarmEngine.begin_immediate_dive). Sonraki _apply_dive
+        cagrisindan itibaren normal rota/formasyon takibini —
+        gamma_max dahil — BILEREK bypass eden sabit acili bir alcalis
+        baslar; terminal_z'ye ulasilinca dive_active kendiliginden
+        False'a doner (bkz. _apply_dive)."""
+        self.dive_active = True
+        self.dive_angle_rad = math.radians(abs(angle_deg))
+        self.dive_terminal_z = float(terminal_z)
+
+    def _apply_dive(self, dt: float) -> None:
+        """Immediate Dive kinematigi — glide_without_thrust ile AYNI sekil
+        (sabit acili alcalis, motor/enerji modeli calismaya devam eder —
+        bu bir ariza degil, itkili bir manevra), farklari: (1) aci
+        komutlanabilir (SIM_GLIDE_ANGLE_DEG'e sabit degil), (2) hiz
+        V_max'a normal ivmelenme profiliyle yaklasir (SIM_GLIDE_SPEED_MPS
+        yerine), (3) sonsuza dek surmez — dive_terminal_z'ye ulasinca
+        biter ve ucak normal SwarmEngine.update() akisina (formasyon
+        takibi) geri doner."""
+        self.last_ok_update_ts = time.monotonic()
+        gamma = -self.dive_angle_rad
+        max_accel = 4.0
+        dv = self.V_max - self.speed
+        accel_step = max_accel * dt
+        if abs(dv) > accel_step:
+            self.speed += math.copysign(accel_step, dv)
+        else:
+            self.speed = self.V_max
+        v_xy = self.speed * math.cos(gamma)
+        vz = self.speed * math.sin(gamma)
+        self.x += v_xy * math.cos(self.yaw) * dt
+        self.y += v_xy * math.sin(self.yaw) * dt
+        self.z += vz * dt
+        self.vz_mps = vz
+        self.flight_path_angle = gamma
+        self.angle_of_attack = angle_of_attack_rad(self.speed, 0.0)
+        self.pitch = gamma + self.angle_of_attack
+        self.roll = 0.0
+        self.yaw_rate = 0.0
+        self.apply_energy_model(dt)
+        if self.z <= self.dive_terminal_z:
+            self.z = self.dive_terminal_z
+            self.vz_mps = 0.0
+            self.dive_active = False
+
+    def begin_hold(self, radius_m: float) -> None:
+        """Leave Swarm sonrasi bu ucagi KENDI o anki konumu/basi merkezli,
+        ona TEGET (ani "isinlanma" olmadan) sabit yaricapli bir bekleme
+        (holding pattern) dairesine sokar — bkz. SwarmEngine.leave_swarm.
+        Merkez, mevcut yawin SOLUNA (90°) radius_m kadar ofsetlenir; ucak
+        merkeze gore mevcut konumundaki acidan baslayarak donmeye baslar."""
+        self.hold_center_x = self.x + radius_m * math.cos(self.yaw + math.pi / 2)
+        self.hold_center_y = self.y + radius_m * math.sin(self.yaw + math.pi / 2)
+        self.hold_radius_m = radius_m
+        self.hold_angle_rad = math.atan2(self.y - self.hold_center_y, self.x - self.hold_center_x)
+        self.hold_active = True
+
+    def _apply_hold(self, dt: float) -> None:
+        """Leave Swarm bekleme kinematigi — sabit irtifa/yaricapli bir
+        donus. glide_without_thrust/_apply_dive ile AYNI ruhta: bu bir
+        ariza DEGIL, kasitli bir manevra, enerji modeli normal ucus gibi
+        calismaya devam eder. dive_active'ten farkli olarak KENDILIGINDEN
+        bitmez — daha ileri bir komut (ornegin gelecekteki Join Swarm)
+        gelene kadar surer."""
+        self.last_ok_update_ts = time.monotonic()
+        max_accel = 4.0
+        dv = LEAVE_SWARM_HOLD_SPEED_MPS - self.speed
+        accel_step = max_accel * dt
+        if abs(dv) > accel_step:
+            self.speed += math.copysign(accel_step, dv)
+        else:
+            self.speed = LEAVE_SWARM_HOLD_SPEED_MPS
+        omega = self.speed / max(self.hold_radius_m, 1.0)
+        self.hold_angle_rad += omega * dt
+        self.x = self.hold_center_x + self.hold_radius_m * math.cos(self.hold_angle_rad)
+        self.y = self.hold_center_y + self.hold_radius_m * math.sin(self.hold_angle_rad)
+        self.yaw = self.hold_angle_rad + math.pi / 2
+        self.yaw = math.atan2(math.sin(self.yaw), math.cos(self.yaw))
+        self.yaw_rate = omega
+        self.vz_mps = 0.0
+        self.flight_path_angle = 0.0
+        self.angle_of_attack = angle_of_attack_rad(self.speed, 0.0)
+        self.pitch = self.angle_of_attack
+        self.roll = 0.0
+        self.apply_energy_model(dt)
+
+    def predicted_dive_trajectory(self, angle_deg: float, terminal_z: float, geo_transformer,
+                                   step_seconds: float = 1.0, max_steps: int = 600) -> list[dict]:
+        """predicted_followed_route_rows ile AYNI save/restore deseni —
+        bu ucagin GERCEK begin_dive/_apply_dive kinematigini, canli
+        durumu BOZMADAN ileri sararak yetkili (backend-hesapli) bir
+        onizleme uretir. DivePredictionLayer.jsx'in istemci tarafi canli
+        tahmininden FARKLI olarak, GERCEKTEN uygulanacak fizigin ta
+        kendisidir — bkz. docs/MISSION_COMMAND_CONTRACT.md #7."""
+        saved = {
+            name: getattr(self, name)
+            for name in (
+                "x", "y", "z", "speed", "yaw", "vz_mps", "flight_path_angle",
+                "angle_of_attack", "pitch", "roll", "yaw_rate", "dive_active",
+                "dive_angle_rad", "dive_terminal_z", "fuel", "fuel_rate_pct_s",
+                "battery", "motor_rpm", "last_ok_update_ts",
+            )
+        }
+
+        def as_row():
+            lon, lat = geo_transformer.transform(float(self.x), float(self.y))
+            return {"latitude": float(lat), "longitude": float(lon), "altitude_msl": float(self.z)}
+
+        rows = []
+        try:
+            self.begin_dive(angle_deg, terminal_z)
+            rows.append(as_row())
+            for _ in range(max_steps):
+                self._apply_dive(step_seconds)
+                rows.append(as_row())
+                if not self.dive_active:
+                    break
+            return rows
+        finally:
+            for name, value in saved.items():
+                setattr(self, name, value)
 
     def _route_lookahead_target(self):
         """En yakin planli kesitten ileride, rota uzerinde bir hedef dondur.
@@ -508,6 +691,7 @@ class SwarmEngine:
         takeoff_line_switch_m: float | None = None,
         terminal_line_switch_m: float | None = None,
         max_altitude_m: float | None = None,
+        ground_speed_cap_mps: float | None = None,
     ):
         self.N = N
         self.d = d
@@ -539,7 +723,12 @@ class SwarmEngine:
             ]
             self.alarm_managers = [AlarmManager(rules=mission_rules) for _ in range(N)]
         else:
+            mission_rules = DEFAULT_RULES
             self.alarm_managers = [AlarmManager() for _ in range(N)]
+        # Join Swarm'ın absorb_aircraft'ı sonradan eklenen ucaklar icin AYNI
+        # kural setini (ozel mission_ceiling_msl DAHIL) yeniden kurabilsin
+        # diye saklanir — bkz. absorb_aircraft.
+        self._alarm_rules = mission_rules
         # SADECE lider (center_uav) döngüyü bilir — takipçiler kendi
         # .update()'lerini hiç çağırmaz (bkz. CoordinatedUAVEngine'in dosya
         # başı yorumu), o yüzden onlara orbit_loop_start_idx VERİLMEZ.
@@ -567,6 +756,20 @@ class SwarmEngine:
         # yarıçaplarında (100m'ye kadar) saniyeler içinde tam yakınsama için yeterli.
         for uav in self.uavs:
             uav.V_max = self.center_uav.V_max * 1.35
+        # Taxi (bkz. TAXI_MAX_SPEED_MPS/TAXI_ROLL_MAX_DEG'in dosya basi
+        # yorumu) — SADECE ground_speed_cap_mps verildiginde (command_type
+        # "TAXI" oldugunda, bkz. mission_tasks.py) TUM filonun (lider +
+        # takipçiler, %35 hiz payi DAHIL) V_max'i asagi cekilir ve donus
+        # siki hale getirilir. Diger her komut icin bu blok atlanir,
+        # normal ucus V_max/roll_max'i korunur.
+        if ground_speed_cap_mps is not None:
+            capped = min(self.center_uav.V_max, ground_speed_cap_mps)
+            roll_max = math.radians(TAXI_ROLL_MAX_DEG)
+            self.center_uav.V_max = capped
+            self.center_uav.roll_max = roll_max
+            for uav in self.uavs:
+                uav.V_max = min(uav.V_max, ground_speed_cap_mps)
+                uav.roll_max = roll_max
         self.geo_transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
 
         # Rüzgar — SADECE telemetri (bkz. mavlink_codec.py#encode_swarm_
@@ -661,6 +864,156 @@ class SwarmEngine:
         self.cruise_formation_name = formation_name
         self.takeoff_line_active = False
         self.set_formation(formation_name, indices, reposition=False)
+
+    def leave_swarm(self, aircraft_ids: list[int]) -> dict:
+        """Leave Swarm — verilen ucak(lar)i active_uav_indices'ten cikarir
+        (reform_remaining ile AYNI temel set_formation cagrisi) AMA
+        reform_remaining'in "donmus kal, tasima cagiranin sorumlulugunda"
+        davranisindan BILEREK farkli: ayrilan HER ucak begin_hold ile
+        GERCEK, guvenli bir bekleme (holding pattern) donusune sokulur —
+        bkz. docs/WEEK4_GAP_ANALYSIS.md'nin bu farki isteyen notu.
+
+        reform_remaining'ten farkli olarak KALAN formasyonun adi/tam
+        listesi operator tarafindan yeniden belirtilmez — mevcut
+        cruise_formation_name korunur, kalanlar (active_uav_indices MINUS
+        aircraft_ids) otomatik hesaplanir; "N ucak ayrilsin" komutu icin
+        kalan roster'i yeniden yazmaya gerek yok."""
+        indices = [int(aircraft_id) - 1 for aircraft_id in aircraft_ids]
+        for aircraft_id, idx in zip(aircraft_ids, indices):
+            if idx < 0 or idx >= self.N:
+                raise ValueError(f"aircraft id {aircraft_id} is not part of this mission.")
+        not_flying = [
+            aircraft_id for aircraft_id, idx in zip(aircraft_ids, indices)
+            if self.uavs[idx].status != "FLYING"
+        ]
+        if not_flying:
+            raise ValueError(f"aircraft {not_flying} must be flying to leave the swarm.")
+        departing = set(indices)
+        remaining = [i for i in self.active_uav_indices if i not in departing]
+        if not remaining:
+            raise ValueError("At least one aircraft must remain in the swarm.")
+
+        self.takeoff_line_active = False
+        self.set_formation(self.cruise_formation_name, remaining, reposition=False)
+
+        hold_centers = {}
+        for aircraft_id, idx in zip(aircraft_ids, indices):
+            uav = self.uavs[idx]
+            uav.begin_hold(LEAVE_SWARM_HOLD_RADIUS_M)
+            lon, lat = self.geo_transformer.transform(uav.hold_center_x, uav.hold_center_y)
+            hold_centers[aircraft_id] = {
+                "latitude": float(lat), "longitude": float(lon), "radius_m": LEAVE_SWARM_HOLD_RADIUS_M,
+            }
+        return {"remaining_aircraft_ids": [i + 1 for i in remaining], "hold_centers": hold_centers}
+
+    def absorb_aircraft(self, incoming: list[dict], formation_name: str | None = None) -> list[int]:
+        """Join Swarm — baska bir SwarmEngine'den (source mission) GERCEKTEN
+        ayrilan ucak(lar)i bu SwarmEngine'e (target mission) KATAR: self.uavs/
+        self.N BUYUR — bu backend'deki SABIT-N mimarisinin (bkz. state.py'nin
+        "kalici swarm kimligi YOK" notu) TEK istisnasi, ozellikle bu komut
+        icin eklendi (bkz. docs/MISSION_COMMAND_CONTRACT.md#Join-Swarm).
+
+        `incoming` HER girdisi bu mission'in KENDI UTM izdusumune ONCEDEN
+        cevrilmis {x,y,z,yaw,speed,battery,fuel} sozlugu tasir — CRS
+        donusumu KASITLI olarak burada degil, routes.py#api_join_swarm'da
+        yapilir (iki mission FARKLI bolgelerde/CRS'lerde planlanmis
+        olabilir; bu metod tek bir CRS ile calisan diger her SwarmEngine
+        metodu gibi "leaf" kalir). GERCEK sureklilik icin (isinlanma YOK):
+        yeni ucak KENDI mevcut konum/hiz/basiyla baslar, sonraki tick'lerde
+        normal _fly_towards ile YENI formasyon slotuna yumusakca toplanir —
+        reform_remaining'in reposition=False ile AYNI yakinsama davranisi.
+
+        Donus: yeni katilan ucaklarin bu mission'daki 1-tabanli sysid'leri.
+        """
+        if not incoming:
+            raise ValueError("En az bir ucak katilmali.")
+        target_formation = formation_name or self.cruise_formation_name
+        if target_formation not in FORMATIONS:
+            allowed = ", ".join(sorted(FORMATIONS))
+            raise ValueError(f"Gecersiz formasyon: {target_formation}. Izin verilenler: {allowed}")
+
+        new_indices = []
+        shared_route = (self.center_uav.route_xyz, self.center_uav.remaining_xy_m)
+        for entry in incoming:
+            uav = CoordinatedUAVEngine("", shared_route=shared_route)
+            uav.x, uav.y, uav.z = entry["x"], entry["y"], entry["z"]
+            uav.yaw = entry["yaw"]
+            uav.speed = entry["speed"]
+            uav.battery = entry.get("battery", 100.0)
+            uav.fuel = entry.get("fuel", 100.0)
+            uav.status = "FLYING"
+            uav.V_max = self.center_uav.V_max * 1.35
+            new_indices.append(len(self.uavs))
+            self.uavs.append(uav)
+            self.alarm_managers.append(AlarmManager(rules=self._alarm_rules))
+            self.N += 1
+
+        self.cruise_formation_name = target_formation
+        self.takeoff_line_active = False
+        self.set_formation(target_formation, [*self.active_uav_indices, *new_indices], reposition=False)
+        return [i + 1 for i in new_indices]
+
+    def begin_immediate_dive(self, aircraft_ids: list[int], angle_deg: float,
+                              terminal_altitude_m: float | None) -> dict:
+        """Immediate Dive — reform_remaining ile AYNI mission-ici 1-tabanli
+        aircraft_ids konvansiyonu, ama formasyonu/active_uav_indices'i
+        DEGISTIRMEZ: dalan ucak(lar) sadece bu tick'ten itibaren
+        SwarmEngine.update()'in takipci dongusunde _fly_towards yerine
+        kendi _apply_dive kinematigini kullanir, suru cozulmez — dalis
+        terminal_altitude_m'e ulasinca dive_active kendiliginden False'a
+        doner ve ucak otomatik olarak formasyon takibine geri katilir.
+
+        terminal_altitude_m HER ucak icin O ANKI irtifasina GORECELI
+        yorumlanir (mutlak bir zemin tabanina degil — ana surec canli bir
+        terrain servisi TUTMAZ, uav_adapter._service SADECE worker
+        sureclerinde kurulur, bkz. o modulun dosya basi yorumu, bu yuzden
+        /plan/dive senkron bir DEM sorgusu YAPAMAZ). Verilmezse HER ucak
+        KENDI o anki irtifasindan DIVE_DEFAULT_DESCENT_M kadar asagisini
+        hedefler; verilirse HER ucagin kendi irtifasindan en az
+        DIVE_MIN_DESCENT_M asagida olmasi ZORUNLUDUR (aksi halde "dalis"
+        fiilen bir tirmanis/sicrama olurdu — reddedilir). Degerin
+        GERCEKTEN terrain-guvenli olmasi operator/frontend'in
+        sorumlulugundadir (bkz. models.py#GeoPoint'in ayni ruhtaki AGL/MSL
+        yorumu, ve docs/WEEK4_GAP_ANALYSIS.md'nin bu sinirlamayi izleyen notu).
+        """
+        if not (MIN_DIVE_ANGLE_DEG <= angle_deg <= MAX_DIVE_ANGLE_DEG):
+            raise ValueError(
+                f"dive_angle_deg must be between {MIN_DIVE_ANGLE_DEG} and {MAX_DIVE_ANGLE_DEG} degrees."
+            )
+        indices = [int(aircraft_id) - 1 for aircraft_id in aircraft_ids]
+        for aircraft_id, idx in zip(aircraft_ids, indices):
+            if idx < 0 or idx >= self.N:
+                raise ValueError(f"aircraft id {aircraft_id} is not part of this mission.")
+        not_flying = [
+            aircraft_id for aircraft_id, idx in zip(aircraft_ids, indices)
+            if self.uavs[idx].status != "FLYING"
+        ]
+        if not_flying:
+            raise ValueError(
+                f"aircraft {not_flying} must be flying to receive an Immediate Dive command."
+            )
+
+        terminal_by_aircraft: dict[int, float] = {}
+        for aircraft_id, idx in zip(aircraft_ids, indices):
+            uav = self.uavs[idx]
+            if terminal_altitude_m is None:
+                terminal_z = max(0.0, uav.z - DIVE_DEFAULT_DESCENT_M)
+            else:
+                terminal_z = float(terminal_altitude_m)
+                if terminal_z > uav.z - DIVE_MIN_DESCENT_M:
+                    raise ValueError(
+                        f"terminal_altitude_m must be at least {DIVE_MIN_DESCENT_M:.0f}m below "
+                        f"aircraft {aircraft_id}'s current altitude ({uav.z:.0f}m)."
+                    )
+            terminal_by_aircraft[aircraft_id] = terminal_z
+
+        trajectories = {}
+        for aircraft_id, idx in zip(aircraft_ids, indices):
+            uav = self.uavs[idx]
+            terminal_z = terminal_by_aircraft[aircraft_id]
+            trajectories[aircraft_id] = uav.predicted_dive_trajectory(angle_deg, terminal_z, self.geo_transformer)
+            uav.begin_dive(angle_deg, terminal_z)
+        return {"terminal_altitude_m": terminal_by_aircraft, "trajectories": trajectories}
 
     def start_flight(self):
         self.center_uav.status = "FLYING"
@@ -772,10 +1125,16 @@ class SwarmEngine:
             # (bu tick'te "donmasına") yol açardı. Artık sadece o TEK uçak
             # etkileniyor, aynı sürüdeki diğerleri (lider dahil) sorunsuz devam ediyor.
             try:
-                # Motor arızası enjekte edilmiş takipçi slot takibini bırakır,
-                # itkisiz süzülüşe geçer (bkz. glide_without_thrust) — sürünün
-                # geri kalanı formasyonda devam eder.
-                if self.uavs[i].fault_motor:
+                # Immediate Dive komutu alan ucak slot takibini BILEREK
+                # birakir (bkz. begin_immediate_dive/_apply_dive) — dive_active
+                # fault_motor'dan ONCE kontrol edilir, cunku dive KOMUTLANMIS
+                # bir manevradir, ariza degil (ikisi teorik olarak cakisirsa
+                # dive onceligi kazanir). Motor arızası enjekte edilmiş
+                # takipçi slot takibini bırakır, itkisiz süzülüşe geçer (bkz.
+                # glide_without_thrust) — sürünün geri kalanı formasyonda devam eder.
+                if self.uavs[i].dive_active:
+                    self.uavs[i]._apply_dive(dt)
+                elif self.uavs[i].fault_motor:
                     self.uavs[i].glide_without_thrust(dt)
                 else:
                     self._fly_towards(self.uavs[i], target_x, target_y, target_z, dt, ff_vx, ff_vy)
@@ -795,6 +1154,28 @@ class SwarmEngine:
                 # görebilmesi için (bkz. _evaluate_alarms/telemetry adapter).
                 self.uavs[i].status = "ERROR"
 
+        # Leave Swarm ile ayrilmis (active_uav_indices'in DISINDA kalan)
+        # ucaklar formasyon dongusunun DISINDA, AYRI bir gecisle
+        # guncellenir — donmus kalmamalari icin (bkz. begin_hold/_apply_hold).
+        # active_uav_indices'e BAKMAKSIZIN hold_active olan HER ucagi tarar,
+        # cunku bu ucaklar tanim geregi o listede DEGILDIR.
+        for uav in self.uavs:
+            if not uav.hold_active:
+                continue
+            try:
+                uav._apply_hold(dt)
+            except Exception as error:
+                log_event(
+                    "ERROR",
+                    "simulation",
+                    "aircraft_update.failed",
+                    "Holding aircraft update failed; only this aircraft was stopped.",
+                    aircraft_role="holding",
+                    simulation_dt_seconds=dt,
+                    error=error,
+                )
+                uav.status = "ERROR"
+
         # Bu tick'te güncellenmiş TÜM uçakların telemetrisi üzerinden önce
         # uçaklar arası ayrışma mesafelerini, sonra alarm kurallarını
         # değerlendir — bkz. dosya başı "alarms" paket yorumu.
@@ -802,12 +1183,20 @@ class SwarmEngine:
         self._evaluate_alarms()
 
     def _update_separation(self):
-        """Her aktif uçak için en yakın DİĞER uçağa 3B mesafeyi hesapla —
-        SeparationBreachRule'un girdisi. Tek uçak/uçmayan uçak için None
-        bırakılır (kural atlar); N≤50 için O(N²) kaba kuvvet 50 Hz'de ucuz."""
+        """Her ucan (status=="FLYING") ucak icin en yakin DIGER ucana 3B
+        mesafeyi hesapla — SeparationBreachRule'un girdisi. Tek
+        uçak/uçmayan uçak için None bırakılır (kural atlar); N≤50 için
+        O(N²) kaba kuvvet 50 Hz'de ucuz.
+
+        active_uav_indices YERINE TÜM filo (range(self.N)) taranir —
+        Leave Swarm ile ayrilan bir ucak formasyon takibinden cikar ama
+        FIZIKSEL olarak HALA havada bir yerde ucmaya (bkz. begin_hold)
+        devam eder; sadece active formasyon uyeleri arasinda bakmak onu
+        (ve reform_remaining'in dondurdugu, hala status=="FLYING" sayilan
+        ayrilmis ucaklari) ayrisma kontrolunun tamamen disinda birakirdi."""
         for uav in self.uavs:
             uav.separation_min_m = None
-        flying = [i for i in self.active_uav_indices if self.uavs[i].status == "FLYING"]
+        flying = [i for i in range(self.N) if self.uavs[i].status == "FLYING"]
         if len(flying) < 2:
             return
         pts = np.array([[self.uavs[i].x, self.uavs[i].y, self.uavs[i].z] for i in flying])

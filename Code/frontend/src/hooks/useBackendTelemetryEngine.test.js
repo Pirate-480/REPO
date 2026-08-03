@@ -75,8 +75,14 @@ function jsonResponse(body, ok = true, status = ok ? 200 : 400) {
 // mission_id is listed in `failing`), GET /alarms/{id}, GET
 // /plan/telemetry-extra/{id}, GET /plan/path-bytes/{id} (fire-and-forget,
 // always 404 here — route polyline drawing isn't exercised by these tests).
-function makeFetchMock({ failing = new Set(), alarmsById = {}, telemetryExtraById = {} } = {}) {
+function makeFetchMock({
+  failing = new Set(), alarmsById = {}, telemetryExtraById = {},
+  diveResponder = null, leaveResponder = null, joinResponder = null,
+} = {}) {
   const plannedPayloads = [];
+  const divePayloads = [];
+  const leavePayloads = [];
+  const joinPayloads = [];
   let missionCounter = 0;
   const fetchMock = vi.fn((url, options) => {
     const method = options?.method ?? "GET";
@@ -93,6 +99,49 @@ function makeFetchMock({ failing = new Set(), alarmsById = {}, telemetryExtraByI
       if (failing.has(missionId)) return jsonResponse({ mission_id: missionId, status: "FAILED: no route found" });
       return jsonResponse({ mission_id: missionId, status: "READY" });
     }
+    const diveMatch = url.match(/\/plan\/dive\/([^/]+)$/);
+    if (diveMatch && method === "POST") {
+      const missionId = diveMatch[1];
+      const payload = JSON.parse(options.body);
+      divePayloads.push({ missionId, payload });
+      if (diveResponder) return diveResponder(missionId, payload);
+      const terminalAltitudeM = Object.fromEntries(payload.aircraft_ids.map(id => [id, 700]));
+      const trajectories = Object.fromEntries(payload.aircraft_ids.map(id => [
+        id, [{ latitude: 41.0, longitude: 29.0, altitude_msl: 1000 }, { latitude: 41.0, longitude: 29.0, altitude_msl: 700 }],
+      ]));
+      return jsonResponse({
+        mission_id: missionId, aircraft_ids: payload.aircraft_ids,
+        dive_angle_deg: payload.dive_angle_deg, terminal_altitude_m: terminalAltitudeM, trajectories,
+      });
+    }
+    const leaveMatch = url.match(/\/plan\/leave\/([^/]+)$/);
+    if (leaveMatch && method === "POST") {
+      const missionId = leaveMatch[1];
+      const payload = JSON.parse(options.body);
+      leavePayloads.push({ missionId, payload });
+      if (leaveResponder) return leaveResponder(missionId, payload);
+      const holdCenters = Object.fromEntries(payload.aircraft_ids.map(id => [
+        id, { latitude: 41.0, longitude: 29.0, radius_m: 200 },
+      ]));
+      return jsonResponse({
+        mission_id: missionId, aircraft_ids: payload.aircraft_ids,
+        remaining_aircraft_ids: [], hold_centers: holdCenters,
+      });
+    }
+    const joinMatch = url.match(/\/plan\/join\/([^/]+)$/);
+    if (joinMatch && method === "POST") {
+      const missionId = joinMatch[1];
+      const payload = JSON.parse(options.body);
+      joinPayloads.push({ missionId, payload });
+      if (joinResponder) return joinResponder(missionId, payload);
+      // Stand-in "next sysid" — real target N isn't tracked by this fixture,
+      // tests that care about the exact value pass their own joinResponder.
+      const newSysids = payload.aircraft_ids.map((_, i) => 100 + i);
+      return jsonResponse({
+        mission_id: missionId, source_mission_id: payload.source_mission_id,
+        aircraft_ids: newSysids, formation: "V",
+      });
+    }
     const alarmsMatch = url.match(/\/alarms\/([^/]+)$/);
     if (alarmsMatch) return jsonResponse({ alarms: alarmsById[alarmsMatch[1]] ?? [] });
     const extraMatch = url.match(/\/plan\/telemetry-extra\/([^/]+)$/);
@@ -100,7 +149,7 @@ function makeFetchMock({ failing = new Set(), alarmsById = {}, telemetryExtraByI
     if (url.match(/\/plan\/path-bytes\//)) return jsonResponse({}, false, 404);
     return jsonResponse({}, false, 404);
   });
-  return { fetchMock, plannedPayloads };
+  return { fetchMock, plannedPayloads, divePayloads, leavePayloads, joinPayloads };
 }
 
 describe("useBackendTelemetryEngine", () => {
@@ -684,5 +733,424 @@ describe("useBackendTelemetryEngine", () => {
     expect(holdPayload.orbit_center.alt_reference).toBe("MSL");
     expect(holdPayload.orbit_center.lat).toBeCloseTo(40.95, 5);
     expect(holdPayload.orbit_center.lon).toBeCloseTo(28.95, 5);
+  });
+
+  it("sendImmediateDive posts mission-local sysids and maps the response back to frontend aircraft ids", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock, divePayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "V");
+    });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      ws.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 2),
+      ]) });
+    });
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendImmediateDive(new Set([1, 2]), 45, null);
+    });
+
+    expect(response.ok).toBe(true);
+    // originalAircraft order (selection order) assigns mission-local sysids
+    // 1..N — see dispatchToBackend's "remainingSysids" comment this mirrors.
+    expect(divePayloads).toHaveLength(1);
+    expect(divePayloads[0].payload).toEqual({ aircraft_ids: [1, 2], dive_angle_deg: 45, terminal_altitude_m: null });
+    expect([...response.terminalAltitudeMByAircraft.entries()]).toEqual([[1, 700], [2, 700]]);
+    expect(response.trajectoriesByAircraft.get(1)).toEqual([
+      { latitude: 41.0, longitude: 29.0, altitude_msl: 1000 },
+      { latitude: 41.0, longitude: 29.0, altitude_msl: 700 },
+    ]);
+  });
+
+  it("sendImmediateDive only targets the selected subset of a multi-aircraft mission, not the whole roster", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock, divePayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "V");
+    });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      ws.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 2),
+      ]) });
+    });
+
+    // Only aircraft #2 is selected, even though the mission has both —
+    // resolveSelectionMission's aircraftIds is the WHOLE mission roster
+    // (correct for sendHold/getMissionRouteForEdit's mission-wide scope),
+    // so sendImmediateDive must filter by the caller's actual selectedIds,
+    // not that mission-wide set.
+    let response;
+    await act(async () => {
+      response = await result.current.sendImmediateDive(new Set([2]), 45, null);
+    });
+
+    expect(response.ok).toBe(true);
+    expect(divePayloads[0].payload.aircraft_ids).toEqual([2]);
+  });
+
+  it("sendImmediateDive rejects a selection spanning two different missions", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE"); });
+    const wsA = FakeWebSocket.instances.at(-1);
+    act(() => { wsA.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1) }); });
+
+    await act(async () => { await result.current.sendToTarget([42.0, 30.0], new Set([2]), "NONE"); });
+    const wsB = FakeWebSocket.instances.at(-1);
+    act(() => { wsB.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 420000000 }), 2) }); });
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendImmediateDive(new Set([1, 2]), 45, null);
+    });
+
+    expect(response.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/plan/dive/"), expect.anything());
+  });
+
+  it("sendImmediateDive surfaces a backend rejection (e.g. invalid angle) as an alert", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock({
+      diveResponder: () => jsonResponse({ detail: "dive_angle_deg must be between 20.0 and 80.0 degrees." }, false),
+    });
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE"); });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => { ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1) }); });
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendImmediateDive(new Set([1]), 5, null);
+    });
+
+    expect(response.ok).toBe(false);
+    expect(response.error).toContain("dive_angle_deg must be between 20.0 and 80.0 degrees.");
+    expect(result.current.alertLogRef.current.at(-1).msg).toContain("Immediate Dive failed");
+  });
+
+  it("sendLeaveSwarm posts mission-local sysids and maps hold centers back to frontend aircraft ids", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock, leavePayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "V");
+    });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      ws.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 2),
+      ]) });
+    });
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendLeaveSwarm(new Set([2]));
+    });
+
+    expect(response.ok).toBe(true);
+    expect(leavePayloads).toHaveLength(1);
+    expect(leavePayloads[0].payload).toEqual({ aircraft_ids: [2] });
+    expect(response.holdCentersByAircraft.get(2)).toEqual({ latitude: 41.0, longitude: 29.0, radius_m: 200 });
+  });
+
+  it("sendLeaveSwarm surfaces a backend rejection as an alert", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock({
+      leaveResponder: () => jsonResponse({ detail: "At least one aircraft must remain in the swarm." }, false),
+    });
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE"); });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => { ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1) }); });
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendLeaveSwarm(new Set([1]));
+    });
+
+    expect(response.ok).toBe(false);
+    expect(response.error).toContain("At least one aircraft must remain in the swarm.");
+    expect(result.current.alertLogRef.current.at(-1).msg).toContain("Leave Swarm failed");
+  });
+
+  it("sendTaxi dispatches with command_type TAXI, the DRAWN start as mission start, and NO phantom waypoint", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.5, 28.5] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    let response;
+    await act(async () => {
+      // Aircraft's configured position (40.5, 28.5) is deliberately far from
+      // the drawn path — proves `start` comes from the DRAWN first point,
+      // not the aircraft's own position (the bug: start used to always be
+      // leader.startPosition regardless of what was drawn).
+      response = await result.current.sendTaxi([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
+    });
+
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].command_type).toBe("TAXI");
+    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].goal).toEqual({ lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" });
+    // A 2-point taxi draw is start->goal directly — no phantom waypoint
+    // (this is what the "Takeoff does not support waypoints" bug looked
+    // like for Taxi too, before startPositionOverride excluded points[0]
+    // from the waypoints computation).
+    expect(plannedPayloads[0].waypoints).toBeNull();
+  });
+
+  it("sendTaxi keeps only the MIDDLE drawn points as waypoints, excluding the drawn start", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    await act(async () => {
+      await result.current.sendTaxi(
+        [[40.9, 28.8], [40.9005, 28.8005], [40.901, 28.801]], new Set([1]), "NONE",
+      );
+    });
+
+    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].waypoints).toEqual([{ lat: 40.9005, lon: 28.8005, alt: 0, alt_reference: "AGL" }]);
+    expect(plannedPayloads[0].goal).toEqual({ lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" });
+  });
+
+  it("sendTaxi uses a tight checkpoint capture radius, overriding the flight-route-scale default", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    await act(async () => {
+      // Simulates MapWindow.jsx always passing a fully-populated
+      // missionConstraints object with the GLOBAL 250m default already set
+      // — sendTaxi must still end up sending a tight radius, not 250.
+      await result.current.sendTaxi(
+        [[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE",
+        { checkpointMode: "PASS_THROUGH", checkpointCaptureRadiusM: 250, missionCeilingMsl: null },
+      );
+    });
+
+    expect(plannedPayloads[0].checkpoint_capture_radius_m).toBe(8);
+  });
+
+  it("sendTaxi rejects a path with fewer than two points", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    const response = await result.current.sendTaxi([[40.9, 28.8]], new Set([1]), "NONE");
+    expect(response.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sendTakeoff dispatches with command_type TAKEOFF and rejects anything but exactly two points", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    const tooFew = await result.current.sendTakeoff([[40.9, 28.8]], new Set([1]), "NONE");
+    expect(tooFew.ok).toBe(false);
+    const tooMany = await result.current.sendTakeoff([[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([1]), "NONE");
+    expect(tooMany.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendTakeoff([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
+    });
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].command_type).toBe("TAKEOFF");
+  });
+
+  it("sendTakeoff sends start=runway threshold, goal=liftoff point, and NO waypoints — regression test for the 'ara nokta desteklemez' bug", async () => {
+    // Aircraft's configured position is deliberately far from the drawn
+    // takeoff line — before the startPositionOverride fix, `start` was
+    // always leader.startPosition (this position), and the drawn threshold
+    // point became a phantom 1-element `waypoints` array, which
+    // kinematik/validation.py's Takeoff check unconditionally rejects.
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendTakeoff([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
+    });
+
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].goal).toEqual({ lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].waypoints).toBeNull();
+  });
+
+  it("sendClimb dispatches with command_type CLIMB, the drawn start as mission start, and an absolute MSL goal altitude override", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendClimb([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE", 400);
+    });
+
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].command_type).toBe("CLIMB");
+    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].goal).toEqual({ lat: 40.901, lon: 28.801, alt: 400, alt_reference: "MSL" });
+    expect(plannedPayloads[0].waypoints).toBeNull();
+  });
+
+  it("sendClimb rejects a missing target altitude", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    const response = await result.current.sendClimb([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE", null);
+    expect(response.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
+  it("sendJoinSwarm posts source_mission_id + source-local sysids to the target mission the picked aircraft belongs to", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+      makeAircraftEntity("aircraft-c", { systemId: 3, position: [41.0, 29.0] }),
+    ]);
+    const { fetchMock, joinPayloads } = makeFetchMock({
+      joinResponder: (missionId, payload) => jsonResponse({
+        mission_id: missionId, source_mission_id: payload.source_mission_id, aircraft_ids: [2], formation: "V",
+      }),
+    });
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    // Source mission (mission-1): aircraft 1 and 2.
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "V"); });
+    const sourceWs = FakeWebSocket.instances.at(-1);
+    act(() => { sourceWs.onmessage({ data: Buffer.concat([
+      encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1),
+      encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 2),
+    ]) }); });
+
+    // Target mission (mission-2): aircraft 3, already flying.
+    await act(async () => { await result.current.sendToTarget([42.0, 30.0], new Set([3]), "NONE"); });
+    const targetWs = FakeWebSocket.instances.at(-1);
+    act(() => { targetWs.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 420000000 }), 1) }); });
+
+    let response;
+    await act(async () => {
+      // Aircraft 2 (source-local sysid 2) joins whichever swarm aircraft 3 is in.
+      response = await result.current.sendJoinSwarm(new Set([2]), 3);
+    });
+
+    expect(response.ok).toBe(true);
+    expect(response.missionId).toBe("mission-2");
+    expect(joinPayloads).toHaveLength(1);
+    expect(joinPayloads[0].missionId).toBe("mission-2");
+    expect(joinPayloads[0].payload).toEqual({ source_mission_id: "mission-1", aircraft_ids: [2] });
+
+    // The target mission's NEXT telemetry frame (now including the backend's
+    // new sysid 2 for the joined aircraft) must resolve back to frontend
+    // aircraft id 2 — proving the sysidToAircraftId cache was actually
+    // invalidated/rebuilt, not stuck with the pre-join, single-aircraft map.
+    act(() => {
+      targetWs.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 420000000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 421000000 }), 2),
+      ]) });
+    });
+    const joined = result.current.acRef.current.find(ac => ac.id === 2);
+    expect(joined).toBeTruthy();
+    expect(joined.currentCoords[0]).toBeCloseTo(42.1, 1);
+  });
+
+  it("sendJoinSwarm rejects picking a target aircraft already in the selection's own mission", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "V"); });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => { ws.onmessage({ data: Buffer.concat([
+      encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1),
+      encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 2),
+    ]) }); });
+
+    const response = await result.current.sendJoinSwarm(new Set([1]), 2);
+    expect(response.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/plan/join/"), expect.anything());
+  });
+
+  it("sendJoinSwarm rejects an unresolvable target aircraft", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE"); });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => { ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1) }); });
+
+    const response = await result.current.sendJoinSwarm(new Set([1]), 999);
+    expect(response.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/plan/join/"), expect.anything());
   });
 });

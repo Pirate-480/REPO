@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MavLinkProtocolV2 } from "node-mavlink";
 import { common } from "mavlink-mappings";
-import { planMission, pollMissionStatus, waitForMissionReady, createMissionSocket } from "./backendMissionClient.js";
+import { planMission, pollMissionStatus, waitForMissionReady, createMissionSocket, diveMission, leaveSwarmMission } from "./backendMissionClient.js";
 
 const { GlobalPositionInt } = common;
 
@@ -58,6 +58,79 @@ describe("planMission", () => {
   it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
     await expect(planMission({}, API)).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("diveMission", () => {
+  let originalFetch;
+  beforeEach(() => { originalFetch = global.fetch; });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it("başarılı yanıtta backend'in gövdesini döner ve doğru URL/gövdeyle POST atar", async () => {
+    const responseBody = {
+      mission_id: "m1",
+      aircraft_ids: [1, 2],
+      dive_angle_deg: 45,
+      terminal_altitude_m: { 1: 700, 2: 705 },
+      trajectories: { 1: [], 2: [] },
+    };
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse(responseBody));
+    const payload = { aircraft_ids: [1, 2], dive_angle_deg: 45, terminal_altitude_m: null };
+
+    const result = await diveMission("m1", payload, API);
+
+    expect(result).toEqual(responseBody);
+    expect(global.fetch).toHaveBeenCalledWith(`${API}/plan/dive/m1`, expect.objectContaining({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }));
+  });
+
+  it("400 yanıtında backend'in `detail` mesajını taşıyan bir Error fırlatır", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ detail: "dive_angle_deg must be between 20.0 and 80.0 degrees." }, false));
+    await expect(diveMission("m1", {}, API)).rejects.toThrow("dive_angle_deg must be between 20.0 and 80.0 degrees.");
+  });
+
+  it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
+    await expect(diveMission("m1", {}, API)).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("leaveSwarmMission", () => {
+  let originalFetch;
+  beforeEach(() => { originalFetch = global.fetch; });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it("başarılı yanıtta backend'in gövdesini döner ve doğru URL/gövdeyle POST atar", async () => {
+    const responseBody = {
+      mission_id: "m1",
+      aircraft_ids: [2],
+      remaining_aircraft_ids: [1, 3],
+      hold_centers: { 2: { latitude: 41.0, longitude: 29.0, radius_m: 200 } },
+    };
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse(responseBody));
+    const payload = { aircraft_ids: [2] };
+
+    const result = await leaveSwarmMission("m1", payload, API);
+
+    expect(result).toEqual(responseBody);
+    expect(global.fetch).toHaveBeenCalledWith(`${API}/plan/leave/m1`, expect.objectContaining({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    }));
+  });
+
+  it("400 yanıtında backend'in `detail` mesajını taşıyan bir Error fırlatır", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ detail: "At least one aircraft must remain in the swarm." }, false));
+    await expect(leaveSwarmMission("m1", {}, API)).rejects.toThrow("At least one aircraft must remain in the swarm.");
+  });
+
+  it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
+    await expect(leaveSwarmMission("m1", {}, API)).rejects.toThrow(/HTTP 500/);
   });
 });
 

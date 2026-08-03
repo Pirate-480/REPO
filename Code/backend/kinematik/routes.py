@@ -31,7 +31,7 @@ from mission_tasks import (
     submit_route_prefetch,
     submit_zone_prefetch,
 )
-from models import MissionPayload, ReformPayload
+from models import DivePayload, JoinSwarmPayload, LeaveSwarmPayload, MissionPayload, ReformPayload
 from physics import propulsion_power_w
 import uav_adapter
 from validation import validate_mission_payload
@@ -397,6 +397,162 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
         "mission_id": mission_id,
         "formation": swarm.formation_name,
         "aircraft_ids": [i + 1 for i in swarm.active_uav_indices],
+    }
+
+
+@router.post("/plan/dive/{mission_id}")
+async def api_immediate_dive(mission_id: str, payload: DivePayload):
+    """Immediate Dive — api_reform_remaining ile AYNI senkron desen (yeni
+    mission_id YARATMAZ, mevcut SwarmEngine'in ucus profilini degistirir).
+    Yanit, GERCEK begin_dive() fizigiyle onceden hesaplanmis "trajectories"
+    (aircraft_id -> lat/lon/alt dizisi) tasir — frontend telemetri
+    gelmeden ONCE dalis izini cizebilir (bkz.
+    docs/MISSION_COMMAND_CONTRACT.md #7)."""
+    swarm = state.active_missions.get(mission_id)
+    if swarm is None:
+        raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    try:
+        result = swarm.begin_immediate_dive(
+            payload.aircraft_ids, payload.dive_angle_deg, payload.terminal_altitude_m,
+        )
+    except ValueError as e:
+        state.record_command(
+            mission_id, payload.aircraft_ids, "IMMEDIATE_DIVE",
+            {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m": payload.terminal_altitude_m},
+            status="FAILED",
+        )
+        raise HTTPException(status_code=400, detail=str(e))
+    state.record_command(
+        mission_id, payload.aircraft_ids, "IMMEDIATE_DIVE",
+        {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m_by_aircraft": result["terminal_altitude_m"]},
+        status="COMPLETED",
+    )
+    return {
+        "mission_id": mission_id,
+        "aircraft_ids": payload.aircraft_ids,
+        "dive_angle_deg": payload.dive_angle_deg,
+        # Keyed by aircraft id — each aircraft's terminal altitude is
+        # relative to its OWN current altitude (see begin_immediate_dive's
+        # docstring), so a formation diving together need not share one.
+        "terminal_altitude_m": result["terminal_altitude_m"],
+        "trajectories": result["trajectories"],
+    }
+
+
+@router.post("/plan/leave/{mission_id}")
+async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
+    """Leave Swarm — api_reform_remaining/api_immediate_dive ile AYNI
+    senkron desen (yeni mission_id YARATMAZ, mevcut SwarmEngine'in
+    formasyonunu/ucus profilini degistirir). Yanit, ayrilan her ucagin
+    GERCEK bekleme (holding pattern) merkezini (lat/lon) tasir — frontend
+    bunu haritada gosterebilir (bkz. docs/MISSION_COMMAND_CONTRACT.md)."""
+    swarm = state.active_missions.get(mission_id)
+    if swarm is None:
+        raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    try:
+        result = swarm.leave_swarm(payload.aircraft_ids)
+    except ValueError as e:
+        state.record_command(
+            mission_id, payload.aircraft_ids, "LEAVE_SWARM", {}, status="FAILED",
+        )
+        raise HTTPException(status_code=400, detail=str(e))
+    state.record_command(
+        mission_id, payload.aircraft_ids, "LEAVE_SWARM",
+        {"hold_centers": result["hold_centers"]}, status="COMPLETED",
+    )
+    return {
+        "mission_id": mission_id,
+        "aircraft_ids": payload.aircraft_ids,
+        "remaining_aircraft_ids": result["remaining_aircraft_ids"],
+        "hold_centers": result["hold_centers"],
+    }
+
+
+@router.post("/plan/join/{mission_id}")
+async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
+    """Join Swarm — REFORM/DIVE/LEAVE gibi senkron (yeni mission_id
+    YARATMAZ), ama TEK degil IKI canli mission'i birden adresler:
+    payload.source_mission_id'deki ucak(lar)i GERCEKTEN cikarip
+    (aktif formasyondan cikarma + status="MERGED") mission_id'nin
+    SwarmEngine'ine katar (bkz. physics.py#SwarmEngine.absorb_aircraft).
+    CRS donusumu BURADA yapilir (iki mission FARKLI UTM bolgelerinde
+    planlanmis olabilir) — absorb_aircraft'in KENDISI tek-CRS'li bir
+    "leaf" metod olarak kalir, digerleri gibi."""
+    target_swarm = state.active_missions.get(mission_id)
+    if target_swarm is None:
+        raise HTTPException(status_code=404, detail="Hedef mission bulunamadi veya henuz hazir degil.")
+    source_swarm = state.active_missions.get(payload.source_mission_id)
+    if source_swarm is None:
+        raise HTTPException(status_code=404, detail="Kaynak mission bulunamadi veya henuz hazir degil.")
+    if payload.source_mission_id == mission_id:
+        raise HTTPException(status_code=400, detail="Kaynak ve hedef mission ayni olamaz.")
+
+    indices = [int(aircraft_id) - 1 for aircraft_id in payload.aircraft_ids]
+    for aircraft_id, idx in zip(payload.aircraft_ids, indices):
+        if idx < 0 or idx >= source_swarm.N:
+            raise HTTPException(
+                status_code=400, detail=f"aircraft id {aircraft_id} kaynak mission'in bir parcasi degil."
+            )
+    not_flying = [
+        aircraft_id for aircraft_id, idx in zip(payload.aircraft_ids, indices)
+        if source_swarm.uavs[idx].status != "FLYING"
+    ]
+    if not_flying:
+        state.record_command(
+            payload.source_mission_id, payload.aircraft_ids, "JOIN_SWARM",
+            {"target_mission_id": mission_id}, status="FAILED",
+        )
+        raise HTTPException(status_code=400, detail=f"aircraft {not_flying} katilmak icin ucuyor olmali.")
+
+    incoming = []
+    for idx in indices:
+        uav = source_swarm.uavs[idx]
+        lon, lat = source_swarm.geo_transformer.transform(uav.x, uav.y)
+        x, y = target_swarm.geo_transformer.transform(lon, lat, direction="INVERSE")
+        incoming.append({
+            "x": x, "y": y, "z": uav.z, "yaw": uav.yaw, "speed": uav.speed,
+            "battery": uav.battery, "fuel": uav.fuel,
+        })
+
+    try:
+        new_sysids = target_swarm.absorb_aircraft(incoming, payload.formation)
+    except ValueError as e:
+        state.record_command(
+            payload.source_mission_id, payload.aircraft_ids, "JOIN_SWARM",
+            {"target_mission_id": mission_id}, status="FAILED",
+        )
+        raise HTTPException(status_code=400, detail=str(e))
+
+    # Kaynak taraftaki kopyalar artik bu mission'in parcasi degil.
+    # status="MERGED" (FLYING/READY/ERROR disinda yeni, terminal bir
+    # durum) telemetry_rows/_update_separation/alarm degerlendirmesinin
+    # onlari sessizce "ucmuyor" saymasini saglar — ozel bir kod dali
+    # gerekmez, ayni "sadece status=='FLYING' sayilir" kurali her yerde
+    # zaten gecerli. Kalan kaynak formasyonu (varsa) delik birakmadan
+    # yeniden toplanir — reform_remaining'in AYNI reposition=False deseni.
+    departing = set(indices)
+    remaining_source_indices = [i for i in source_swarm.active_uav_indices if i not in departing]
+    if remaining_source_indices:
+        source_swarm.takeoff_line_active = False
+        source_swarm.set_formation(source_swarm.cruise_formation_name, remaining_source_indices, reposition=False)
+    else:
+        source_swarm.active_uav_indices = []
+    for idx in indices:
+        source_swarm.uavs[idx].status = "MERGED"
+
+    state.record_command(
+        payload.source_mission_id, payload.aircraft_ids, "JOIN_SWARM",
+        {"target_mission_id": mission_id, "target_aircraft_ids": new_sysids}, status="COMPLETED",
+    )
+    state.record_command(
+        mission_id, new_sysids, "JOIN_SWARM",
+        {"source_mission_id": payload.source_mission_id}, status="COMPLETED",
+    )
+    return {
+        "mission_id": mission_id,
+        "source_mission_id": payload.source_mission_id,
+        "aircraft_ids": new_sysids,
+        "formation": target_swarm.formation_name,
     }
 
 

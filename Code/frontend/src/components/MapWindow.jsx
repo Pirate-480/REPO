@@ -24,6 +24,7 @@ import { useInteractionMode } from "../hooks/useInteractionMode.js";
 import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
 import { useRouteTool } from "../hooks/useRouteTool.js";
+import { useGroundPhaseTool } from "../hooks/useGroundPhaseTool.js";
 import { useTargetTool } from "../hooks/useTargetTool.js";
 import { useGcsTool } from "../hooks/useGcsTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
@@ -101,6 +102,12 @@ import MissionTimelineView from "./MissionTimelineView.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
 import GoToPointButton from "./GoToPointButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
+import DiveTrajectoryLayer from "./DiveTrajectoryLayer.jsx";
+import ImmediateDiveConfirmModal from "./ImmediateDiveConfirmModal.jsx";
+import JoinSwarmModal from "./JoinSwarmModal.jsx";
+import GroundPhaseDrawLayer from "./GroundPhaseDrawLayer.jsx";
+import ClimbAltitudeModal from "./ClimbAltitudeModal.jsx";
+import SwarmHoldLayer from "./SwarmHoldLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import FleetTrailLayer from "./FleetTrailLayer.jsx";
 import DrawingEditHandlesLayer from "./DrawingEditHandlesLayer.jsx";
@@ -334,6 +341,22 @@ export default function MapWindow() {
   // seçim zaten FormationBar'da tutuluyor, burada sadece modalın açık/kapalı
   // durumu tutulur.
   const [swarmCreateOpen, setSwarmCreateOpen] = useState(false);
+  // Immediate Dive onay modalı (bkz. ImmediateDiveConfirmModal.jsx, spec
+  // 4.6) — açık/kapalı durumu burada, komut GERÇEKTEN onaylanınca
+  // handleConfirmImmediateDive backend'in döndürdüğü YETKİLİ (authoritative)
+  // dalış izini diveTrajectoriesByAircraft'a yazar (bkz.
+  // DiveTrajectoryLayer.jsx — DivePredictionLayer'ın CANLI önizlemesinden
+  // farklı, DONMUŞ bir katman, spec 4.7).
+  const [immediateDiveOpen, setImmediateDiveOpen] = useState(false);
+  const [diveTrajectoriesByAircraft, setDiveTrajectoriesByAircraft] = useState(new Map());
+  // Leave Swarm — bkz. SwarmHoldLayer.jsx. Ayrilan HER ucagin backend'in
+  // GERCEK begin_hold merkezini (lat/lon+radius_m) tutar; komut basariyla
+  // gonderildiginde handleLeaveSwarm doldurur.
+  const [holdCentersByAircraft, setHoldCentersByAircraft] = useState(new Map());
+  // Join Swarm — bkz. JoinSwarmModal.jsx. Hedef "swarm" secimi, o swarm'in
+  // BILINEN bir uyesini (bkz. joinSwarmCandidates) secmek uzerinden yapilir;
+  // gercek hedef mission_id engine.sendJoinSwarm icinde cozulur.
+  const [joinSwarmOpen, setJoinSwarmOpen] = useState(false);
   // Mid-mission route CRUD (insert/delete/reorder/edit waypoints on an
   // already-dispatched mission) — set from handleOpenEditRoute below, holds
   // the shape engine.getMissionRouteForEdit() returns:
@@ -413,6 +436,27 @@ export default function MapWindow() {
     engine, selection, formationRef, notify: mapNotice.show,
     geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
     missionConstraints,
+  });
+  // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
+  // useGroundPhaseTool.js/GroundPhaseDrawLayer.jsx'in dosya basi yorumu).
+  // Climb tek basina dispatch etmez — onPathReady, cizilen path'i
+  // climbPendingPoints'e koyup ClimbAltitudeModal'i acar; asil sendClimb
+  // cagrisi o modalin onaylanmasinda olur (bkz. handleConfirmClimb).
+  const [climbPendingPoints, setClimbPendingPoints] = useState(null);
+  const taxiTool = useGroundPhaseTool({
+    phase: "TAXI", interactionMode, toggle, setInteractionMode,
+    selection, formationRef, notify: mapNotice.show,
+    dispatch: (points, selectedIds, formationMode) => engine.sendTaxi(points, selectedIds, formationMode, missionConstraints),
+  });
+  const takeoffTool = useGroundPhaseTool({
+    phase: "TAKEOFF", maxPoints: 2, interactionMode, toggle, setInteractionMode,
+    selection, formationRef, notify: mapNotice.show,
+    dispatch: (points, selectedIds, formationMode) => engine.sendTakeoff(points, selectedIds, formationMode, missionConstraints),
+  });
+  const climbTool = useGroundPhaseTool({
+    phase: "CLIMB", interactionMode, toggle, setInteractionMode,
+    selection, formationRef, notify: mapNotice.show,
+    onPathReady: setClimbPendingPoints,
   });
 
   // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
@@ -1012,6 +1056,81 @@ export default function MapWindow() {
 
   const handleToggleDive = () => setDiveEnabled(v => !v);
 
+  // Immediate Dive — onay modalından SADECE operatör açıkça onayladıktan
+  // sonra çağrılır (bkz. ImmediateDiveConfirmModal.jsx). Backend'in
+  // trajectoriesByAircraft'ı GERÇEK begin_dive/_apply_dive fiziğiyle
+  // önceden hesaplanmıştır (bkz. kinematik/physics.py#SwarmEngine.
+  // begin_immediate_dive) — DiveTrajectoryLayer bunu DONMUŞ bir iz olarak
+  // çizer, komut için ayrı bir "onaylandı" telemetri beklemeye gerek yok.
+  const handleConfirmImmediateDive = async (diveAngleDeg, terminalAltitudeM) => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendImmediateDive(selection.selectedRef.current, diveAngleDeg, terminalAltitudeM);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    setImmediateDiveOpen(false);
+    setDiveTrajectoriesByAircraft(current => {
+      const next = new Map(current);
+      for (const [aircraftId, rows] of result.trajectoriesByAircraft ?? []) next.set(aircraftId, rows);
+      return next;
+    });
+    mapNotice.show(`Immediate Dive issued · ${diveAngleDeg}°`);
+  };
+
+  // Climb — ikinci asama: ClimbAltitudeModal'in onayindan sonra cagrilir
+  // (bkz. climbTool'un onPathReady'si, ustteki climbPendingPoints).
+  const handleConfirmClimb = async (startAltitudeM, targetAltitudeM) => {
+    if (!climbPendingPoints || selection.selectedRef.current.size === 0) {
+      setClimbPendingPoints(null);
+      return;
+    }
+    const points = climbPendingPoints;
+    setClimbPendingPoints(null);
+    const result = await engine.sendClimb(points, selection.selectedRef.current, formationRef.current, targetAltitudeM, missionConstraints);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    selection.clearSelection();
+    mapNotice.show(`Climb issued · ${startAltitudeM}m → ${targetAltitudeM}m`);
+  };
+
+  // Leave Swarm — a real flight command (SwarmHoldLayer visualizes the
+  // resulting holding pattern), distinct from "Disband Swarm" above
+  // (client-side fleet-grouping metadata only, see handleDisbandSwarm).
+  const handleLeaveSwarm = async () => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendLeaveSwarm(selection.selectedRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    setHoldCentersByAircraft(current => {
+      const next = new Map(current);
+      for (const [aircraftId, center] of result.holdCentersByAircraft ?? []) next.set(aircraftId, center);
+      return next;
+    });
+    selection.clearSelection();
+    mapNotice.show("Leave Swarm issued");
+  };
+
+  // Join Swarm — JoinSwarmModal'in secilen HEDEF ucaginin id'sini alir;
+  // GERCEK hedef mission'i (engine.sendJoinSwarm icinde missionOwnerRef
+  // uzerinden) o ucagin O ANKI mission'indan cozer, bu component sadece
+  // "hangi ucak" secimini toplar.
+  const handleConfirmJoinSwarm = async (targetAircraftId) => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendJoinSwarm(selection.selectedRef.current, targetAircraftId);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    setJoinSwarmOpen(false);
+    selection.clearSelection();
+    mapNotice.show("Join Swarm issued");
+  };
+
   const handleCircularLoiter = async (radiusMeters) => {
     if (selection.selectedRef.current.size === 0) return;
     const result = await engine.sendLoiter({ mode: "CIRCULAR", radiusMeters }, selection.selectedRef.current, formationRef.current);
@@ -1236,6 +1355,9 @@ export default function MapWindow() {
         onOpenSwarmCreate={() => setSwarmCreateOpen(true)}
         diveEnabled={diveEnabled}
         onToggleDive={handleToggleDive}
+        onOpenImmediateDive={() => setImmediateDiveOpen(true)}
+        onLeaveSwarm={handleLeaveSwarm}
+        onOpenJoinSwarm={() => setJoinSwarmOpen(true)}
         showHint={hudConfig.showCommandHint}
         commandCapabilities={engine.commandCapabilities}
         missionCeilingMsl={missionCeilingMsl}
@@ -1270,6 +1392,9 @@ export default function MapWindow() {
         targetTool={targetTool}
         gcsTool={gcsTool}
         measureTool={measureTool}
+        taxiTool={taxiTool}
+        takeoffTool={takeoffTool}
+        climbTool={climbTool}
         markerTool={{ items: markers, remove: drawingStore.remove }}
         fleetStore={fleetStore}
         fleetValidation={fleetValidation}
@@ -1557,6 +1682,34 @@ export default function MapWindow() {
               visible={layerVisibility.routes}
               routes={hasLocalTelemetry ? null : synchronizedMissionRoutes}
             />
+            <GroundPhaseDrawLayer
+              viewer={viewer}
+              phase="TAXI"
+              active={taxiTool.active}
+              onFinish={taxiTool.onFinish}
+              onCancel={taxiTool.onCancel}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
+            />
+            <GroundPhaseDrawLayer
+              viewer={viewer}
+              phase="TAKEOFF"
+              maxPoints={takeoffTool.maxPoints}
+              active={takeoffTool.active}
+              onFinish={takeoffTool.onFinish}
+              onCancel={takeoffTool.onCancel}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
+            />
+            <GroundPhaseDrawLayer
+              viewer={viewer}
+              phase="CLIMB"
+              active={climbTool.active}
+              onFinish={climbTool.onFinish}
+              onCancel={climbTool.onCancel}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
+            />
             <TargetLayer
               viewer={viewer}
               targets={targetTool.items}
@@ -1661,6 +1814,8 @@ export default function MapWindow() {
             />
 
             <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
+            <DiveTrajectoryLayer viewer={viewer} trajectoriesByAircraft={diveTrajectoriesByAircraft}/>
+            <SwarmHoldLayer viewer={viewer} holdCentersByAircraft={holdCentersByAircraft}/>
 
             <SwarmCentroidLayer viewer={viewer} engine={engine} selection={selection} visible={layerVisibility.swarmCentroids}/>
 
@@ -1721,6 +1876,37 @@ export default function MapWindow() {
           onClose={() => setSwarmCreateOpen(false)}
         />
       )}
+
+      {immediateDiveOpen && (
+        <ImmediateDiveConfirmModal
+          selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
+          onConfirm={handleConfirmImmediateDive}
+          onClose={() => setImmediateDiveOpen(false)}
+        />
+      )}
+
+      {climbPendingPoints && (
+        <ClimbAltitudeModal
+          points={climbPendingPoints}
+          selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
+          onConfirm={handleConfirmClimb}
+          onClose={() => setClimbPendingPoints(null)}
+        />
+      )}
+
+      {joinSwarmOpen && (() => {
+        const joiningAircraft = acs.filter(a => selection.selectedIds.has(a.id));
+        const joiningSwarmIds = new Set(joiningAircraft.map(a => a.swarmId).filter(id => id != null));
+        const candidates = acs.filter(a => a.moving && a.swarmId != null && !joiningSwarmIds.has(a.swarmId));
+        return (
+          <JoinSwarmModal
+            selectedAircraft={joiningAircraft}
+            candidates={candidates}
+            onConfirm={handleConfirmJoinSwarm}
+            onClose={() => setJoinSwarmOpen(false)}
+          />
+        );
+      })()}
 
       <div className="bottom-bar">
         <div className="bottom-bar__item bottom-bar__item--live">

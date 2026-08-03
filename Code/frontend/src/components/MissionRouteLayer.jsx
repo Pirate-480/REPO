@@ -26,6 +26,17 @@ import { HEIGHT_DATUM } from "../config/geodesy.js";
 
 const PLANNED_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 const FOLLOWED_COLOR = Cesium.Color.fromCssColorString("#ffb020");
+// Taxi/Takeoff routes are planned only GROUND_HUGGING_CLEARANCE_M (2m, see
+// kinematik/uav_adapter.py) above the BACKEND's own terrain sample — Cesium's
+// rendered terrain tileset is a different dataset/resolution, so at that
+// tiny a margin the line routinely sits at or just under the visible ground
+// and gets depth-occluded by it (looks exactly like "the drawn path
+// disappeared" / "got covered by the map"). Flight-altitude routes keep
+// normal depth testing (100m+ clearance is enough that terrain occlusion is
+// both rare and a meaningful depth cue when it does happen, e.g. behind a
+// ridge) — only these two command types need the same
+// disableDepthTestDistance escape hatch already used for point markers below.
+const GROUND_HUGGING_COMMAND_TYPES = new Set(["TAXI", "TAKEOFF"]);
 // Distinct from both route colors and from the ordinary aircraft palette —
 // the one thing on the map that always means "this is where the loiter
 // circle is entered", nothing else uses this color.
@@ -114,6 +125,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
 
       for (const route of activeRoutes) {
         seenKeys.add(route.key);
+        const groundHugging = GROUND_HUGGING_COMMAND_TYPES.has(route.commandType);
         let group = entitiesByKeyRef.current.get(route.key);
         if (!group) {
           group = {
@@ -136,7 +148,10 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
             const positions = toPositions(route.waypoints);
             group.planned.push(viewer.entities.add({
               id: `missionroute-${route.key}-planned`,
-              polyline: { positions, width: 2, material: PLANNED_COLOR.withAlpha(0.85) },
+              polyline: {
+                positions, width: 2, material: PLANNED_COLOR.withAlpha(0.85),
+                ...(groundHugging ? { disableDepthTestDistance: Number.POSITIVE_INFINITY } : {}),
+              },
             }));
           }
         }
@@ -154,6 +169,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
               polyline: {
                 positions, width: 2,
                 material: new Cesium.PolylineDashMaterialProperty({ color: FOLLOWED_COLOR.withAlpha(0.85), dashLength: 12 }),
+                ...(groundHugging ? { disableDepthTestDistance: Number.POSITIVE_INFINITY } : {}),
               },
             }));
           }

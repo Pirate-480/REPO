@@ -124,5 +124,11 @@ export function timelineCommandCapability(definition, capabilities = {}) {
   if (definition.commandType === "RTB") return capabilities.rtb !== false;
   if (definition.commandType === "LOITER") return capabilities.loiter !== false;
   if (definition.commandType === "FOLLOW_ROUTE") return capabilities.route !== false;
+  if (definition.commandType === "IMMEDIATE_DIVE") return capabilities.dive !== false;
+  if (definition.commandType === "LEAVE_SWARM") return capabilities.leaveSwarm !== false;
+  if (definition.commandType === "JOIN_SWARM") return capabilities.joinSwarm !== false;
+  if (definition.commandType === "TAXI") return capabilities.taxi !== false;
+  if (definition.commandType === "TAKEOFF") return capabilities.takeoff !== false;
+  if (definition.commandType === "CLIMB") return capabilities.climb !== false;
   return capabilities.target !== false;
 }
