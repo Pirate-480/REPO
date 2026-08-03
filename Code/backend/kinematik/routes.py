@@ -19,6 +19,7 @@ from fastapi import (
     WebSocket, WebSocketDisconnect,
 )
 
+import flight_state
 import state
 import timeline_store
 from console_logging import log_event
@@ -187,6 +188,18 @@ def _infer_command_type(payload: MissionPayload) -> str:
     return "GOTO_POINT"
 
 
+def _resolve_client_ids(mission_id: str, sysids: list[int]) -> list:
+    """Mission-ici 1-tabanli sysid'leri (ReformPayload/DivePayload/
+    LeaveSwarmPayload'in tasidigi TEK format) flight_state.py'nin bekledigi
+    kararli client_aircraft_id'lere cevirir (bkz. state.py#
+    mission_client_aircraft_ids). Roster kisa/eksikse (client_aircraft_ids
+    hic gonderilmemis eski bir /plan) o sysid'i OLDUGU GIBI kullanir — ayni
+    api_plan'in kendi fallback'i (range(1, N+1)) gibi, flight-state izlemesi
+    o ucak icin sadece daha az kararli (sysid-bazli) olur, kirilmaz."""
+    roster = state.mission_client_aircraft_ids.get(mission_id, [])
+    return [roster[sysid - 1] if 0 <= sysid - 1 < len(roster) else sysid for sysid in sysids]
+
+
 @router.post("/plan")
 async def api_plan(payload: MissionPayload, request: Request, bg_tasks: BackgroundTasks):
     raw_body = await request.body()
@@ -197,17 +210,23 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
     except ValueError as e:
         state.mission_statuses[mission_id] = f"REJECTED: {e}"
         raise HTTPException(status_code=400, detail=str(e))
+    command_type = _infer_command_type(payload)
+    client_ids = list(payload.client_aircraft_ids or range(1, payload.N + 1))
+    try:
+        flight_state.check_command_legal(client_ids, command_type)
+    except flight_state.IllegalFlightStateTransition as e:
+        state.mission_statuses[mission_id] = f"REJECTED: {e}"
+        raise HTTPException(status_code=409, detail=str(e))
     state.mission_statuses[mission_id] = "ACCEPTED"
-    state.mission_client_aircraft_ids[mission_id] = list(
-        payload.client_aircraft_ids or range(1, payload.N + 1)
-    )
+    state.mission_client_aircraft_ids[mission_id] = client_ids
+    flight_state.transition(client_ids, command_type, mission_id)
     # Timeline swim-lane komut kaydi — bkz. state.py#record_command notu.
     # aircraft_ids: bu YENI mission'in kendi 1-tabanli sysid'leri (1..N); bu
     # /plan cagrisinin GERCEK frontend UAV id'leriyle bir eslemesi yok, tipki
     # SwarmEngine'in kendisinin de bilmedigi gibi (bkz. ReformPayload'in AYNI
     # 1-tabanli konvansiyonu).
     state.record_command(
-        mission_id, list(range(1, payload.N + 1)), _infer_command_type(payload),
+        mission_id, list(range(1, payload.N + 1)), command_type,
         {
             "goal": payload.goal.model_dump(), "formation": payload.formation,
             "orbit_radius_m": payload.orbit_radius_m,
@@ -378,6 +397,15 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
     swarm = state.active_missions.get(mission_id)
     if swarm is None:
         raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    client_ids = _resolve_client_ids(mission_id, payload.aircraft_ids)
+    try:
+        flight_state.check_command_legal(client_ids, "REFORM")
+    except flight_state.IllegalFlightStateTransition as e:
+        state.record_command(
+            mission_id, payload.aircraft_ids, "REFORM",
+            {"formation": payload.formation}, status="FAILED",
+        )
+        raise HTTPException(status_code=409, detail=str(e))
     try:
         swarm.reform_remaining(payload.aircraft_ids, payload.formation)
     except ValueError as e:
@@ -389,6 +417,7 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
             {"formation": payload.formation}, status="FAILED",
         )
         raise HTTPException(status_code=400, detail=str(e))
+    flight_state.transition(client_ids, "REFORM", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "REFORM",
         {"formation": payload.formation}, status="COMPLETED",
@@ -411,6 +440,16 @@ async def api_immediate_dive(mission_id: str, payload: DivePayload):
     swarm = state.active_missions.get(mission_id)
     if swarm is None:
         raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    client_ids = _resolve_client_ids(mission_id, payload.aircraft_ids)
+    try:
+        flight_state.check_command_legal(client_ids, "IMMEDIATE_DIVE")
+    except flight_state.IllegalFlightStateTransition as e:
+        state.record_command(
+            mission_id, payload.aircraft_ids, "IMMEDIATE_DIVE",
+            {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m": payload.terminal_altitude_m},
+            status="FAILED",
+        )
+        raise HTTPException(status_code=409, detail=str(e))
     try:
         result = swarm.begin_immediate_dive(
             payload.aircraft_ids, payload.dive_angle_deg, payload.terminal_altitude_m,
@@ -422,6 +461,7 @@ async def api_immediate_dive(mission_id: str, payload: DivePayload):
             status="FAILED",
         )
         raise HTTPException(status_code=400, detail=str(e))
+    flight_state.transition(client_ids, "IMMEDIATE_DIVE", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "IMMEDIATE_DIVE",
         {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m_by_aircraft": result["terminal_altitude_m"]},
@@ -449,6 +489,14 @@ async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
     swarm = state.active_missions.get(mission_id)
     if swarm is None:
         raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    client_ids = _resolve_client_ids(mission_id, payload.aircraft_ids)
+    try:
+        flight_state.check_command_legal(client_ids, "LEAVE_SWARM")
+    except flight_state.IllegalFlightStateTransition as e:
+        state.record_command(
+            mission_id, payload.aircraft_ids, "LEAVE_SWARM", {}, status="FAILED",
+        )
+        raise HTTPException(status_code=409, detail=str(e))
     try:
         result = swarm.leave_swarm(payload.aircraft_ids)
     except ValueError as e:
@@ -456,6 +504,7 @@ async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
             mission_id, payload.aircraft_ids, "LEAVE_SWARM", {}, status="FAILED",
         )
         raise HTTPException(status_code=400, detail=str(e))
+    flight_state.transition(client_ids, "LEAVE_SWARM", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "LEAVE_SWARM",
         {"hold_centers": result["hold_centers"]}, status="COMPLETED",
@@ -504,6 +553,24 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
         )
         raise HTTPException(status_code=400, detail=f"aircraft {not_flying} katilmak icin ucuyor olmali.")
 
+    # moved_client_ids BURADA (absorb_aircraft'tan ONCE) hesaplanir — hem
+    # flight-state kontrolu hem asagidaki roster-genisletme AYNI listeyi
+    # kullanir, ve reddedilen bir join target_swarm'a HICBIR sekilde
+    # dokunmamis olur (bkz. check_command_legal'in asagidaki cagrisi).
+    source_roster = state.mission_client_aircraft_ids.get(payload.source_mission_id, [])
+    moved_client_ids = [
+        source_roster[idx] if 0 <= idx < len(source_roster) else aircraft_id
+        for aircraft_id, idx in zip(payload.aircraft_ids, indices)
+    ]
+    try:
+        flight_state.check_command_legal(moved_client_ids, "JOIN_SWARM")
+    except flight_state.IllegalFlightStateTransition as e:
+        state.record_command(
+            payload.source_mission_id, payload.aircraft_ids, "JOIN_SWARM",
+            {"target_mission_id": mission_id}, status="FAILED",
+        )
+        raise HTTPException(status_code=409, detail=str(e))
+
     incoming = []
     for idx in indices:
         uav = source_swarm.uavs[idx]
@@ -522,6 +589,17 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
             {"target_mission_id": mission_id}, status="FAILED",
         )
         raise HTTPException(status_code=400, detail=str(e))
+
+    # BUG FIX: absorb_aircraft target_swarm.N'i buyutur ama target mission'in
+    # client_aircraft_ids listesi guncellenmezse N ile uzunlugu uyusmaz hale
+    # gelir (operational_runtime.py#_client_ids bunu senkron-degil sayip
+    # TUM mission icin sentetik id'lere duser — sadece katilan degil, halihazirda
+    # ordaki ucaklarin da kararli id'si bozulur). moved_client_ids (yukarida,
+    # absorb_aircraft'tan ONCE hesaplandi) hedefin rosterine, yeni sysid'lerle
+    # AYNI sirada eklenir — roster her zaman /plan aninda N uzunlugunda
+    # baslatilir, bu yuzden append-only tekrarli join'lerde de dogru kalir.
+    state.mission_client_aircraft_ids.setdefault(mission_id, []).extend(moved_client_ids)
+    flight_state.transition(moved_client_ids, "JOIN_SWARM", mission_id)
 
     # Kaynak taraftaki kopyalar artik bu mission'in parcasi degil.
     # status="MERGED" (FLYING/READY/ERROR disinda yeni, terminal bir

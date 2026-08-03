@@ -13,12 +13,14 @@
 // liftoff-point, never a multi-vertex path.
 //
 // Two finish modes:
-//  - `dispatch` (Taxi/Takeoff): path finishes -> sent immediately, exactly
-//    like Go to Point/Leave Swarm's one-step commands.
-//  - `onPathReady` (Climb): path finishes -> handed to the caller instead of
-//    being sent, because Climb needs one more piece of information (target
-//    altitude) collected via a confirmation modal before the real dispatch
-//    — see ClimbAltitudeModal.jsx. Exactly one of the two must be provided.
+//  - `dispatch` (Taxi): path finishes -> sent immediately, exactly like Go
+//    to Point/Leave Swarm's one-step commands.
+//  - `onPathReady` (Takeoff, Climb): path finishes -> handed to the caller
+//    instead of being sent, because both need one more piece of information
+//    collected via a confirmation modal before the real dispatch — Takeoff's
+//    post-liftoff behavior (see TakeoffBehaviorModal.jsx) / Climb's target
+//    altitude (see ClimbAltitudeModal.jsx). Exactly one of the two must be
+//    provided.
 
 import { useCallback } from "react";
 

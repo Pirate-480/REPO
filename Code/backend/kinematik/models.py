@@ -106,6 +106,20 @@ class MissionPayload(BaseModel):
     client_aircraft_ids: Optional[List[int | str]] = Field(
         default=None, max_length=_VALIDATION_LIMITS.max_client_aircraft_ids
     )
+    # command_type=="TAKEOFF" ICIN SECMELI: rota (start=pist esigi, goal=
+    # kalkis/liftoff noktasi) tamamlaninca ucagin varsayilan olarak DONMASI
+    # (physics.py#CoordinatedUAVEngine.update'in her komut icin ortak
+    # davranisi: self.speed = 0.0) YERINE ne yapacagi — operator bunu cizim
+    # sirasinda secer (bkz. TakeoffBehaviorModal.jsx). None (varsayilan,
+    # geriye-donuk uyumlu) diger HER komut gibi eski donma davranisini korur.
+    # Diger command_type'larda set edilmesi validation.py tarafindan reddedilir.
+    post_takeoff_behavior: Optional[Literal["LOITER", "CONTINUE", "CLIMB_THEN_LOITER"]] = None
+    # SADECE post_takeoff_behavior=="CLIMB_THEN_LOITER" icin zorunlu — ucagin
+    # tirmanip sonra beklemeye (loiter) girecegi MSL irtifasi (bkz.
+    # physics.py#CoordinatedUAVEngine._apply_post_takeoff_climb).
+    post_takeoff_cruise_altitude_m: Optional[float] = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
 
 
 class ReformPayload(BaseModel):

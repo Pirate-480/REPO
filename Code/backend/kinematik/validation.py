@@ -93,6 +93,8 @@ def validate_mission_payload(payload: MissionPayload):
     if payload.command_type is not None and payload.command_type not in COMMAND_TYPES:
         allowed = ", ".join(COMMAND_TYPES)
         raise ValueError(f"Gecersiz command_type: {payload.command_type}. Izin verilenler: {allowed}")
+    if payload.post_takeoff_behavior is not None and payload.command_type != "TAKEOFF":
+        raise ValueError("post_takeoff_behavior sadece command_type=='TAKEOFF' ile birlikte gonderilebilir.")
     if payload.command_type == "TAXI":
         altitudes = [point.alt for point in _path_points(payload)]
         spread = max(altitudes) - min(altitudes)
@@ -102,16 +104,32 @@ def validate_mission_payload(payload: MissionPayload):
                 f"{TAXI_MAX_ALTITUDE_SPREAD_M:.0f}m'yi asamaz — taksi sabit irtifada bir yer manevrasidir."
             )
     elif payload.command_type == "TAKEOFF":
-        if payload.waypoints:
+        # start = ucagin GERCEK o anki konumu (frontend artik bunu drawn bir
+        # noktayla EZMEZ, bkz. useBackendTelemetryEngine.js#sendTakeoff),
+        # tek waypoint = liftoff (tekerlek kesme) noktasi, goal = seyir
+        # irtifasina ulasilan nokta — 3 nokta, TAM OLARAK bir ara nokta.
+        if not payload.waypoints or len(payload.waypoints) != 1:
             raise ValueError(
-                "Takeoff ara nokta desteklemez — start pist esigi, goal kalkis (liftoff) noktasidir."
+                "Takeoff tam olarak bir ara nokta gerektirir — start ucagin mevcut konumu, "
+                "ara nokta kalkis (liftoff) noktasi, goal seyir irtifasina ulasilan noktadir."
             )
-        distance_m = _haversine_distance_m(payload.start, payload.goal)
+        liftoff_point = payload.waypoints[0]
+        distance_m = _haversine_distance_m(payload.start, liftoff_point)
         if distance_m < MIN_TAKEOFF_DISTANCE_M:
             raise ValueError(
-                f"Kalkis mesafesi ({distance_m:.0f}m) asgari pist uzunlugundan "
+                f"Kalkis kosu mesafesi ({distance_m:.0f}m) asgari pist uzunlugundan "
                 f"({MIN_TAKEOFF_DISTANCE_M:.0f}m) kisa."
             )
+        if payload.post_takeoff_behavior == "CLIMB_THEN_LOITER":
+            if payload.post_takeoff_cruise_altitude_m is None:
+                raise ValueError(
+                    "post_takeoff_behavior=='CLIMB_THEN_LOITER' icin post_takeoff_cruise_altitude_m zorunlu."
+                )
+            if payload.post_takeoff_cruise_altitude_m <= payload.goal.alt:
+                raise ValueError(
+                    f"post_takeoff_cruise_altitude_m ({payload.post_takeoff_cruise_altitude_m:.0f}m) "
+                    f"kalkis (liftoff) irtifasindan ({payload.goal.alt:.0f}m) yuksek olmali."
+                )
     elif payload.command_type == "CLIMB":
         points = _path_points(payload)
         horizontal_m = sum(

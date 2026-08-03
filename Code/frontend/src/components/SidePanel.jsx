@@ -612,7 +612,7 @@ export default function SidePanel({
               className={subBtnCls(takeoffDrawActive)}
               data-tool="takeoff"
               onClick={handleTakeoffSubClick}
-              title={selCount === 0 ? "Draw takeoff run: runway threshold, then liftoff point (select aircraft first to dispatch)" : "Draw Takeoff Run"}
+              title={selCount === 0 ? "Draw takeoff run: liftoff point, then where cruise altitude is reached (select aircraft first to dispatch)" : "Draw Takeoff Run"}
             >
               <Icon name="route" size={12}/><SubLabel>Takeoff</SubLabel>
             </button>

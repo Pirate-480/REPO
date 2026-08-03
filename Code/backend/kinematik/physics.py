@@ -90,6 +90,19 @@ DIVE_MIN_DESCENT_M = 30.0
 # ayni "guvenli bekleme" fikrini ayri kod yollarinda uygular.
 LEAVE_SWARM_HOLD_RADIUS_M = 200.0
 LEAVE_SWARM_HOLD_SPEED_MPS = 15.0
+# Takeoff-sonrasi varsayilan davranis (bkz. CoordinatedUAVEngine.__init__'in
+# post_takeoff_behavior parametresi, TakeoffBehaviorModal.jsx) — Takeoff rotasi
+# (start=pist esigi, goal=kalkis/liftoff noktasi) tamamlaninca HER komutun
+# ortak "dur" davranisi (asagida update()'in current_idx>=total_points dali)
+# YERINE operator uc secenekten birini onceden secer: (1) LOITER — begin_hold
+# ile AYNI mekanizma (Leave Swarm'la PAYLASILAN yaricap), (2) CONTINUE — sabit
+# bas/irtifada sonsuza dek duz ucus, (3) CLIMB_THEN_LOITER — asagidaki sabit
+# gamma'li tirmanis, cruise irtifasina ulasinca (1)'e duser.
+TAKEOFF_LOITER_HOLD_RADIUS_M = 150.0
+# CLIMB_MAX_GAMMA_DEG'in (validation.py, 15°) ALTINDA KASITLI — bu otomatik
+# tirmanis, operator ACIKCA daha dik bir Climb komutu ISTEMEDIGI surece
+# validation.py'nin izin verdigi EN dik acidan daha muhafazakar olmalidir.
+POST_TAKEOFF_CLIMB_GAMMA_DEG = 10.0
 # Taxi (bkz. SwarmEngine.__init__'in ground_speed_cap_mps parametresi) —
 # ucus hizindan (V_max=25) COK dusuk, gercekci bir yer tasima hizi. Donus
 # yaricapini da sikilastirmak icin roll_max ARTIRILIR (TAXI_ROLL_MAX_DEG >
@@ -188,6 +201,8 @@ class CoordinatedUAVEngine:
     def __init__(
         self, utm_csv_path: str, orbit_loop_start_idx: int | None = None,
         shared_route: tuple[np.ndarray, np.ndarray] | None = None,
+        post_takeoff_behavior: str | None = None,
+        post_takeoff_cruise_altitude_m: float | None = None,
     ):
         self.route_xyz, self.remaining_xy_m = shared_route or _load_shared_route(utm_csv_path)
         self.total_points = len(self.route_xyz)
@@ -259,6 +274,17 @@ class CoordinatedUAVEngine:
         self.hold_center_y = 0.0
         self.hold_radius_m = 0.0
         self.hold_angle_rad = 0.0
+
+        # --- Takeoff-sonrasi davranis (bkz. TAKEOFF_LOITER_HOLD_RADIUS_M'in
+        # dosya basi yorumu) — SADECE Takeoff icin doldurulur (mission_tasks.py),
+        # update()'in rota-tamamlanma dalinda okunur. _post_takeoff_climbing,
+        # hold_active'ten AYRI bir bayraktir: CLIMB_THEN_LOITER once bunu
+        # kullanir (_apply_post_takeoff_climb), cruise irtifasina ulasinca
+        # begin_hold() cagirip bayragi kapatir — o andan itibaren hold_active
+        # devralir (LOITER secenegiyle AYNI son durum).
+        self.post_takeoff_behavior = post_takeoff_behavior
+        self.post_takeoff_cruise_altitude_m = post_takeoff_cruise_altitude_m
+        self._post_takeoff_climbing = False
 
         self.fault_motor = False
         # fault_gps: telemetriye SON SAĞLIKLI konum gönderilmeye devam eder
@@ -406,6 +432,64 @@ class CoordinatedUAVEngine:
         self.roll = 0.0
         self.apply_energy_model(dt)
 
+    def _apply_continue_straight(self, dt: float) -> None:
+        """Takeoff-sonrasi "Continue" secenegi — rotanin bittigi andaki bas/
+        irtifada, sabit-irtifali duz ucusla YENI bir komut gelene kadar
+        ilerler. _apply_hold ile AYNI ruhta (ariza degil, kasitli bir
+        rota-sonrasi durum) ama donmez — mevcut yaw korunur."""
+        self.last_ok_update_ts = time.monotonic()
+        max_accel = 4.0
+        dv = self.V_max - self.speed
+        accel_step = max_accel * dt
+        if abs(dv) > accel_step:
+            self.speed += math.copysign(accel_step, dv)
+        else:
+            self.speed = self.V_max
+        self.x += self.speed * math.cos(self.yaw) * dt
+        self.y += self.speed * math.sin(self.yaw) * dt
+        self.vz_mps = 0.0
+        self.yaw_rate = 0.0
+        self.flight_path_angle = 0.0
+        self.angle_of_attack = angle_of_attack_rad(self.speed, 0.0)
+        self.pitch = self.angle_of_attack
+        self.roll = 0.0
+        self.apply_energy_model(dt)
+
+    def _apply_post_takeoff_climb(self, dt: float) -> None:
+        """Takeoff-sonrasi "Climb then loiter" secenegi — begin_dive/
+        _apply_dive ile AYNI YAPIDA (sabit acili, komutlanabilir bir
+        manevra) ama TIRMANAN yonde: post_takeoff_cruise_altitude_m'e
+        ulasinca KENDILIGINDEN biter ve begin_hold() ile
+        TAKEOFF_LOITER_HOLD_RADIUS_M yaricapli bir beklemeye gecer (LOITER
+        secenegiyle AYNI son durum — update()'in bundan sonraki her tick'i
+        hold_active uzerinden _apply_hold'a yonlendirir)."""
+        self.last_ok_update_ts = time.monotonic()
+        gamma = math.radians(POST_TAKEOFF_CLIMB_GAMMA_DEG)
+        max_accel = 4.0
+        dv = self.V_max - self.speed
+        accel_step = max_accel * dt
+        if abs(dv) > accel_step:
+            self.speed += math.copysign(accel_step, dv)
+        else:
+            self.speed = self.V_max
+        v_xy = self.speed * math.cos(gamma)
+        vz = self.speed * math.sin(gamma)
+        self.x += v_xy * math.cos(self.yaw) * dt
+        self.y += v_xy * math.sin(self.yaw) * dt
+        self.z += vz * dt
+        self.vz_mps = vz
+        self.flight_path_angle = gamma
+        self.angle_of_attack = angle_of_attack_rad(self.speed, 0.0)
+        self.pitch = gamma + self.angle_of_attack
+        self.roll = 0.0
+        self.yaw_rate = 0.0
+        self.apply_energy_model(dt)
+        if self.z >= self.post_takeoff_cruise_altitude_m:
+            self.z = self.post_takeoff_cruise_altitude_m
+            self.vz_mps = 0.0
+            self._post_takeoff_climbing = False
+            self.begin_hold(TAKEOFF_LOITER_HOLD_RADIUS_M)
+
     def predicted_dive_trajectory(self, angle_deg: float, terminal_z: float, geo_transformer,
                                    step_seconds: float = 1.0, max_steps: int = 600) -> list[dict]:
         """predicted_followed_route_rows ile AYNI save/restore deseni —
@@ -538,6 +622,21 @@ class CoordinatedUAVEngine:
         if self.fault_motor:
             self.glide_without_thrust(dt)
             return
+        # Takeoff-sonrasi calisan durum makineleri (bkz. TAKEOFF_LOITER_HOLD_
+        # RADIUS_M'in dosya basi yorumu) — rota bir kez tamamlanip bunlardan
+        # biri devreye girdikten SONRAKI HER tick burada yakalanir (asagidaki
+        # current_idx>=total_points dali SADECE GECIS anini, yani bunlarin
+        # BASLATILMASINI, yonetir). hold_active BURADA da True olabilir
+        # cunku CoordinatedUAVEngine.update() SADECE center_uav (lider) icin
+        # cagrilir (bkz. sinif basi yorumu) — Leave Swarm'in kendi hold_active
+        # kullanimi (SwarmEngine.update()'in takipci donguleri, self.uavs[i])
+        # BU metodu HIC cagirmaz, bu yuzden cakisma YOK.
+        if self.hold_active:
+            self._apply_hold(dt)
+            return
+        if self._post_takeoff_climbing:
+            self._apply_post_takeoff_climb(dt)
+            return
         if self.current_idx >= self.total_points:
             if self.orbit_loop_start_idx is not None:
                 # Çember (orbit) modu — rota bitince BAŞA (dairesel kuyruğun
@@ -547,6 +646,17 @@ class CoordinatedUAVEngine:
                 # mission'ı terk edip yeni bir POST /plan başlatıyor (bkz.
                 # useHybridEngine.js#dispatchToBackend'in redirect mantığı).
                 self.current_idx = self.orbit_loop_start_idx
+            elif self.post_takeoff_behavior == "LOITER":
+                self.begin_hold(TAKEOFF_LOITER_HOLD_RADIUS_M)
+                self._apply_hold(dt)
+                return
+            elif self.post_takeoff_behavior == "CONTINUE":
+                self._apply_continue_straight(dt)
+                return
+            elif self.post_takeoff_behavior == "CLIMB_THEN_LOITER":
+                self._post_takeoff_climbing = True
+                self._apply_post_takeoff_climb(dt)
+                return
             else:
                 self.speed = 0.0
                 return
@@ -692,6 +802,8 @@ class SwarmEngine:
         terminal_line_switch_m: float | None = None,
         max_altitude_m: float | None = None,
         ground_speed_cap_mps: float | None = None,
+        post_takeoff_behavior: str | None = None,
+        post_takeoff_cruise_altitude_m: float | None = None,
     ):
         self.N = N
         self.d = d
@@ -733,10 +845,16 @@ class SwarmEngine:
         # .update()'lerini hiç çağırmaz (bkz. CoordinatedUAVEngine'in dosya
         # başı yorumu), o yüzden onlara orbit_loop_start_idx VERİLMEZ.
         shared_route = _load_shared_route(utm_csv_path)
+        # post_takeoff_behavior/post_takeoff_cruise_altitude_m: SADECE lidere
+        # (center_uav) gecirilir — takipciler (asagida) kendi .update()'lerini
+        # hic cagirmaz (yukaridaki AYNI yorum), bu yuzden bu davranisi
+        # HICBIR ZAMAN okumazlar.
         self.center_uav = CoordinatedUAVEngine(
             utm_csv_path,
             orbit_loop_start_idx=orbit_loop_start_idx,
             shared_route=shared_route,
+            post_takeoff_behavior=post_takeoff_behavior,
+            post_takeoff_cruise_altitude_m=post_takeoff_cruise_altitude_m,
         )
         self.uavs = [
             CoordinatedUAVEngine(utm_csv_path, shared_route=shared_route)

@@ -196,6 +196,43 @@ COMMAND_LOG_MAX_PER_MISSION = CONFIG.simulation.command_log_max_per_mission
 mission_command_log: dict = {}
 
 
+# ── Uçak uçuş fazı (flight state) — mission_id SINIRLARINI AŞAN tek dict ───
+# (bkz. flight_state.py). Diğer her şey mission_id'ye göre anahtarlanır ve
+# mission bittiğinde anlamını yitirir; bu dict TAM TERSİNE bir ucağın
+# GROUNDED/TAXIING/TAKING_OFF/AIRBORNE/CLIMBING/DIVING/LOITERING fazını
+# birden fazla /plan çağrısı (= birden fazla mission_id) boyunca taşımak
+# için var — flight_state.check_command_legal'in "bu ucak şu an havada mı"
+# sorusuna cevap verebilmesi bunu gerektirir. Anahtar: client_aircraft_id
+# (str) — mission-içi 1-tabanlı sysid DEĞİL (bkz. mission_client_aircraft_ids
+# ile flight_state.py'nin bu ikisini nasıl eşlediğini açıklayan yorumu).
+#
+# Ucaklar mission'lar gibi doğal olarak "bitmez" (READY/FAILED gibi terminal
+# bir durumları yok) — bu yüzden mission_requests/MISSION_REQUEST_LOG_MAX ile
+# AYNI en-eski-önce (insertion order) kırpma deseni burada da uygulanır (bkz.
+# record_flight_state); bu depoya özel, genel bir "bounded dict" yardımcı
+# fonksiyonu bu kod tabanında yok.
+FLIGHT_STATE_MAX_AIRCRAFT = 5000
+flight_state_by_aircraft_id: dict = {}
+
+
+def record_flight_state(aircraft_id, new_state: str, previous_state: str, mission_id: str | None) -> dict:
+    """flight_state.py#transition/settle/revert_on_failure'in TEK yazma
+    noktası — doğrudan flight_state_by_aircraft_id'ye yazılmaz, bu fonksiyon
+    üzerinden geçilir (record_command'ın record_flight_state ile aynı ruhu:
+    tek yerden yazma + kırpma)."""
+    entry = {
+        "state": new_state,
+        "previous_state": previous_state,
+        "mission_id": mission_id,
+        "updated_at": time.time(),
+    }
+    flight_state_by_aircraft_id[str(aircraft_id)] = entry
+    if len(flight_state_by_aircraft_id) > FLIGHT_STATE_MAX_AIRCRAFT:
+        oldest_id = next(iter(flight_state_by_aircraft_id))
+        flight_state_by_aircraft_id.pop(oldest_id, None)
+    return entry
+
+
 def record_command(mission_id: str, aircraft_ids: list, command_type: str,
                     params: dict, status: str = "PLANNED") -> dict:
     """mission_command_log'a yeni bir komut kaydı ekler ve kaydı döndürür —

@@ -67,7 +67,7 @@ describe("MissionTimelineView", () => {
     expect(screen.getByText("41.10000, 29.20000")).toBeTruthy();
   });
 
-  it("right-clicking a lane exposes real commands and disables Phase 2 commands", () => {
+  it("right-clicking a lane exposes every command as available", () => {
     const { container } = renderTimeline();
     fireEvent.contextMenu(container.querySelector(".mission-timeline__lane-plot"), {
       clientX: 500,
@@ -75,7 +75,17 @@ describe("MissionTimelineView", () => {
     });
 
     expect(screen.getByRole("button", { name: "GTP Going to Point" }).disabled).toBe(false);
-    expect(screen.getByRole("button", { name: "TXI Taxi, Phase 2" }).disabled).toBe(true);
+    // TAXI/TAKEOFF/CLIMB need a drawn path — the menu hands off to the map's
+    // draw tool for these instead of collecting lat/lon fields (see
+    // TimelineContextMenu.jsx's PATH_DRAW_COMMAND_TYPES), but the button
+    // itself is enabled just like every other command now.
+    expect(screen.getByRole("button", { name: "TXI Taxi" }).disabled).toBe(false);
+    // JOIN_SWARM/LEAVE_SWARM/IMMEDIATE_DIVE only need an id list/single
+    // point, which the existing form already collects — unlocked now that
+    // flight-state legality checking exists on the backend (Phase 1).
+    expect(screen.getByRole("button", { name: "LEV Leaving Swarm" }).disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "DVE Diving Now" }).disabled).toBe(false);
+    expect(screen.getByRole("button", { name: "JON Joining Swarm" }).disabled).toBe(false);
   });
 
   it("records mission constraints on queued commands for retry and duplication", async () => {

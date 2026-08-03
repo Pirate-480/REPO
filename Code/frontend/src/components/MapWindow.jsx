@@ -14,7 +14,7 @@ import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
 import { useBackendTelemetryEngine } from "../hooks/useBackendTelemetryEngine.js";
 import { useFleetAwareEngine, parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
-import { prefetchPoint } from "@proxy/backendMissionClient.js";
+import { createTimelineTask, prefetchPoint } from "@proxy/backendMissionClient.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
 import { useFleetStore } from "../hooks/useFleetStore.js";
@@ -47,6 +47,7 @@ import {
   DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
   DEFAULT_CHECKPOINT_MODE,
   missionConstraintsFromRecord,
+  missionConstraintsRecord,
 } from "../config/missionConstraints.js";
 import { UI_CONFIG } from "../config/index.js";
 import {
@@ -107,6 +108,7 @@ import ImmediateDiveConfirmModal from "./ImmediateDiveConfirmModal.jsx";
 import JoinSwarmModal from "./JoinSwarmModal.jsx";
 import GroundPhaseDrawLayer from "./GroundPhaseDrawLayer.jsx";
 import ClimbAltitudeModal from "./ClimbAltitudeModal.jsx";
+import TakeoffBehaviorModal from "./TakeoffBehaviorModal.jsx";
 import SwarmHoldLayer from "./SwarmHoldLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import FleetTrailLayer from "./FleetTrailLayer.jsx";
@@ -439,19 +441,69 @@ export default function MapWindow() {
   });
   // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
   // useGroundPhaseTool.js/GroundPhaseDrawLayer.jsx'in dosya basi yorumu).
-  // Climb tek basina dispatch etmez — onPathReady, cizilen path'i
-  // climbPendingPoints'e koyup ClimbAltitudeModal'i acar; asil sendClimb
-  // cagrisi o modalin onaylanmasinda olur (bkz. handleConfirmClimb).
+  // Climb/Takeoff tek basina dispatch etmez — onPathReady, cizilen path'i
+  // climbPendingPoints/takeoffPendingPoints'e koyup ilgili modali acar; asil
+  // sendClimb/sendTakeoff cagrisi o modalin onaylanmasinda olur (bkz.
+  // handleConfirmClimb/handleConfirmTakeoff).
   const [climbPendingPoints, setClimbPendingPoints] = useState(null);
+  const [takeoffPendingPoints, setTakeoffPendingPoints] = useState(null);
+  // TimelineContextMenu.jsx'in "Draw path on map…" secenegi (bkz.
+  // handleRequestPathDraw) — TAXI/TAKEOFF/CLIMB icin, cizim BITTIGINDE
+  // gercek dispatch YERINE bir Timeline task'i olarak kuyruklanmasi
+  // gerektigini isaretler. MissionTimelineView.jsx'in KENDI queueCommand'i
+  // buradan erisilemez (o bilesenin kendi ic state'i) — bu yuzden AYNI
+  // createTimelineTask cagrisini (proxy/backendMissionClient.js) burada
+  // dogrudan tekrarlariz; sonuc, MissionTimelineView'in zaten calisan
+  // periyodik /timeline/tasks anketiyle (poll) kisa surede goruntude belirir.
+  const [scheduledDrawRequest, setScheduledDrawRequest] = useState(null);
+  const queueScheduledCommand = async (request, params) => {
+    try {
+      await createTimelineTask({
+        task_type_id: request.taskTypeId,
+        command_type: request.commandType,
+        aircraft_ids: request.lane.aircraftIds,
+        swarm_id: null,
+        params: { ...missionConstraintsRecord(missionConstraints), ...params },
+        scheduled_at: request.dispatchAt / 1000,
+        duration_seconds: request.durationMs / 1000,
+      });
+      mapNotice.show(`${request.commandType.replaceAll("_", " ")} scheduled on the Timeline`);
+      return { ok: true, acknowledged: true };
+    } catch (error) {
+      return {
+        ok: false, acknowledged: false,
+        error: error instanceof Error ? error.message : "Could not schedule the Timeline task.",
+      };
+    }
+  };
+  const handleRequestPathDraw = (request) => {
+    selection.selectMany(request.lane.aircraftIds);
+    setScheduledDrawRequest(request);
+    if (request.commandType === "TAXI") taxiTool.toggleDraw();
+    else if (request.commandType === "TAKEOFF") takeoffTool.toggleDraw();
+    else if (request.commandType === "CLIMB") climbTool.toggleDraw();
+  };
+  // Every exit from a ground-phase draw (cancel, or the confirm modal's own
+  // Cancel/close) must clear a pending scheduledDrawRequest — otherwise it
+  // silently applies to the NEXT, unrelated immediate-dispatch draw of the
+  // same phase.
+  const clearScheduledDrawRequest = () => setScheduledDrawRequest(null);
   const taxiTool = useGroundPhaseTool({
     phase: "TAXI", interactionMode, toggle, setInteractionMode,
     selection, formationRef, notify: mapNotice.show,
-    dispatch: (points, selectedIds, formationMode) => engine.sendTaxi(points, selectedIds, formationMode, missionConstraints),
+    dispatch: (points, selectedIds, formationMode) => {
+      if (scheduledDrawRequest?.commandType === "TAXI") {
+        const request = scheduledDrawRequest;
+        setScheduledDrawRequest(null);
+        return queueScheduledCommand(request, { waypoints: points });
+      }
+      return engine.sendTaxi(points, selectedIds, formationMode, missionConstraints);
+    },
   });
   const takeoffTool = useGroundPhaseTool({
     phase: "TAKEOFF", maxPoints: 2, interactionMode, toggle, setInteractionMode,
     selection, formationRef, notify: mapNotice.show,
-    dispatch: (points, selectedIds, formationMode) => engine.sendTakeoff(points, selectedIds, formationMode, missionConstraints),
+    onPathReady: setTakeoffPendingPoints,
   });
   const climbTool = useGroundPhaseTool({
     phase: "CLIMB", interactionMode, toggle, setInteractionMode,
@@ -971,6 +1023,25 @@ export default function MapWindow() {
       }, aircraftIds, formationRef.current, commandMissionConstraints);
     } else if (command.commandType === "RTB") {
       result = await engine.sendRTB(aircraftIds, commandMissionConstraints);
+    } else if (command.commandType === "IMMEDIATE_DIVE") {
+      result = await engine.sendImmediateDive(aircraftIds, command.params.diveAngleDeg, command.params.terminalAltitudeM ?? null);
+    } else if (command.commandType === "LEAVE_SWARM") {
+      result = await engine.sendLeaveSwarm(aircraftIds);
+    } else if (command.commandType === "JOIN_SWARM") {
+      result = await engine.sendJoinSwarm(aircraftIds, command.params.targetAircraftId);
+    } else if (command.commandType === "TAXI") {
+      result = await engine.sendTaxi(command.params.waypoints, aircraftIds, formationRef.current, commandMissionConstraints);
+    } else if (command.commandType === "TAKEOFF") {
+      result = await engine.sendTakeoff(
+        command.params.waypoints, aircraftIds, formationRef.current,
+        command.params.postTakeoffBehavior ?? null, command.params.postTakeoffCruiseAltitudeM ?? null,
+        commandMissionConstraints,
+      );
+    } else if (command.commandType === "CLIMB") {
+      result = await engine.sendClimb(
+        command.params.waypoints, aircraftIds, formationRef.current,
+        command.params.targetAltitudeM, commandMissionConstraints,
+      );
     } else {
       result = { ok: false, acknowledged: false, error: `Unsupported timeline command: ${command.commandType}` };
     }
@@ -1087,6 +1158,14 @@ export default function MapWindow() {
     }
     const points = climbPendingPoints;
     setClimbPendingPoints(null);
+    if (scheduledDrawRequest?.commandType === "CLIMB") {
+      const request = scheduledDrawRequest;
+      setScheduledDrawRequest(null);
+      const result = await queueScheduledCommand(request, { waypoints: points, targetAltitudeM });
+      if (result?.ok === false) mapNotice.show(result.error);
+      selection.clearSelection();
+      return;
+    }
     const result = await engine.sendClimb(points, selection.selectedRef.current, formationRef.current, targetAltitudeM, missionConstraints);
     if (result?.ok === false) {
       mapNotice.show(result.error);
@@ -1094,6 +1173,35 @@ export default function MapWindow() {
     }
     selection.clearSelection();
     mapNotice.show(`Climb issued · ${startAltitudeM}m → ${targetAltitudeM}m`);
+  };
+
+  // Takeoff — ikinci asama: TakeoffBehaviorModal'in onayindan sonra cagrilir
+  // (bkz. takeoffTool'un onPathReady'si, ustteki takeoffPendingPoints).
+  const handleConfirmTakeoff = async (postTakeoffBehavior, postTakeoffCruiseAltitudeM) => {
+    if (!takeoffPendingPoints || selection.selectedRef.current.size === 0) {
+      setTakeoffPendingPoints(null);
+      return;
+    }
+    const points = takeoffPendingPoints;
+    setTakeoffPendingPoints(null);
+    if (scheduledDrawRequest?.commandType === "TAKEOFF") {
+      const request = scheduledDrawRequest;
+      setScheduledDrawRequest(null);
+      const result = await queueScheduledCommand(request, { waypoints: points, postTakeoffBehavior, postTakeoffCruiseAltitudeM });
+      if (result?.ok === false) mapNotice.show(result.error);
+      selection.clearSelection();
+      return;
+    }
+    const result = await engine.sendTakeoff(
+      points, selection.selectedRef.current, formationRef.current,
+      postTakeoffBehavior, postTakeoffCruiseAltitudeM, missionConstraints,
+    );
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    selection.clearSelection();
+    mapNotice.show(`Takeoff issued · ${postTakeoffBehavior.replaceAll("_", " ").toLowerCase()}`);
   };
 
   // Leave Swarm — a real flight command (SwarmHoldLayer visualizes the
@@ -1687,7 +1795,7 @@ export default function MapWindow() {
               phase="TAXI"
               active={taxiTool.active}
               onFinish={taxiTool.onFinish}
-              onCancel={taxiTool.onCancel}
+              onCancel={() => { clearScheduledDrawRequest(); taxiTool.onCancel(); }}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
             />
@@ -1697,7 +1805,7 @@ export default function MapWindow() {
               maxPoints={takeoffTool.maxPoints}
               active={takeoffTool.active}
               onFinish={takeoffTool.onFinish}
-              onCancel={takeoffTool.onCancel}
+              onCancel={() => { clearScheduledDrawRequest(); takeoffTool.onCancel(); }}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
             />
@@ -1706,7 +1814,7 @@ export default function MapWindow() {
               phase="CLIMB"
               active={climbTool.active}
               onFinish={climbTool.onFinish}
-              onCancel={climbTool.onCancel}
+              onCancel={() => { clearScheduledDrawRequest(); climbTool.onCancel(); }}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
             />
@@ -1885,12 +1993,32 @@ export default function MapWindow() {
         />
       )}
 
-      {climbPendingPoints && (
-        <ClimbAltitudeModal
-          points={climbPendingPoints}
+      {climbPendingPoints && (() => {
+        const climbAffectedAircraft = acs.filter(a => selection.selectedIds.has(a.id));
+        // Bkz. ClimbAltitudeModal.jsx'in dosya basi yorumu — SADECE goruntulenir/
+        // hesaplanir, operator DUZENLEYEMEZ. Lider (dispatchToBackend'in
+        // selected[0]'i ile AYNI konvansiyon) altitudeMslFt'si (feet) MSL
+        // metreye cevrilir; bilinmiyorsa (henuz hic telemetri gelmemis) null
+        // kalir, modal bunu "Unknown" gosterip onayi devre disi birakir.
+        const leaderAltitudeMslFt = climbAffectedAircraft[0]?.altitudeMslFt;
+        const currentAltitudeM = Number.isFinite(leaderAltitudeMslFt) ? leaderAltitudeMslFt / 3.280839895 : null;
+        return (
+          <ClimbAltitudeModal
+            points={climbPendingPoints}
+            selectedAircraft={climbAffectedAircraft}
+            currentAltitudeM={currentAltitudeM}
+            onConfirm={handleConfirmClimb}
+            onClose={() => { clearScheduledDrawRequest(); setClimbPendingPoints(null); }}
+          />
+        );
+      })()}
+
+      {takeoffPendingPoints && (
+        <TakeoffBehaviorModal
+          points={takeoffPendingPoints}
           selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
-          onConfirm={handleConfirmClimb}
-          onClose={() => setClimbPendingPoints(null)}
+          onConfirm={handleConfirmTakeoff}
+          onClose={() => { clearScheduledDrawRequest(); setTakeoffPendingPoints(null); }}
         />
       )}
 
@@ -2027,6 +2155,7 @@ export default function MapWindow() {
         commandCapabilities={engine.commandCapabilities}
         missionConstraints={missionConstraints}
         onDispatchCommand={handleTimelineDispatch}
+        onRequestPathDraw={handleRequestPathDraw}
         onClose={() => setMissionTimelineOpen(false)}
       />
 

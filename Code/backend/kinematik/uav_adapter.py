@@ -1588,12 +1588,27 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             added_ids.append(z.zone_id)
 
         # Endpoint irtifalarini guvenli aralige oturt (frontend alt=0 gonderir)
-        # ground_hugging: bkz. _clamp_alt'in dosya basi yorumu — Taxi (tum
-        # rota) VE Takeoff (start=pist esigi, goal=kalkis/liftoff noktasi,
-        # ikisi de fiziksel olarak yerde) icin normal ucus dikey emniyet
-        # payini/katman atlamasini devre disi birakir, aksi halde bir yer
-        # manevrasi yuzlerce/binlerce metre havaya kalkar.
-        ground_hugging = request.get("command_type") in ("TAXI", "TAKEOFF")
+        # ground_hugging_points[i]: coords[i] bir yer/dusuk-irtifa noktasi mi
+        # — bkz. _clamp_alt'in dosya basi yorumu. TAXI'de HEPSI True (tum
+        # rota bir yer manevrasidir). TAKEOFF'ta SON nokta (goal) HARIC hepsi
+        # True: start ucagin GERCEK o anki (yerdeki) konumu, waypoints[0]
+        # liftoff (tekerlek kesme) noktasi — ikisi de yerde; goal ise ARTIK
+        # "seyir irtifasina ulasilan nokta"dir (bkz. validate_mission_
+        # payload'in TAKEOFF yorumu), GERCEK bir tirmanisla ulasilir, bu
+        # yuzden ground_hugging DEGILDIR — normal ucus dikey emniyet payi
+        # gecerlidir (asagidaki bacak dongusu bunu per-bacak A* ile planlar).
+        command_type = request.get("command_type")
+        if command_type == "TAXI":
+            ground_hugging_points = [True] * len(leg_points)
+        elif command_type == "TAKEOFF":
+            ground_hugging_points = [True] * (len(leg_points) - 1) + [False]
+        else:
+            ground_hugging_points = [False] * len(leg_points)
+        # ground_hugging: rotanin fillet/donus-yumusatma atlanmasi gereken
+        # (asagida) genel gorev turu — TAKEOFF'ta bile True: TEK gecis noktasi
+        # (liftoff) fiziksel olarak SERT bir kose olmasi BEKLENEN bir andir
+        # (tekerlekler yerden kesildigi an), yumusatma aranmaz.
+        ground_hugging = command_type in ("TAXI", "TAKEOFF")
         coords = []
         last_i = len(leg_points) - 1
         for i, (p, (x, y, alt_req)) in enumerate(zip(leg_points, metric_pts[: len(leg_points)])):
@@ -1601,8 +1616,30 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                              is_via=(0 < i < last_i),
                              alt_reference=p.get("alt_reference") or "MSL",
                              ceiling_m=effective_ceiling_m,
-                             ground_hugging=ground_hugging)
+                             ground_hugging=ground_hugging_points[i])
             coords.append((x, y, alt))
+
+        if command_type == "TAKEOFF" and len(coords) >= 2:
+            # Liftoff->goal (tirmanis) bacagi A*'i bypass eder (asagidaki
+            # bacak dongusu — bacagin BASLANGICI olan liftoff noktasi
+            # ground_hugging'dir, attach_endpoints bunu HER ZAMAN reddeder)
+            # — bu yuzden gamma fizibilitesi burada MANUEL kontrol/kirpilir:
+            # operator liftoff ve goal noktalarini birbirine COK yakin
+            # cizerse, goal icin _clamp_alt'in urettigi (ground+vertical_
+            # clearance_m+5) irtifa, aradaki yatay mesafeye gore imkansiz
+            # dik bir tirmanis TALEP edebilir. Reddetmek yerine
+            # (hold_altitude_msl'in "guvenli degilse gecis ekle" felsefesiyle
+            # AYNI ruhta) goal irtifasi bu mesafede ULASILABILIR olacak
+            # sekilde asagi kirpilir — gamma_max'in KUCUK bir payla altinda
+            # tutulur (tam sinirda kayan-noktali yuvarlama reddini onlemek icin).
+            via_x, via_y, via_z = coords[-2]
+            goal_x, goal_y, goal_z = coords[-1]
+            horizontal_m = math.hypot(goal_x - via_x, goal_y - via_y)
+            if horizontal_m < 1e-6:
+                raise NoPathError("Takeoff'un liftoff->goal (tirmanis) bacaginin yatay mesafesi sifir olamaz")
+            max_feasible_z = via_z + horizontal_m * math.tan(CFG.max_gamma_rad * 0.9)
+            if goal_z > max_feasible_z:
+                coords[-1] = (goal_x, goal_y, max_feasible_z)
 
         # "Cember At": cemberin ALTINDAKI araziye gore guvenli orbit irtifasini
         # onceden hesapla ve goal'u (cemberin kenar/yaklasim noktasi) o irtifaya
@@ -1632,9 +1669,15 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         # onceki bacaktan geldigi yola ~180 derece geri donerek devam etmesini
         # engeller (UAV_sifirdan_kurulum_promptu.md §12'nin isaret ettigi bacak-
         # sinirinda zigzag/geri-donus bug sinifi).
-        smoothed: list[np.ndarray] = []
+        # smoothed onceden coords[0] ile tohumlanir — asagidaki HER bacak
+        # (ground_hugging bypass DAHIL) sadece kendi VARIS noktasini ekler,
+        # ayni "her zaman leg[1:]" kuralini butun bacak turleri icin tek
+        # bicimli kilar (eskiden SADECE i==0 A*-bacaginda smoothed bos
+        # basladigi icin leg[0] dahil edilirdi — davranis AYNI, kod tek bir
+        # dongude birlesti).
+        smoothed: list[np.ndarray] = [np.asarray(coords[0], np.float64)]
         junction_indices: list[int] = []
-        raw_count = 0
+        raw_count = 1
         # PlannerService.plan()'in her bacak icin dondurdugu stats.corridor_
         # widening_count (bkz. uav/service.py — A* NoPathError verirse
         # koridor W,2W,4W,8W genisletilerek yeniden dener) — SADECE gozlem
@@ -1664,78 +1707,84 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             incoming_heading = np.asarray([
                 inbound_leg_m * math.sin(heading_rad), inbound_leg_m * math.cos(heading_rad), 0.0,
             ], dtype=np.float64)
-        if ground_hugging:
-            # Taxi/Takeoff: operator (Taxi) ya da validate_mission_payload'in
-            # zorunlu kildigi (Takeoff: pist esigi->liftoff, waypoint'siz)
-            # TAM OLARAK bu noktalar arasinda bir yer manevrasi tanimlar.
-            # Terrain-koridoru A* arama grafi (svc.plan) offline INSA
-            # EDILIRKEN her dugumu zeminden +vertical_clearance_m (100m)
-            # yukselecek sekilde uretilmistir (bkz. uav/validate.py#point_ok,
-            # uav/attach.py'nin "start/goal noktasi guvenli degil" kontrolu)
-            # — bu, GERCEK UCUS icin dogru bir grafik ama bir yer manevrasi
-            # icin YAPISAL olarak kullanilamaz: _clamp_alt'e ne kadar kucuk
-            # bir ground_hugging payi verilirse verilsin, svc.plan() yine de
-            # graf uzerinden (dolayisiyla ~100m+ irtifada) bir rota bulur ya
-            # da grafin dugumleri zaten yuksekte oldugu icin "nokta guvenli
-            # degil" ile reddeder. Bu yuzden arama TAMAMEN atlanir; rota
-            # dogrudan cizilen coords'tan (zaten ground_hugging ile araziye
-            # yakin irtifada) olusturulur — fillet/donus-yumusatma da
-            # atlanir (Taxi'de TAXI_ROLL_MAX_DEG, Takeoff'ta normal roll_max
-            # zaten SwarmEngine'de uygulanir, bkz. physics.py#_fly_towards).
-            smoothed = [np.asarray(c, np.float64) for c in coords]
-            checkpoint_junctions = []
-            raw_count = len(smoothed)
-        else:
-            for i in range(len(coords) - 1):
-                r = svc.plan(coords[i], coords[i + 1], mission_id=f"{mission_id}-leg{i}",
-                            incoming_heading=incoming_heading,
-                            mission_ceiling_m=mission_ceiling_msl)
+        # Bacak bacak: HER bacak KENDI BASLANGICININ (coords[i]) ground_
+        # hugging olup olmadigina gore karar verir — bitisin (coords[i+1])
+        # DEGIL: uav/attach.py#attach_endpoints HEM start HEM goal'u
+        # point_ok ile dogrular (ikisi de terrain-korido­ru grafinin
+        # +100m tabanina gore), yani bacagin BASLANGICI zeminden sadece
+        # birkac metre yukselen bir ground_hugging nokta ise A* bu bacagi
+        # HER ZAMAN reddeder — VARIS noktasi (Takeoff'un liftoff->goal
+        # bacaginda goal, ARTIK gercek seyir irtifasinda) yuksek olsa BILE.
+        # Bu yuzden Takeoff'un liftoff->goal (tirmanis) bacagi da bypass
+        # EDILIR — A* DEGIL, asagidaki gamma-fizibilite kirpmasiyla
+        # (goal_z via_z'den max_gamma_rad kadar yukseklenebilir) dogrudan
+        # bir tirmanis segmenti kurulur. Taxi'de HER bacak (ikisi de
+        # ground_hugging) zaten bypass'tir.
+        for i in range(len(coords) - 1):
+            if ground_hugging_points[i]:
+                end = np.asarray(coords[i + 1], np.float64)
+                smoothed.append(end)
+                raw_count += 1
+                incoming_heading = end - np.asarray(coords[i], np.float64)
+                continue
+            r = svc.plan(coords[i], coords[i + 1], mission_id=f"{mission_id}-leg{i}",
+                        incoming_heading=incoming_heading,
+                        mission_ceiling_m=mission_ceiling_msl)
+            log_event(
+                "INFO",
+                "routing",
+                "mission_leg.completed",
+                "A mission route leg completed planner processing.",
+                mission_id=mission_id,
+                leg_index=i,
+                leg_count=len(coords) - 1,
+                planner_state=r["state"],
+                timings_seconds=r["stats"].get("timings"),
+                graph_load=r["stats"].get("load_breakdown"),
+                expanded_nodes=r["stats"].get("expanded_nodes"),
+            )
+            leg_widening = r["stats"].get("corridor_widening_count") or 0
+            if leg_widening:
+                widening_legs += 1
+                widening_steps_total += leg_widening
+                widening_max = max(widening_max, leg_widening)
                 log_event(
                     "INFO",
                     "routing",
-                    "mission_leg.completed",
-                    "A mission route leg completed planner processing.",
+                    "mission_leg.corridor_widened",
+                    "The route corridor was widened before a path was found.",
                     mission_id=mission_id,
                     leg_index=i,
-                    leg_count=len(coords) - 1,
-                    planner_state=r["state"],
-                    timings_seconds=r["stats"].get("timings"),
-                    graph_load=r["stats"].get("load_breakdown"),
-                    expanded_nodes=r["stats"].get("expanded_nodes"),
+                    widening_count=leg_widening,
+                    final_corridor_width_m=r["stats"].get("corridor_width_m"),
                 )
-                leg_widening = r["stats"].get("corridor_widening_count") or 0
-                if leg_widening:
-                    widening_legs += 1
-                    widening_steps_total += leg_widening
-                    widening_max = max(widening_max, leg_widening)
-                    log_event(
-                        "INFO",
-                        "routing",
-                        "mission_leg.corridor_widened",
-                        "The route corridor was widened before a path was found.",
-                        mission_id=mission_id,
-                        leg_index=i,
-                        widening_count=leg_widening,
-                        final_corridor_width_m=r["stats"].get("corridor_width_m"),
-                    )
-                if r["state"] != "READY":
-                    # corridor_widening_count HALA burada bulunur (bkz. service.py'nin
-                    # FAILED dalina eklenen alan) — genisletme tukendigi icin mi yoksa
-                    # HIC denenmeden mi basarisiz oldugu, bu metin olmadan
-                    # mission_statuses'ta ayirt edilemezdi (istisna, r["stats"]'i
-                    # tasimaz — sadece bu metin tasir).
-                    widening_note = (
-                        f" (corridor widened {leg_widening}x to {r['stats'].get('corridor_width_m')}m, still no path)"
-                        if leg_widening else ""
-                    )
-                    raise NoPathError(f"bacak {i + 1}/{len(coords) - 1}: {r['error_details']}{widening_note}")
-                leg = _route_to_polyline(r["route"])
-                raw_count += r["stats"]["n_segments"]
-                if i > 0:
-                    junction_indices.append(len(smoothed) - 1)
-                smoothed.extend(leg if i == 0 else leg[1:])
-                incoming_heading = (leg[-1] - leg[-2]) if len(leg) >= 2 else None
+            if r["state"] != "READY":
+                # corridor_widening_count HALA burada bulunur (bkz. service.py'nin
+                # FAILED dalina eklenen alan) — genisletme tukendigi icin mi yoksa
+                # HIC denenmeden mi basarisiz oldugu, bu metin olmadan
+                # mission_statuses'ta ayirt edilemezdi (istisna, r["stats"]'i
+                # tasimaz — sadece bu metin tasir).
+                widening_note = (
+                    f" (corridor widened {leg_widening}x to {r['stats'].get('corridor_width_m')}m, still no path)"
+                    if leg_widening else ""
+                )
+                raise NoPathError(f"bacak {i + 1}/{len(coords) - 1}: {r['error_details']}{widening_note}")
+            leg = _route_to_polyline(r["route"])
+            raw_count += r["stats"]["n_segments"]
+            if i > 0:
+                junction_indices.append(len(smoothed) - 1)
+            smoothed.extend(leg[1:])
+            incoming_heading = (leg[-1] - leg[-2]) if len(leg) >= 2 else None
 
+        if ground_hugging:
+            # Taxi/Takeoff icin fillet/donus-yumusatma atlanir — Taxi'nin
+            # HER bacagi zaten dogrudan; Takeoff'un TEK gecis noktasi
+            # (liftoff) fiziksel olarak SERT bir kose olmasi BEKLENEN bir
+            # andir (tekerlekler yerden kesildigi an), yumusatma ARANMAZ
+            # (Taxi'de TAXI_ROLL_MAX_DEG, Takeoff'ta normal roll_max zaten
+            # SwarmEngine'de uygulanir, bkz. physics.py#_fly_towards).
+            checkpoint_junctions = []
+        else:
             smoothed_arr, checkpoint_junctions = _soften_waypoint_junctions(
                 np.asarray(smoothed, np.float64), junction_indices, svc, checkpoint_capture_radius_m
             )

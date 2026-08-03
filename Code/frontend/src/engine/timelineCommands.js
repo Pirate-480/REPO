@@ -3,16 +3,16 @@ import { TASK_TYPES } from "../services/TelemetryData.js";
 const labelByTaskType = new Map(TASK_TYPES.map(task => [task.id, task.label]));
 
 export const TIMELINE_COMMANDS = [
-  { taskTypeId: "TAKSI", code: "TXI", commandType: "TAXI", phase: 2 },
-  { taskTypeId: "KALKIS", code: "TKO", commandType: "TAKEOFF", phase: 2 },
-  { taskTypeId: "TIRMAN", code: "CLB", commandType: "CLIMB", phase: 2 },
+  { taskTypeId: "TAKSI", code: "TXI", commandType: "TAXI", phase: 1 },
+  { taskTypeId: "KALKIS", code: "TKO", commandType: "TAKEOFF", phase: 1 },
+  { taskTypeId: "TIRMAN", code: "CLB", commandType: "CLIMB", phase: 1 },
   { taskTypeId: "ROTA_TAKIP", code: "RTE", commandType: "FOLLOW_ROUTE", phase: 1 },
   { taskTypeId: "LOITER", code: "LOI", commandType: "LOITER", phase: 1 },
-  { taskTypeId: "SURUYE_KATIL", code: "JON", commandType: "JOIN_SWARM", phase: 2 },
-  { taskTypeId: "SURUDEN_AYRIL", code: "LEV", commandType: "LEAVE_SWARM", phase: 2 },
+  { taskTypeId: "SURUYE_KATIL", code: "JON", commandType: "JOIN_SWARM", phase: 1 },
+  { taskTypeId: "SURUDEN_AYRIL", code: "LEV", commandType: "LEAVE_SWARM", phase: 1 },
   { taskTypeId: "NOKTAYA_GIT", code: "GTP", commandType: "GOTO_POINT", phase: 1 },
   { taskTypeId: "HEDEFE_GIT", code: "GTT", commandType: "GOTO_TARGET", phase: 1 },
-  { taskTypeId: "HEMEN_DAL", code: "DVE", commandType: "IMMEDIATE_DIVE", phase: 2 },
+  { taskTypeId: "HEMEN_DAL", code: "DVE", commandType: "IMMEDIATE_DIVE", phase: 1 },
   { taskTypeId: "PISTE_DON", code: "RTB", commandType: "RTB", phase: 1 },
 ];
 

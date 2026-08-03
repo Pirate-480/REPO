@@ -21,6 +21,7 @@ import time
 from pyproj import Transformer
 
 from console_logging import log_event
+import flight_state
 import uav_bridge
 import uav_adapter
 import state
@@ -254,6 +255,14 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             # icin filonun ucus hizi/donus siniri yer-tasima degerlerine
             # cekilir; diger her komut icin None (davranis degismez).
             ground_speed_cap_mps=TAXI_MAX_SPEED_MPS if payload.command_type == "TAXI" else None,
+            # Takeoff-sonrasi davranis (bkz. physics.py#TAKEOFF_LOITER_HOLD_
+            # RADIUS_M'in dosya basi yorumu) — SADECE command_type=="TAKEOFF"
+            # icin doldurulur; diger her komut icin None (davranis degismez,
+            # rota tamamlaninca eskisi gibi durur).
+            post_takeoff_behavior=payload.post_takeoff_behavior if payload.command_type == "TAKEOFF" else None,
+            post_takeoff_cruise_altitude_m=(
+                payload.post_takeoff_cruise_altitude_m if payload.command_type == "TAKEOFF" else None
+            ),
         )
         state.mission_statuses[mission_id] = "READY"
         state.mission_completed_at[mission_id] = time.time()
@@ -296,6 +305,12 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
         # gorsellestirmesi bu akista bos kalir, bilinen/kabul edilen kayip.
         state.mission_statuses[mission_id] = f"FAILED: {error}"
         state.mission_completed_at[mission_id] = time.time()
+        # api_plan flight_state.transition'i OPTIMISTIK olarak (bg_tasks'a
+        # gecmeden ONCE) uygulamisti — planlama burada patladigi icin o
+        # yazi geri alinmazsa ucak sonsuza dek "TAKING_OFF" gibi mesgul bir
+        # fazda takili kalir (bkz. flight_state.py#revert_on_failure'in
+        # mission_id-eslesme koruma yorumu).
+        flight_state.revert_on_failure(state.mission_client_aircraft_ids.get(mission_id, []), mission_id)
         log_event(
             "ERROR",
             "mission",
@@ -307,6 +322,7 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
     except Exception as error:
         state.mission_statuses[mission_id] = f"FAILED: {str(error)}"
         state.mission_completed_at[mission_id] = time.time()
+        flight_state.revert_on_failure(state.mission_client_aircraft_ids.get(mission_id, []), mission_id)
         log_event(
             "ERROR",
             "mission",

@@ -5,6 +5,7 @@ import math
 import time
 
 from console_logging import log_event
+import flight_state
 import state
 
 
@@ -100,6 +101,48 @@ def _advance_command_log() -> None:
                 entry["started_at"] = now
 
 
+def _settle_flight_states() -> None:
+    """routes.py'nin optimistik yazdigi "meşgul" fazları (TAKING_OFF,
+    Takeoff-sonrasi otomatik CLIMBING, DIVING, TAXIING) fiziğin KENDİ
+    tamamlanma sinyaliyle nihai faza taşır — _mark_arrived_missions ile AYNI
+    idempotent/tekrar-okuma deseni (YENİ bir fizik hook'u YOK, sadece var
+    olan current_idx/total_points/hold_active/dive_active okunur;
+    flight_state.settle zaten aynı fazdaysa no-op'tur, bu yüzden burada
+    "zaten ayarlı mı" diye ayrıca kontrol etmeye gerek yok).
+
+    leader_settled: lider (center_uav) rotanın bitişinden SONRA hangi nihai
+    faza geçti — hold_active (Leave Swarm/Takeoff-loiter) > _post_takeoff_
+    climbing (Takeoff'un Climb-then-loiter seçeneği, bkz. physics.py) >
+    rota bitti (AIRBORNE) sırasıyla kontrol edilir; hiçbiri değilse hâlâ
+    yolda demektir (None, HENÜZ settle edilecek bir şey yok)."""
+    for mission_id, swarm in list(state.active_missions.items()):
+        roster = state.mission_client_aircraft_ids.get(mission_id, [])
+        leader = swarm.center_uav
+        leader_route_done = leader.current_idx >= leader.total_points and leader.orbit_loop_start_idx is None
+        if leader.hold_active:
+            leader_settled = flight_state.LOITERING
+        elif getattr(leader, "_post_takeoff_climbing", False):
+            leader_settled = flight_state.CLIMBING
+        elif leader_route_done:
+            leader_settled = flight_state.AIRBORNE
+        else:
+            leader_settled = None
+        for idx, client_id in enumerate(roster):
+            tracked = flight_state.current_state(client_id)
+            if tracked == flight_state.DIVING:
+                uav = swarm.uavs[idx] if idx < len(swarm.uavs) else None
+                if uav is not None and not uav.dive_active:
+                    flight_state.settle(client_id, flight_state.AIRBORNE)
+            elif tracked == flight_state.TAXIING:
+                # Taxi'nin kendi runtime hold/climb makinesi YOK — rota
+                # bittiğinde tek anlamlı sonuç zemine dönmek (GROUNDED),
+                # leader_settled'ın AIRBORNE varsayılanı BURADA yanlış olur.
+                if leader_route_done:
+                    flight_state.settle(client_id, flight_state.GROUNDED)
+            elif tracked in (flight_state.TAKING_OFF, flight_state.CLIMBING) and leader_settled is not None:
+                flight_state.settle(client_id, leader_settled)
+
+
 SIM_TICK_S = state.CONFIG.simulation.tick_seconds          # döngü uyanma periyodu (50 Hz)
 SIM_MAX_SUBSTEP_S = state.CONFIG.simulation.max_substep_seconds   # kontrolcü kararlılığı için tek entegrasyon adımı üst sınırı
 
@@ -191,6 +234,16 @@ async def simulation_loop():
                 "simulation",
                 "command_history_update.failed",
                 "Command-history progression failed; this cycle was skipped.",
+                error=error,
+            )
+        try:
+            _settle_flight_states()
+        except Exception as error:
+            log_event(
+                "ERROR",
+                "simulation",
+                "flight_state_settlement.failed",
+                "Flight-state settlement failed; this cycle was skipped.",
                 error=error,
             )
         try:

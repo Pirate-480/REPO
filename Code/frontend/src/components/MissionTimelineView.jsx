@@ -318,6 +318,7 @@ export default function MissionTimelineView({
   commandCapabilities,
   missionConstraints = {},
   onDispatchCommand,
+  onRequestPathDraw,
   onClose,
 }) {
   const initialNow = Date.now();
@@ -775,6 +776,7 @@ export default function MissionTimelineView({
           aircraft={aircraft}
           capabilities={commandCapabilities}
           onQueue={queueCommand}
+          onRequestPathDraw={onRequestPathDraw}
           onClose={() => setContextMenu(null)}
         />
       )}

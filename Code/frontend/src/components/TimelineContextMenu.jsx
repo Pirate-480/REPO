@@ -35,10 +35,22 @@ function parseRoute(routeText) {
 }
 
 function commandParameters(commandType, form) {
-  if (commandType === "RTB") return {};
+  if (commandType === "RTB" || commandType === "LEAVE_SWARM") return {};
   if (commandType === "FOLLOW_ROUTE") {
     const waypoints = parseRoute(form.route);
     return waypoints ? { waypoints } : null;
+  }
+  if (commandType === "IMMEDIATE_DIVE") {
+    // Number("") is 0 (finite!), not NaN — an emptied field must still fail.
+    const diveAngleDeg = form.diveAngleDeg === "" ? NaN : Number(form.diveAngleDeg);
+    if (!Number.isFinite(diveAngleDeg)) return null;
+    const terminalAltitudeM = form.terminalAltitudeM === "" ? null : Number(form.terminalAltitudeM);
+    if (terminalAltitudeM != null && !Number.isFinite(terminalAltitudeM)) return null;
+    return { diveAngleDeg, terminalAltitudeM };
+  }
+  if (commandType === "JOIN_SWARM") {
+    const targetAircraftId = form.targetAircraftId === "" ? NaN : Number(form.targetAircraftId);
+    return Number.isFinite(targetAircraftId) ? { targetAircraftId } : null;
   }
   const coordinate = parseCoordinate(form.latitude, form.longitude);
   if (commandType === "LOITER") {
@@ -53,8 +65,16 @@ function commandHint(commandType) {
   if (commandType === "FOLLOW_ROUTE") return "One latitude, longitude pair per line.";
   if (commandType === "RTB") return "Uses each UAV's assigned GCS.";
   if (commandType === "LOITER") return "Center is optional; blank uses the current group position.";
+  if (commandType === "LEAVE_SWARM") return "Selected aircraft enter a safe holding pattern.";
+  if (commandType === "IMMEDIATE_DIVE") return "Terminal altitude is optional; blank uses a default descent relative to each aircraft's own altitude.";
+  if (commandType === "JOIN_SWARM") return "Target aircraft ID must belong to a currently-flying swarm.";
   return "Enter the destination in WGS84 latitude / longitude.";
 }
+
+// Taxi/Takeoff/Climb need a drawn multi-point path, which this form's
+// lat/lon fields can't collect — scheduling one hands off to the map's draw
+// tool instead (see onRequestPathDraw / MapWindow.jsx's scheduledDrawRequest).
+const PATH_DRAW_COMMAND_TYPES = new Set(["TAXI", "TAKEOFF", "CLIMB"]);
 
 export default function TimelineContextMenu({
   x,
@@ -64,6 +84,7 @@ export default function TimelineContextMenu({
   dispatchAt,
   capabilities,
   onQueue,
+  onRequestPathDraw,
   onClose,
 }) {
   const [selectedType, setSelectedType] = useState(null);
@@ -81,6 +102,9 @@ export default function TimelineContextMenu({
     radius: "250",
     route: "",
     durationMinutes: "5",
+    diveAngleDeg: "45",
+    terminalAltitudeM: "",
+    targetAircraftId: "",
   });
 
   useEffect(() => {
@@ -127,6 +151,23 @@ export default function TimelineContextMenu({
     onClose();
   };
 
+  const requestDraw = () => {
+    const scheduledAt = new Date(form.dispatchAt).getTime();
+    const durationMinutes = Number(form.durationMinutes);
+    if (!Number.isFinite(scheduledAt) || !Number.isFinite(durationMinutes) || durationMinutes <= 0 || durationMinutes > 1440) {
+      setError("Set a valid schedule time and duration before drawing.");
+      return;
+    }
+    onRequestPathDraw({
+      commandType: selectedType,
+      taskTypeId: selectedDefinition.taskTypeId,
+      lane,
+      dispatchAt: Math.max(Date.now() + 1000, scheduledAt),
+      durationMs: durationMinutes * 60_000,
+    });
+    onClose();
+  };
+
   return (
     <div
       ref={rootRef}
@@ -143,21 +184,24 @@ export default function TimelineContextMenu({
       </div>
 
       {!selectedDefinition && timelineMenuCommands().map(definition => {
-        const available = definition.phase === 1 && timelineCommandCapability(definition, capabilities);
-        const unavailableLabel = definition.phase === 2 ? "Phase 2" : "Unavailable";
+        // All 11 commands are schedulable now (backend flight-state legality
+        // checking, see kinematik/flight_state.py, makes it safe to claim/
+        // dispatch any of them at an unknown future time) — "available" is
+        // purely a capability/transport gate now, not a phase gate.
+        const available = timelineCommandCapability(definition, capabilities);
         return (
           <button
             type="button"
             key={definition.taskTypeId}
             className="context-menu__item timeline-context-menu__item"
             disabled={!available}
-            aria-label={`${definition.code} ${definition.label}${available ? "" : `, ${unavailableLabel}`}`}
-            title={available ? "" : definition.phase === 2 ? "Requires Phase 2 backend flight-state support" : "Unavailable on the active command transport"}
+            aria-label={`${definition.code} ${definition.label}${available ? "" : ", Unavailable"}`}
+            title={available ? "" : "Unavailable on the active command transport"}
             onClick={() => setSelectedType(definition.commandType)}
           >
             <span className="timeline-context-menu__code">{definition.code}</span>
             <span>{definition.label}</span>
-            {!available && <small>{unavailableLabel}</small>}
+            {!available && <small>Unavailable</small>}
           </button>
         );
       })}
@@ -187,62 +231,116 @@ export default function TimelineContextMenu({
             />
           </label>
 
-          {selectedType === "FOLLOW_ROUTE" && (
-            <label>
-              <span>Route coordinates</span>
-              <textarea
-                className="context-menu__input"
-                rows="4"
-                placeholder={"41.0123, 29.1234\n41.0180, 29.1420"}
-                value={form.route}
-                onChange={event => update("route", event.target.value)}
-              />
-            </label>
-          )}
+          {PATH_DRAW_COMMAND_TYPES.has(selectedType) ? (
+            <>
+              <p>
+                {selectedDefinition.label} needs a drawn path — click below, then draw it on the
+                map. It will be scheduled for the time above, not sent immediately.
+              </p>
+              {error && <div className="timeline-context-menu__error">{error}</div>}
+              <div className="context-menu__form-actions">
+                <button type="button" className="btn" onClick={requestDraw}>Draw path on map…</button>
+                <button type="button" className="btn" onClick={() => setSelectedType(null)}>Back</button>
+              </div>
+            </>
+          ) : (
+            <>
+              {selectedType === "FOLLOW_ROUTE" && (
+                <label>
+                  <span>Route coordinates</span>
+                  <textarea
+                    className="context-menu__input"
+                    rows="4"
+                    placeholder={"41.0123, 29.1234\n41.0180, 29.1420"}
+                    value={form.route}
+                    onChange={event => update("route", event.target.value)}
+                  />
+                </label>
+              )}
 
-          {["GOTO_POINT", "GOTO_TARGET", "LOITER"].includes(selectedType) && (
-            <div className="timeline-context-menu__coordinates">
-              <label>
-                <span>Latitude</span>
-                <input
-                  className="context-menu__input"
-                  inputMode="decimal"
-                  value={form.latitude}
-                  onChange={event => update("latitude", event.target.value)}
-                />
-              </label>
-              <label>
-                <span>Longitude</span>
-                <input
-                  className="context-menu__input"
-                  inputMode="decimal"
-                  value={form.longitude}
-                  onChange={event => update("longitude", event.target.value)}
-                />
-              </label>
-            </div>
-          )}
+              {["GOTO_POINT", "GOTO_TARGET", "LOITER"].includes(selectedType) && (
+                <div className="timeline-context-menu__coordinates">
+                  <label>
+                    <span>Latitude</span>
+                    <input
+                      className="context-menu__input"
+                      inputMode="decimal"
+                      value={form.latitude}
+                      onChange={event => update("latitude", event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Longitude</span>
+                    <input
+                      className="context-menu__input"
+                      inputMode="decimal"
+                      value={form.longitude}
+                      onChange={event => update("longitude", event.target.value)}
+                    />
+                  </label>
+                </div>
+              )}
 
-          {selectedType === "LOITER" && (
-            <label>
-              <span>Radius (m)</span>
-              <input
-                className="context-menu__input"
-                type="number"
-                min="1"
-                step="10"
-                value={form.radius}
-                onChange={event => update("radius", event.target.value)}
-              />
-            </label>
-          )}
+              {selectedType === "LOITER" && (
+                <label>
+                  <span>Radius (m)</span>
+                  <input
+                    className="context-menu__input"
+                    type="number"
+                    min="1"
+                    step="10"
+                    value={form.radius}
+                    onChange={event => update("radius", event.target.value)}
+                  />
+                </label>
+              )}
 
-          <p>{commandHint(selectedType)}</p>
-          {error && <div className="timeline-context-menu__error">{error}</div>}
-          <div className="context-menu__form-actions">
-            <button type="button" className="btn" onClick={submit}>Queue</button>
-            <button type="button" className="btn" onClick={() => setSelectedType(null)}>Back</button>
-          </div>
+              {selectedType === "IMMEDIATE_DIVE" && (
+                <>
+                  <label>
+                    <span>Dive angle (degrees)</span>
+                    <input
+                      className="context-menu__input"
+                      type="number"
+                      min="20"
+                      max="80"
+                      step="1"
+                      value={form.diveAngleDeg}
+                      onChange={event => update("diveAngleDeg", event.target.value)}
+                    />
+                  </label>
+                  <label>
+                    <span>Terminal altitude (m MSL, optional)</span>
+                    <input
+                      className="context-menu__input"
+                      type="number"
+                      value={form.terminalAltitudeM}
+                      onChange={event => update("terminalAltitudeM", event.target.value)}
+                    />
+                  </label>
+                </>
+              )}
+
+              {selectedType === "JOIN_SWARM" && (
+                <label>
+                  <span>Target aircraft ID</span>
+                  <input
+                    className="context-menu__input"
+                    type="number"
+                    value={form.targetAircraftId}
+                    onChange={event => update("targetAircraftId", event.target.value)}
+                  />
+                </label>
+              )}
+
+              <p>{commandHint(selectedType)}</p>
+              {error && <div className="timeline-context-menu__error">{error}</div>}
+              <div className="context-menu__form-actions">
+                <button type="button" className="btn" onClick={submit}>Queue</button>
+                <button type="button" className="btn" onClick={() => setSelectedType(null)}>Back</button>
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>

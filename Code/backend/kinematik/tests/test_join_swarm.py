@@ -89,13 +89,17 @@ def test_absorbed_aircraft_joins_active_formation_and_converges_to_its_slot(tmp_
 def _clean_active_missions():
     saved_missions = dict(state.active_missions)
     saved_log = {key: list(value) for key, value in state.mission_command_log.items()}
+    saved_client_ids = dict(state.mission_client_aircraft_ids)
     state.active_missions.clear()
     state.mission_command_log.clear()
+    state.mission_client_aircraft_ids.clear()
     yield
     state.active_missions.clear()
     state.active_missions.update(saved_missions)
     state.mission_command_log.clear()
     state.mission_command_log.update(saved_log)
+    state.mission_client_aircraft_ids.clear()
+    state.mission_client_aircraft_ids.update(saved_client_ids)
 
 
 def test_api_join_swarm_moves_an_aircraft_between_two_live_missions_in_different_utm_zones(tmp_path):
@@ -192,6 +196,30 @@ def test_api_join_swarm_rejects_a_non_flying_source_aircraft(tmp_path):
     log = list(state.mission_command_log["source-mission"])
     assert log[-1]["command_type"] == "JOIN_SWARM"
     assert log[-1]["status"] == "FAILED"
+
+
+def test_api_join_swarm_updates_target_mission_client_aircraft_ids_roster(tmp_path):
+    # Regression test: absorb_aircraft grows target_swarm.N, but until this
+    # fix the target mission's client_aircraft_ids roster was never extended
+    # to match — desyncing it from N (see routes.py#api_join_swarm's comment)
+    # and, once flight-state tracking is added, silently losing track of the
+    # absorbed aircraft's identity for legality checks.
+    source = _make_swarm(tmp_path, "source", n=2)
+    target = _make_swarm(tmp_path, "target", n=1)
+    source.start_flight()
+    target.start_flight()
+    state.active_missions["source-mission"] = source
+    state.active_missions["target-mission"] = target
+    state.mission_client_aircraft_ids["source-mission"] = ["fleet-A", "fleet-B"]
+    state.mission_client_aircraft_ids["target-mission"] = ["fleet-C"]
+
+    with TestClient(app) as client:
+        response = client.post("/plan/join/target-mission", json={
+            "source_mission_id": "source-mission", "aircraft_ids": [2],
+        })
+    assert response.status_code == 200
+    assert state.mission_client_aircraft_ids["target-mission"] == ["fleet-C", "fleet-B"]
+    assert len(state.mission_client_aircraft_ids["target-mission"]) == target.N
 
 
 def test_api_join_swarm_reforms_the_remaining_source_formation(tmp_path):
