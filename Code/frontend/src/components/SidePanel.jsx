@@ -17,7 +17,7 @@ import {
   DEFAULT_ZOOM_CEILING, MIN_ZOOM_CEILING_LEVEL, MAX_ZOOM_CEILING_LEVEL, clampZoomCeilingLevel,
 } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
-import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
+import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import { UI_CONFIG } from "../config/index.js";
 import { zoomLevelScaleLabel } from "../engine/imageryPrefetch.js";
 import DisclosureSection from "./DisclosureSection.jsx";
@@ -777,17 +777,32 @@ export default function SidePanel({
   // Returns { title, body } for the active popup id.
   const getPopupContent = (id) => {
     switch (id) {
-      case "ZONES":
-        return { title: "Zones", body: assetList(zones, z => (
+      case "ZONES": {
+        // Grouped by zoneKind (bkz. config/zoneKinds.js) the same way the
+        // Routes popup groups by commandType — each kind's own icon/color
+        // already exists there (ZONE_KIND_DEFAULTS), so the group header
+        // matches the kind's map color for free. The per-row " · Staging
+        // Zone" suffix the old flat list needed is gone: the group heading
+        // already says which kind these are.
+        const renderZoneRow = (z) => (
           <AssetRow key={z.id}
             swatch={z.properties.color}
             title={z.properties.name || z.id.replace("zone-", "ZONE-")}
-            meta={`${z.coordinates.length} pts${zoneKindOf(z) === ZONE_KIND.GROUND_START ? " · Staging Zone" : ""}`}
+            meta={`${z.coordinates.length} pts`}
             onClick={() => onEditZone(z.id)}
             onDelete={() => onRemoveZone(z.id)}
             actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(z.coordinates) }]}
           />
-        ), "No zones drawn yet.") };
+        );
+        return { title: "Zones", body: groupedAssetList(
+          Object.values(ZONE_KIND).map(kind => ({
+            label: ZONE_KIND_LABELS[kind],
+            icon: ZONE_KIND_DEFAULTS[kind].icon,
+            color: ZONE_KIND_DEFAULTS[kind].color,
+            items: zones.filter(z => zoneKindOf(z) === kind).map(renderZoneRow),
+          })),
+        "No zones drawn yet.") };
+      }
       case "GCS":
         return { title: "Ground Control Stations", body: assetList(stations, g => (
           <AssetRow key={g.id}
@@ -894,8 +909,14 @@ export default function SidePanel({
             />
           );
         }, "No targets marked yet.") };
-      case "MEASUREMENTS":
-        return { title: "Measurements", body: assetList(measurements, m => (
+      case "MEASUREMENTS": {
+        // Grouped by properties.kind (LINEAR/AREA/CIRCLE — bkz. MEASURE_MODES
+        // above) the same way the Routes popup groups by commandType. Unlike
+        // Route/Taxi/Takeoff/Climb, MeasureLayer.jsx doesn't color-differentiate
+        // by kind on the map (one MEASURE_COLOR for all three), so every group
+        // here shares that same color — kept as plain CSS hex rather than
+        // importing MeasureLayer.jsx's Cesium.Color version.
+        const renderMeasurementRow = (m) => (
           <AssetRow key={m.id}
             title={m.id.replace("measurement-", "MEASURE-")}
             meta={measurementLabel(m, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules)}
@@ -903,7 +924,19 @@ export default function SidePanel({
             onDelete={() => onRemoveMeasurement(m.id)}
             actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(m.coordinates) }]}
           />
-        ), "No measurements yet.") };
+        );
+        const knownKinds = new Set(MEASURE_MODES.map(mm => mm.id));
+        return { title: "Measurements", body: groupedAssetList([
+          ...MEASURE_MODES.map(mm => ({
+            label: mm.label, icon: mm.icon, color: "#ff9d00",
+            items: measurements.filter(m => m.properties?.kind === mm.id).map(renderMeasurementRow),
+          })),
+          {
+            label: "Other", icon: "ruler", color: "#ff9d00",
+            items: measurements.filter(m => !knownKinds.has(m.properties?.kind)).map(renderMeasurementRow),
+          },
+        ], "No measurements yet.") };
+      }
       case "MARKERS":
         return { title: "Markers", body: assetList(markers, mk => (
           <AssetRow key={mk.id}
