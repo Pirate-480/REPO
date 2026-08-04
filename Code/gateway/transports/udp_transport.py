@@ -11,6 +11,8 @@ import asyncio
 
 from transports import Transport, TransportClosed
 
+INBOUND_QUEUE_MAX_SIZE = 1024
+
 
 class _DatagramProtocol(asyncio.DatagramProtocol):
     def __init__(self, on_datagram, on_error) -> None:
@@ -30,7 +32,13 @@ class _DatagramProtocol(asyncio.DatagramProtocol):
 class UdpTransport(Transport):
     is_datagram = True
 
-    def __init__(self, host: str, port: int, mode: str) -> None:
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        mode: str,
+        inbound_queue_max_size: int = INBOUND_QUEUE_MAX_SIZE,
+    ) -> None:
         """mode="listen" (udpin): binds locally, learns the peer address
         from the first received datagram — matches SITL's own
         `--out=udp:<gateway_ip>:<port>` behavior and most real-hardware
@@ -44,23 +52,40 @@ class UdpTransport(Transport):
         self._port = port
         self._mode = mode
         self._transport: asyncio.DatagramTransport | None = None
-        self._queue: asyncio.Queue[bytes] = asyncio.Queue()
+        self._queue: asyncio.Queue[bytes] = asyncio.Queue(maxsize=inbound_queue_max_size)
         self._peer_addr: tuple[str, int] | None = None
         self._closed_exc: Exception | None = None
 
     def _on_datagram(self, data: bytes, addr) -> None:
         if self._mode == "listen" and self._peer_addr is None:
             self._peer_addr = addr
-        self._queue.put_nowait(data)
+        self._enqueue_latest(data)
+
+    def _enqueue_latest(self, data: bytes) -> None:
+        try:
+            self._queue.put_nowait(data)
+            return
+        except asyncio.QueueFull:
+            pass
+        try:
+            self._queue.get_nowait()
+        except asyncio.QueueEmpty:
+            pass
+        try:
+            self._queue.put_nowait(data)
+        except asyncio.QueueFull:
+            pass
 
     def _on_error(self, exc: Exception) -> None:
         self._closed_exc = exc
         # Unblocks a pending read() with a sentinel it recognizes as closed.
-        self._queue.put_nowait(b"")
+        self._enqueue_latest(b"")
 
     async def connect(self) -> None:
         loop = asyncio.get_running_loop()
         self._closed_exc = None
+        while not self._queue.empty():
+            self._queue.get_nowait()
         local_addr = (self._host, self._port) if self._mode == "listen" else None
         remote_addr = (self._host, self._port) if self._mode == "connect" else None
         self._transport, _ = await loop.create_datagram_endpoint(
@@ -94,3 +119,5 @@ class UdpTransport(Transport):
         if self._transport is not None:
             self._transport.close()
             self._transport = None
+        while not self._queue.empty():
+            self._queue.get_nowait()

@@ -1,19 +1,36 @@
 // hooks/usePointerActions.js
 // Always-on map actions: right-click cancel/details, middle-click commands,
 // middle-drag panning, and target hover detection.
+//
+// Middle-drag panning is NOT done here — Cesium's own Columbus-native
+// translation (screenSpaceCameraController.enableTranslate +
+// translateEventTypes = MIDDLE_DRAG, set once in useCesiumViewer.js via
+// engine/cesiumViewerOptions.js#applyColumbusTranslateController) moves the
+// camera directly off the same raw browser mouse events. This hook only
+// CLASSIFIES the gesture on those same MIDDLE_DOWN/MOUSE_MOVE/MIDDLE_UP
+// events — single click vs. double click vs. drag — so a completed drag
+// never also dispatches a target/context-menu click, and toggles the
+// "pan-active" cursor class while dragging. The former globe-rotation pan
+// math (rotating camera position/direction/up/right about an ECEF anchor)
+// was 3D-only and has been removed; there is nothing to adapt for Columbus
+// because Cesium now owns the actual camera movement.
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, classifyEntityId, pixelDistance } from "../engine/cesiumInteraction.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 
-const DOUBLE_CLICK_MS = 350;
-const DOUBLE_CLICK_PX = 12;
-const DRAG_THRESHOLD_PX = 4;
-const TARGET_HOVER_MARGIN_PX = 12;
+const DOUBLE_CLICK_MS = INTERACTION_CONFIG.doubleClickMs;
+const DOUBLE_CLICK_PX = INTERACTION_CONFIG.doubleClickPx;
+// Shared verbatim with useLeftClickTool.js's identical constant — see
+// config/index.js's INTERACTION_CONFIG comment.
+const DRAG_THRESHOLD_PX = INTERACTION_CONFIG.dragThresholdPx;
+const TARGET_HOVER_MARGIN_PX = INTERACTION_CONFIG.targetHoverMarginPx;
 
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
-  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, targets = [], markers = [], setGcsClass,
+  onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
+  targets = [], markers = [], setGcsClass,
   editHandleActivityRef = null, pinpointActiveRef = null,
 }) {
   const targetsRef = useRef(targets);
@@ -36,6 +53,7 @@ export function usePointerActions({
     let lastHoverPickAt = 0;
     let lastHoveredTargetId = null;
     let lastHoveredMarkerId = null;
+    let lastHoveredShapeKey = null;
 
     const clearPendingSingleClick = () => {
       if (!singleClickTimer) return;
@@ -117,6 +135,11 @@ export function usePointerActions({
 
     screenSpaceHandler.setInputAction((event) => {
       if (pan.down) {
+        // Cesium's own screenSpaceCameraController already moves the camera
+        // for this drag (enableTranslate + MIDDLE_DRAG, set once in
+        // useCesiumViewer.js) — this branch only tracks drag state so a
+        // completed drag suppresses the pending single/double-click below
+        // and toggles the "pan-active" cursor class. No camera math here.
         const distanceFromDown = Math.hypot(event.endPosition.x - pan.down.x, event.endPosition.y - pan.down.y);
         if (!pan.dragging && distanceFromDown < DRAG_THRESHOLD_PX) return;
 
@@ -126,12 +149,11 @@ export function usePointerActions({
           pan.dragging = true;
           setGcsClass("pan-active");
         }
-
         return;
       }
 
       const now = performance.now();
-      if (now - lastHoverPickAt <= 50) return;
+      if (now - lastHoverPickAt <= INTERACTION_CONFIG.hoverPickThrottleMs) return;
       lastHoverPickAt = now;
 
       let hoveredTargetId = null;
@@ -164,6 +186,26 @@ export function usePointerActions({
         lastHoveredMarkerId = hoveredMarkerId;
         onMarkerHoverRef?.current?.(hoveredMarkerId);
       }
+
+      // Route/zone/measurement GoTo discoverability without first selecting
+      // the shape — see components/GoToPointButton.jsx and MapWindow.jsx's
+      // hoveredShape wiring. Skipped entirely when a target/marker already
+      // matched above (their distance-based hit margin is generous and takes
+      // visual priority over a shape's own hit-line at the same pixel).
+      // scene.pick already resolves to each shape's dedicated wide invisible
+      // "#hit" companion line (see ZoneDrawLayer/RouteDrawLayer/MeasureLayer),
+      // the same pick path clicking to select already relies on.
+      let hoveredShape = null;
+      if (hoveredTargetId == null && hoveredMarkerId == null) {
+        const picked = viewer.scene.pick(event.endPosition);
+        const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
+        if (hit && (hit.kind === "zone" || hit.kind === "route" || hit.kind === "measurement")) hoveredShape = hit;
+      }
+      const shapeKey = hoveredShape ? `${hoveredShape.kind}:${hoveredShape.rawId}` : null;
+      if (shapeKey !== lastHoveredShapeKey) {
+        lastHoveredShapeKey = shapeKey;
+        onShapeHoverRef?.current?.(hoveredShape);
+      }
     }, Cesium.ScreenSpaceEventType.MOUSE_MOVE);
 
     screenSpaceHandler.setInputAction((event) => {
@@ -180,6 +222,7 @@ export function usePointerActions({
       resetPan();
       onTargetHoverRef.current(null);
       onMarkerHoverRef?.current?.(null);
+      onShapeHoverRef?.current?.(null);
     };
   }, [viewer, setGcsClass]);
 }

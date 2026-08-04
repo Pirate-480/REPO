@@ -22,6 +22,7 @@ import json
 import hashlib
 import heapq
 import math
+import os
 import time
 from collections import OrderedDict
 from dataclasses import dataclass
@@ -39,6 +40,18 @@ from .store import CSRStore
 
 
 _MISSING_CODE = np.uint8(15)
+DEFAULT_DERIVED_CACHE_BYTES = 512 * 1024 * 1024
+MIN_DERIVED_CACHE_BYTES = 16 * 1024 * 1024
+
+# Per-tile LRU ceilings for the zone edge-mask / soft-penalty caches below.
+# Config-centralization pass: previously bare literals (48 inlined 3x, 192
+# inlined once) with no env override; now read once at import time, same
+# self-contained pattern as UAV_RESIDENT_DERIVED_CACHE_BYTES above (uav/ is
+# its own established centralization point — see Code/backend/config.py's
+# UavEngineConfig for the mirrored, human-reviewable copy of these same
+# values).
+ZONE_EDGE_MASK_CACHE_MAX_ENTRIES = int(os.environ.get("UAV_RESIDENT_ZONE_EDGE_MASK_CACHE_MAX_ENTRIES", "48"))
+ZONE_SOFT_PENALTY_CACHE_MAX_ENTRIES = int(os.environ.get("UAV_RESIDENT_ZONE_SOFT_PENALTY_CACHE_MAX_ENTRIES", "192"))
 
 
 def _unpack_nibbles(packed: np.ndarray, count: int) -> np.ndarray:
@@ -80,7 +93,22 @@ class ResidentTileProvider:
         # src_local, degrees) icin LRU — mmap goruntulerinin aksine bunlar
         # GERCEK RAM tuketir (~9-10 MB/karo), o yuzden sinirli tutulur.
         self._derived_cache: OrderedDict[tuple[int, int], dict[str, np.ndarray]] = OrderedDict()
-        self.derived_cache_tiles: int = 96  # ~1 GB tavan
+        # A tile count is not a memory budget: edge density changes the NumPy
+        # array size materially.  Account exact retained nbytes and evict by a
+        # per-worker byte ceiling.  The default is 512 MiB, so the default
+        # two-worker pool has a 1 GiB derived-cache envelope rather than the
+        # previous approximate 6 GiB envelope.
+        self.derived_cache_budget_bytes = max(
+            MIN_DERIVED_CACHE_BYTES,
+            int(os.environ.get(
+                "UAV_RESIDENT_DERIVED_CACHE_BYTES",
+                str(DEFAULT_DERIVED_CACHE_BYTES),
+            )),
+        )
+        self._derived_cache_bytes = 0
+        self._derived_hits = 0
+        self._derived_misses = 0
+        self._derived_evictions = 0
         self.c_shaped_cost_per_m: float | None = None
         if lower_bound is not None:
             sidecar = json.loads(Path(lower_bound).read_text(encoding="utf-8"))
@@ -214,18 +242,72 @@ class ResidentTileProvider:
         birlestirmenin baskin maliyetiydi (~0.12 sn/karo, R2 olcumu)."""
         cached = self._derived_cache.get(coord)
         if cached is not None:
+            self._derived_hits += 1
             self._derived_cache.move_to_end(coord)
             return cached
+        self._derived_misses += 1
         n_edges = len(tile["target_local"])
         degrees = np.diff(tile["indptr"]).astype(np.int64, copy=False)
         codes = _unpack_nibbles(tile["target_tile_code_packed"], n_edges)
         src_local = np.repeat(np.arange(len(degrees), dtype=np.int64), degrees)
         # gecersiz hedefli (missing/eksik) kenarlar kod 15'te toplanir; lut'ta -1
         d = {"codes": codes, "src_local": src_local, "n_edges": n_edges}
+        retained_bytes = int(codes.nbytes + src_local.nbytes)
+        if retained_bytes > self.derived_cache_budget_bytes:
+            return d
         self._derived_cache[coord] = d
-        while len(self._derived_cache) > self.derived_cache_tiles:
-            self._derived_cache.popitem(last=False)
+        self._derived_cache_bytes += retained_bytes
+        while self._derived_cache_bytes > self.derived_cache_budget_bytes:
+            _, evicted = self._derived_cache.popitem(last=False)
+            self._derived_cache_bytes -= self._derived_entry_bytes(evicted)
+            self._derived_evictions += 1
         return d
+
+    @staticmethod
+    def _derived_entry_bytes(entry: dict[str, np.ndarray]) -> int:
+        return sum(
+            int(value.nbytes)
+            for value in entry.values()
+            if isinstance(value, np.ndarray)
+        )
+
+    def derived_cache_stats(self) -> dict[str, int]:
+        return {
+            "entries": len(self._derived_cache),
+            "bytes": self._derived_cache_bytes,
+            "budget_bytes": self.derived_cache_budget_bytes,
+            "hits_total": self._derived_hits,
+            "misses_total": self._derived_misses,
+            "evictions_total": self._derived_evictions,
+        }
+
+    def close(self) -> None:
+        """Release derived arrays, mmap views, and the underlying file mapping."""
+        self._derived_cache.clear()
+        self._derived_cache_bytes = 0
+        self._tile_cache.clear()
+        disk_alt = getattr(self, "disk_alt", None)
+        if disk_alt is not None:
+            disk_alt.close()
+            del self.disk_alt
+        for attribute in (
+            "_zero_edge_masks",
+            "_zone_edge_mask_cache",
+            "_zone_soft_penalty_cache",
+            "_country_gid_base",
+            "_country_n_nodes",
+        ):
+            value = getattr(self, attribute, None)
+            if hasattr(value, "clear"):
+                value.clear()
+            if hasattr(self, attribute):
+                delattr(self, attribute)
+        mapped_file = getattr(self, "_mapped_file", None)
+        mmap_handle = getattr(mapped_file, "_mmap", None)
+        if mmap_handle is not None:
+            mmap_handle.close()
+        if hasattr(self, "_mapped_file"):
+            del self._mapped_file
 
     def _graph_for_coords(self, coords: Sequence[tuple[int, int]], bbox):
         selected = [(tuple(coord), self._tile(tuple(coord))) for coord in sorted(set(coords))]
@@ -468,7 +550,7 @@ def zone_masks_for_tile_native(
         )
         if not touches:
             cache[cache_key] = eb
-            while len(cache) > 48:
+            while len(cache) > ZONE_EDGE_MASK_CACHE_MAX_ENTRIES:
                 cache.popitem(last=False)
             edge_blocked.append(eb)
             continue
@@ -487,7 +569,7 @@ def zone_masks_for_tile_native(
         if fully_covered:
             eb.fill(True)
             cache[cache_key] = eb
-            while len(cache) > 48:
+            while len(cache) > ZONE_EDGE_MASK_CACHE_MAX_ENTRIES:
                 cache.popitem(last=False)
             edge_blocked.append(eb)
             continue
@@ -566,7 +648,7 @@ def zone_masks_for_tile_native(
             hit = shapely.intersects(segs, infl.poly)
             eb[bsel[hit]] = True
         cache[cache_key] = eb
-        while len(cache) > 48:
+        while len(cache) > ZONE_EDGE_MASK_CACHE_MAX_ENTRIES:
             cache.popitem(last=False)
         edge_blocked.append(eb)
     return tuple(edge_blocked)
@@ -621,7 +703,7 @@ def zone_soft_penalties_for_tile_native(
             )
             cached = np.float32(multiplier if any(poly.intersects(halo) for poly in soft_polys) else 0.0)
             cache[cache_key] = cached
-            while len(cache) > 192:
+            while len(cache) > ZONE_SOFT_PENALTY_CACHE_MAX_ENTRIES:
                 cache.popitem(last=False)
         else:
             cache.move_to_end(cache_key)
@@ -1346,7 +1428,7 @@ def tile_native_search_compiled(
             provider, inputs, guide_points_xy, guide_half_width_m,
         )
     if guide_blocked is not None:
-        node_blocked[:n_real] = guide_blocked
+        node_blocked[:n_real] |= guide_blocked
     guide_mask_s = time.perf_counter() - profile_t0
     profile_t0 = time.perf_counter()
     edge_blocked = zone_masks_for_tile_native(

@@ -4,22 +4,49 @@
 // çizilen bir rota da kaydedilir (sonra atanmak üzere), sadece hiçbir İHA'ya
 // gönderilmez ve bu durum `notify` ile kullanıcıya bildirilir.
 
-import { useCallback, useState } from "react";
+import { useCallback, useRef, useState } from "react";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
+import {
+  DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+  DEFAULT_CHECKPOINT_MODE,
+  missionConstraintsPayload,
+  normalizeMissionConstraints,
+} from "../config/missionConstraints.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
+import { canonicalizeAircraftSelection } from "../engine/aircraftIdentity.js";
 import { buildAvoidingRoute } from "../engine/geometry.js";
 import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 import { planMission, waitForMissionReady, fetchMissionRoute, prefetchRouteCorridor } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
+import { ROUTE_PLANNING_CONFIG } from "../config/index.js";
 
 const isRoute = (d) => d.type === "route";
+const logger = createConsoleLogger("frontend", "route_planning");
 
 // A route-send that can't reach the backend planner (not running, network
 // error, planning failure) shouldn't hang the UI indefinitely — this bounds
 // how long planSafeRoute waits before giving up and falling back to the
 // client-side avoidance below.
-const BACKEND_PLAN_TIMEOUT_MS = 15_000;
+//
+// Was 15_000 — far too short for REAL multi-waypoint/restricted-zone routes:
+// confirmed live, the backend's own /debug/missions log showed routes
+// routinely taking 139-647 SECONDS to plan (root cause: the routing engine's
+// tile-graph assembly was redone from scratch on every leg — now cached, see
+// uav/tileprovider.py's SQLiteTileProvider._graph_for_coords). Re-measured
+// after that fix on the exact same reported route: 139s -> 62s. Every one of
+// those calls previously hit this 15s timeout and silently fell back to
+// client-side avoidance while the backend kept planning in the background —
+// the real driver behind "the backend received 4 missions for one route
+// send" (see routeSendInFlightRef below for the other half of that fix: even
+// with a longer timeout, nothing previously stopped a second send from firing
+// while the first was still in flight). 90s comfortably covers routes like
+// the one that was re-measured at 62s; a route with many restricted zones
+// can still exceed it (corridor-widening retries aren't fixed by the tile-
+// graph cache) and will fall back to client-side avoidance as before — a
+// real trade-off, not a bug, until that mechanism is addressed separately.
+const BACKEND_PLAN_TIMEOUT_MS = ROUTE_PLANNING_CONFIG.backendTimeoutMs;
 
 // planRouteWithBackend's result gets fed back into a SECOND, full mission
 // dispatch as "waypoints" (see dispatchToBackend in useBackendTelemetryEngine.js)
@@ -36,7 +63,7 @@ const BACKEND_PLAN_TIMEOUT_MS = 15_000;
 // stride-decimation pattern already used backend-side for the same reason
 // (see mavlink_codec.py#make_display_route_rows), always keeping the first
 // and last point so start/goal never shift.
-const MAX_BACKEND_ROUTE_WAYPOINTS = 24;
+const MAX_BACKEND_ROUTE_WAYPOINTS = ROUTE_PLANNING_CONFIG.maxWaypointsResend;
 
 function decimateRoutePoints(points, maxPoints = MAX_BACKEND_ROUTE_WAYPOINTS) {
   if (points.length <= maxPoints) return points;
@@ -87,14 +114,20 @@ function restrictedAreasFromDrawings(drawings) {
 // value it can raise but not lower.
 // Returns [[lat,lng,alt],...] on success; throws on any failure (network,
 // rejection, timeout) — the caller falls back to client-side avoidance.
-async function planRouteWithBackend(waypoints, drawings, aircraftCount, formationMode) {
+async function planRouteWithBackend(waypoints, drawings, planningContext) {
   // The backend must evaluate every valid restricted zone. A client-side
-  // bounding box can miss a large polygon that crosses this route.
+  // bounding box (zonesNearRoute) can miss a large polygon that crosses this
+  // route but has no vertex inside that box — see useBackendTelemetryEngine.js's
+  // dispatchToBackend and its "sends every valid restricted zone" test.
   const restrictedAreas = restrictedAreasFromDrawings(drawings);
 
   const start = waypoints[0];
   const goal = waypoints[waypoints.length - 1];
   const viaPoints = waypoints.slice(1, -1);
+  const aircraftIds = canonicalizeAircraftSelection(
+    planningContext.aircraftIds,
+    planningContext.configuredAircraft,
+  );
 
   const abortController = new AbortController();
   const timeout = setTimeout(() => abortController.abort(), BACKEND_PLAN_TIMEOUT_MS);
@@ -103,9 +136,11 @@ async function planRouteWithBackend(waypoints, drawings, aircraftCount, formatio
       start: { lat: start[0], lon: start[1], alt: 0 },
       goal: { lat: goal[0], lon: goal[1], alt: 0 },
       waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, alt: 0 })) : null,
-      formation: toBackendFormationName(formationMode),
-      N: Math.max(1, aircraftCount),
+      formation: toBackendFormationName(planningContext.formationMode),
+      N: Math.max(1, aircraftIds.length),
+      client_aircraft_ids: aircraftIds,
       restricted_areas: restrictedAreas,
+      ...missionConstraintsPayload(planningContext.missionConstraints),
     });
     await waitForMissionReady(missionId, undefined, { signal: abortController.signal });
     const planned = await fetchMissionRoute(missionId);
@@ -142,24 +177,55 @@ function avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundary
 // client-side algorithm targets) and falls back to the client-side
 // avoidance above on any failure — the backend isn't guaranteed to be
 // running, so route sending must keep working without it.
-async function planSafeRoute(waypoints, drawings, geometryMode, enforceBoundaryRules, aircraftCount, formationMode) {
+async function planSafeRoute(
+  waypoints,
+  drawings,
+  geometryMode,
+  enforceBoundaryRules,
+  planningContext,
+) {
   if (!Array.isArray(waypoints) || waypoints.length < 2) return { waypoints, blocked: false };
   try {
-    const backendWaypoints = await planRouteWithBackend(waypoints, drawings, aircraftCount, formationMode);
+    const backendWaypoints = await planRouteWithBackend(waypoints, drawings, planningContext);
     if (Array.isArray(backendWaypoints) && backendWaypoints.length >= 2) {
       return { waypoints: backendWaypoints, blocked: false };
     }
   } catch (error) {
-    console.warn("Backend route planning unavailable, falling back to local avoidance.", error);
+    logger.warning(
+      "backend_plan.fallback",
+      "Backend route planning is unavailable; local restricted-zone avoidance will be used.",
+      {
+        waypointCount: waypoints.length,
+        drawingCount: drawings.length,
+        geometryMode,
+        enforceBoundaryRules,
+        error,
+      },
+    );
   }
   return avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundaryRules);
 }
 
 export function useRouteTool({
   drawingStore, interactionMode, toggle, setInteractionMode, engine, selection, formationRef, notify,
-  geometryMode, enforceBoundaryRules,
+  geometryMode, enforceBoundaryRules, missionConstraints = {},
 }) {
   const [editingId, setEditingId] = useState(null);
+  // Guards onFinish (auto-send-on-draw, when a fleet is already selected) and
+  // sendToSelection ("Send Selected UAVs to This Route") against firing a
+  // SECOND overlapping /plan dispatch while one is still in flight. Real
+  // backend planning has been observed taking 100-600+ seconds with restricted
+  // zones present — with no in-flight indicator, an operator seeing no
+  // response for that long had every reason to try sending again (or the
+  // auto-send-on-finish and a manual "Send" both fired for the same route),
+  // and each attempt could pick up a different restricted-zone snapshot if
+  // more zones were drawn in between. That produced several distinct-but-
+  // related backend missions for what was experienced as ONE "send route"
+  // action. This ref spans the ENTIRE round trip (backend planning OR local
+  // fallback, through the actual engine.sendRoute dispatch) — the 15s
+  // AbortController timeout inside planRouteWithBackend only stops the
+  // frontend from waiting, it does not stop a second send from starting.
+  const routeSendInFlightRef = useRef(false);
 
   // See useStableFilteredList.js — stable across unrelated (different-type
   // or different-record) store mutations, including every ~30Hz commit from
@@ -177,6 +243,9 @@ export function useRouteTool({
         name: "",
         altitudesM: waypoints.map(() => 0),
         altitudeDatum: HEIGHT_DATUM.EGM96_MSL,
+        checkpointMode: missionConstraints.checkpointMode ?? DEFAULT_CHECKPOINT_MODE,
+        checkpointCaptureRadiusM: missionConstraints.checkpointCaptureRadiusM
+          ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
       });
       // Fire-and-forget the instant the route is drawn (before "Send Route"
       // is even pressed) — warms the backend's tile/terrain cache for this
@@ -186,43 +255,92 @@ export function useRouteTool({
     }
     setInteractionMode("NORMAL");
     if (selection.selectedRef.current.size > 0) {
-      const safe = await planSafeRoute(
-        waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
-        selection.selectedRef.current.size, formationRef.current,
-      );
-      if (safe.blocked) {
-        notify("Route saved but not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
+      if (routeSendInFlightRef.current) {
+        notify("Route saved, but not sent — a previous route-send is still being planned (this can take up to several minutes with restricted zones). Wait for it to finish, then use \"Send Selected UAVs to This Route\" from the Routes list.");
         return;
       }
-      const result = await engine.sendRoute(safe.waypoints, selection.selectedRef.current, formationRef.current);
-      if (result?.ok === false) notify(result.error);
-      else selection.clearSelection();
+      routeSendInFlightRef.current = true;
+      try {
+        const effectiveMissionConstraints = normalizeMissionConstraints(missionConstraints);
+        const safe = await planSafeRoute(
+          waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
+          {
+            aircraftIds: [...selection.selectedRef.current],
+            configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
+            formationMode: formationRef.current,
+            missionConstraints: effectiveMissionConstraints,
+          },
+        );
+        if (safe.blocked) {
+          notify("Route saved but not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
+          return;
+        }
+        const result = await engine.sendRoute(
+          safe.waypoints,
+          selection.selectedRef.current,
+          formationRef.current,
+          effectiveMissionConstraints,
+        );
+        if (result?.ok === false) notify(result.error);
+        else selection.clearSelection();
+      } finally {
+        routeSendInFlightRef.current = false;
+      }
     } else {
       // Sessizce hiçbir şey olmaması ("uçaklar rotayı takip etmiyor" şikayeti)
       // kafa karıştırıcıydı — seçim yokken çizilen rotanın SADECE kaydedildiğini,
       // hiçbir İHA'ya gönderilmediğini açıkça bildir.
       notify("Route saved but not sent to any UAV (nothing was selected) — open it from the Routes list and use \"Send Selected UAVs to This Route\" to assign it later.");
     }
-  }, [drawingStore, setInteractionMode, selection, geometryMode, enforceBoundaryRules, engine, formationRef, notify]);
+  }, [
+    drawingStore, setInteractionMode, selection, geometryMode, enforceBoundaryRules,
+    engine, formationRef, missionConstraints, notify,
+  ]);
 
   // Kayıtlı/düzenlenen bir rotayı (RouteDetailsPanel — ters çevrilmiş veya
   // waypoint'leri elle değiştirilmiş hâliyle) seçili İHA'lara GÖNDERİR.
   // Kaydetme (drawingStore.update) sadece kalıcılığı sağlar, uçan filoya
   // hiçbir komut basmaz.
-  const sendToSelection = useCallback(async (waypoints) => {
+  const sendToSelection = useCallback(async (waypoints, routeConstraints = null) => {
     if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 2) return;
-    const safe = await planSafeRoute(
-      waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
-      selection.selectedRef.current.size, formationRef.current,
-    );
-    if (safe.blocked) {
-      notify("Route not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
+    if (routeSendInFlightRef.current) {
+      notify("Not sent — a route-send is already being planned (this can take up to several minutes with restricted zones). Wait for it to finish before sending another.");
       return;
     }
-    const result = await engine.sendRoute(safe.waypoints, selection.selectedRef.current, formationRef.current);
-    if (result?.ok === false) notify(result.error);
-    else selection.clearSelection();
-  }, [selection, drawingStore, geometryMode, enforceBoundaryRules, engine, formationRef, notify]);
+    routeSendInFlightRef.current = true;
+    try {
+      const effectiveMissionConstraints = normalizeMissionConstraints({
+        ...missionConstraints,
+        ...routeConstraints,
+      });
+      const safe = await planSafeRoute(
+        waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
+        {
+          aircraftIds: [...selection.selectedRef.current],
+          configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
+          formationMode: formationRef.current,
+          missionConstraints: effectiveMissionConstraints,
+        },
+      );
+      if (safe.blocked) {
+        notify("Route not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
+        return;
+      }
+      const result = await engine.sendRoute(
+        safe.waypoints,
+        selection.selectedRef.current,
+        formationRef.current,
+        effectiveMissionConstraints,
+      );
+      if (result?.ok === false) notify(result.error);
+      else selection.clearSelection();
+    } finally {
+      routeSendInFlightRef.current = false;
+    }
+  }, [
+    selection, drawingStore, geometryMode, enforceBoundaryRules,
+    engine, formationRef, missionConstraints, notify,
+  ]);
 
   const toggleDraw = useCallback(() => toggle("DRAW_ROUTE"), [toggle]);
   const onCancel = useCallback(() => setInteractionMode("NORMAL"), [setInteractionMode]);

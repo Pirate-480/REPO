@@ -10,6 +10,7 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng } from "../engine/cesiumInteraction.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 
 export function useMapInteractions({
   viewer, engine, selection, formationRef,
@@ -26,6 +27,7 @@ export function useMapInteractions({
   const [measureContextMenu, setMeasureContextMenu] = useState(null); // ölçüm sağ-tık silme menüsü — {id,x,y} | null
   const [hoveredTargetId, setHoveredTargetId] = useState(null); // fare bir Hedef'in üzerindeyken o hedefin id'si — TargetGoToButton.jsx'i besler
   const [hoveredMarkerId, setHoveredMarkerId] = useState(null);
+  const [hoveredShape, setHoveredShape] = useState(null); // {kind, rawId} | null — fare bir rota/bölge/ölçüm üzerindeyken (seçili olsun olmasın) — GoToPointButton'ı besler
 
   // ── Fare imleci altındaki koordinat — alt bilgi çubuğunda gösterilir ────
   // ÖNEMLİ (orta-tık sürükleme sırasındaki titreme/jitter'ın kök nedeni):
@@ -46,7 +48,7 @@ export function useMapInteractions({
     const handler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
     let lastReadoutAt = 0;
     let requestSequence = 0;
-    const CURSOR_READOUT_THROTTLE_MS = 200; // ≈5Hz — bkz. yukarıdaki not
+    const CURSOR_READOUT_THROTTLE_MS = INTERACTION_CONFIG.cursorReadoutThrottleMs; // ≈5Hz — bkz. yukarıdaki not
     handler.setInputAction((e) => {
       const now = performance.now();
       if (now - lastReadoutAt < CURSOR_READOUT_THROTTLE_MS) return;
@@ -172,6 +174,8 @@ export function useMapInteractions({
   onTargetHoverRef.current = (id) => setHoveredTargetId(id);
   const onMarkerHoverRef = useRef(null);
   onMarkerHoverRef.current = (id) => setHoveredMarkerId(id);
+  const onShapeHoverRef = useRef(null);
+  onShapeHoverRef.current = (shape) => setHoveredShape(shape);
 
   // ── Hedefe varan uçakların seçimini otomatik temizle ─────
   useEffect(() => {
@@ -190,9 +194,9 @@ export function useMapInteractions({
     mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
-    hoveredTargetId, hoveredMarkerId,
+    hoveredTargetId, hoveredMarkerId, hoveredShape,
   };
 }

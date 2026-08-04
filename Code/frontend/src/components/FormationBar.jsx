@@ -3,6 +3,11 @@
 // Single selection: aircraft name + telemetry summary.
 // Multi selection: + formation modes.
 
+import { useEffect, useState } from "react";
+import {
+  MAX_MISSION_CEILING_MSL_M,
+  missionCeilingMslError,
+} from "../config/missionConstraints.js";
 import { FORMATION_MODES } from "../services/TelemetryData.js";
 import Icon from "./icons/Icon.jsx";
 
@@ -23,9 +28,32 @@ export default function FormationBar({
   onOpenSwarmCreate,// () => void — opens SwarmCreateModal.jsx
   diveEnabled,      // boolean
   onToggleDive,     // () => void
+  onOpenImmediateDive, // () => void — opens ImmediateDiveConfirmModal.jsx
+  onLeaveSwarm,     // () => void — issues the Leave Swarm flight command
+  onOpenJoinSwarm = () => {}, // () => void — opens JoinSwarmModal.jsx
   showHint = true,  // HUD CFG — "Command Bar Hint" visibility toggle
   commandCapabilities = {},
+  missionCeilingMsl = null,
+  onMissionCeilingChange = () => {},
 }) {
+  const [ceilingOpen, setCeilingOpen] = useState(false);
+  const [ceilingEnabled, setCeilingEnabled] = useState(missionCeilingMsl != null);
+  const [ceilingDraft, setCeilingDraft] = useState(
+    missionCeilingMsl == null ? "" : String(missionCeilingMsl),
+  );
+  const ceilingError = ceilingEnabled ? missionCeilingMslError(ceilingDraft) : "";
+
+  useEffect(() => {
+    setCeilingEnabled(missionCeilingMsl != null);
+    setCeilingDraft(missionCeilingMsl == null ? "" : String(missionCeilingMsl));
+  }, [missionCeilingMsl]);
+
+  const applyCeiling = () => {
+    if (ceilingError) return;
+    onMissionCeilingChange(ceilingEnabled ? Number(ceilingDraft) : null);
+    setCeilingOpen(false);
+  };
+
   const count = selectedIds.size;
   if (count === 0) return null;
 
@@ -66,6 +94,69 @@ export default function FormationBar({
       )}
 
       <div className="command-bar__actions">
+        <div className="mission-ceiling-control">
+          <button
+            className={`cmd-btn ghost ${missionCeilingMsl != null ? "active" : ""}`}
+            type="button"
+            aria-expanded={ceilingOpen}
+            aria-haspopup="dialog"
+            onClick={() => setCeilingOpen(open => !open)}
+            title="Set an optional maximum mission altitude above mean sea level"
+          >
+            <Icon name="chart" size={11}/>
+            <span className="cmd-btn__label">
+              {missionCeilingMsl == null ? "MSL Ceiling" : `MSL ≤ ${missionCeilingMsl} m`}
+            </span>
+          </button>
+          {ceilingOpen && (
+            <div className="mission-ceiling-popover" role="dialog" aria-label="Mission MSL ceiling">
+              <label className="mission-ceiling-popover__toggle">
+                <input
+                  type="checkbox"
+                  checked={ceilingEnabled}
+                  onChange={event => {
+                    const enabled = event.target.checked;
+                    setCeilingEnabled(enabled);
+                    if (enabled && ceilingDraft === "") {
+                      setCeilingDraft(String(MAX_MISSION_CEILING_MSL_M));
+                    }
+                  }}
+                />
+                Limit mission altitude
+              </label>
+              <label className="mission-ceiling-popover__field">
+                <span>Mission ceiling MSL (m)</span>
+                <input
+                  aria-label="Mission ceiling MSL (m)"
+                  aria-invalid={ceilingError ? "true" : undefined}
+                  type="number"
+                  min="1"
+                  max={MAX_MISSION_CEILING_MSL_M}
+                  step="10"
+                  disabled={!ceilingEnabled}
+                  value={ceilingDraft}
+                  onChange={event => setCeilingDraft(event.target.value)}
+                />
+              </label>
+              <div className={`mission-ceiling-popover__help ${ceilingError ? "error" : ""}`}>
+                {ceilingError || "Optional MSL limit. Disable it to preserve backend behavior."}
+              </div>
+              <div className="mission-ceiling-popover__actions">
+                <button type="button" className="btn" onClick={() => setCeilingOpen(false)}>
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  onClick={applyCeiling}
+                  disabled={Boolean(ceilingError)}
+                >
+                  Apply
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
         <button
           className="cmd-btn ghost"
           onClick={onOpenSwarmCreate}
@@ -78,11 +169,35 @@ export default function FormationBar({
           <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Disband Swarm</span>
         </button>
         <button
+          className="cmd-btn ghost"
+          onClick={onLeaveSwarm}
+          disabled={!commandCapabilities.leaveSwarm}
+          title={commandCapabilities.leaveSwarm ? "Fly the selected in-formation aircraft out to a safe holding pattern, distinct from the formation" : commandCapabilities.reason}
+        >
+          <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Leave Swarm</span>
+        </button>
+        <button
+          className="cmd-btn ghost"
+          onClick={onOpenJoinSwarm}
+          disabled={!commandCapabilities.joinSwarm}
+          title={commandCapabilities.joinSwarm ? "Fly the selected aircraft into an existing flying swarm's formation" : commandCapabilities.reason}
+        >
+          <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Join Swarm</span>
+        </button>
+        <button
           className={`cmd-btn ghost ${diveEnabled ? "active" : ""}`}
           onClick={onToggleDive}
           title="Show/hide where and when the selected unit(s) would impact if they dove at 25° now"
         >
           <Icon name="dive" size={11}/><span className="cmd-btn__label">Dive Prediction</span>
+        </button>
+        <button
+          className="cmd-btn warn"
+          onClick={onOpenImmediateDive}
+          disabled={!commandCapabilities.dive}
+          title={commandCapabilities.dive ? "Issue an immediate steep-descent command to the selected UAV(s)" : commandCapabilities.reason}
+        >
+          <Icon name="dive" size={11}/><span className="cmd-btn__label">Immediate Dive</span>
         </button>
         <button className="cmd-btn ghost" onClick={onEditRoute} disabled={!commandCapabilities.editRoute} title={commandCapabilities.editRoute ? "Insert, delete, reorder, or move waypoints on the selection's active mission" : commandCapabilities.reason}><Icon name="route" size={11}/><span className="cmd-btn__label">Edit Route</span></button>
         <button className="cmd-btn ghost" onClick={onHold} disabled={!commandCapabilities.hold} title={commandCapabilities.hold ? "Cancel the remaining route and loiter at the current position" : commandCapabilities.reason}><Icon name="orbit" size={11}/><span className="cmd-btn__label">Hold Position</span></button>

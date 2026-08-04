@@ -1,8 +1,10 @@
 import * as Cesium from "cesium";
+import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
+import { MAP_CONFIG } from "../config/index.js";
 
 const WEB_MERCATOR_MAX_LATITUDE = 85.05112878;
 const TILE_SIZE_PX = 256;
-const DEFAULT_MARGIN_TILES = 1;
+const DEFAULT_MARGIN_TILES = MAP_CONFIG.prewarmMarginTiles;
 // Prefetch is plain CPU-heap bookkeeping (a Set of already-requested URLs
 // plus in-flight Image() decode requests) — not VRAM-bound like Cesium's own
 // tileCacheSize, so there's real room to prefetch more aggressively for
@@ -10,11 +12,11 @@ const DEFAULT_MARGIN_TILES = 1;
 // further on operator request — a remembered URL is a short string (tens of
 // bytes), so even 9600 of them is a rounding error in RAM terms; the actual
 // limiting factor at this level is prefetch request concurrency, not memory.
-const DEFAULT_MAX_TILES_PER_LEVEL = 320;
-const DEFAULT_MAX_TOTAL_TILES = 640;
-const MAX_REMEMBERED_PREWARM_URLS = 9600;
-export const MAX_PENDING_PREWARM_IMAGES = 128;
-const CAMERA_WIDTH_FALLBACK = 1024;
+export const DEFAULT_MAX_TILES_PER_LEVEL = FRONTEND_MEMORY_LIMITS.imageryTilesPerLevel;
+export const DEFAULT_MAX_TOTAL_TILES = FRONTEND_MEMORY_LIMITS.imageryTotalTiles;
+export const MAX_REMEMBERED_PREWARM_URLS = FRONTEND_MEMORY_LIMITS.imageryRememberedUrls;
+export const MAX_PENDING_PREWARM_IMAGES = FRONTEND_MEMORY_LIMITS.imageryPendingImages;
+const CAMERA_WIDTH_FALLBACK = MAP_CONFIG.cameraWidthFallbackPx;
 
 const prewarmedUrls = new Map();
 const pendingImages = new Set();
@@ -32,7 +34,7 @@ function longitudeSpanDegrees(west, east) {
   return span >= 0 ? span : 360 + span;
 }
 
-function rectangleToDegrees(rectangle) {
+export function rectangleToDegrees(rectangle) {
   return {
     west: Cesium.Math.toDegrees(rectangle.west),
     east: Cesium.Math.toDegrees(rectangle.east),
@@ -127,6 +129,32 @@ export function zoomLevelForBounds(bounds, canvasWidthPx, minimumLevel = 0, maxi
   const rawZoom = Math.max(...[horizontalZoom, verticalZoom].filter(Number.isFinite));
   if (!Number.isFinite(rawZoom)) return minimumLevel;
   return clampInteger(rawZoom, minimumLevel, maximumLevel);
+}
+
+// Rough "what does this zoom level actually show" translation — approximate
+// by design (ground coverage per tile varies with latitude), a UI aid rather
+// than a geodetic claim. Shared by the Zoom Ceiling slider (SidePanel.jsx)
+// and the map's live zoom-level HUD readout (MapOrientationHud.jsx) so both
+// describe the same level with the same word.
+const ZOOM_LEVEL_SCALE = [
+  { level: 2, label: "Continent" },
+  { level: 4, label: "Country" },
+  { level: 6, label: "Region" },
+  { level: 8, label: "Metro Area" },
+  { level: 10, label: "City" },
+  { level: 12, label: "District" },
+  { level: 14, label: "Neighborhood" },
+  { level: 16, label: "Street" },
+  { level: 18, label: "Building" },
+  { level: 20, label: "Object" },
+];
+
+export function zoomLevelScaleLabel(level) {
+  let best = ZOOM_LEVEL_SCALE[0].label;
+  for (const entry of ZOOM_LEVEL_SCALE) {
+    if (entry.level <= level) best = entry.label;
+  }
+  return best;
 }
 
 export function imageryTileKeysForBounds(bounds, zoom, options = {}) {

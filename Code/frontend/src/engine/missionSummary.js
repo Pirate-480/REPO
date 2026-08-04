@@ -42,6 +42,10 @@ export function summarizeMissions(missions = [], aircraftList = []) {
       etaSeconds: Number.isFinite(mission.etaSeconds) ? mission.etaSeconds : null,
       status: mission.status ?? "UNKNOWN",
       commandStatus: mission.commandStatus ?? null,
+      // Real backend command history (state.py#record_command) for the
+      // Timeline swim-lane view — must be passed through explicitly, this
+      // function rebuilds a NEW object rather than spreading the source.
+      commands: mission.commands ?? [],
     };
   });
 }

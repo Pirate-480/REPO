@@ -32,9 +32,11 @@ export function useFleetStore() {
     safetyRules,
     entitiesRef,
     add: store.add,
+    addMany: store.addMany,
     update: store.update,
     updateMany: store.updateMany,
     remove: store.remove,
+    removeMany: store.removeMany,
     clear: store.clear,
     getById: store.getById,
     getByType: store.getByType,
@@ -45,5 +47,8 @@ export function useFleetStore() {
     toJSON: store.toJSON,
     validateJSON: store.validateJSON,
     loadJSON: store.loadJSON,
+    replaceFromAuthority: store.replaceFromAuthority,
+    getSnapshot: store.getSnapshot,
+    subscribe: store.subscribe,
   }), [entities, history, safetyRules, store]);
 }

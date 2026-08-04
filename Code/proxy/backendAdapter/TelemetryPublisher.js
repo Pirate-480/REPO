@@ -14,9 +14,11 @@
 // tüketicisi (veya useThrottledSnapshot'ın bu sınıfı kullanacak şekilde
 // refactor edilmesi) ortaya çıkarsa kullanılmaya hazır, bağımsız altyapı
 // olarak sağlanıyor — bugün hiçbir çağrı zincirine ZORUNLU bağlanmadı.
+import { TELEMETRY_PUBLISHER_FLUSH_INTERVAL_MS } from "./proxyConfig.js";
+
 export class TelemetryPublisher {
   /** @param {number} intervalMs - Varsayılan ~13Hz (10-20Hz aralığında). */
-  constructor(intervalMs = 75) {
+  constructor(intervalMs = TELEMETRY_PUBLISHER_FLUSH_INTERVAL_MS) {
     this.intervalMs = intervalMs;
     this.subscribers = new Set();
     this.pendingTimer = null;

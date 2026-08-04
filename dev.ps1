@@ -10,8 +10,8 @@
     that one service without affecting the others.
 
     Backend  (Code/backend/kinematik): FastAPI mission-planning/simulation
-             service. No .env needed - main.py defaults UAV_STORE to the
-             repo-relative database/graph_db.db automatically.
+             service. No .env needed when the regional bundles are installed
+             under database/skypath_data; global routing is the default.
     Frontend (Code/frontend): the Vite/React/Cesium app.
     Gateway  (Code/gateway, -Gateway only): bridges the frontend's real
              MAVLink command channel to a real vehicle/SITL. Needs its own
@@ -33,6 +33,25 @@
     Also start a fake MAVLink vehicle for the gateway to talk to. Implies
     -Gateway.
 
+.PARAMETER BackendPorts
+    One kinematik backend window per port listed (default: just 8000, the
+    single-instance behavior this script has always had). Every instance
+    shares the same repo-relative database/skypath_data directory. Regional
+    stores and binary sidecars are read-only at request time, so several
+    instances can memory-map them concurrently without per-instance copies.
+    Each instance still spawns its own
+    ProcessPoolExecutor worker pool (PLANNING_POOL_WORKERS, default 2), so
+    running N instances multiplies worker RAM - this is meant for process
+    isolation between fleets (one fleet's backend crashing/restarting
+    doesn't affect another's active missions), not as the first thing to
+    reach for if the actual goal is just "plan two fleets at once", which
+    already works today within a single instance's worker pool.
+
+.PARAMETER ReloadBackend
+    Enable Uvicorn's file-watching reload supervisor. Off by default because
+    the supervisor adds another Python process and can briefly overlap old
+    and new planner worker pools during reloads.
+
 .EXAMPLE
     .\dev.ps1
     Starts backend + frontend only (the default, mock telemetry engine).
@@ -43,6 +62,15 @@
     VITE_MAVLINK_COMMANDS_ENABLED=true in Code/frontend/.env.local to drive
     real MAVLink commands through it.
 
+.EXAMPLE
+    .\dev.ps1 -BackendPorts 8000,8001
+    Starts two independent kinematik backend instances (each with its own
+    worker pool, sharing one read-only tile store) plus the frontend - point
+    a fleet at whichever port it should isolate to (see Code/frontend/
+    .env.local's VITE_BACKEND_API_URL/VITE_BACKEND_WS_URL - one build talks
+    to one base URL, so a second instance needs its own frontend build/env
+    or a manual base-URL override until per-fleet routing exists).
+
 .NOTES
     If PowerShell blocks running this script (execution policy), invoke it
     with a per-call bypass instead of changing your system policy:
@@ -50,7 +78,9 @@
 #>
 param(
     [switch]$Gateway,
-    [switch]$FakeVehicle
+    [switch]$FakeVehicle,
+    [switch]$ReloadBackend,
+    [int[]]$BackendPorts = @(8000)
 )
 
 $ErrorActionPreference = "Stop"
@@ -96,6 +126,31 @@ function Stop-ProcessOnPort {
     }
 }
 
+# Port cleanup cannot discover a worker after its parent has already vanished.
+# The worker-side parent watcher prevents new occurrences; this preflight
+# removes legacy orphans left by older builds. Matching is deliberately narrow:
+# only Python multiprocessing spawn workers whose recorded parent PID is absent.
+function Stop-OrphanedPlanningWorkers {
+    try {
+        $allProcesses = Get-CimInstance Win32_Process
+        $processIds = [System.Collections.Generic.HashSet[uint32]]::new()
+        foreach ($process in $allProcesses) {
+            [void]$processIds.Add([uint32]$process.ProcessId)
+        }
+        $orphans = @($allProcesses | Where-Object {
+            $_.Name -eq "python.exe" -and
+            $_.CommandLine -match "multiprocessing\.spawn.*spawn_main\(parent_pid=" -and
+            -not $processIds.Contains([uint32]$_.ParentProcessId)
+        })
+        foreach ($orphan in $orphans) {
+            Write-Host "  Stopping orphan planning worker PID $($orphan.ProcessId) (missing parent $($orphan.ParentProcessId))."
+            Stop-Process -Id $orphan.ProcessId -Force -Confirm:$false -ErrorAction Stop
+        }
+    } catch {
+        Write-Warning "Could not inspect orphan planning workers: $($_.Exception.Message)"
+    }
+}
+
 # UDP counterpart - the gateway's default GATEWAY_VEHICLES=udpin:127.0.0.1:14550
 # binds a UDP socket, which a leftover gateway process (or a stray
 # fake_vehicle.py test run) can hold onto the same way a TCP listener can.
@@ -138,10 +193,15 @@ if ($Gateway) {
     }
 }
 
-Write-Host "Starting kinematik backend on http://127.0.0.1:8000 ..."
-Stop-ProcessOnPort -Port 8000
-Start-DevWindow -Title "kinematik backend" -WorkingDirectory (Join-Path $root "Code\backend\kinematik") `
-    -Command "..\.venv\Scripts\python.exe -m uvicorn main:app --reload --port 8000"
+foreach ($port in $BackendPorts) {
+    Write-Host "Starting kinematik backend on http://127.0.0.1:$port ..."
+    Stop-OrphanedPlanningWorkers
+    Stop-ProcessOnPort -Port $port
+    $title = if ($BackendPorts.Count -gt 1) { "kinematik backend ($port)" } else { "kinematik backend" }
+    $reloadArg = if ($ReloadBackend) { " --reload" } else { "" }
+    Start-DevWindow -Title $title -WorkingDirectory (Join-Path $root "Code\backend\kinematik") `
+        -Command "..\.venv\Scripts\python.exe -m uvicorn main:app$reloadArg --port $port"
+}
 
 Write-Host "Starting frontend dev server ..."
 Stop-ProcessOnPort -Port 5173
@@ -164,6 +224,6 @@ if ($FakeVehicle) {
 
 Write-Host ""
 Write-Host "All services started in separate windows - close a window (or Ctrl+C inside it) to stop that service."
-Write-Host "  Backend:  http://127.0.0.1:8000/health"
+foreach ($port in $BackendPorts) { Write-Host "  Backend:  http://127.0.0.1:$port/health" }
 Write-Host "  Frontend: http://localhost:5173"
 if ($Gateway) { Write-Host "  Gateway:  http://127.0.0.1:8765/health" }

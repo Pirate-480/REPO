@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import abc
 
-from config import VehicleSpec
+from config import GatewayConfig, VehicleSpec
 
 
 class TransportClosed(Exception):
@@ -50,18 +50,35 @@ class Transport(abc.ABC):
     is_datagram: bool = False
 
 
-def create_transport(spec: VehicleSpec) -> Transport:
-    """The ONLY place any transport "kind" string is dispatched on."""
+def create_transport(spec: VehicleSpec, config: GatewayConfig) -> Transport:
+    """The ONLY place any transport "kind" string is dispatched on.
+
+    `config` supplies the queue-size/read-chunk/timeout tunables that used to
+    be bare module constants in each transport module — see GatewayConfig's
+    own field comments for what each one means and where it came from."""
     if spec.kind == "udpin":
         from transports.udp_transport import UdpTransport
-        return UdpTransport(spec.host_or_device, spec.port_or_baud, mode="listen")
+        return UdpTransport(
+            spec.host_or_device, spec.port_or_baud, mode="listen",
+            inbound_queue_max_size=config.inbound_queue_max_size,
+        )
     if spec.kind == "udpout":
         from transports.udp_transport import UdpTransport
-        return UdpTransport(spec.host_or_device, spec.port_or_baud, mode="connect")
+        return UdpTransport(
+            spec.host_or_device, spec.port_or_baud, mode="connect",
+            inbound_queue_max_size=config.inbound_queue_max_size,
+        )
     if spec.kind == "tcp":
         from transports.tcp_transport import TcpTransport
-        return TcpTransport(spec.host_or_device, spec.port_or_baud)
+        return TcpTransport(
+            spec.host_or_device, spec.port_or_baud,
+            read_chunk_size=config.read_chunk_size,
+        )
     if spec.kind == "serial":
         from transports.serial_transport import SerialTransport
-        return SerialTransport(spec.host_or_device, spec.port_or_baud)
+        return SerialTransport(
+            spec.host_or_device, spec.port_or_baud,
+            read_chunk_size=config.read_chunk_size,
+            read_timeout_s=config.serial_read_timeout_s,
+        )
     raise ValueError(f"Unknown vehicle connection kind: {spec.kind!r}")

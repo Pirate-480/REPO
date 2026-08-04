@@ -6,7 +6,7 @@
 // useRouteTool, useTargetTool, useMeasureTool). Cesium viewer'ın kurulumu
 // useCesiumViewer'da, tick döngüsü/çarpışma tespiti/marker render'ı ve fare
 // yönetimi kendi modüllerinde (engine/, AircraftLayer, MapLasso) yaşıyor.
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "cesium/Build/Cesium/Widgets/widgets.css";
 import { focusColumbusPoint, fitColumbusGeometry } from "../engine/columbusCamera.js";
 import Icon from "./icons/Icon.jsx";
@@ -27,6 +27,7 @@ import { useInteractionMode } from "../hooks/useInteractionMode.js";
 import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
 import { useRouteTool } from "../hooks/useRouteTool.js";
+import { useGroundPhaseTool } from "../hooks/useGroundPhaseTool.js";
 import { useTargetTool } from "../hooks/useTargetTool.js";
 import { useGcsTool } from "../hooks/useGcsTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
@@ -37,15 +38,33 @@ import { usePinpointCapture } from "../hooks/usePinpointCapture.js";
 import { useDraftEditSession } from "../hooks/useDraftEditSession.js";
 import { useStableFilteredList } from "../hooks/useStableFilteredList.js";
 import { useVerticalDatum } from "../hooks/useVerticalDatum.js";
+// useMissionTimeline.js was intentionally removed with the Mission
+// History/Replay feature (see components/MissionHistoryPanel.jsx's deletion);
+// the "full timeline" view below is now backend-authoritative command state,
+// not client-side retained history.
+import { useOperationalSync } from "../hooks/useOperationalSync.js";
 import { collectSnapCandidates } from "../engine/snapGeometry.js";
+import { drawingAreaAnchor, drawingAreaIsValid, drawingVisiblePath } from "../engine/drawingGeometry.js";
+import { centroid } from "../engine/geometry.js";
 import { analyzeRoutePreflightWithTerrain } from "../engine/routePreflight.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../config/hudConfig.js";
+import {
+  DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+  DEFAULT_CHECKPOINT_MODE,
+} from "../config/missionConstraints.js";
+import { UI_CONFIG } from "../config/index.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { validateFleetConfiguration } from "../engine/fleetValidation.js";
 import { planStartZonePlacement } from "../engine/startZonePlacement.js";
+import {
+  allocateMissingAircraftSystemIds,
+  deleteFleetRecords,
+  updateFleetRecords,
+} from "../engine/fleetBulkOperations.js";
+import { COORDINATED_MUTATION_SOURCE } from "../services/operationalMutationCoordinator.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
 
@@ -73,14 +92,24 @@ import RouteDetailsPanel from "./RouteDetailsPanel.jsx";
 import MissionRouteEditPanel from "./MissionRouteEditPanel.jsx";
 import ZoneDetailsPanel from "./ZoneDetailsPanel.jsx";
 import MeasurementDetailsPanel from "./MeasurementDetailsPanel.jsx";
-import MeasureLayer   from "./MeasureLayer.jsx";
+import MeasureLayer, { anchorFor as measurementAnchorFor } from "./MeasureLayer.jsx";
 import MarkerLayer    from "./MarkerLayer.jsx";
 import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
+import SwarmSummary   from "./SwarmSummary.jsx";
+import MapOrientationHud from "./MapOrientationHud.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
+import GoToPointButton from "./GoToPointButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
+import DiveTrajectoryLayer from "./DiveTrajectoryLayer.jsx";
+import ImmediateDiveConfirmModal from "./ImmediateDiveConfirmModal.jsx";
+import JoinSwarmModal from "./JoinSwarmModal.jsx";
+import GroundPhaseDrawLayer from "./GroundPhaseDrawLayer.jsx";
+import ClimbAltitudeModal from "./ClimbAltitudeModal.jsx";
+import SwarmHoldLayer from "./SwarmHoldLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
+import FleetTrailLayer from "./FleetTrailLayer.jsx";
 import DrawingEditHandlesLayer from "./DrawingEditHandlesLayer.jsx";
 import PinpointCaptureLayer from "./PinpointCaptureLayer.jsx";
 import AirportLayer from "./AirportLayer.jsx";
@@ -94,6 +123,67 @@ const isMarker = (d) => d.type === "marker";
 // Stable reference so disabling snap-to-geometry doesn't itself count as a
 // prop change for consumers memoized against snapCandidates' identity.
 const EMPTY_SNAP_CANDIDATES = [];
+
+// Projects the operational-sync channel's "runtime.aircraft" domain (see
+// services/operationalSyncClient.js) into the SAME plain live-aircraft shape
+// hooks/useBackendTelemetryEngine.js's own acRef entries have (id,
+// currentCoords, trail, altitude, heading, speed, moving...), deliberately
+// WITHOUT any Fleet-configured overlay (name/tailNumber/swarmId/
+// assignedGcsId/selected) — that overlay is engine/fleetReconciliation.js's
+// job (applyFleetOverlay/tagUnconfigured), applied uniformly to every live
+// aircraft regardless of which live source it came from. This output feeds
+// useFleetAwareEngine as an ADDITIONAL live-aircraft input (merged with this
+// client's own `rawEngine.acRef.current`, own entries winning on id
+// collision) rather than driving a separate, competing `acs` — see that
+// hook's own header comment for why a separate pipeline used to silently
+// clobber freshly-imported/configured Fleet aircraft.
+function projectSynchronizedAircraft(sharedAircraft, sharedTrails) {
+  return (sharedAircraft ?? []).map(aircraft => {
+    const altitudeFt = Number(aircraft.altitudeMslM) * 3.28084;
+    return {
+      id: aircraft.id,
+      currentCoords: aircraft.currentCoords,
+      trail: (sharedTrails?.[String(aircraft.id)] ?? []).map(
+        ([lat, lon, altitudeMslM]) => [lat, lon, Number(altitudeMslM) * 3.28084],
+      ),
+      altitude: Number.isFinite(altitudeFt) ? altitudeFt : null,
+      altitudeMslFt: Number.isFinite(altitudeFt) ? altitudeFt : null,
+      heading: aircraft.headingDeg,
+      speed: Number(aircraft.speedMps) * 3.6,
+      moving: Number(aircraft.speedMps) > 0.1,
+      rtb: false,
+      missionId: aircraft.missionId,
+    };
+  });
+}
+
+function projectSynchronizedMissions(sharedMissions, sharedCommands) {
+  const commandsByMission = new Map();
+  for (const command of sharedCommands ?? []) {
+    const list = commandsByMission.get(command.mission_id) ?? [];
+    list.push(command);
+    commandsByMission.set(command.mission_id, list);
+  }
+  return (sharedMissions ?? []).map(mission => ({
+    ...mission,
+    commands: commandsByMission.get(mission.id) ?? [],
+  }));
+}
+
+function projectSynchronizedMissionRoutes(sharedMissions) {
+  return (sharedMissions ?? [])
+    .filter(mission => Array.isArray(mission.routeWaypoints) && mission.routeWaypoints.length > 1)
+    .map(mission => ({
+      key: mission.id,
+      swarmId: mission.id,
+      waypoints: mission.routeWaypoints,
+      followedWaypoints: mission.followedWaypoints ?? null,
+      routeSignature: mission.routeSignature,
+      followedRouteSignature: mission.followedRouteSignature,
+      orbitCenter: null,
+      entrancePoint: null,
+    }));
+}
 
 function nextPopupSlot(popups) {
   const usedSlots = new Set(popups.map(popup => popup.slot));
@@ -140,13 +230,49 @@ function toggleInspectionPin(popups, subjectId) {
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
   const fleetStore = useFleetStore();
-  const rawEngine = useBackendTelemetryEngine(true, fleetStore, drawingStore.drawingsRef);
+  const operationalSync = useOperationalSync(fleetStore, drawingStore);
+  const [missionCeilingMsl, setMissionCeilingMsl] = useState(null);
+  const missionConstraints = useMemo(() => ({
+    checkpointMode: DEFAULT_CHECKPOINT_MODE,
+    checkpointCaptureRadiusM: DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+    missionCeilingMsl,
+  }), [missionCeilingMsl]);
+  // Every silent action log in the app, merged into one chronological feed —
+  // fleetStore.history (aircraft/swarm/GCS/zone-assignment CRUD) and
+  // drawingStore.history (zone/route/target/marker/measurement CRUD) are
+  // independent stores with the same audit-entry shape (see each store's
+  // recordAudit), so a plain merge+sort is enough; no separate log store.
+  const combinedHistory = useMemo(
+    () => [...fleetStore.history, ...drawingStore.history].sort((a, b) => a.timestamp - b.timestamp),
+    [fleetStore.history, drawingStore.history],
+  );
+  // TODO(merge): proto's own file toggled between useBackendTelemetryEngine
+  // and useTelemetrySocket via an env var (BACKEND_ENGINE_ACTIVE); the mock
+  // engine (hooks/useTelemetrySocket.js) was deleted along with Mission
+  // History/Replay (see components/MissionHistoryPanel.jsx), so this always
+  // uses the backend engine now — there is no other engine left to toggle to.
+  const rawEngine = useBackendTelemetryEngine(
+    true,
+    fleetStore,
+    drawingStore.drawingsRef,
+    missionConstraints,
+  );
+  // The operational-sync channel's own live-aircraft domain (see
+  // projectSynchronizedAircraft's header comment) — computed here, BEFORE
+  // useFleetAwareEngine, so it can be fed into that hook's own reconciliation
+  // as an additional live-aircraft input instead of driving a separate
+  // `acs` pipeline that could race with/overwrite it.
+  const synchronizedAircraft = useMemo(
+    () => projectSynchronizedAircraft(operationalSync.state?.aircraft, operationalSync.state?.trails),
+    [operationalSync.state?.aircraft, operationalSync.state?.trails],
+  );
   // Wraps the raw telemetry engine with the Fleet-configured-aircraft merge
   // (see hooks/useFleetAwareEngine.js) and real local swarm operations —
   // every existing consumer below keeps reading `engine.acRef`/`engine.subscribe`
   // exactly as before; only the aircraft array's CONTENTS change (configured
-  // aircraft appear alongside live telemetry, reconciled by system id).
-  const engine = useFleetAwareEngine(rawEngine, fleetStore);
+  // aircraft appear alongside live telemetry — this client's own AND the
+  // operational-sync channel's — reconciled by system id).
+  const engine = useFleetAwareEngine(rawEngine, fleetStore, synchronizedAircraft);
   const backendSwarmRegistry = useBackendSwarmRegistry(fleetStore);
   const selection = useSelection(engine.acRef);
 
@@ -166,7 +292,26 @@ export default function MapWindow() {
     }
   }, [selection.selectedIds, engine, fleetStore]);
 
-  const { acs, missions } = useThrottledSnapshot(engine, selection, 200);
+  const localSnapshot = useThrottledSnapshot(engine, selection, 200);
+  const synchronizedMissions = useMemo(
+    () => projectSynchronizedMissions(
+      operationalSync.state?.missions,
+      operationalSync.state?.commands,
+    ),
+    [operationalSync.state?.missions, operationalSync.state?.commands],
+  );
+  const synchronizedMissionRoutes = useMemo(
+    () => projectSynchronizedMissionRoutes(operationalSync.state?.missions),
+    [operationalSync.state?.missions],
+  );
+  // `acs` always derives from the one reconciled engine pipeline (fleetStore
+  // configured aircraft + this client's own live telemetry + the
+  // operational-sync channel's live aircraft, all merged by
+  // useFleetAwareEngine/mergeFleetAircraft) — never a separate projection
+  // that could race with/overwrite it. See useFleetAwareEngine.js's header
+  // comment for the bug this replaced.
+  const acs = localSnapshot.acs;
+  const missions = localSnapshot.missions.length > 0 ? localSnapshot.missions : synchronizedMissions;
   // See useStableFilteredList.js — stable across unrelated store mutations
   // (a different drawing type/record changing, including every ~30Hz commit
   // from a route/zone/measurement being drag-edited elsewhere), not just
@@ -194,6 +339,22 @@ export default function MapWindow() {
   // seçim zaten FormationBar'da tutuluyor, burada sadece modalın açık/kapalı
   // durumu tutulur.
   const [swarmCreateOpen, setSwarmCreateOpen] = useState(false);
+  // Immediate Dive onay modalı (bkz. ImmediateDiveConfirmModal.jsx, spec
+  // 4.6) — açık/kapalı durumu burada, komut GERÇEKTEN onaylanınca
+  // handleConfirmImmediateDive backend'in döndürdüğü YETKİLİ (authoritative)
+  // dalış izini diveTrajectoriesByAircraft'a yazar (bkz.
+  // DiveTrajectoryLayer.jsx — DivePredictionLayer'ın CANLI önizlemesinden
+  // farklı, DONMUŞ bir katman, spec 4.7).
+  const [immediateDiveOpen, setImmediateDiveOpen] = useState(false);
+  const [diveTrajectoriesByAircraft, setDiveTrajectoriesByAircraft] = useState(new Map());
+  // Leave Swarm — bkz. SwarmHoldLayer.jsx. Ayrilan HER ucagin backend'in
+  // GERCEK begin_hold merkezini (lat/lon+radius_m) tutar; komut basariyla
+  // gonderildiginde handleLeaveSwarm doldurur.
+  const [holdCentersByAircraft, setHoldCentersByAircraft] = useState(new Map());
+  // Join Swarm — bkz. JoinSwarmModal.jsx. Hedef "swarm" secimi, o swarm'in
+  // BILINEN bir uyesini (bkz. joinSwarmCandidates) secmek uzerinden yapilir;
+  // gercek hedef mission_id engine.sendJoinSwarm icinde cozulur.
+  const [joinSwarmOpen, setJoinSwarmOpen] = useState(false);
   // Mid-mission route CRUD (insert/delete/reorder/edit waypoints on an
   // already-dispatched mission) — set from handleOpenEditRoute below, holds
   // the shape engine.getMissionRouteForEdit() returns:
@@ -216,7 +377,9 @@ export default function MapWindow() {
   // directly where they're consumed below.
   const [hudConfig, setHudConfig] = useState(loadHudConfig);
   useEffect(() => saveHudConfig(hudConfig), [hudConfig]);
-  // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
+  // MAP | CAMERA toggle and the camera-feed panel were removed along with
+  // components/CameraFeed.jsx (see its deletion in commit 5498d9db
+  // "finalize Columbus 2.5D operations").
   const [expanderOpen, setExpanderOpen] = useState(false);
   // "Takip Et" (auto-follow) — açıkken kamera bu id'deki uçağı her karede
   // DEĞİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
@@ -317,7 +480,10 @@ export default function MapWindow() {
       mapNotice.show(`Simulation reset failed: ${error.message}`);
     }
   };
-  const zoneTool    = useZoneTool({ drawingStore, interactionMode, toggle, setInteractionMode, notify: mapNotice.show });
+  const zoneTool    = useZoneTool({
+    drawingStore, interactionMode, toggle, setInteractionMode, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+  });
   const targetTool  = useTargetTool({ drawingStore, interactionMode, toggle, setInteractionMode });
   const gcsTool     = useGcsTool({ fleetStore, interactionMode, toggle, setInteractionMode });
   const measureTool = useMeasureTool({ drawingStore, interactionMode, measureMode, setMeasureMode, setInteractionMode });
@@ -325,6 +491,28 @@ export default function MapWindow() {
     drawingStore, interactionMode, toggle, setInteractionMode,
     engine, selection, formationRef, notify: mapNotice.show,
     geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
+  });
+  // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
+  // useGroundPhaseTool.js/GroundPhaseDrawLayer.jsx'in dosya basi yorumu).
+  // Climb tek basina dispatch etmez — onPathReady, cizilen path'i
+  // climbPendingPoints'e koyup ClimbAltitudeModal'i acar; asil sendClimb
+  // cagrisi o modalin onaylanmasinda olur (bkz. handleConfirmClimb).
+  const [climbPendingPoints, setClimbPendingPoints] = useState(null);
+  const taxiTool = useGroundPhaseTool({
+    phase: "TAXI", interactionMode, toggle, setInteractionMode,
+    selection, formationRef, notify: mapNotice.show,
+    dispatch: (points, selectedIds, formationMode) => engine.sendTaxi(points, selectedIds, formationMode, missionConstraints),
+  });
+  const takeoffTool = useGroundPhaseTool({
+    phase: "TAKEOFF", maxPoints: 2, interactionMode, toggle, setInteractionMode,
+    selection, formationRef, notify: mapNotice.show,
+    dispatch: (points, selectedIds, formationMode) => engine.sendTakeoff(points, selectedIds, formationMode, missionConstraints),
+  });
+  const climbTool = useGroundPhaseTool({
+    phase: "CLIMB", interactionMode, toggle, setInteractionMode,
+    selection, formationRef, notify: mapNotice.show,
+    onPathReady: setClimbPendingPoints,
   });
 
   // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
@@ -574,25 +762,82 @@ export default function MapWindow() {
     }
   };
 
-  const bulkUpdateSelectedAircraft = (properties) => {
-    const updates = [...selection.selectedRef.current].map(aircraftId => {
-      const configured = engine.ensureConfiguredAircraft(aircraftId);
-      return { id: configured.id, patch: { properties } };
-    });
-    const result = fleetStore.updateMany(updates);
-    mapNotice.show(`Updated ${result.updatedCount} selected aircraft configuration${result.updatedCount === 1 ? "" : "s"}.`);
-    return result;
+  const bulkUpdateFleet = async ({ entityType, ids, properties }) => {
+    try {
+      const result = updateFleetRecords({
+        entityType,
+        ids,
+        properties,
+        fleetStore,
+        drawingStore,
+        source: COORDINATED_MUTATION_SOURCE,
+      });
+      const label = {
+        AIRCRAFT: "aircraft configuration",
+        SWARMS: "swarm",
+        GCS: "GCS",
+        START_ZONES: "staging zone",
+      }[entityType] ?? "Fleet record";
+      mapNotice.show(`Saving ${result.updatedCount} ${label}${result.updatedCount === 1 ? "" : "s"}…`);
+      const syncResult = entityType === "START_ZONES"
+        ? await operationalSync.commitDrawings()
+        : await operationalSync.commitFleet();
+      if (!syncResult.ok) {
+        mapNotice.show(`The ${label} update was not saved: ${syncResult.error ?? "backend synchronization failed."}`);
+        return { ...result, ok: false, error: syncResult.error };
+      }
+      mapNotice.show(`Updated ${result.updatedCount} ${label}${result.updatedCount === 1 ? "" : "s"}.`);
+      return { ...result, ok: true };
+    } catch (error) {
+      mapNotice.show(error instanceof Error ? error.message : "Bulk Fleet update failed.");
+      return { ok: false, updatedCount: 0, missingIds: ids, error };
+    }
   };
 
-  const bulkDeleteSelectedAircraft = () => {
-    const selected = selection.selectedRef.current;
-    const configuredIds = acs
-      .filter(aircraft => selected.has(aircraft.id) && aircraft.fleetEntityId)
-      .map(aircraft => aircraft.fleetEntityId);
-    configuredIds.forEach(fleetStore.remove);
-    selection.clearSelection();
-    mapNotice.show(`Deleted ${configuredIds.length} selected Fleet configuration${configuredIds.length === 1 ? "" : "s"}. Live telemetry remains visible if still connected.`);
-    return configuredIds.length;
+  const bulkDeleteFleet = async ({ entityType, ids }) => {
+    const result = deleteFleetRecords({
+      entityType,
+      ids,
+      fleetStore,
+      drawingStore,
+      source: COORDINATED_MUTATION_SOURCE,
+    });
+    mapNotice.show(`Deleting ${result.removedCount} record${result.removedCount === 1 ? "" : "s"}…`);
+    const syncResult = entityType === "START_ZONES"
+      ? await operationalSync.commitWorkspace()
+      : await operationalSync.commitFleet();
+    if (!syncResult.ok) {
+      mapNotice.show(`The deletion was not saved: ${syncResult.error ?? "backend synchronization failed."}`);
+      return { ...result, ok: false, error: syncResult.error };
+    }
+    if (entityType === "START_ZONES") {
+      mapNotice.show(`Deleted ${result.removedCount} staging zone${result.removedCount === 1 ? "" : "s"} and cleared ${result.relationshipUpdates} assignment${result.relationshipUpdates === 1 ? "" : "s"}.`);
+      return { ...result, ok: true };
+    }
+    const label = { AIRCRAFT: "aircraft configuration", SWARMS: "swarm", GCS: "GCS" }[entityType] ?? "Fleet record";
+    const retainedMessage = entityType === "AIRCRAFT"
+      ? " Connected telemetry remains visible."
+      : ` Related aircraft and ${entityType === "SWARMS" ? "their configurations" : "swarms"} were retained.`;
+    mapNotice.show(`Deleted ${result.removedCount} ${label}${result.removedCount === 1 ? "" : "s"}.${retainedMessage}`);
+    return { ...result, ok: true };
+  };
+
+  const allocateAircraftSystemIds = async (ids) => {
+    const result = allocateMissingAircraftSystemIds({
+      ids,
+      fleetStore,
+      source: COORDINATED_MUTATION_SOURCE,
+    });
+    mapNotice.show(`Saving ${result.updatedCount} MAVLink system ID allocation${result.updatedCount === 1 ? "" : "s"}…`);
+    const syncResult = await operationalSync.commitFleet();
+    if (!syncResult.ok) {
+      mapNotice.show(`The system ID allocation was not saved: ${syncResult.error ?? "backend synchronization failed."}`);
+      return { ...result, ok: false, error: syncResult.error };
+    }
+    mapNotice.show(result.unavailableCount > 0
+      ? `Allocated ${result.updatedCount} MAVLink system ID${result.updatedCount === 1 ? "" : "s"}; ${result.unavailableCount} aircraft remain unassigned because the 1-255 range is exhausted.`
+      : `Allocated ${result.updatedCount} MAVLink system ID${result.updatedCount === 1 ? "" : "s"}.`);
+    return { ...result, ok: true };
   };
 
   // Edit Review Mode (HUD CFG → Editing) — see useDraftEditSession.js. When
@@ -773,10 +1018,10 @@ export default function MapWindow() {
     mouseCoord, mouseElevation, mouseTerrainSample,
     onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
-    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef,
+    onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
     contextMenu, setContextMenu,
     measureContextMenu, setMeasureContextMenu,
-    hoveredTargetId, hoveredMarkerId,
+    hoveredTargetId, hoveredMarkerId, hoveredShape,
   } = useMapInteractions({
     viewer, engine, selection, formationRef,
     setInteractionMode,
@@ -811,9 +1056,14 @@ export default function MapWindow() {
 
   const handleFormationChange = (mode) => setFormation(mode);
 
-  const handleSendSelectedToTarget = async (coordinate) => {
+  const handleSendSelectedToTarget = async (coordinate, commandType = "GOTO_POINT") => {
     if (selection.selectedRef.current.size === 0) return { ok: false };
-    const result = await engine.sendToTarget(coordinate, selection.selectedRef.current, formationRef.current);
+    const result = await engine.sendToTarget(
+      coordinate,
+      selection.selectedRef.current,
+      formationRef.current,
+      commandType,
+    );
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return result;
@@ -847,9 +1097,14 @@ export default function MapWindow() {
     setEditingMissionRoute(resolved);
   };
 
-  const handleApplyMissionRoute = async (points) => {
+  const handleApplyMissionRoute = async (points, updatedMissionConstraints) => {
     if (!editingMissionRoute) return { ok: false };
-    const result = await engine.sendRoute(points, editingMissionRoute.aircraftIds, editingMissionRoute.formationMode);
+    const result = await engine.sendRoute(
+      points,
+      editingMissionRoute.aircraftIds,
+      editingMissionRoute.formationMode,
+      updatedMissionConstraints,
+    );
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return result;
@@ -894,6 +1149,81 @@ export default function MapWindow() {
   };
 
   const handleToggleDive = () => setDiveEnabled(v => !v);
+
+  // Immediate Dive — onay modalından SADECE operatör açıkça onayladıktan
+  // sonra çağrılır (bkz. ImmediateDiveConfirmModal.jsx). Backend'in
+  // trajectoriesByAircraft'ı GERÇEK begin_dive/_apply_dive fiziğiyle
+  // önceden hesaplanmıştır (bkz. kinematik/physics.py#SwarmEngine.
+  // begin_immediate_dive) — DiveTrajectoryLayer bunu DONMUŞ bir iz olarak
+  // çizer, komut için ayrı bir "onaylandı" telemetri beklemeye gerek yok.
+  const handleConfirmImmediateDive = async (diveAngleDeg, terminalAltitudeM) => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendImmediateDive(selection.selectedRef.current, diveAngleDeg, terminalAltitudeM);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    setImmediateDiveOpen(false);
+    setDiveTrajectoriesByAircraft(current => {
+      const next = new Map(current);
+      for (const [aircraftId, rows] of result.trajectoriesByAircraft ?? []) next.set(aircraftId, rows);
+      return next;
+    });
+    mapNotice.show(`Immediate Dive issued · ${diveAngleDeg}°`);
+  };
+
+  // Climb — ikinci asama: ClimbAltitudeModal'in onayindan sonra cagrilir
+  // (bkz. climbTool'un onPathReady'si, ustteki climbPendingPoints).
+  const handleConfirmClimb = async (startAltitudeM, targetAltitudeM) => {
+    if (!climbPendingPoints || selection.selectedRef.current.size === 0) {
+      setClimbPendingPoints(null);
+      return;
+    }
+    const points = climbPendingPoints;
+    setClimbPendingPoints(null);
+    const result = await engine.sendClimb(points, selection.selectedRef.current, formationRef.current, targetAltitudeM, missionConstraints);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    selection.clearSelection();
+    mapNotice.show(`Climb issued · ${startAltitudeM}m → ${targetAltitudeM}m`);
+  };
+
+  // Leave Swarm — a real flight command (SwarmHoldLayer visualizes the
+  // resulting holding pattern), distinct from "Disband Swarm" above
+  // (client-side fleet-grouping metadata only, see handleDisbandSwarm).
+  const handleLeaveSwarm = async () => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendLeaveSwarm(selection.selectedRef.current);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    setHoldCentersByAircraft(current => {
+      const next = new Map(current);
+      for (const [aircraftId, center] of result.holdCentersByAircraft ?? []) next.set(aircraftId, center);
+      return next;
+    });
+    selection.clearSelection();
+    mapNotice.show("Leave Swarm issued");
+  };
+
+  // Join Swarm — JoinSwarmModal'in secilen HEDEF ucaginin id'sini alir;
+  // GERCEK hedef mission'i (engine.sendJoinSwarm icinde missionOwnerRef
+  // uzerinden) o ucagin O ANKI mission'indan cozer, bu component sadece
+  // "hangi ucak" secimini toplar.
+  const handleConfirmJoinSwarm = async (targetAircraftId) => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendJoinSwarm(selection.selectedRef.current, targetAircraftId);
+    if (result?.ok === false) {
+      mapNotice.show(result.error);
+      return;
+    }
+    setJoinSwarmOpen(false);
+    selection.clearSelection();
+    mapNotice.show("Join Swarm issued");
+  };
 
   const handleCircularLoiter = async (radiusMeters) => {
     if (selection.selectedRef.current.size === 0) return;
@@ -949,6 +1279,18 @@ export default function MapWindow() {
     mapNotice.show("Loiter stopped at current position");
   };
 
+  // TODO(merge): proto's version (cesiumFocusCameraOnPoint/OnGeometry, engine/
+  // cesiumCamera.js) used lookAt + a real-terrain-height lookup specifically
+  // to work around screenSpaceCameraController.enableCollisionDetection
+  // "correcting" a 0-altitude lookAt target into the wrong spot in mountainous
+  // terrain. HEAD's later Columbus-only camera work (columbusCamera.js,
+  // commit 5498d9db) replaced ALL lookAt/HeadingPitchRange camera paths with
+  // rectangle-based `camera.setView` operations, which target a projected
+  // extent rather than a 3D eye-relative point — sidestepping that whole bug
+  // class by construction rather than working around it. No call site here
+  // passes cesiumFocusCameraOnPoint's options (pitch/range/heading), so
+  // nothing observable is lost by dropping that param; keeping HEAD's
+  // simpler, collision-immune version.
   const focusCameraOnPoint = (coords) => {
     if (!viewer) return;
     focusColumbusPoint(viewer, coords);
@@ -960,6 +1302,40 @@ export default function MapWindow() {
   };
 
   const handleCenterAircraft = (coords) => focusCameraOnPoint(coords);
+
+  // Resolves usePointerActions' hoveredShape ({kind, rawId}, tracked whether
+  // or not the shape is selected/being edited — see hooks/usePointerActions.js)
+  // into what GoToPointButton needs: the shape's FULL coordinate list (so its
+  // "Go To" framing fits the whole shape, not just one point) plus the exact
+  // same anchor point each layer already computes for that shape's own map
+  // label, reused here instead of inventing a second anchor calculation.
+  const hoveredShapeGeometry = useMemo(() => {
+    if (!hoveredShape) return null;
+    if (hoveredShape.kind === "route") {
+      const route = renderedRoutes.find(r => r.id === hoveredShape.rawId);
+      if (!route?.coordinates?.length) return null;
+      return { coordinates: route.coordinates, anchor: route.coordinates[0], label: route.properties?.name || "Route" };
+    }
+    if (hoveredShape.kind === "zone") {
+      const zone = zonesById.get(hoveredShape.rawId);
+      if (!zone?.coordinates?.length) return null;
+      const visiblePath = drawingVisiblePath(zone.coordinates);
+      if (visiblePath.length === 0) return null;
+      const valid = drawingAreaIsValid(zone.coordinates, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules);
+      const anchor = valid
+        ? drawingAreaAnchor(zone.coordinates, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules)
+        : centroid(visiblePath);
+      return { coordinates: zone.coordinates, anchor, label: zone.properties?.name || "Zone" };
+    }
+    if (hoveredShape.kind === "measurement") {
+      const measurement = renderedMeasurements.find(m => m.id === hoveredShape.rawId);
+      if (!measurement?.coordinates?.length) return null;
+      const anchor = measurementAnchorFor(measurement, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules);
+      if (!anchor) return null;
+      return { coordinates: measurement.coordinates, anchor, label: "Measurement" };
+    }
+    return null;
+  }, [hoveredShape, renderedRoutes, zonesById, renderedMeasurements, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules]);
 
   // "Takip Et" toggle — aynı id'ye tekrar basmak takibi kapatır.
   const handleToggleFollow = (aircraftId) => {
@@ -985,11 +1361,23 @@ export default function MapWindow() {
   // jumps.
   useEffect(() => {
     if (!followAircraftId || !viewer) return;
-    return engine.subscribe(() => {
+    const recenter = () => {
       const ac = engine.acRef.current.find(a => a?.id === followAircraftId);
       if (!ac || !ac.currentCoords) { setFollowAircraftId(null); return; }
       focusCameraOnPoint(ac.currentCoords);
-    });
+    };
+    // BUG FIX: this used to rely SOLELY on engine.subscribe firing (a
+    // telemetry/fleet-change notification) to do the first recenter. An
+    // aircraft with no live telemetry yet (e.g. a freshly-imported
+    // AWAITING_TELEMETRY/CONFIGURED aircraft — see
+    // engine/fleetReconciliation.js) may never fire that notification at
+    // all, so "Follow" would flip to its active state but the camera would
+    // never actually move. Recenter once immediately on toggle-on, THEN
+    // keep recentering on every engine tick for the live-motion case (the
+    // comment above this effect explains why that's tick-rate, not
+    // throttled).
+    recenter();
+    return engine.subscribe(recenter);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followAircraftId, viewer, engine]);
 
@@ -1011,7 +1399,7 @@ export default function MapWindow() {
   };
 
   useEffect(() => {
-    const clockTimer = setInterval(() => setClock(new Date()), 1000);
+    const clockTimer = setInterval(() => setClock(new Date()), UI_CONFIG.hudClockTickMs);
     return () => clearInterval(clockTimer);
   }, []);
 
@@ -1081,8 +1469,13 @@ export default function MapWindow() {
         onOpenSwarmCreate={() => setSwarmCreateOpen(true)}
         diveEnabled={diveEnabled}
         onToggleDive={handleToggleDive}
+        onOpenImmediateDive={() => setImmediateDiveOpen(true)}
+        onLeaveSwarm={handleLeaveSwarm}
+        onOpenJoinSwarm={() => setJoinSwarmOpen(true)}
         showHint={hudConfig.showCommandHint}
         commandCapabilities={engine.commandCapabilities}
+        missionCeilingMsl={missionCeilingMsl}
+        onMissionCeilingChange={setMissionCeilingMsl}
       />
 
       <SidePanel
@@ -1112,6 +1505,9 @@ export default function MapWindow() {
         targetTool={targetTool}
         gcsTool={gcsTool}
         measureTool={measureTool}
+        taxiTool={taxiTool}
+        takeoffTool={takeoffTool}
+        climbTool={climbTool}
         markerTool={{ items: markers, remove: drawingStore.remove }}
         fleetStore={fleetStore}
         fleetValidation={fleetValidation}
@@ -1127,12 +1523,13 @@ export default function MapWindow() {
         onSelectAircraft={selection.selectAircraft}
         selectedIds={selection.selectedIds}
         onToggleAircraftSelection={selection.toggleAircraft}
-        onBulkUpdateSelected={bulkUpdateSelectedAircraft}
-        onBulkDeleteSelected={bulkDeleteSelectedAircraft}
+        onBulkUpdateFleet={bulkUpdateFleet}
+        onBulkDeleteFleet={bulkDeleteFleet}
+        onAllocateAircraftSystemIds={allocateAircraftSystemIds}
         safetyRules={fleetStore.safetyRules}
         onSafetyRulesChange={fleetStore.updateSafetyRules}
         expanderOpen={expanderOpen}
-        onToggleExpander={() => setExpanderOpen(o => !o)}
+        onToggleExpander={() => setExpanderOpen(open => !open)}
         centerOfMassRef={engine.centerOfMassRef}
         hudConfig={hudConfig}
         onHudConfigChange={setHudConfig}
@@ -1328,6 +1725,7 @@ export default function MapWindow() {
               onOpenContextMenuRef={onOpenContextMenuRef}
               onTargetHoverRef={onTargetHoverRef}
               onMarkerHoverRef={onMarkerHoverRef}
+              onShapeHoverRef={onShapeHoverRef}
               acRef={engine.acRef}
               targets={visibleTargets}
               markers={visibleMarkers}
@@ -1388,6 +1786,35 @@ export default function MapWindow() {
               viewer={viewer}
               engine={engine}
               visible={layerVisibility.routes}
+              synchronizedRoutes={synchronizedMissionRoutes}
+            />
+            <GroundPhaseDrawLayer
+              viewer={viewer}
+              phase="TAXI"
+              active={taxiTool.active}
+              onFinish={taxiTool.onFinish}
+              onCancel={taxiTool.onCancel}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
+            />
+            <GroundPhaseDrawLayer
+              viewer={viewer}
+              phase="TAKEOFF"
+              maxPoints={takeoffTool.maxPoints}
+              active={takeoffTool.active}
+              onFinish={takeoffTool.onFinish}
+              onCancel={takeoffTool.onCancel}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
+            />
+            <GroundPhaseDrawLayer
+              viewer={viewer}
+              phase="CLIMB"
+              active={climbTool.active}
+              onFinish={climbTool.onFinish}
+              onCancel={climbTool.onCancel}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
             />
             <TargetLayer
               viewer={viewer}
@@ -1503,8 +1930,12 @@ export default function MapWindow() {
             />
 
             <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
+            <DiveTrajectoryLayer viewer={viewer} trajectoriesByAircraft={diveTrajectoriesByAircraft}/>
+            <SwarmHoldLayer viewer={viewer} holdCentersByAircraft={holdCentersByAircraft}/>
 
             <SwarmCentroidLayer viewer={viewer} engine={engine} selection={selection} visible={layerVisibility.swarmCentroids}/>
+
+            <FleetTrailLayer viewer={viewer} engine={engine} visible={layerVisibility.fleetTrails}/>
 
             <TargetPingLayer viewer={viewer} coord={targetCoord} show={movingCount > 0}/>
 
@@ -1519,6 +1950,16 @@ export default function MapWindow() {
               unavailableReason={engine.commandCapabilities.reason}
               onFocus={focusCameraOnPoint}
               onCommand={handleSendSelectedToTarget}
+            />
+
+            <GoToPointButton
+              viewer={viewer}
+              handle={hoveredShapeGeometry ? { coordinate: hoveredShapeGeometry.anchor, label: hoveredShapeGeometry.label } : null}
+              onGoTo={() => hoveredShapeGeometry && focusCameraOnGeometry(hoveredShapeGeometry.coordinates)}
+              selectedCount={selCount}
+              commandEnabled={engine.commandCapabilities.target}
+              commandUnavailableReason={engine.commandCapabilities.reason}
+              onCommandPoint={handleSendSelectedToTarget}
             />
           </>
         )}
@@ -1540,6 +1981,8 @@ export default function MapWindow() {
           onCreateLoiter={handleLoiterAt}
         />
 
+        {hudConfig.showSwarmSummary && <SwarmSummary acs={acs} swarmNames={swarmNames}/>}
+        {hudConfig.showMapOrientationHud && <MapOrientationHud viewer={viewer}/>}
       </div>
 
       {swarmCreateOpen && (
@@ -1550,11 +1993,48 @@ export default function MapWindow() {
         />
       )}
 
+      {immediateDiveOpen && (
+        <ImmediateDiveConfirmModal
+          selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
+          onConfirm={handleConfirmImmediateDive}
+          onClose={() => setImmediateDiveOpen(false)}
+        />
+      )}
+
+      {climbPendingPoints && (
+        <ClimbAltitudeModal
+          points={climbPendingPoints}
+          selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
+          onConfirm={handleConfirmClimb}
+          onClose={() => setClimbPendingPoints(null)}
+        />
+      )}
+
+      {joinSwarmOpen && (() => {
+        const joiningAircraft = acs.filter(a => selection.selectedIds.has(a.id));
+        const joiningSwarmIds = new Set(joiningAircraft.map(a => a.swarmId).filter(id => id != null));
+        const candidates = acs.filter(a => a.moving && a.swarmId != null && !joiningSwarmIds.has(a.swarmId));
+        return (
+          <JoinSwarmModal
+            selectedAircraft={joiningAircraft}
+            candidates={candidates}
+            onConfirm={handleConfirmJoinSwarm}
+            onClose={() => setJoinSwarmOpen(false)}
+          />
+        );
+      })()}
+
       <div className="bottom-bar">
         <div className="bottom-bar__item bottom-bar__item--live">
           <div className="bottom-bar__live-dot"/> LIVE
         </div>
         <div className="bottom-bar__item">TIME: <span>{clock.toLocaleTimeString("en-GB", { hour12: false })}</span></div>
+        <div
+          className={`bottom-bar__item ${operationalSync.status === "OPEN" ? "" : "bottom-bar__item--warning"}`}
+          title={operationalSync.lastError ?? "Backend-authoritative fleet, route, mission, command, simulation, and trail synchronization"}
+        >
+          SYNC: <span>{operationalSync.status} · r{operationalSync.revision}</span>
+        </div>
         <div className={`bottom-bar__item ${rtbCount > 0 ? "bottom-bar__item--warning" : ""}`}>
           RTB: <span style={{color:rtbCount>0?"#f5a623":undefined}}>{rtbCount}</span>
         </div>
@@ -1657,7 +2137,7 @@ export default function MapWindow() {
           selectedAircraftCount={selCount}
           commandEnabled={engine.commandCapabilities.target}
           commandUnavailableReason={engine.commandCapabilities.reason}
-          onSendSelected={handleSendSelectedToTarget}
+          onSendSelected={coordinate => handleSendSelectedToTarget(coordinate, "GOTO_TARGET")}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
         />
@@ -1848,7 +2328,6 @@ export default function MapWindow() {
         );
       })()}
 
-
       <input
         type="file" accept=".json,application/json" ref={fileIO.fileInputRef}
         style={{ display:"none" }} onChange={fileIO.handleFileChange}
@@ -1879,9 +2358,7 @@ export default function MapWindow() {
       {fleetFileIO.lastImport && (
         <div className="error-toast error-toast--info">
           <span className="error-toast__msg">
-            Imported {fleetFileIO.lastImport.importedCount} Fleet entities
-            {fleetFileIO.lastImport.drawingCount != null ? ` and ${fleetFileIO.lastImport.drawingCount} map drawings` : ""}
-            {` from ${fleetFileIO.lastImport.fileName}`}
+            {fleetFileIO.lastImport.message}
           </span>
           <button className="error-toast__close" onClick={fleetFileIO.clearLastImport}>CLOSE</button>
         </div>

@@ -53,6 +53,16 @@ class RegionCatalog:
             except RegionManifestError as exc:
                 self._load_errors[region_dir_name] = str(exc)
                 continue
+            if manifest.region_id in self._regions:
+                # Ayni region_id'yi tasiyan iki dizin varsa sessizce
+                # birbirinin uzerine yazmak yerine reddedip raporlaniyor —
+                # aksi halde hangi manifest'in yuklendigi dizin taramasinin
+                # (sorted glob) sirasina bagli, sessiz ve kirilgan olurdu.
+                self._load_errors[region_dir_name] = (
+                    f"duplicate region_id {manifest.region_id!r}; "
+                    f"already loaded from {self._regions[manifest.region_id].path}"
+                )
+                continue
             self._regions[manifest.region_id] = manifest
 
     def __len__(self) -> int:

@@ -23,6 +23,7 @@ from dataclasses import replace
 import numpy as np
 from shapely.geometry import LineString
 
+from console_logging import log_event
 from .attach import attach_endpoints, build_kdtree
 from .config import PlannerConfig
 from .energy import edge_costs
@@ -207,7 +208,10 @@ class PlannerService:
     # Birlik (union) yuklemesinin karo tavani — asilirsa eski karolar dusurulur,
     # yalniz yeni koridor yuklenir. ~60 MB/karo (cozulmus graf) varsayimiyla
     # 40 karo ~2.4 GB: HIZLANDIRMA_PLANI.md'nin ~3 GB toplam butcesinin icinde.
-    union_tile_budget: int = 40
+    # Config-centralization pass: env-driven (self-contained read, same
+    # pattern as UAV_SEARCH_MODE below); mirrored read-only in
+    # Code/backend/config.py's UavEngineConfig.service_union_tile_budget.
+    union_tile_budget: int = int(os.environ.get("UAV_SERVICE_UNION_TILE_BUDGET", "40"))
 
     def _union_tile_budget(self) -> int:
         return int(self.union_tile_budget)
@@ -320,6 +324,17 @@ class PlannerService:
         return True
 
     # ---------- zone yonetimi (idempotent; §9) ----------
+
+    def close(self) -> None:
+        close_provider = getattr(self.provider, "close", None)
+        if close_provider is not None:
+            close_provider()
+        self.graph = None
+        self.terrain = None
+        self.validator = None
+        self.zones = None
+        self.tree = None
+        self._corridor_tiles = None
 
     def add_zone(self, zone: NoFlyZone) -> bool:
         """NFZ ekler; `_pending_zones`de tutulur ki gelecekteki her cold-load/corridor
@@ -579,10 +594,9 @@ class PlannerService:
             sel = sorted(tile_set)
             node_graph = node_graph_fn(sel, bbox)
             terrain = self.terrain_fn(bbox)
-            validator = Validator(terrain, cfg)
             tree = build_kdtree(node_graph, cfg) if node_graph.n_nodes else None
             ctx = {"tiles": tile_set, "bbox": bbox, "graph": node_graph,
-                   "terrain": terrain, "validator": validator, "tree": tree,
+                   "terrain": terrain, "tree": tree,
                    "coords": sel}
             self._tn_ctx = ctx
         # postprocess/gate ayni validator/terrain'i kullansin
@@ -608,7 +622,11 @@ class PlannerService:
             z.bounds[2] < bx0 or z.bounds[0] > bx1
             or z.bounds[3] < by0 or z.bounds[1] > by1
         )]
-        blocked = self.zones.blocked_nodes if active else None
+        blocked = np.array(self.zones.blocked_nodes, copy=True)
+        if cfg.ceiling_m < self.cfg.ceiling_m - 1e-9:
+            blocked |= ctx["graph"].xyz[:, 2] > cfg.ceiling_m + 1e-9
+        if not np.any(blocked):
+            blocked = None
         timings["cold_load_s"] = 0.0 if reused else (time.time() - t0)
         self.last_load_breakdown = {"tile_native": True, "reused_superset": reused,
                                     "tiles": len(ctx["tiles"]),
@@ -715,8 +733,47 @@ class PlannerService:
     # ---------- plan ----------
 
     def plan(
-        self, start, goal, mission_id: str | None = None, _widening_count: int = 0,
-        incoming_heading: np.ndarray | None = None, mission_ceiling_m: float | None = None,
+        self, start, goal, mission_id: str | None = None,
+        incoming_heading: np.ndarray | None = None,
+        mission_ceiling_m: float | None = None,
+    ) -> dict:
+        # TODO(merge): UI/UX-timeline+sidebar's `plan()` used a `_widening_count`
+        # kwarg and recursed into `self.plan(...)` for each corridor-widening
+        # retry, doing the mission_ceiling_m validation/replace inline inside
+        # what is now `_plan_once`. proto-1.0.0 extracted the widening retry
+        # into an explicit for-loop over `_plan_once`, which avoids unbounded
+        # recursion depth and centralizes the ceiling check here. Kept
+        # proto's structure (newer, avoids recursion) — see below for the
+        # ceiling validation preserved from both sides.
+        plan_id = mission_id or str(uuid.uuid4())
+        start_point = np.asarray(start, np.float64)
+        goal_point = np.asarray(goal, np.float64)
+        cfg = self.cfg
+        if mission_ceiling_m is not None:
+            cap = float(mission_ceiling_m)
+            if not np.isfinite(cap) or cap <= 0.0:
+                raise NoPathError("mission_ceiling_m pozitif ve sonlu olmali")
+            if cap > self.cfg.ceiling_m + 1e-9:
+                raise NoPathError(
+                    f"mission ceiling {cap:.1f} m aircraft service ceiling "
+                    f"{self.cfg.ceiling_m:.1f} m ustunde"
+                )
+            if start_point[2] > cap or goal_point[2] > cap:
+                raise NoPathError("baslangic veya hedef mission irtifa tavaninin ustunde")
+            cfg = replace(self.cfg, ceiling_m=cap)
+        for widening_count in range(self.cfg.corridor_max_expansions + 1):
+            try:
+                return self._plan_once(
+                    start_point, goal_point, plan_id, widening_count, incoming_heading, cfg,
+                )
+            except NoPathError:
+                continue
+        raise RuntimeError("corridor widening loop ended without a plan result")
+
+    def _plan_once(
+        self, start, goal, mission_id: str, widening_count: int,
+        incoming_heading: np.ndarray | None,
+        cfg: PlannerConfig,
     ) -> dict:
         """Tam hat: cold-load(gerekirse) -> attach -> A* -> gate -> shortcut ->
         fillet -> final validation -> JSON-uyumlu sonuc.
@@ -733,25 +790,11 @@ class PlannerService:
         no-fly zone yuzunden bir onceki bacaktan geldigi yona ~180 derece ters
         donerek devam etmesini engeller.
         """
-        mission_id = mission_id or str(uuid.uuid4())
         start = np.asarray(start, np.float64)
         goal = np.asarray(goal, np.float64)
         timings: dict[str, float] = {}
         try:
-            cfg = self.cfg
-            if mission_ceiling_m is not None:
-                cap = float(mission_ceiling_m)
-                if not np.isfinite(cap) or cap <= 0.0:
-                    raise NoPathError("mission_ceiling_m pozitif ve sonlu olmali")
-                if cap > self.cfg.ceiling_m + 1e-9:
-                    raise NoPathError(
-                        f"mission ceiling {cap:.1f} m aircraft service ceiling "
-                        f"{self.cfg.ceiling_m:.1f} m ustunde"
-                    )
-                cfg = replace(self.cfg, ceiling_m=cap)
-                if start[2] > cap or goal[2] > cap:
-                    raise NoPathError("baslangic veya hedef mission irtifa tavaninin ustunde")
-            corridor_width = self.cfg.corridor_half_width_m * (2 ** _widening_count)
+            corridor_width = self.cfg.corridor_half_width_m * (2 ** widening_count)
 
             # ── S3-Lite hizli yol: merge'siz arama (zone'lu gorevler de dahil —
             # tile-yerel kenar maskesi zone_masks_for_tile_native ile uygulanir).
@@ -760,7 +803,7 @@ class PlannerService:
             if self.search_mode == "tile_native":
                 try:
                     t0 = time.time()
-                    # mission_ceiling_m, yukarida `cfg = replace(self.cfg,
+                    # mission_ceiling_m, cagiran `plan()` icinde `cfg = replace(self.cfg,
                     # ceiling_m=cap)` ile cfg.ceiling_m'e zaten islendi.
                     # tile_native_search_compiled bu cfg'yi TAZE alir (asla
                     # provider/servis uzerinde saklamaz) ve ceiling_m aircraft
@@ -772,11 +815,19 @@ class PlannerService:
                     timings["nfz_guide_s"] = time.time() - t0
                     tn_result = self._tile_native_points(
                         start, goal, corridor_width, timings, incoming_heading=incoming_heading,
-                        cfg=cfg,
-                        guide_points=guide_points,
+                        guide_points=guide_points, cfg=cfg,
                     )
                 except Exception as exc:  # v4 fallback sarti: SESSIZ degil, loglu
-                    print(f"[SkyPath] tile-native yol basarisiz ({type(exc).__name__}: {exc}) — merged'e dusuluyor")
+                    log_event(
+                        "WARNING",
+                        "routing",
+                        "tile_native.fallback",
+                        "Tile-native routing failed; the planner is falling back to the merged graph path.",
+                        start=start,
+                        goal=goal,
+                        corridor_width_m=corridor_width,
+                        error=exc,
+                    )
                     tn_result = None
             if tn_result is not None:
                 pts, cost, expanded = tn_result
@@ -813,7 +864,7 @@ class PlannerService:
                         "load_breakdown": load_breakdown,
                         "n_segments": len(route),
                         "corridor_width_m": corridor_width,
-                        "corridor_widening_count": _widening_count,
+                        "corridor_widening_count": widening_count,
                         "search_mode": "tile_native",
                         "mission_ceiling_m": cfg.ceiling_m,
                     },
@@ -833,10 +884,11 @@ class PlannerService:
             # node mask before attachment and A*; post-processing uses the
             # matching Validator below as a second independent check.
             blocked = np.array(zm.blocked_nodes, copy=True)
-            if mission_ceiling_m is not None:
+            if cfg.ceiling_m < self.cfg.ceiling_m - 1e-9:
                 blocked |= self.graph.xyz[:, 2] > cfg.ceiling_m + 1e-9
             eblocked = zm.blocked_edges
             validator = Validator(self.terrain, cfg)
+            self.validator = validator
 
             t0 = time.time()
             extra, override, sid, gid = attach_endpoints(
@@ -933,15 +985,21 @@ class PlannerService:
                     "load_breakdown": load_breakdown,
                     "n_segments": len(route),
                     "corridor_width_m": corridor_width,
-                    "corridor_widening_count": _widening_count,
+                    "corridor_widening_count": widening_count,
                     "mission_ceiling_m": cfg.ceiling_m,
                     "tile_cache": self.graph.meta.get("tile_cache", {}),
                 },
             }
         except SkyPathError as err:
-            if isinstance(err, NoPathError) and _widening_count < self.cfg.corridor_max_expansions:
-                return self.plan(start, goal, mission_id, _widening_count + 1,
-                                 incoming_heading, mission_ceiling_m)
+            if isinstance(err, NoPathError) and widening_count < self.cfg.corridor_max_expansions:
+                raise
+            # corridor_widening_count/corridor_width_m ALSO reported here (not
+            # just on the READY path above) — a NoPathError that exhausts every
+            # widening retry (self.cfg.corridor_max_expansions) is exactly the
+            # case observability needs most; leaving it out made a total
+            # planning failure indistinguishable from "widening was never even
+            # tried" in /debug/missions (bkz. skypath_adapter.py#plan_uav_mission'in
+            # bunu topladigi yer).
             return {
                 "mission_id": mission_id,
                 "state": "FAILED",
@@ -950,7 +1008,12 @@ class PlannerService:
                 "total_energy": 0.0,
                 "route_direct_ratio": 0.0,
                 "error_details": f"{type(err).__name__}: {err}",
-                "stats": {"timings": {k: round(v, 4) for k, v in timings.items()}},
+                "stats": {
+                    "timings": {k: round(v, 4) for k, v in timings.items()},
+                    "corridor_width_m": corridor_width,
+                    "corridor_widening_count": widening_count,
+                    "mission_ceiling_m": cfg.ceiling_m,
+                },
             }
 
     def to_wgs84(self, result: dict) -> dict:

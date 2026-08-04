@@ -4,8 +4,9 @@
 // kendi state'i. drawingStore'daki "zone" tipi kayıtların TEK sahibi bu hook.
 
 import { useCallback, useState } from "react";
-import { isFillableBoundary } from "../engine/geometry.js";
+import { drawingAreaIsValid } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS } from "../config/zoneKinds.js";
+import { GROUND_START_ZONE_DEFAULTS } from "../config/fleetSafety.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
 import { prefetchRestrictedAreas } from "@proxy/backendMissionClient.js";
 
@@ -25,7 +26,10 @@ function zoneToRestrictedFeature(points, name) {
   return { type: "Feature", properties: { name: name || "" }, geometry: { type: "Polygon", coordinates: [ring] } };
 }
 
-export function useZoneTool({ drawingStore, interactionMode, setInteractionMode, notify = () => {} }) {
+export function useZoneTool({
+  drawingStore, interactionMode, setInteractionMode, notify = () => {},
+  geometryMode, enforceBoundaryRules = true,
+}) {
   const [editingId, setEditingId] = useState(null);
   // Which kind the NEXT drawn zone will be tagged as — set by toggleDraw's
   // kind argument (see SidePanel.jsx's Draw flyout: "No-Fly Zone" vs
@@ -47,11 +51,20 @@ export function useZoneTool({ drawingStore, interactionMode, setInteractionMode,
   // MapWindow render, defeating the memo before it runs. Same fix already
   // applied to useTargetTool.js/useGcsTool.js.
   const onFinish = useCallback((points) => {
-    if (isFillableBoundary(points)) {
+    // MUST be the exact same check ZoneDrawLayer.jsx's permanent render
+    // effect uses (drawingAreaIsValid with these same geometryMode/
+    // enforceBoundaryRules) — this used to gate on the mode-agnostic
+    // isFillableBoundary (engine/geometry.js) instead, which diverges from
+    // drawingAreaIsValid under Legacy geometry mode (isSimplePolygon
+    // rejects a self-intersecting ring; isFillableBoundary tolerates it via
+    // its own face decomposition). A boundary that passed THIS check but
+    // failed the render effect's check still got saved with zero visible
+    // entities — present in drawingStore/the sidebar list, invisible on the
+    // map.
+    if (drawingAreaIsValid(points, geometryMode, enforceBoundaryRules)) {
       const defaults = ZONE_KIND_DEFAULTS[pendingKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED];
       const groundStartDefaults = pendingKind === ZONE_KIND.GROUND_START ? {
-        minAircraftSeparationMeters: 25,
-        boundarySafetyMarginMeters: 10,
+        ...GROUND_START_ZONE_DEFAULTS,
         placementPattern: "GRID",
         terrainStatus: "UNVERIFIED",
       } : {};
@@ -74,7 +87,7 @@ export function useZoneTool({ drawingStore, interactionMode, setInteractionMode,
       notify("Zone not saved: the boundary does not enclose an area yet.");
     }
     setInteractionMode("NORMAL");
-  }, [pendingKind, drawingStore, notify, setInteractionMode]);
+  }, [pendingKind, drawingStore, notify, setInteractionMode, geometryMode, enforceBoundaryRules]);
 
   // Explicit set/toggle rather than the generic toggle(mode) helper: two
   // different kinds share ONE interaction mode (DRAW_ZONE), so naively

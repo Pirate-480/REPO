@@ -17,11 +17,13 @@ import argparse
 import asyncio
 import socket
 import time
+from collections import deque
 
 from pymavlink.dialects.v20 import common as dialect
 
 DEFAULT_GATEWAY_HOST = "127.0.0.1"
 DEFAULT_GATEWAY_PORT = 14550
+FRAME_LOG_MAX = 1024
 
 
 class FakeVehicle:
@@ -48,8 +50,8 @@ class FakeVehicle:
 
         # Exact raw bytes, for byte-for-byte test assertions against what
         # the gateway relayed in either direction.
-        self.sent_log: list[bytes] = []
-        self.received_log: list[bytes] = []
+        self.sent_log: deque[bytes] = deque(maxlen=FRAME_LOG_MAX)
+        self.received_log: deque[bytes] = deque(maxlen=FRAME_LOG_MAX)
 
         self._mission_count = 0
         self._mission_items: dict[int, object] = {}

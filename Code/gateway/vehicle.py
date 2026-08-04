@@ -11,7 +11,7 @@ import logging
 import time
 
 from config import VehicleSpec
-from frame_scan import StreamFrameScanner, peek_datagram_sysid
+from frame_scan import DEFAULT_MAX_BUFFER_BYTES, StreamFrameScanner, peek_datagram_sysid
 from hub import BrowserHub
 from transports import Transport, TransportClosed
 
@@ -25,12 +25,25 @@ OUTBOUND_QUEUE_MAX_SIZE = 64
 
 
 class VehicleConnection:
-    def __init__(self, spec: VehicleSpec, transport: Transport, hub: BrowserHub) -> None:
+    def __init__(
+        self,
+        spec: VehicleSpec,
+        transport: Transport,
+        hub: BrowserHub,
+        outbound_queue_max_size: int = OUTBOUND_QUEUE_MAX_SIZE,
+        initial_backoff_s: float = INITIAL_BACKOFF_S,
+        max_backoff_s: float = MAX_BACKOFF_S,
+        frame_max_buffer_bytes: int = DEFAULT_MAX_BUFFER_BYTES,
+    ) -> None:
         self.spec = spec
         self._transport = transport
         self._hub = hub
-        self._scanner: StreamFrameScanner | None = None if transport.is_datagram else StreamFrameScanner()
-        self._outbound: asyncio.Queue[bytes] = asyncio.Queue(maxsize=OUTBOUND_QUEUE_MAX_SIZE)
+        self._initial_backoff_s = initial_backoff_s
+        self._max_backoff_s = max_backoff_s
+        self._scanner: StreamFrameScanner | None = (
+            None if transport.is_datagram else StreamFrameScanner(max_buffer_bytes=frame_max_buffer_bytes)
+        )
+        self._outbound: asyncio.Queue[bytes] = asyncio.Queue(maxsize=outbound_queue_max_size)
         self._tasks: list[asyncio.Task] = []
 
         # Operational visibility for GET /health.
@@ -75,7 +88,7 @@ class VehicleConnection:
         }
 
     async def _reader_loop(self) -> None:
-        backoff = INITIAL_BACKOFF_S
+        backoff = self._initial_backoff_s
         first_attempt = True
         while True:
             try:
@@ -83,8 +96,14 @@ class VehicleConnection:
                 await self._transport.connect()
                 first_attempt = False
                 self.status = "connected"
-                backoff = INITIAL_BACKOFF_S
+                backoff = self._initial_backoff_s
                 while True:
+                    # TODO: no inbound-data staleness/keepalive timeout here — a
+                    # vehicle that silently stops sending (esp. UDP, whose socket
+                    # never errors) is never detected as stale. Flagged as a gap
+                    # in .claude/scratch_gateway_config_inventory.md; needs a
+                    # product decision + new logic, out of scope for this
+                    # config-centralization pass.
                     chunk = await self._transport.read()
                     self._handle_inbound_chunk(chunk)
             except asyncio.CancelledError:
@@ -96,7 +115,7 @@ class VehicleConnection:
             self.status = "reconnecting"
             await self._safe_close()
             await asyncio.sleep(backoff)
-            backoff = min(MAX_BACKOFF_S, backoff * 2)
+            backoff = min(self._max_backoff_s, backoff * 2)
 
     def _handle_inbound_chunk(self, chunk: bytes) -> None:
         if not chunk:

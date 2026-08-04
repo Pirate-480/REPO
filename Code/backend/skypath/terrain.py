@@ -7,6 +7,7 @@ uzaya reprojekte edilir (belge §2).
 from __future__ import annotations
 
 import math
+import os
 import re
 import threading
 from collections import OrderedDict
@@ -190,10 +191,20 @@ LOAD_STATS = {
 # chunk uzun koridorda ayni kaynak GeoTIFF'leri cok fazla tekrar aciyordu;
 # bu boyut kaynak/projeksiyon sayisini azaltirken tek chunk'i ~4 MiB tutar.
 _TERRAIN_CHUNK_CELLS = 1024
-_TERRAIN_CHUNK_CACHE_MAX = 64  # yaklasik 256 MiB terrain dizisi tavani
+# Buyuk-olcek calisma icin genisletildi (bkz. proje hafizasi "Large-scale
+# roadmap" — binlerce ucak/cok sayida eszamanli mission hedefi): daha fazla
+# Eszamanli planlama ayni chunk'lari tekrar tekrar diskten/GeoTIFF'ten
+# okumak yerine sicak tutar; 64 giris worker basina yaklasik 256 MiB'dir.
+# Config-centralization pass: env-driven, no key-alignment implication (pure
+# LRU eviction ceiling) — unlike _TERRAIN_CHUNK_CELLS above, which stays a
+# hardcoded constant because changing it breaks cache-key alignment with
+# already-cached chunks. Self-contained env read, same pattern as
+# resident.py's UAV_RESIDENT_DERIVED_CACHE_BYTES; mirrored (read-only, for
+# review) in Code/backend/config.py's UavEngineConfig.
+_TERRAIN_CHUNK_CACHE_MAX = int(os.environ.get("UAV_TERRAIN_CHUNK_CACHE_MAX_ENTRIES", "64"))  # ~256 MiB terrain dizisi tavani.
 _terrain_chunk_cache: OrderedDict[tuple, TerrainGrid] = OrderedDict()
 _terrain_cache_lock = threading.RLock()
-_DEM_SOURCE_CACHE_MAX = 32
+_DEM_SOURCE_CACHE_MAX = int(os.environ.get("UAV_TERRAIN_DEM_SOURCE_CACHE_MAX", "32"))
 _dem_source_cache: OrderedDict[str, object] = OrderedDict()
 
 
@@ -240,6 +251,14 @@ def _cached_dem_source(rasterio, path: Path):
         _, old = _dem_source_cache.popitem(last=False)
         old.close()
     return source
+
+
+def clear_terrain_caches() -> None:
+    with _terrain_cache_lock:
+        _terrain_chunk_cache.clear()
+        while _dem_source_cache:
+            _, source = _dem_source_cache.popitem(last=False)
+            source.close()
 
 
 def _load_aligned_terrain(

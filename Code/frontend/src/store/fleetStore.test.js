@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { createFleetStore } from "./fleetStore.js";
 
 describe("createFleetStore", () => {
@@ -69,7 +69,108 @@ describe("createFleetStore", () => {
     expect(result).toEqual({ updatedCount: 2, missingIds: ["aircraft-missing"] });
     expect(store.getById(first).position).toEqual([39, 32]);
     expect(store.getById(second).properties.assignedStartZoneId).toBe("zone-1");
-    expect(store.getHistory().filter(event => event.batch)).toHaveLength(2);
+    expect(store.getHistory().filter(event => event.batch)).toHaveLength(1);
+    expect(store.getHistory().at(-1)).toMatchObject({
+      action: "BULK_UPDATED",
+      previousValue: { count: 2, ids: [first, second] },
+    });
+  });
+
+  it("adds many aircraft atomically and notifies subscribers once", () => {
+    const store = createFleetStore([]);
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    const result = store.addMany([
+      { type: "aircraft", properties: { systemId: 1 }, position: [39, 32] },
+      { type: "aircraft", properties: { systemId: 2 }, position: [39.01, 32.01] },
+    ]);
+
+    expect(result.createdCount).toBe(2);
+    expect(result.createdIds).toHaveLength(2);
+    expect(store.getAll()).toHaveLength(2);
+    expect(listener).toHaveBeenCalledTimes(1);
+    expect(store.getHistory().at(-1)).toMatchObject({ action: "BULK_CREATED", batch: true });
+  });
+
+  it("does not partially add or update a batch that violates MAVLink identity rules", () => {
+    const store = createFleetStore([]);
+    const first = store.add("aircraft", { systemId: 1 });
+    const second = store.add("aircraft", { systemId: 2 });
+    const before = store.getAll();
+
+    expect(() => store.addMany([
+      { type: "aircraft", properties: { systemId: 3 } },
+      { type: "aircraft", properties: { systemId: 3 } },
+    ])).toThrow(/duplicated/i);
+    expect(() => store.updateMany([
+      { id: first, patch: { properties: { systemId: 9 } } },
+      { id: second, patch: { properties: { systemId: 9 } } },
+    ])).toThrow(/duplicated/i);
+    expect(store.getAll()).toEqual(before);
+  });
+
+  it("removes a mixed batch with one notification and cleans every dependent relationship", () => {
+    const store = createFleetStore([]);
+    const gcsId = store.add("gcs", { name: "Primary" });
+    const swarmId = store.add("swarm", { memberIds: [7, 8], leaderId: 7, backupLeaderId: 8 });
+    const numericSwarmId = Number(swarmId.split("-").at(-1));
+    const firstAircraft = store.add("aircraft", {
+      systemId: 7,
+      assignedGcsId: gcsId,
+      swarmId: numericSwarmId,
+    });
+    const secondAircraft = store.add("aircraft", {
+      systemId: 8,
+      assignedGcsId: gcsId,
+      swarmId: numericSwarmId,
+    });
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    const result = store.removeMany([gcsId, firstAircraft, "aircraft-missing", firstAircraft]);
+
+    expect(result).toEqual({
+      removedCount: 2,
+      removedIds: [gcsId, firstAircraft],
+      missingIds: ["aircraft-missing"],
+      relationshipUpdates: 2,
+    });
+    expect(store.getById(secondAircraft).properties.assignedGcsId).toBeNull();
+    expect(store.getById(swarmId).properties).toMatchObject({
+      memberIds: [8],
+      leaderId: null,
+      backupLeaderId: 8,
+    });
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+
+  it("clears every swarm safely while retaining and unassigning aircraft", () => {
+    const store = createFleetStore([]);
+    const swarmId = store.add("swarm", { name: "Alpha" });
+    const numericSwarmId = Number(swarmId.split("-").at(-1));
+    const aircraftId = store.add("aircraft", { systemId: 7, swarmId: numericSwarmId });
+
+    const result = store.clear("swarm");
+
+    expect(result.removedCount).toBe(1);
+    expect(store.getByType("swarm")).toEqual([]);
+    expect(store.getById(aircraftId).properties.swarmId).toBeNull();
+  });
+
+  it("treats empty and entirely missing delete batches as no-ops", () => {
+    const store = createFleetStore([]);
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(store.removeMany([])).toEqual({
+      removedCount: 0,
+      removedIds: [],
+      missingIds: [],
+      relationshipUpdates: 0,
+    });
+    expect(store.removeMany(["aircraft-missing"]).removedCount).toBe(0);
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it("persists safety settings through a versioned export and import", () => {

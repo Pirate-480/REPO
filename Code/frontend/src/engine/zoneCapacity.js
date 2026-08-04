@@ -8,8 +8,9 @@
 // actually seat stay consistent with each other.
 import { polylineLengthMeters } from "./geometry.js";
 import { drawingAreaMeters } from "./drawingGeometry.js";
+import { DEFAULT_AIRCRAFT_FOOTPRINT_METERS, ZONE_CAPACITY_FALLBACK_DEFAULTS } from "../config/fleetSafety.js";
 
-export const DEFAULT_AIRCRAFT_FOOTPRINT_METERS = 3.5; // typical small tactical UAV wingspan
+export { DEFAULT_AIRCRAFT_FOOTPRINT_METERS };
 
 // perimeter*marginM is a linear boundary erosion — it slightly overcounts
 // area lost at corners (double-subtracted there), which only makes this
@@ -17,8 +18,8 @@ export const DEFAULT_AIRCRAFT_FOOTPRINT_METERS = 3.5; // typical small tactical 
 export function estimateZoneCapacity({
   areaM2,
   perimeterM,
-  minSeparationMeters = 15,
-  boundaryMarginMeters = 10,
+  minSeparationMeters = ZONE_CAPACITY_FALLBACK_DEFAULTS.minSeparationMeters,
+  boundaryMarginMeters = ZONE_CAPACITY_FALLBACK_DEFAULTS.boundaryMarginMeters,
   aircraftFootprintMeters = DEFAULT_AIRCRAFT_FOOTPRINT_METERS,
 }) {
   if (!Number.isFinite(areaM2) || areaM2 <= 0) {

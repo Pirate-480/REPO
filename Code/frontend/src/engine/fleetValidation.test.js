@@ -66,6 +66,20 @@ describe("validateFleetConfiguration", () => {
     expect(result.counts.critical).toBeGreaterThanOrEqual(3);
   });
 
+  it("does not flag aircraft with no systemId assigned yet as duplicates of each other", () => {
+    // Number(null) === 0, and Number.isInteger(0) is true — a naive check
+    // treated every unassigned aircraft as sharing a phantom systemId of 0.
+    const first = aircraftEntity("aircraft-1", null, [0, 0]);
+    const second = aircraftEntity("aircraft-2", null, [0.05, 0.05]);
+    const third = aircraftEntity("aircraft-3", null, [0.1, 0.1]);
+    const result = validateFleetConfiguration({
+      fleetEntities: [first, second, third],
+      aircraft: [mergedAircraft(first), mergedAircraft(second), mergedAircraft(third)],
+      zones: [],
+    });
+    expect(result.conflicts.map(conflict => conflict.rule)).not.toContain("DUPLICATE_SYSTEM_ID");
+  });
+
   it("reports zone capacity and restricted-zone overlap", () => {
     const zone = startZone();
     zone.properties.maxAircraftCapacity = 1;

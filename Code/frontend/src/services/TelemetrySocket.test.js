@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { createTelemetrySocket } from "./TelemetrySocket.js";
+import { createTelemetrySocket, MAX_TELEMETRY_MESSAGE_BYTES } from "./TelemetrySocket.js";
 import { globalPositionMessage, mavlinkFrame } from "../test/mavlinkFixtures.js";
 
 class FakeWebSocket {
@@ -87,5 +87,19 @@ describe("createTelemetrySocket ordered backpressure", () => {
     client.disconnect();
     await waitForFrame();
     expect(onMessages).not.toHaveBeenCalled();
+  });
+
+  it("drops a single oversized websocket message before queuing it", () => {
+    const client = createTelemetrySocket("ws://test");
+    client.connect();
+
+    FakeWebSocket.instances[0].onmessage({
+      data: new ArrayBuffer(MAX_TELEMETRY_MESSAGE_BYTES + 1),
+    });
+
+    expect(client.getDroppedMessageCount()).toBe(1);
+    expect(client.getQueuedMessageCount()).toBe(0);
+    expect(client.getQueuedByteCount()).toBe(0);
+    client.disconnect();
   });
 });

@@ -5,6 +5,9 @@
 
 import { Component } from "react";
 import Icon from "./icons/Icon.jsx";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
+
+const logger = createConsoleLogger("frontend", "react_rendering");
 
 export default class ErrorBoundary extends Component {
   state = { error: null };
@@ -14,7 +17,11 @@ export default class ErrorBoundary extends Component {
   }
 
   componentDidCatch(error, info) {
-    console.error("GCS render hatası:", error, info.componentStack);
+    logger.error(
+      "render.failed",
+      "The GCS user interface encountered an unhandled rendering error.",
+      { error, componentStack: info.componentStack },
+    );
   }
 
   render() {

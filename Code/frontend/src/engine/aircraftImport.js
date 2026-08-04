@@ -7,9 +7,11 @@
 // sensible defaults for the rest — mirrors AircraftConfigPanel.jsx's own
 // defaults exactly, so an aircraft created via import and one created via
 // the "New" button end up with identical property shapes.
+import { AIRCRAFT_IMPORT_DEFAULTS } from "../config/fleetSafety.js";
+
 const DEFAULT_AIRCRAFT_TYPE = "FIXED_WING";
-const DEFAULT_SAFETY_RADIUS_M = 15;
-const DEFAULT_MIN_SEPARATION_M = 25;
+const DEFAULT_SAFETY_RADIUS_M = AIRCRAFT_IMPORT_DEFAULTS.safetyRadiusMeters;
+const DEFAULT_MIN_SEPARATION_M = AIRCRAFT_IMPORT_DEFAULTS.minSeparationMeters;
 const DEFAULT_OPERATIONAL_STATE = "CONFIGURED";
 
 export const AIRCRAFT_IMPORT_TEMPLATE = [

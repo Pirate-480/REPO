@@ -15,12 +15,32 @@ import { createSwarm, disbandSwarm as disbandBackendSwarm, replaceSwarmMembers, 
 
 const VALID_SYSTEM_ID = (n) => Number.isInteger(n) && n > 0 && n < 256;
 
+// Stable empty-array identity so callers that don't pass a synchronized
+// aircraft source (or whose source is momentarily empty) don't retrigger the
+// fleetStore.entities/synchronizedAircraft effect below on every render.
+const EMPTY_SYNCHRONIZED_AIRCRAFT = [];
+
 export function parseFleetNumericId(fleetEntityId) {
   const n = parseInt(String(fleetEntityId).split("-").pop(), 10);
   return Number.isFinite(n) ? n : null;
 }
 
-export function useFleetAwareEngine(engine, fleetStore) {
+// engine: the raw telemetry engine (this client's own live-dispatched
+// aircraft, see hooks/useBackendTelemetryEngine.js's acRef).
+// fleetStore: operator-configured aircraft (store/fleetStore.js).
+// synchronizedAircraft: OPTIONAL additional live-aircraft source — the
+// workspace-wide operational-sync channel's authoritative "runtime.aircraft"
+// domain (see services/operationalSyncClient.js), which can include aircraft
+// dispatched by OTHER connected GCS clients that this client's own `engine`
+// has no live telemetry for. This must be merged INTO the same reconciliation
+// pass as `engine`'s own live aircraft and fleetStore's configured aircraft —
+// never applied as a separate, competing pipeline that can overwrite this
+// hook's output (see components/MapWindow.jsx's header comment on the bug
+// this replaced: a `useEffect` used to stomp `engine.acRef.current` wholesale
+// with a synchronized-only projection whenever this client had no live
+// telemetry of its own yet, silently discarding freshly-imported/configured
+// fleetStore aircraft that this exact reconciliation had just added).
+export function useFleetAwareEngine(engine, fleetStore, synchronizedAircraft = EMPTY_SYNCHRONIZED_AIRCRAFT) {
   const mergedAcRef = useRef([]);
   const synthCacheRef = useRef(new Map());
   const listenersRef = useRef(new Set());
@@ -34,10 +54,24 @@ export function useFleetAwareEngine(engine, fleetStore) {
   const [fleetVersion, setFleetVersion] = useState(0);
   const fleetStoreRef = useRef(fleetStore);
   fleetStoreRef.current = fleetStore;
+  const synchronizedAircraftRef = useRef(synchronizedAircraft);
+  synchronizedAircraftRef.current = synchronizedAircraft;
 
   const recompute = useCallback(() => {
     const configuredAircraft = fleetStoreRef.current.entitiesRef.current.filter(e => e.type === "aircraft");
-    const merged = mergeFleetAircraft(configuredAircraft, engine.acRef.current, synthCacheRef.current);
+    // This client's own live telemetry always wins for an id both sources
+    // report — synchronizedAircraft only fills in ids `engine` doesn't
+    // already have (e.g. another operator's currently-dispatched aircraft).
+    const ownLiveAircraft = engine.acRef.current;
+    const extraSynchronized = synchronizedAircraftRef.current;
+    const combinedLiveAircraft = extraSynchronized.length === 0
+      ? ownLiveAircraft
+      : (() => {
+          const ownIds = new Set(ownLiveAircraft.map(ac => ac.id));
+          const extras = extraSynchronized.filter(ac => !ownIds.has(ac.id));
+          return extras.length === 0 ? ownLiveAircraft : [...ownLiveAircraft, ...extras];
+        })();
+    const merged = mergeFleetAircraft(configuredAircraft, combinedLiveAircraft, synthCacheRef.current);
     mergedAcRef.current = merged.map((aircraft) => {
       const groundState = groundStatesRef.current.get(String(aircraft.id))
         ?? groundStatesRef.current.get(String(aircraft.fleetEntityId ?? ""));
@@ -141,7 +175,7 @@ export function useFleetAwareEngine(engine, fleetStore) {
   useEffect(() => {
     recompute();
     listenersRef.current.forEach(fn => fn());
-  }, [fleetStore.entities, recompute]);
+  }, [fleetStore.entities, synchronizedAircraft, recompute]);
 
   const syncGroundAircraftStates = useCallback((states = []) => {
     const next = new Map();

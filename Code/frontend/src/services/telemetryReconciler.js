@@ -1,17 +1,18 @@
 import { metersToFeet } from "../engine/units.js";
 import { makeAircraftName, makeTailNumber } from "./TelemetryData.js";
 import { detectCollisionsGrid } from "../engine/spatialGrid.js";
+import { TELEMETRY_CONFIG } from "../config/index.js";
 
 const DEFAULT_TRAIL_POINT_LIMIT = 600;
-const MIN_TRAIL_DISTANCE_METERS = 1;
-const STATIONARY_POSITION_TOLERANCE_METERS = 3;
-const STATIONARY_ALTITUDE_TOLERANCE_FEET = 10;
-const MAX_TRAIL_SAMPLE_GAP_MS = 5000;
-const COLLISION_HORIZONTAL_METERS = 50;
-const COLLISION_VERTICAL_METERS = 30;
+const MIN_TRAIL_DISTANCE_METERS = TELEMETRY_CONFIG.trail.minDistanceMeters;
+const STATIONARY_POSITION_TOLERANCE_METERS = TELEMETRY_CONFIG.trail.stationaryPositionToleranceMeters;
+const STATIONARY_ALTITUDE_TOLERANCE_FEET = TELEMETRY_CONFIG.trail.stationaryAltitudeToleranceFeet;
+const MAX_TRAIL_SAMPLE_GAP_MS = TELEMETRY_CONFIG.trail.maxSampleGapMs;
+const COLLISION_HORIZONTAL_METERS = TELEMETRY_CONFIG.collision.horizontalMeters;
+const COLLISION_VERTICAL_METERS = TELEMETRY_CONFIG.collision.verticalMeters;
 const DEGREES_PER_METER = 1 / 111_320;
 
-export const STALE_TIMEOUT_MS = 15_000;
+export const STALE_TIMEOUT_MS = TELEMETRY_CONFIG.staleTimeoutMs;
 export const TRAIL_MAX = clampInteger(
   Number(import.meta.env.VITE_TRAIL_POINT_LIMIT),
   20,

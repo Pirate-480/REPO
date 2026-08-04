@@ -38,7 +38,7 @@ class FormationSlotShapeTests(unittest.TestCase):
                 return np.zeros(len(xs))
 
         class Validator:
-            cfg = SimpleNamespace(max_gamma_rad=np.pi / 4)
+            cfg = SimpleNamespace(max_gamma_rad=np.pi / 4, vertical_clearance_m=0.0, ceiling_m=float("inf"))
 
             def __init__(self):
                 self.batch_sizes = []

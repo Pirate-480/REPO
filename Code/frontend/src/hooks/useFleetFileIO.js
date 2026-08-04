@@ -1,7 +1,29 @@
 import { useRef, useState } from "react";
 import { AIRCRAFT_IMPORT_TEMPLATE, parseAircraftImportPayload, aircraftAddArgsFromImportRecord } from "../engine/aircraftImport.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
 
 const WORKSPACE_VERSION = 1;
+const IMPORT_LIST_FORMAT = new Intl.ListFormat("en", { style: "long", type: "conjunction" });
+const logger = createConsoleLogger("frontend", "fleet_file_io");
+
+function countedLabel(count, singular, plural = `${singular}s`) {
+  return `${count} ${count === 1 ? singular : plural}`;
+}
+
+export function describeFleetImport({ fileName, fleetEntities, drawingCount }) {
+  const aircraftCount = fleetEntities.filter(entity => entity.type === "aircraft").length;
+  const swarmCount = fleetEntities.filter(entity => entity.type === "swarm").length;
+  const gcsCount = fleetEntities.filter(entity => entity.type === "gcs").length;
+  const importedGroups = [
+    `${aircraftCount} aircraft`,
+    countedLabel(swarmCount, "swarm"),
+    countedLabel(gcsCount, "GCS station"),
+  ];
+  if (drawingCount != null) {
+    importedGroups.push(countedLabel(drawingCount, "map drawing"));
+  }
+  return `Imported ${IMPORT_LIST_FORMAT.format(importedGroups)} from ${fileName}`;
+}
 
 function workspacePayload(fleetStore, drawingStore) {
   return {
@@ -35,14 +57,19 @@ export function useFleetFileIO({ fleetStore, drawingStore }) {
     reader.onload = () => {
       try {
         const records = parseAircraftImportPayload(reader.result);
-        const createdIds = records.map(record => {
+        const aircraftRecords = records.map(record => {
           const { properties, position } = aircraftAddArgsFromImportRecord(record);
-          return fleetStore.add("aircraft", properties, position);
+          return { type: "aircraft", properties, position };
         });
+        const { createdIds } = fleetStore.addMany(aircraftRecords);
         setAircraftImportError(null);
         setLastAircraftImport({ fileName: file.name, importedCount: createdIds.length });
       } catch (error) {
-        console.error("Failed to import aircraft file:", error);
+        logger.error(
+          "aircraft_import.failed",
+          "The aircraft file could not be imported.",
+          { fileName: file.name, fileSizeBytes: file.size, error },
+        );
         setAircraftImportError(error.message || "Failed to import aircraft file.");
       }
     };
@@ -87,20 +114,30 @@ export function useFleetFileIO({ fleetStore, drawingStore }) {
         // Validate every store before mutating either one. This prevents a
         // valid Fleet section paired with damaged Staging Zone geometry from
         // leaving the operator with a half-imported workspace.
-        fleetStore.validateJSON(fleetPayload);
+        const validatedFleet = fleetStore.validateJSON(fleetPayload);
         if (drawingsPayload != null) drawingStore.validateJSON(drawingsPayload);
 
         const fleetSummary = fleetStore.loadJSON(fleetPayload);
         if (drawingsPayload != null) drawingStore.loadJSON(drawingsPayload);
+        const drawingCount = drawingsPayload?.length ?? null;
         setLoadError(null);
         setLastImport({
           fileName: file.name,
           importedCount: fleetSummary.importedCount,
-          drawingCount: drawingsPayload?.length ?? null,
+          drawingCount,
           workspaceVersion: isWorkspace ? parsed.version : null,
+          message: describeFleetImport({
+            fileName: file.name,
+            fleetEntities: validatedFleet.entities,
+            drawingCount,
+          }),
         });
       } catch (error) {
-        console.error("Failed to load Fleet file:", error);
+        logger.error(
+          "workspace_import.failed",
+          "The fleet workspace file could not be imported.",
+          { fileName: file.name, fileSizeBytes: file.size, error },
+        );
         setLoadError(error.message || "Failed to load Fleet file.");
       }
     };

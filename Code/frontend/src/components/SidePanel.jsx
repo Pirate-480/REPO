@@ -3,6 +3,10 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import SidebarPopup from "./SidebarPopup.jsx";
 import SidebarCollapseButton from "./SidebarCollapseButton.jsx";
+// MissionHistoryPanel/the HISTORY sidebar category (Mission History/Replay)
+// was intentionally removed entirely — see components/MissionHistoryPanel.jsx's
+// deletion in commit 5498d9db "finalize Columbus 2.5D operations" and this
+// file's own "HISTORY" case below.
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
@@ -14,35 +18,12 @@ import {
 } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
+import { UI_CONFIG } from "../config/index.js";
+import { zoomLevelScaleLabel } from "../engine/imageryPrefetch.js";
 import DisclosureSection from "./DisclosureSection.jsx";
 import RegionFilterPicker from "./RegionFilterPicker.jsx";
 import Icon from "./icons/Icon.jsx";
-
-// Raw tile-pyramid zoom levels (0-20) mean nothing to an operator who isn't
-// fluent in Cesium/slippy-map internals — this maps the HUD CFG zoom ceiling
-// onto the same rough real-world scale words a map application's zoom
-// control would use, so "14" reads as "≈ Neighborhood" instead of a bare
-// number. Approximate by design (ground coverage per tile varies with
-// latitude) — a UI aid, not a geodetic claim.
-const ZOOM_LEVEL_SCALE = [
-  { level: 2, label: "Continent" },
-  { level: 4, label: "Country" },
-  { level: 6, label: "Region" },
-  { level: 8, label: "Metro Area" },
-  { level: 10, label: "City" },
-  { level: 12, label: "District" },
-  { level: 14, label: "Neighborhood" },
-  { level: 16, label: "Street" },
-  { level: 18, label: "Building" },
-  { level: 20, label: "Object" },
-];
-function zoomLevelScaleLabel(level) {
-  let best = ZOOM_LEVEL_SCALE[0].label;
-  for (const entry of ZOOM_LEVEL_SCALE) {
-    if (entry.level <= level) best = entry.label;
-  }
-  return best;
-}
+import FleetBulkControls from "./FleetBulkControls.jsx";
 
 const MEASURE_MODES = [
   { id:"LINEAR", label:"Linear", icon:"measure-linear" },
@@ -87,6 +68,11 @@ const ASSET_CATEGORIES = [
 const SYSTEM_CATEGORIES = [
   { id:"LAYERS",  label:"Layers",  icon:"layers" },
   { id:"LOITER",  label:"Loiter",  icon:"orbit" },
+  // HISTORY (Mission History / Replay) was removed entirely, not just
+  // disabled — see components/MissionHistoryPanel.jsx's deletion. Do not
+  // confuse this with the UNRELATED "History" tab inside the Fleet
+  // Management hub (its own "Recent Activity" audit log, driven by
+  // `history`/`fleetHistory` further down this file) — that one stays active.
   { id:"ALERTS",  label:"Alerts",  icon:"warning" },
   { id:"ACTIONS", label:"Actions", icon:"more" },
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
@@ -189,6 +175,9 @@ export default function SidePanel({
   targetTool = {},
   gcsTool = {},
   measureTool = {},
+  taxiTool = {},
+  takeoffTool = {},
+  climbTool = {},
   markerTool = {},
   expanderOpen = false,
   onToggleExpander = () => {},
@@ -220,8 +209,9 @@ export default function SidePanel({
   onSelectAircraft = () => {},
   selectedIds = new Set(),
   onToggleAircraftSelection = () => {},
-  onBulkUpdateSelected = () => {},
-  onBulkDeleteSelected = () => {},
+  onBulkUpdateFleet = () => {},
+  onBulkDeleteFleet = () => {},
+  onAllocateAircraftSystemIds = () => {},
   safetyRules = {},
   onSafetyRulesChange = () => {},
 }) {
@@ -250,6 +240,14 @@ export default function SidePanel({
     active: measureActive = false, toggleDraw: onToggleMeasure = () => {},
   } = measureTool;
   const { items: markers = [], remove: onRemoveMarker = () => {} } = markerTool;
+  // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
+  // useGroundPhaseTool.js), "Draw" flyoutunun bir parcasi olarak Route/Zone
+  // ile AYNI subtool desenini kullanir; drawingStore'da kalici bir "items"
+  // listeleri OLMADIGI icin (bkz. o hook'un dosya basi yorumu) buradan
+  // SADECE active/toggleDraw okunur.
+  const { active: taxiDrawActive = false, toggleDraw: onToggleTaxiDraw = () => {} } = taxiTool;
+  const { active: takeoffDrawActive = false, toggleDraw: onToggleTakeoffDraw = () => {} } = takeoffTool;
+  const { active: climbDrawActive = false, toggleDraw: onToggleClimbDraw = () => {} } = climbTool;
 
   // Zone/Route/Target/Measurement Details panels are a separate popup system
   // from this component's own openPopups (they're opened by clicking a
@@ -299,8 +297,10 @@ export default function SidePanel({
   // cancel, another tool's toggle, etc.), a still-open sub-mode row would show
   // a stale state (e.g. "Draw" sub-modes visible while no draw tool is active).
   useEffect(() => {
-    if (!zoneDrawActive && !routeDrawActive && !measureActive) setOpenFlyout(null);
-  }, [zoneDrawActive, routeDrawActive, measureActive]);
+    if (!zoneDrawActive && !routeDrawActive && !measureActive && !taxiDrawActive && !takeoffDrawActive && !climbDrawActive) {
+      setOpenFlyout(null);
+    }
+  }, [zoneDrawActive, routeDrawActive, measureActive, taxiDrawActive, takeoffDrawActive, climbDrawActive]);
 
   useEffect(() => {
     if (!collapsed) setCollapsedFlyoutTop(null);
@@ -382,6 +382,9 @@ export default function SidePanel({
   const handleZoneSubClick    = () => { setOpenFlyout(null); onToggleZoneDraw(ZONE_KIND.RESTRICTED); };
   const handleStartZoneSubClick = () => { setOpenFlyout(null); onToggleZoneDraw(ZONE_KIND.GROUND_START); };
   const handleRouteSubClick   = () => { setOpenFlyout(null); onToggleRouteDraw(); };
+  const handleTaxiSubClick    = () => { setOpenFlyout(null); onToggleTaxiDraw(); };
+  const handleTakeoffSubClick = () => { setOpenFlyout(null); onToggleTakeoffDraw(); };
+  const handleClimbSubClick   = () => { setOpenFlyout(null); onToggleClimbDraw(); };
 
   // Opening a popup keeps any PINNED popups around and drops the rest — pin
   // is the escape hatch for "let me compare two of these side by side".
@@ -586,7 +589,7 @@ export default function SidePanel({
         </button>
         <button
           ref={drawButtonRef}
-          className={btnCls((zoneDrawActive || routeDrawActive) ? "active" : "")}
+          className={btnCls((zoneDrawActive || routeDrawActive || taxiDrawActive || takeoffDrawActive || climbDrawActive) ? "active" : "")}
           data-tool={zoneDrawActive ? "zone" : "route"}
           onClick={handleDrawMainClick}
           title="Draw"
@@ -610,6 +613,30 @@ export default function SidePanel({
               title={selCount === 0 ? "Draw route (saved even without a selection, assign it later)" : "Draw Custom Route"}
             >
               <Icon name="route" size={12}/><SubLabel>Custom Route</SubLabel>
+            </button>
+            <button
+              className={subBtnCls(taxiDrawActive)}
+              data-tool="taxi"
+              onClick={handleTaxiSubClick}
+              title={selCount === 0 ? "Draw taxi path (select aircraft first to dispatch)" : "Draw Taxi Path"}
+            >
+              <Icon name="route" size={12}/><SubLabel>Taxi</SubLabel>
+            </button>
+            <button
+              className={subBtnCls(takeoffDrawActive)}
+              data-tool="takeoff"
+              onClick={handleTakeoffSubClick}
+              title={selCount === 0 ? "Draw takeoff run: runway threshold, then liftoff point (select aircraft first to dispatch)" : "Draw Takeoff Run"}
+            >
+              <Icon name="route" size={12}/><SubLabel>Takeoff</SubLabel>
+            </button>
+            <button
+              className={subBtnCls(climbDrawActive)}
+              data-tool="climb"
+              onClick={handleClimbSubClick}
+              title={selCount === 0 ? "Draw climb path (select aircraft first to dispatch)" : "Draw Climb Path"}
+            >
+              <Icon name="chart" size={12}/><SubLabel>Climb</SubLabel>
             </button>
           </div>
         )}
@@ -903,8 +930,9 @@ export default function SidePanel({
               onEditZone={onEditZoneFleet ?? onEditZone}
               selectedIds={selectedIds}
               onToggleAircraftSelection={onToggleAircraftSelection}
-              onBulkUpdateSelected={onBulkUpdateSelected}
-              onBulkDeleteSelected={onBulkDeleteSelected}
+              onBulkUpdateFleet={onBulkUpdateFleet}
+              onBulkDeleteFleet={onBulkDeleteFleet}
+              onAllocateAircraftSystemIds={onAllocateAircraftSystemIds}
               safetyRules={safetyRules}
               onSafetyRulesChange={onSafetyRulesChange}
             />
@@ -966,6 +994,33 @@ export default function SidePanel({
               aria-label="Draw Custom Route"
             >
               <Icon name="route" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${taxiDrawActive ? "active" : ""}`.trim()}
+              data-tool="taxi"
+              onClick={handleTaxiSubClick}
+              title="Draw Taxi Path"
+              aria-label="Draw Taxi Path"
+            >
+              <Icon name="route" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${takeoffDrawActive ? "active" : ""}`.trim()}
+              data-tool="takeoff"
+              onClick={handleTakeoffSubClick}
+              title="Draw Takeoff Run"
+              aria-label="Draw Takeoff Run"
+            >
+              <Icon name="route" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${climbDrawActive ? "active" : ""}`.trim()}
+              data-tool="climb"
+              onClick={handleClimbSubClick}
+              title="Draw Climb Path"
+              aria-label="Draw Climb Path"
+            >
+              <Icon name="chart" size={13}/>
             </button>
           </>
         )}
@@ -1251,6 +1306,8 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
             checked={hudConfig.showCommandHint} onChange={v => setHudConfig({ showCommandHint: v })}/>
           <ToggleRow label="Bottom Bar Hint" hint="Interaction hint in the footer"
             checked={hudConfig.showBottomHint} onChange={v => setHudConfig({ showBottomHint: v })}/>
+          <ToggleRow label="Compass & Zoom" hint="Top-left orientation compass and zoom-level readout"
+            checked={hudConfig.showMapOrientationHud} onChange={v => setHudConfig({ showMapOrientationHud: v })}/>
         </HudConfigSection>
 
         <HudConfigSection title="Editing">
@@ -1694,6 +1751,7 @@ const LAYER_ROW_DEFS = [
   ["coordinateGridLabels", "Grid Labels", "Adaptive latitude and longitude labels", "list", "Map Overlays"],
   ["labels", "Labels", "Route, zone, target, marker, measurement, and airport text", "expander", "Map Overlays"],
   ["trails", "Aircraft Trails", "Recent aircraft path traces", "move", "Map Overlays"],
+  ["fleetTrails", "Fleet Trails", "Persistent per-swarm trail spanning the whole mission (off by default — see hudConfig.js)", "move", "Map Overlays"],
   ["routeGuidance", "Route Guidance", "Dashed active leg from each moving aircraft to its next waypoint", "swap", "Map Overlays"],
   ["aircraftClusters", "Traffic Clusters", "Optional aggregate markers for dense low-zoom traffic", "checkall", "Map Overlays"],
 ];
@@ -1885,7 +1943,7 @@ function LayerManager({
   );
 }
 
-const MINI_PREVIEW_LIMIT = 5;
+const MINI_PREVIEW_LIMIT = UI_CONFIG.miniPreviewLimit;
 
 // Body content for a single layer's detail popup — opened by clicking a
 // LayerManager card. Shows the same toggle (kept in sync with the card), a
@@ -2081,15 +2139,18 @@ function FleetHubSection({
   onSaveFleet = () => {}, onLoadFleet = () => {},
   onImportAircraftJSON = () => {}, onDownloadAircraftTemplate = () => {},
   selectedIds = new Set(), onToggleAircraftSelection = () => {},
-  onBulkUpdateSelected = () => {}, onBulkDeleteSelected = () => {},
+  onBulkUpdateFleet = () => {}, onBulkDeleteFleet = () => {}, onAllocateAircraftSystemIds = () => {},
   safetyRules = {}, onSafetyRulesChange = () => {},
 }) {
   const [query, setQuery] = useState("");
   const [statusFilter, setStatusFilter] = useState("ALL");
   const [sortMode, setSortMode] = useState("NAME");
-  const [bulkGcsId, setBulkGcsId] = useState("");
-  const [bulkStartZoneId, setBulkStartZoneId] = useState("");
-  const [deleteArmed, setDeleteArmed] = useState(false);
+  const [managementSelection, setManagementSelection] = useState({
+    AIRCRAFT: new Set(),
+    SWARMS: new Set(),
+    GCS: new Set(),
+    START_ZONES: new Set(),
+  });
   const [viewMode, setViewMode] = useState(loadFleetViewMode);
   const [activeTab, setActiveTab] = useState("AIRCRAFT");
   const q = query.trim().toLowerCase();
@@ -2116,6 +2177,48 @@ function FleetHubSection({
   const conflictCount = validation.conflicts.length;
   const subjectSeverity = id => validation.severityBySubjectId[id] ?? null;
   const showPage = page => viewMode === "SINGLE" || activeTab === page;
+  const allIdsByType = {
+    AIRCRAFT: acs.flatMap(aircraft => aircraft.fleetEntityId ? [aircraft.fleetEntityId] : []),
+    SWARMS: swarmEntities.map(swarm => swarm.id),
+    GCS: stations.map(station => station.id),
+    START_ZONES: startZones.map(zone => zone.id),
+  };
+  const filteredIdsByType = {
+    AIRCRAFT: filteredAircraft.flatMap(aircraft => aircraft.fleetEntityId ? [aircraft.fleetEntityId] : []),
+    SWARMS: filteredSwarms.map(swarm => swarm.id),
+    GCS: filteredGcs.map(station => station.id),
+    START_ZONES: filteredStartZones.map(zone => zone.id),
+  };
+  const managementSelectedByType = Object.fromEntries(Object.entries(allIdsByType).map(([entityType, ids]) => {
+    const validIds = new Set(ids);
+    return [entityType, new Set([...managementSelection[entityType]].filter(id => validIds.has(id)))];
+  }));
+  const selectedForManagement = entityType => managementSelectedByType[entityType];
+  const replaceManagementSelection = (entityType, ids) => {
+    setManagementSelection(current => ({ ...current, [entityType]: new Set(ids) }));
+  };
+  const toggleManagementSelection = (entityType, id) => {
+    setManagementSelection(current => {
+      const next = new Set(current[entityType]);
+      if (next.has(id)) next.delete(id); else next.add(id);
+      return { ...current, [entityType]: next };
+    });
+  };
+  const bulkControlProps = entityType => ({
+    entityType,
+    selectedIds: selectedForManagement(entityType),
+    filteredIds: filteredIdsByType[entityType],
+    allIds: allIdsByType[entityType],
+    stations,
+    startZones,
+    swarms: swarmEntities.map(swarm => ({ ...swarm, numericId: parseFleetNumericId(swarm.id) })),
+    onSelectFiltered: () => replaceManagementSelection(entityType, filteredIdsByType[entityType]),
+    onSelectAll: () => replaceManagementSelection(entityType, allIdsByType[entityType]),
+    onClearSelection: () => replaceManagementSelection(entityType, []),
+    onApply: onBulkUpdateFleet,
+    onDelete: onBulkDeleteFleet,
+    onAllocateSystemIds: onAllocateAircraftSystemIds,
+  });
 
   useEffect(() => {
     try {
@@ -2177,41 +2280,6 @@ function FleetHubSection({
 
       <div className="sidebar-popup__divider"/>
 
-      {selCount > 0 && showPage("AIRCRAFT") && (
-        <DisclosureSection title={`Bulk Operations (${selCount})`} defaultOpen>
-          <div className="fleet-bulk-grid">
-            <select value={bulkGcsId} onChange={event => setBulkGcsId(event.target.value)} aria-label="Bulk GCS assignment">
-              <option value="">Choose GCS</option>
-              <option value="__CLEAR__">Remove GCS assignment</option>
-              {stations.map(station => <option key={station.id} value={station.id}>{station.properties.callsign || station.properties.name || station.id}</option>)}
-            </select>
-            <button type="button" className="cmd-btn ghost" disabled={!bulkGcsId} onClick={() => onBulkUpdateSelected({ assignedGcsId: bulkGcsId === "__CLEAR__" ? null : bulkGcsId })}>Apply GCS</button>
-            <select value={bulkStartZoneId} onChange={event => setBulkStartZoneId(event.target.value)} aria-label="Bulk Staging Zone assignment">
-              <option value="">Choose Staging Zone</option>
-              <option value="__CLEAR__">Remove staging assignment</option>
-              {startZones.map(zone => <option key={zone.id} value={zone.id}>{zone.properties.name || zone.id}</option>)}
-            </select>
-            <button type="button" className="cmd-btn ghost" disabled={!bulkStartZoneId} onClick={() => onBulkUpdateSelected({ assignedStartZoneId: bulkStartZoneId === "__CLEAR__" ? null : bulkStartZoneId })}>Apply Staging</button>
-            <button type="button" className="cmd-btn ghost" onClick={() => onBulkUpdateSelected({ enabled: true })}>Enable</button>
-            <button type="button" className="cmd-btn ghost" onClick={() => onBulkUpdateSelected({ enabled: false })}>Disable</button>
-            <button
-              type="button"
-              className={`cmd-btn ${deleteArmed ? "danger" : "ghost"}`}
-              onClick={() => {
-                if (!deleteArmed) {
-                  setDeleteArmed(true);
-                  return;
-                }
-                onBulkDeleteSelected();
-                setDeleteArmed(false);
-              }}
-            >
-              {deleteArmed ? "Confirm Delete Configs" : "Delete Configs"}
-            </button>
-          </div>
-        </DisclosureSection>
-      )}
-
       {showPage("SAFETY") && <DisclosureSection title="Safety Rules" defaultOpen={viewMode === "TABBED"}>
         <div className="fleet-safety-grid">
           {[
@@ -2242,6 +2310,7 @@ function FleetHubSection({
           </button>
         </>}
       >
+        <FleetBulkControls {...bulkControlProps("AIRCRAFT")}/>
         {filteredAircraft.length === 0 && <div className="flyout-empty">No aircraft configured or connected.</div>}
         {filteredAircraft.map(ac => {
           const meta = FLEET_STATUS_META[ac.fleetStatus] || FLEET_STATUS_META.UNCONFIGURED;
@@ -2250,14 +2319,20 @@ function FleetHubSection({
               title={ac.name}
               meta={`${meta.label}${ac.swarmId != null ? ` · SWARM-${ac.swarmId}` : ""}${ac.assignedGcsId ? " · GCS-assigned" : ""}`}
               severity={subjectSeverity(ac.fleetEntityId ?? ac.id)}
-              selected={selectedIds.has(ac.id)}
+              selected={ac.fleetEntityId ? selectedForManagement("AIRCRAFT").has(ac.fleetEntityId) : false}
               onClick={() => {
                 onSelectAircraft(ac.id);
                 if (ac.currentCoords) onGoToLocation(ac.currentCoords);
                 onEditAircraft(ac.id);
               }}
               actions={[
-                { icon: "check", active: selectedIds.has(ac.id), title: selectedIds.has(ac.id) ? "Remove from selection" : "Add to selection", onClick: () => onToggleAircraftSelection(ac.id) },
+                ac.fleetEntityId && {
+                  icon: "settings",
+                  active: selectedForManagement("AIRCRAFT").has(ac.fleetEntityId),
+                  title: selectedForManagement("AIRCRAFT").has(ac.fleetEntityId) ? "Remove from Fleet management selection" : "Add to Fleet management selection",
+                  onClick: () => toggleManagementSelection("AIRCRAFT", ac.fleetEntityId),
+                },
+                { icon: "check", active: selectedIds.has(ac.id), title: selectedIds.has(ac.id) ? "Remove from flight selection" : "Add to flight selection", onClick: () => onToggleAircraftSelection(ac.id) },
                 ac.currentCoords && { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(ac.currentCoords) },
               ].filter(Boolean)}
             />
@@ -2270,6 +2345,7 @@ function FleetHubSection({
         onCreate={selCount >= 2 ? onOpenSwarmCreate : null}
         createTitle={selCount >= 2 ? "Create swarm from selection" : "Select 2+ aircraft on the map first"}
       >
+        <FleetBulkControls {...bulkControlProps("SWARMS")}/>
         {filteredSwarms.length === 0 && <div className="flyout-empty">No swarms. Select 2+ aircraft on the map, then Create Swarm.</div>}
         {filteredSwarms.map(s => {
           const numericId = parseFleetNumericId(s.id);
@@ -2279,7 +2355,14 @@ function FleetHubSection({
               title={s.properties.name || `SWARM-${numericId}`}
               meta={`${memberCount} aircraft${s.properties.leaderId != null ? " · has leader" : " · no leader"}`}
               severity={subjectSeverity(s.id)}
+              selected={selectedForManagement("SWARMS").has(s.id)}
               onClick={() => onInspectSwarm(numericId)}
+              actions={[{
+                icon: "settings",
+                active: selectedForManagement("SWARMS").has(s.id),
+                title: selectedForManagement("SWARMS").has(s.id) ? "Remove from Fleet management selection" : "Add to Fleet management selection",
+                onClick: () => toggleManagementSelection("SWARMS", s.id),
+              }]}
             />
           );
         })}
@@ -2290,14 +2373,22 @@ function FleetHubSection({
         onCreate={onToggleGcsDraw}
         createTitle="Click a point on the map to place a GCS"
       >
+        <FleetBulkControls {...bulkControlProps("GCS")}/>
         {filteredGcs.length === 0 && <div className="flyout-empty">No GCS locations placed yet.</div>}
         {filteredGcs.map(g => (
           <AssetRow key={g.id}
             title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
             meta={`${g.properties.operationalState || "ACTIVE"} · ${g.properties.designation || "PRIMARY"}`}
             severity={subjectSeverity(g.id)}
+            selected={selectedForManagement("GCS").has(g.id)}
             onClick={() => { onGoToLocation(g.position); onEditGcs(g.id); }}
             onDelete={() => onRemoveGcs(g.id)}
+            actions={[{
+              icon: "settings",
+              active: selectedForManagement("GCS").has(g.id),
+              title: selectedForManagement("GCS").has(g.id) ? "Remove from Fleet management selection" : "Add to Fleet management selection",
+              onClick: () => toggleManagementSelection("GCS", g.id),
+            }]}
           />
         ))}
       </FleetHubSubsection>}
@@ -2307,6 +2398,7 @@ function FleetHubSection({
         onCreate={onToggleStartZoneDraw}
         createTitle="Draw a Staging Zone on the map"
       >
+        <FleetBulkControls {...bulkControlProps("START_ZONES")}/>
         {filteredStartZones.length === 0 && <div className="flyout-empty">No Staging Zones drawn yet.</div>}
         {filteredStartZones.map(z => {
           const assignedCount = acs.filter(ac => ac.assignedStartZoneId === z.id).length;
@@ -2317,7 +2409,14 @@ function FleetHubSection({
               title={z.properties.name || z.id.replace("zone-", "ZONE-")}
               meta={`${assignedCount}${capacity ? `/${capacity}` : ""} aircraft assigned`}
               severity={subjectSeverity(z.id)}
+              selected={selectedForManagement("START_ZONES").has(z.id)}
               onClick={() => { onGoToLocation(z.coordinates); onEditZone(z.id); }}
+              actions={[{
+                icon: "settings",
+                active: selectedForManagement("START_ZONES").has(z.id),
+                title: selectedForManagement("START_ZONES").has(z.id) ? "Remove from Fleet management selection" : "Add to Fleet management selection",
+                onClick: () => toggleManagementSelection("START_ZONES", z.id),
+              }]}
             />
           );
         })}
@@ -2409,13 +2508,13 @@ function formatEta(seconds) {
   return m > 0 ? `${m}m ${s}s` : `${s}s`;
 }
 
-function AlertStrip({ logRef, full = false, max = 6, filter }) {
+function AlertStrip({ logRef, full = false, max = UI_CONFIG.alertStripMaxItems, filter }) {
   const [items, setItems] = useState([]);
   useEffect(() => {
     const t = setInterval(() => {
       const all = (logRef.current || []).filter(a => !filter || filter[a.type] !== false);
       setItems(all.slice(-max).reverse());
-    }, 500);
+    }, UI_CONFIG.alertStripPollIntervalMs);
     return () => clearInterval(t);
   }, [logRef, max, filter]);
 

@@ -9,25 +9,34 @@
 
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
-import { drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid } from "../engine/drawingGeometry.js";
+import {
+  groundPointPosition, pickGroundLatLng, pixelDistance, latLngToCartesian, removeCesiumEntities,
+} from "../engine/cesiumInteraction.js";
+import {
+  drawingAreaAnchor, drawingAreaFaces, drawingAreaIsValid, drawingVisiblePath,
+} from "../engine/drawingGeometry.js";
 import { drawingPointStyle } from "../engine/drawingMarkerStyle.js";
 import {
   CLOSED_EDGE_WIDTH, CLOSE_INDICATOR_COLOR, CLOSE_INDICATOR_WIDTH,
+  DRAWING_Z_INDEX, GROUND_DRAWING_ARC_TYPE,
   dashedLineMaterial, solidLineMaterial,
 } from "../engine/drawingLineStyle.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
+import { boundaryGeodesicSubdivided, boundaryWithIntersectionPoints, centroid } from "../engine/geometry.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
-import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
+import { INTERACTION_CONFIG } from "../config/index.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
-const CLOSE_HIT_PX = 16; // imleç ilk noktaya bu kadar piksel yaklaşınca "kapatmaya hazır" sayılır
+// Previously a separate hardcoded literal identical to MeasureLayer.jsx's own
+// copy — consolidated into config/index.js's INTERACTION_CONFIG comment.
+const CLOSE_HIT_PX = INTERACTION_CONFIG.closeHitPx; // imleç ilk noktaya bu kadar piksel yaklaşınca "kapatmaya hazır" sayılır
 // See the fill-preview effect and its mousemove-handler comment below — the
 // zone's fill polygon is deliberately updated slower than the ~20Hz outline
 // (same technique/reasoning as MeasureLayer.jsx's identical constant).
-const FILL_PREVIEW_THROTTLE_MS = 120;
+const FILL_PREVIEW_THROTTLE_MS = INTERACTION_CONFIG.fillPreviewThrottleMs;
 
 function ZoneDrawLayer({
   viewer,
@@ -73,6 +82,16 @@ function ZoneDrawLayer({
   // with no explanation — see the mode-switch effect below.
   const previousValidZoneIdsRef = useRef(null);
   const previousModeKeyRef = useRef(`${geometryMode}:${enforceBoundaryRules}`);
+  // Every zone id ever seen by this effect, valid or not — lets the effect
+  // below tell "a zone that was fine under the OLD mode just got hidden by a
+  // mode switch" (previousValidZoneIdsRef, already handled) apart from "a
+  // zone that's invalid the very FIRST time we ever see it" (e.g. loaded from
+  // a JSON file with a self-intersecting boundary, or any future path that
+  // adds a zone without going through useZoneTool.js's own drawingAreaIsValid
+  // save-gate) — the latter previously got NO warning at all: it would just
+  // render zero entities forever, indistinguishable from a genuine "shape
+  // vanished" bug, while still fully present in drawingStore/the sidebar.
+  const previousAllZoneIdsRef = useRef(new Set());
 
   // Mod her açıldığında temiz başla
   useEffect(() => {
@@ -145,7 +164,12 @@ function ZoneDrawLayer({
       onInvalidRef.current("The boundary cannot close yet. Add points until it encloses an area.");
       return;
     }
-    const finished = candidatePoints;
+    // A self-crossing boundary is accepted (see the comment above), but the
+    // crossing itself has only ever existed inside filledPolygonFaces' own
+    // graph up to this point — splicing it into the saved coordinates here
+    // turns it into a real, draggable corner instead of a virtual point that
+    // silently reappears in the same place every time faces are recomputed.
+    const finished = boundaryWithIntersectionPoints(candidatePoints);
     pointsRef.current = [];
     setPoints([]);
     setHoverPoint(null);
@@ -208,6 +232,8 @@ function ZoneDrawLayer({
   // guard prevents invalid geometry from reaching Cesium.
   useEffect(() => {
     if (!viewer || !visible) return;
+    const cancelledRef = { current: false };
+    const heightLocks = createHeightLockGroup(viewer);
     const validZones = zones.filter(z => drawingAreaIsValid(z.coordinates, geometryMode, enforceBoundaryRules));
 
     // Warn only when a Geometry Mode/Boundary Rules change is what caused a
@@ -220,21 +246,40 @@ function ZoneDrawLayer({
       if (newlyHidden.length > 0) {
         const names = newlyHidden.map(z => z.properties?.name || z.id.replace("zone-", "ZONE-")).join(", ");
         onInvalidRef.current(
-          `${newlyHidden.length} zone${newlyHidden.length > 1 ? "s" : ""} (${names}) ${newlyHidden.length > 1 ? "are" : "is"} hidden under the new Geometry Mode/Boundary Rules setting — their boundary self-intersects, which this setting doesn't allow. They still exist; switch the setting back to see them.`,
+          `${newlyHidden.length} zone${newlyHidden.length > 1 ? "s" : ""} (${names}) ${newlyHidden.length > 1 ? "are" : "is"} no longer fillable under the new Geometry Mode/Boundary Rules setting. ${newlyHidden.length > 1 ? "They remain" : "It remains"} visible as a warning outline and precision dots; switch the setting back to restore the fill.`,
         );
       }
     }
+    // A zone that's invalid the FIRST time we ever see its id — never
+    // rendered even once, not a drop-out from a mode change — see
+    // previousAllZoneIdsRef's comment above for why this needs its own check.
+    const neverSeenInvalid = zones.filter(z => !validIds.has(z.id) && !previousAllZoneIdsRef.current.has(z.id));
+    if (neverSeenInvalid.length > 0) {
+      const names = neverSeenInvalid.map(z => z.properties?.name || z.id.replace("zone-", "ZONE-")).join(", ");
+      onInvalidRef.current(
+        `${neverSeenInvalid.length} zone${neverSeenInvalid.length > 1 ? "s" : ""} (${names}) ${neverSeenInvalid.length > 1 ? "have" : "has"} invalid geometry. ${neverSeenInvalid.length > 1 ? "They are" : "It is"} shown as a warning outline and precision dots without an operational fill.`,
+      );
+    }
     previousValidZoneIdsRef.current = validIds;
     previousModeKeyRef.current = modeKey;
+    previousAllZoneIdsRef.current = new Set(zones.map(z => z.id));
 
-    const entities = validZones.flatMap(z => {
+    const entities = zones.flatMap(z => {
       const color = Cesium.Color.fromCssColorString(z.properties.color || "#ff3b55");
-      const fills = drawingAreaFaces(z.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
+      const isValid = validIds.has(z.id);
+      const visiblePath = drawingVisiblePath(z.coordinates);
+      const fills = isValid ? drawingAreaFaces(z.coordinates, geometryMode, enforceBoundaryRules).map((face, faceIndex) => viewer.entities.add({
         id: `zone-${z.id}#face${faceIndex}`,
         polygon: {
-          hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+          // Pre-subdivided ourselves rather than left to Cesium's own
+          // granularity — see boundaryGeodesicSubdivided's header for why:
+          // its polygon and polyline tessellation are different algorithms
+          // that don't reliably agree at extreme close zoom even given the
+          // same granularity value.
+          hierarchy: new Cesium.PolygonHierarchy(boundaryGeodesicSubdivided(face).map(p => latLngToCartesian(p))),
           classificationType: Cesium.ClassificationType.BOTH,
-          arcType: Cesium.ArcType.GEODESIC,
+          arcType: GROUND_DRAWING_ARC_TYPE,
+          zIndex: DRAWING_Z_INDEX.zoneFill,
           material: z.properties.hatch
             ? new Cesium.StripeMaterialProperty({
                 evenColor: color.withAlpha(0.32), oddColor: color.withAlpha(0.12), repeat: 12,
@@ -244,25 +289,73 @@ function ZoneDrawLayer({
           // kenar çizgisi ayrı bir polyline entity'si olarak eklenir (aşağıda).
           outline: false,
         },
-      }));
+      })) : [];
       // Staging Zones get a dashed border on top of their distinct
       // default color — a shape/pattern difference, not color alone, so the
       // kind still reads correctly for an operator who can't distinguish
       // the two colors (see iconCache.js's GCS icon for the same principle).
       const isStartZone = zoneKindOf(z) === ZONE_KIND.GROUND_START;
-      const ring = [...z.coordinates, z.coordinates[0]].map(p => latLngToCartesian(p));
-      const border = viewer.entities.add({
-        id: `zone-${z.id}#border`,
-        polyline: {
-          positions: ring,
-          width: CLOSED_EDGE_WIDTH,
-          clampToGround: true,
-          material: isStartZone ? dashedLineMaterial(color, 0.92) : solidLineMaterial(color),
-        },
+      const borderEntities = [];
+      if (visiblePath.length >= 2) {
+        const boundaryPath = visiblePath.length >= 3
+          ? [...boundaryGeodesicSubdivided(visiblePath), visiblePath[0]]
+          : visiblePath;
+        const positions = boundaryPath.map(p => latLngToCartesian(p));
+        const underlayEntity = viewer.entities.add({
+          id: `zone-${z.id}#border-underlay`,
+          polyline: {
+            positions,
+            width: CLOSED_EDGE_WIDTH + 2,
+            clampToGround: true,
+            arcType: GROUND_DRAWING_ARC_TYPE,
+            zIndex: DRAWING_Z_INDEX.zoneBorderUnderlay,
+            material: Cesium.Color.BLACK.withAlpha(0.72),
+          },
+        });
+        const borderEntity = viewer.entities.add({
+          id: `zone-${z.id}#border`,
+          polyline: {
+            positions,
+            width: CLOSED_EDGE_WIDTH,
+            clampToGround: true,
+            arcType: GROUND_DRAWING_ARC_TYPE,
+            zIndex: DRAWING_Z_INDEX.zoneBorder,
+            material: isStartZone || !isValid
+              ? dashedLineMaterial(color, 0.98)
+              : solidLineMaterial(color, 0.98),
+          },
+        });
+        borderEntities.push(underlayEntity, borderEntity);
+      }
+      // Locked to the same real sampled terrain height as every other
+      // persisted vertex/handle (see terrainSampling.js#lockPointToSampledHeight)
+      // instead of the live current-render-LOD height groundPointPosition
+      // gives it at creation — otherwise this warning dot slowly drifts away
+      // from the (permanently clamped, terrain-following) border above it as
+      // the operator zooms in.
+      const fallbackVertices = isValid ? [] : visiblePath.map((coordinate, index) => {
+        const entity = viewer.entities.add({
+          id: `zone-${z.id}#warning-v${index}`,
+          position: groundPointPosition(viewer, coordinate),
+          point: drawingPointStyle({
+            color,
+            fillColor: Cesium.Color.BLACK.withAlpha(0.5),
+            outlineColor: color,
+            outlineWidth: 2,
+            size: "endpoint",
+          }),
+        });
+        lockPointToSampledHeight(viewer, entity, coordinate, cancelledRef);
+        heightLocks.track(entity, coordinate);
+        return entity;
       });
-      return [...fills, border];
+      return [...fills, ...borderEntities, ...fallbackVertices];
     });
-    return () => removeCesiumEntities(viewer, entities);
+    return () => {
+      cancelledRef.current = true;
+      heightLocks.dispose();
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, zones, visible, geometryMode, enforceBoundaryRules]);
 
   // Devam eden çizim önizlemesi — rubber-band çizgi + canlı imleç noktası.
@@ -286,26 +379,30 @@ function ZoneDrawLayer({
     if (linePoints.length > 1) {
       entities.push(viewer.entities.add({
         polyline: {
-          positions: linePoints.map(p => latLngToCartesian(p)),
-          width: CLOSED_EDGE_WIDTH,
-          clampToGround: true,
-          material: dashedLineMaterial(previewColor, 0.95),
+           positions: linePoints.map(p => latLngToCartesian(p)),
+           width: CLOSED_EDGE_WIDTH,
+           clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
+           zIndex: DRAWING_Z_INDEX.liveLine,
+           material: dashedLineMaterial(previewColor, 0.95),
         },
       }));
     }
     if (nearClose && points.length >= 3) {
       entities.push(viewer.entities.add({
         polyline: {
-          positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
-          width: CLOSE_INDICATOR_WIDTH,
-          clampToGround: true,
-          material: CLOSE_INDICATOR_COLOR,
+           positions: [points[points.length - 1], points[0]].map(p => latLngToCartesian(p)),
+           width: CLOSE_INDICATOR_WIDTH,
+           clampToGround: true,
+           arcType: GROUND_DRAWING_ARC_TYPE,
+           zIndex: DRAWING_Z_INDEX.liveLine,
+           material: CLOSE_INDICATOR_COLOR,
         },
       }));
     }
     if (hoverPoint && points.length > 0 && !nearClose) {
       entities.push(viewer.entities.add({
-        position: latLngToCartesian(hoverPoint),
+        position: groundPointPosition(viewer, hoverPoint),
         point: drawingPointStyle({
           color: previewColor,
           fillColor: Cesium.Color.WHITE.withAlpha(0.88),
@@ -330,7 +427,7 @@ function ZoneDrawLayer({
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
     const entities = points.map((p, i) => viewer.entities.add({
-      position: latLngToCartesian(p),
+      position: groundPointPosition(viewer, p),
       point: drawingPointStyle({
         color: previewColor,
         fillColor: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor.withAlpha(0.86),
@@ -372,10 +469,11 @@ function ZoneDrawLayer({
       const fillPoints = fillHoverPoint && !nearClose ? [...points, fillHoverPoint] : points;
       entities = drawingAreaFaces(fillPoints, geometryMode, enforceBoundaryRules).map(face => viewer.entities.add({
         polygon: {
-          hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
-          classificationType: Cesium.ClassificationType.BOTH,
-          arcType: Cesium.ArcType.GEODESIC,
-          material: previewColor.withAlpha(0.2),
+           hierarchy: new Cesium.PolygonHierarchy(face.map(p => latLngToCartesian(p))),
+           classificationType: Cesium.ClassificationType.BOTH,
+           arcType: GROUND_DRAWING_ARC_TYPE,
+           zIndex: DRAWING_Z_INDEX.liveFill,
+           material: previewColor.withAlpha(0.2),
           outline: false,
         },
       }));
@@ -390,7 +488,7 @@ function ZoneDrawLayer({
     if (!viewer || !active || !nearClose || !points[0]) return undefined;
     const startedAt = performance.now();
     const indicator = viewer.entities.add({
-      position: latLngToCartesian(points[0]),
+      position: groundPointPosition(viewer, points[0]),
       point: {
         ...drawingPointStyle({
           color: CLOSE_INDICATOR_COLOR,
@@ -406,13 +504,20 @@ function ZoneDrawLayer({
     return () => removeCesiumEntities(viewer, [indicator]);
   }, [viewer, active, nearClose, points, geometryMode]);
 
-  const labelItems = visible && showLabels ? zones.filter(z => drawingAreaIsValid(z.coordinates, geometryMode, enforceBoundaryRules)).map(z => ({
-    id: z.id,
-    anchor: drawingAreaAnchor(z.coordinates, geometryMode, enforceBoundaryRules),
-    label: (z.properties.name || z.id.replace("zone-", "ZONE-"))
-      + (zoneKindOf(z) === ZONE_KIND.GROUND_START ? " (STAGING ZONE)" : ""),
-    className: "cesium-zone-label",
-  })) : [];
+  const labelItems = visible && showLabels ? zones.flatMap(z => {
+    const visiblePath = drawingVisiblePath(z.coordinates);
+    if (visiblePath.length === 0) return [];
+    const valid = drawingAreaIsValid(z.coordinates, geometryMode, enforceBoundaryRules);
+    return [{
+      id: z.id,
+      anchor: valid
+        ? drawingAreaAnchor(z.coordinates, geometryMode, enforceBoundaryRules)
+        : centroid(visiblePath),
+      label: (z.properties.name || z.id.replace("zone-", "ZONE-"))
+        + (zoneKindOf(z) === ZONE_KIND.GROUND_START ? " (STAGING ZONE)" : ""),
+      className: "cesium-zone-label",
+    }];
+  }) : [];
 
   const canClose = drawingAreaIsValid(points, geometryMode, enforceBoundaryRules);
 

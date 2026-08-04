@@ -19,14 +19,55 @@ import * as Cesium from "cesium";
 
 export const CLOSED_EDGE_WIDTH = 2.2;
 export const OPEN_EDGE_WIDTH = 2.5;
-export const DASH_LENGTH = 10;
+export const DASH_LENGTH = 16;
+// HAFF-inspired dash-dot-dot cadence: a precise, repeatable drafting pattern
+// shared by live boundaries, routes, staging zones, and ruler paths.
+export const HAFF_PRECISION_DASH_PATTERN = 0b1111000010001000;
 export const CLOSE_INDICATOR_WIDTH = 2.4;
 export const CLOSE_INDICATOR_COLOR = Cesium.Color.fromCssColorString("#4ade80");
+
+// Ground polygons and ground polylines drape terrain through DIFFERENT
+// Cesium mechanisms — a GROUND-clamped POLYLINE (clampToGround: true) is a
+// GroundPolylinePrimitive whose surface-distance-based tessellation and a
+// ground-clamped POLYGON's (classificationType: BOTH) angular tessellation
+// are two DIFFERENT algorithms. An earlier fix here fed both the same
+// `granularity` value, on the theory that would keep them in sync — it
+// helped, but the two algorithms still don't reliably place their
+// subdivision points at the same spots, which only became visible at
+// extreme close zoom. The actual fix now lives in
+// engine/geometry.js#boundaryGeodesicSubdivided: pre-subdivide the boundary
+// ourselves and hand BOTH the polygon hierarchy and the polyline positions
+// the exact same dense point list, so there's no Cesium-internal
+// subdivision left to disagree — see that function's own header for the
+// full reasoning. Every fill/border pair in ZoneDrawLayer.jsx/
+// MeasureLayer.jsx uses it instead of a granularity property now.
+export const GROUND_DRAWING_ARC_TYPE = Cesium.ArcType.GEODESIC;
+
+// Cesium batches all constant ground geometry by zIndex. An explicit drawing
+// stack prevents a later-created zone fill from covering an earlier border,
+// route, or ruler measurement when records overlap in Columbus View.
+export const DRAWING_Z_INDEX = Object.freeze({
+  zoneFill: 10,
+  zoneBorderUnderlay: 19,
+  zoneBorder: 20,
+  measurementFill: 30,
+  measurementBorderUnderlay: 39,
+  measurementLine: 40,
+  routeUnderlay: 49,
+  routeLine: 50,
+  hitTarget: 51,
+  liveFill: 60,
+  liveLine: 70,
+});
 
 export function solidLineMaterial(color, alpha = 0.92) {
   return color.withAlpha(alpha);
 }
 
 export function dashedLineMaterial(color, alpha = 0.9, dashLength = DASH_LENGTH) {
-  return new Cesium.PolylineDashMaterialProperty({ color: color.withAlpha(alpha), dashLength });
+  return new Cesium.PolylineDashMaterialProperty({
+    color: color.withAlpha(alpha),
+    dashLength,
+    dashPattern: HAFF_PRECISION_DASH_PATTERN,
+  });
 }

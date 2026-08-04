@@ -20,6 +20,7 @@ import {
   rectangleLongSpanDegrees,
   regionFilterResolutionSpanDegrees,
 } from "./regionFilter.js";
+import { MAP_CONFIG } from "../config/index.js";
 
 const RADIANS_TO_DEGREES = 180 / Math.PI;
 
@@ -67,7 +68,7 @@ function tileAllowed(tilingScheme, x, y, level, getFilter) {
 // request-volume reduction (tile count grows ~4x per level from there) while
 // guaranteeing every blocked tile always has a loaded ancestor to upsample
 // from.
-const MIN_FILTERABLE_TERRAIN_LEVEL = 2;
+const MIN_FILTERABLE_TERRAIN_LEVEL = MAP_CONFIG.minFilterableTerrainLevel;
 const TERRAIN_TILE_BLOCKED_ERROR = "TERRAIN_TILE_BLOCKED_BY_FETCH_FILTER";
 
 // Wraps any TerrainProvider so tiles outside the filter, or above the zoom
@@ -113,6 +114,16 @@ export class RegionFilteredTerrainProvider {
 
   loadTileDataAvailability(x, y, level) {
     return this.source.loadTileDataAvailability(x, y, level);
+  }
+
+  destroy() {
+    if (typeof this.source.destroy === "function" && !this.source.isDestroyed?.()) {
+      this.source.destroy();
+    }
+  }
+
+  isDestroyed() {
+    return this.source.isDestroyed?.() ?? false;
   }
 
   hasRealElevationAt(latitude, longitude) {
@@ -204,6 +215,16 @@ export class RegionFilteredImageryProvider {
 
   pickFeatures(x, y, level, longitude, latitude) {
     return this.source.pickFeatures?.(x, y, level, longitude, latitude);
+  }
+
+  destroy() {
+    if (typeof this.source.destroy === "function" && !this.source.isDestroyed?.()) {
+      this.source.destroy();
+    }
+  }
+
+  isDestroyed() {
+    return this.source.isDestroyed?.() ?? false;
   }
 
   requestImage(x, y, level, request) {

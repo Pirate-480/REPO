@@ -9,6 +9,7 @@
 import { memo, useEffect } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
+import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { getGcsIconCanvas } from "../engine/iconCache.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -63,6 +64,7 @@ function GcsLayer({
 
   useEffect(() => {
     if (!viewer || !visible) return;
+    let cancelled = false;
     const entities = stations.map(gcs => {
       const severity = conflictSeverityById[gcs.id];
       const state = resolveIconState(gcs, wsStatus, severity === "critical", severity === "warning");
@@ -99,7 +101,23 @@ function GcsLayer({
       }
       return viewer.entities.add(entity);
     });
-    return () => removeCesiumEntities(viewer, entities);
+    // A GCS marker never moves on its own, so lock it to the real sampled
+    // terrain height once known instead of leaving it on CLAMP_TO_GROUND
+    // forever — see TargetLayer.jsx/AirportLayer.jsx's identical fix for why
+    // continuous re-clamping visibly drifts during a zoom. The coverage
+    // ellipse/ring stay on CLAMP_TO_GROUND (they're area geometry, not a
+    // single point, so they don't exhibit the same visible per-frame snap).
+    entities.forEach((entity, index) => {
+      sampleTerrainHeight(viewer, stations[index].position).then(result => {
+        if (cancelled || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
+        entity.position = latLngToCartesian(stations[index].position, result.ellipsoidHeightMeters);
+        entity.billboard.heightReference = Cesium.HeightReference.NONE;
+      });
+    });
+    return () => {
+      cancelled = true;
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, stations, visible, showCoverage, wsStatus, selectedGcsId, conflictSeverityById]);
 
   const labelItems = visible && showLabels ? stations.map(gcs => ({

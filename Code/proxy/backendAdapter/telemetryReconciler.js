@@ -22,9 +22,21 @@
 // — `{...ac, selected}` render'a giden veriyi canlı mutasyondan ZATEN
 // yalıtıyor, bu dosyada ekstra bir şey yapmaya gerek yok).
 
-import { TRAIL_MAX } from "../engine/telemetryConstants.js";
+import { TRAIL_CAPACITY, TRAIL_MAX_AGE_MS, TRAIL_MAX_DISTANCE_M } from "../engine/telemetryConstants.js";
 import { IDLE_TASK, makeAircraftName, makeTailNumber } from "../services/TelemetryData.js";
 import { STALE_TIMEOUT_MS } from "./telemetryTypes.js";
+import { TRAIL_RESET_JUMP_METERS } from "./proxyConfig.js";
+import { createConsoleLogger } from "./consoleLogger.js";
+
+// DroneStateManager.js writes drone.altitude in METERS (message.alt / 1000) —
+// the frontend's own meters->feet conversion (useBackendTelemetryEngine.js)
+// runs AFTER mergeFrame returns, so trail points (pushed here, INSIDE
+// mergeFrame) must convert locally rather than assume ac.altitude is already
+// in feet. Duplicated rather than imported since this is a standalone
+// package (see Code/proxy's own package.json) with no reach into the
+// frontend's engine/units.js.
+const FEET_PER_METER = 3.280839895;
+const logger = createConsoleLogger("proxy", "telemetry_reconciliation");
 
 // Geriye dönük uyumluluk için burada da yeniden dışa aktarılır (mevcut
 // testler/tüketiciler `telemetryReconciler.js`'den import ediyor) — tek
@@ -43,22 +55,52 @@ export { STALE_TIMEOUT_MS };
 // (30Hz) çok daha seyrek bir okuma sıklığında (AircraftLayer'ın kendi throttle'ı,
 // useThrottledSnapshot'ın 5Hz'i) çalışır.
 function createTrailRing() {
-  return { buffer: Array.from({ length: TRAIL_MAX }), cursor: 0, count: 0, cachedLinear: null };
+  return { buffer: Array.from({ length: TRAIL_CAPACITY }), cursor: 0, count: 0, cachedLinear: null };
 }
 
-function pushTrailPoint(ring, point) {
-  ring.buffer[ring.cursor] = point;
-  ring.cursor = (ring.cursor + 1) % TRAIL_MAX;
-  if (ring.count < TRAIL_MAX) ring.count++;
+// point: [lat, lon, ...] — t: bu noktanin push edildigi an (Date.now()
+// birimi, bkz. mergeFrame'in kendi `now` parametresi). Yas/mesafe penceresi
+// ikisine de ihtiyac duyar (bkz. materializeTrail).
+function pushTrailPoint(ring, point, t) {
+  ring.buffer[ring.cursor] = { point, t };
+  ring.cursor = (ring.cursor + 1) % TRAIL_CAPACITY;
+  if (ring.count < TRAIL_CAPACITY) ring.count++;
   ring.cachedLinear = null; // önbellek geçersizleşti — bir sonraki okuma yeniden hesaplar
 }
 
+// En YENİ noktadan geriye dogru yururup YAS (TRAIL_MAX_AGE_MS) veya BIRIKMIS
+// gercek mesafe (TRAIL_MAX_DISTANCE_M, ardisik noktalar arasi haversine
+// toplami — kus-ucusu en-yeniden-en-eskiye DEGIL, gercek ucuIan yolun
+// uzunlugu) sinirindan HANGISI once asilirsa orada durur. Bu pencere sabit
+// bir NOKTA SAYISI degil — yavas bir ucak (az mesafe, cok tick) yas
+// sinirina, hizli bir ucak (cok mesafe, az tick) mesafe sinirina takilir;
+// ikisi de "son birkac saniyelik/kilometrelik ucus" gibi gorunen bir iz
+// uretir, eskisi gibi ikisi icin de FARKLI gercek-dunya uzunlugunda bir iz
+// degil.
 function materializeTrail(ring) {
   if (ring.cachedLinear) return ring.cachedLinear;
   const { buffer, cursor, count } = ring;
-  const start = count < TRAIL_MAX ? 0 : cursor;
-  const linear = Array.from({ length: count });
-  for (let i = 0; i < count; i++) linear[i] = buffer[(start + i) % TRAIL_MAX];
+  if (count === 0) {
+    ring.cachedLinear = [];
+    return ring.cachedLinear;
+  }
+  const newestIdx = (cursor - 1 + TRAIL_CAPACITY) % TRAIL_CAPACITY;
+  const newest = buffer[newestIdx];
+  let windowCount = 1;
+  let cumulativeDistanceM = 0;
+  let prevPoint = newest.point;
+  for (let i = 1; i < count; i++) {
+    const idx = (newestIdx - i + TRAIL_CAPACITY * 2) % TRAIL_CAPACITY;
+    const entry = buffer[idx];
+    if (newest.t - entry.t > TRAIL_MAX_AGE_MS) break;
+    cumulativeDistanceM += haversineMeters(prevPoint, entry.point);
+    if (cumulativeDistanceM > TRAIL_MAX_DISTANCE_M) break;
+    windowCount++;
+    prevPoint = entry.point;
+  }
+  const startIdx = (newestIdx - windowCount + 1 + TRAIL_CAPACITY * 2) % TRAIL_CAPACITY;
+  const linear = Array.from({ length: windowCount });
+  for (let i = 0; i < windowCount; i++) linear[i] = buffer[(startIdx + i) % TRAIL_CAPACITY].point;
   ring.cachedLinear = linear;
   return linear;
 }
@@ -66,11 +108,38 @@ function materializeTrail(ring) {
 // Reconciler DIŞINDA oluşturulmuş bir uçak (örn. elle kurulmuş bir test
 // fixture'ı ya da henüz ring'i olmayan eski bir kayıt) için mevcut düz
 // `trail` dizisinden bir halka tampon tohumlar — böylece bir sonraki
-// çağrıdan itibaren her zaman hızlı (ring tabanlı) yola geçilir.
-function seedTrailRing(existingTrail) {
+// çağrıdan itibaren her zaman hızlı (ring tabanlı) yola geçilir. Seed edilen
+// noktaların GERÇEK yaşı bilinmediğinden (dışarıdan gelen düz bir dizi zaman
+// damgası taşımıyor) hepsi AYNI `now` ile damgalanır — "bu geçmiş ne kadar
+// eski, bilinmiyor, şimdilik taze say" güvenli varsayımı; bir sonraki gerçek
+// push'tan itibaren yaş/mesafe penceresi normal şekilde işlemeye başlar.
+function seedTrailRing(existingTrail, now) {
   const ring = createTrailRing();
-  (existingTrail || []).slice(-TRAIL_MAX).forEach(p => pushTrailPoint(ring, p));
+  (existingTrail || []).slice(-TRAIL_CAPACITY).forEach(p => pushTrailPoint(ring, p, now));
   return ring;
+}
+
+// Bu aircraft id daha ONCE (uzakta) bir mission'da uctuysa ve simdi TAMAMEN
+// FARKLI/uzak bir noktadan yeni bir mission'la yeniden BASLADIYSA (aynı fleet
+// aircraft'i staging/idle konumundan yeniden dispatch etmek gibi — canlı bir
+// yeniden-yonlendirmede yeni mission'in "start"i zaten aracin O ANKİ gerçek
+// konumudur, bu yuzden boyle bir sicrama hic olmaz), eski ring bu YENİ
+// konuma sessizce UZATILIRDI: iki uctan biri gercekte hic ucmamis, tek bir
+// duz cizgi olarak render edilen "izler haritaya bagli degil / kopuk"
+// sikayetinin dogrudan nedeni buydu. Gercek bir sinyal kaybi/telemetri
+// gecikmesi bu kadar buyuk BIR TICK'lik bir sicramaya asla yol acmaz (STALE_
+// TIMEOUT_MS zaten 15sn'lik bir kopuklugu ayri ele aliyor) — bu yuzden esik
+// yalnizca "bu ayni ucus degil" durumunda tetiklenecek kadar yuksek secildi.
+// Value now owned by proxyConfig.js (imported above) — kept as a local name
+// here since the rest of this file already refers to it by this name.
+
+function haversineMeters(a, b) {
+  const lat1 = a[0] * Math.PI / 180;
+  const lat2 = b[0] * Math.PI / 180;
+  const dLat = lat2 - lat1;
+  const dLon = (b[1] - a[1]) * Math.PI / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+  return 6_371_008.8 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
 }
 
 // `ac.trail`'i, AŞAĞIDA anlatılan yardımcı üzerinden lazy/memoized bir
@@ -126,7 +195,14 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
 
   for (const drone of droneStates) {
     if (!isValidDroneState(drone)) {
-      console.warn("Geçersiz telemetri kaydı atlandı:", drone);
+      logger.warning(
+        "record.invalid",
+        "An invalid telemetry record was skipped.",
+        {
+          aircraftId: drone?.aircraftId ?? null,
+          record: drone,
+        },
+      );
       continue;
     }
     // fuel/battery — ikisi de GERÇEK backend verisi (kinematik/mavlink_codec.py#
@@ -143,12 +219,29 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
     const hasPitch = Number.isFinite(drone.pitch);
     seenIds.add(id);
     const currentCoords = [drone.latitude, drone.longitude];
+    // BUG FIX: trail points used to be pushed as bare `currentCoords` ([lat,
+    // lon] only) — AircraftLayer.jsx's trailPositions() reads a 3rd element
+    // (point[2]) as the point's OWN altitudeMslFt, and falls back to
+    // GROUND/terrain height (groundRenderHeightMeters) whenever that's
+    // missing, since aircraftDisplayHeight() only returns null (letting the
+    // "?? displayHeight(aircraft, viewer)" fallback take over) when NO
+    // altitude field is even present at all — a ground-height number isn't
+    // null, so that fallback never fired. Every trail point was rendering at
+    // terrain height while the aircraft itself flew at its real altitude —
+    // "trail not connected to the aircraft body", most visible at an oblique
+    // camera angle. drone.altitude is in METERS here (DroneStateManager.js
+    // writes message.alt/1000, BEFORE useBackendTelemetryEngine.js's own
+    // once-per-tick meters->feet conversion, which runs AFTER mergeFrame
+    // returns) — converted locally since this module is a standalone
+    // package (Code/proxy) and can't reach into the frontend's own unit
+    // helpers.
+    const trailPoint = [drone.latitude, drone.longitude, drone.altitude * FEET_PER_METER];
     const prev = state.get(id);
 
     if (!prev) {
       // Yeni uçak — nesne (ve iz halka tamponu) BİR KEZ kurulur.
       const ring = createTrailRing();
-      pushTrailPoint(ring, currentCoords);
+      pushTrailPoint(ring, trailPoint, now);
       const ac = {
         // swarmId: KASITLI OLARAK drone.missionSwarmId'den DEĞİL, sabit null'dan
         // kuruluyor. missionSwarmId bu mission DISPATCH'inin kendi bookkeeping
@@ -197,8 +290,15 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
         // mevcut düz trail dizisinden tohumlanır, bir sonraki çağrıdan
         // itibaren hızlı (ring tabanlı) yola geçilir. Getter da SADECE
         // burada (ring'in İLK kurulduğu an) tanımlanır — bkz. aşağıdaki not.
-        setTrailRing(prev, seedTrailRing(prev.trail));
+        setTrailRing(prev, seedTrailRing(prev.trail, now));
         defineTrailProperty(prev);
+      } else if (prev.currentCoords && haversineMeters(prev.currentCoords, currentCoords) > TRAIL_RESET_JUMP_METERS) {
+        // Bkz. TRAIL_RESET_JUMP_METERS'in yorumu — bu, AYNI ucusun devami
+        // DEGIL, bu aircraft id'nin YENI/kopuk bir mission'la yeniden
+        // basladigi sinyali. Eski ring'i bu noktaya UZATMAK yerine sifirdan
+        // baslatilir; ilk nokta bu YENİ baslangic olur, gecmis (alakasiz)
+        // konuma giden sahte "iz" cizgisi hic olusmaz.
+        setTrailRing(prev, createTrailRing());
       }
       // NOT (ROADMAP.md A5): defineTrailProperty(prev) ARTIK HER frame'de
       // (yukarıdaki if bloğunun DIŞINDA, koşulsuz) ÇAĞRILMIYOR — getter,
@@ -208,7 +308,7 @@ export function mergeFrame(state, droneStates, now = Date.now()) {
       // Object.defineProperty'yi HER frame'de (zaten tanımlı property'yi)
       // tekrar çağırmak ölçülü, gereksiz bir V8 maliyetiydi (heap sampling:
       // örneklenen tahsisin %7.5'i, bkz. PERFORMANCE_EVIDENCE.md §5).
-      pushTrailPoint(prev._trailRing, currentCoords);
+      pushTrailPoint(prev._trailRing, trailPoint, now);
 
       prev.currentCoords = currentCoords;
       prev.targetCoords = currentCoords; // WS modunda bağımsız bir hedef kavramı yok

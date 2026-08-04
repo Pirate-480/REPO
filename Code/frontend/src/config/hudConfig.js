@@ -46,6 +46,13 @@ export const DEFAULT_LAYER_VISIBILITY = {
   aircraftClusters: true,
   fleetConflicts: true,
   swarmCentroids: true,
+  // Default OFF, unlike every other layer above — new, memory-sensitive,
+  // always-growing-until-explicitly-reset state (see FleetTrailLayer.jsx's
+  // header comment) in the same general area as a real OOM fixed earlier
+  // this session. Flip to true only after a manual soak test at full
+  // aircraft/swarm scale over a long-running session confirms no memory
+  // growth — see FleetTrailLayer.jsx/engine/fleetTrailBuffer.js.
+  fleetTrails: false,
 };
 
 // Hard region filter, opt-in (enabled:false by default — no behavior change
@@ -73,6 +80,7 @@ export const DEFAULT_HUD_CONFIG = {
   showSwarmSummary: true,
   showCommandHint: true,
   showBottomHint: true,
+  showMapOrientationHud: true,
   editReviewMode: false,
   rememberPopupPositions: false,
   showPointElevation: true,
@@ -137,6 +145,7 @@ function normalizedHudConfig(source = {}) {
     showSwarmSummary: storedBoolean(source, "showSwarmSummary", defaults.showSwarmSummary),
     showCommandHint: storedBoolean(source, "showCommandHint", defaults.showCommandHint),
     showBottomHint: storedBoolean(source, "showBottomHint", defaults.showBottomHint),
+    showMapOrientationHud: storedBoolean(source, "showMapOrientationHud", defaults.showMapOrientationHud),
     editReviewMode: storedBoolean(source, "editReviewMode", defaults.editReviewMode),
     rememberPopupPositions: storedBoolean(source, "rememberPopupPositions", defaults.rememberPopupPositions),
     showPointElevation: storedBoolean(source, "showPointElevation", defaults.showPointElevation),

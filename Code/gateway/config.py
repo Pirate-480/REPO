@@ -29,6 +29,22 @@ class GatewayConfig:
     vehicles: tuple[VehicleSpec, ...]
     log_level: str
 
+    # ── transport/queue/backoff tuning (Tier-1 config-centralization pass) ──
+    # Each default below is byte-for-byte the value that used to be a bare
+    # module constant in its own file — see that file's own comment for WHY
+    # the value is what it is; this is just where it's now read from.
+    inbound_queue_max_size: int = 1024           # transports/udp_transport.py — per-vehicle inbound datagram queue depth
+    hub_queue_max_size: int = 1024                # hub.py — per-browser-subscriber outbound queue depth
+    vehicle_outbound_queue_max_size: int = 64      # vehicle.py — per-vehicle browser->vehicle command queue depth
+    reconnect_initial_backoff_s: float = 0.5       # vehicle.py — initial reconnect delay, doubles up to reconnect_max_backoff_s
+    reconnect_max_backoff_s: float = 10.0          # vehicle.py — ceiling on exponential reconnect backoff
+    frame_max_buffer_bytes: int = 8192             # frame_scan.py — StreamFrameScanner reassembly buffer ceiling (TCP/serial)
+    serial_read_timeout_s: float = 1.0             # transports/serial_transport.py — pyserial per-call read() timeout
+    # Shared by both serial and TCP transports: both are "max bytes requested
+    # per read() syscall" and both currently default to the same value (4096)
+    # — one tunable, not two, per the inventory's own note.
+    read_chunk_size: int = 4096                    # transports/serial_transport.py + transports/tcp_transport.py
+
 
 def parse_vehicle_spec(raw: str) -> VehicleSpec:
     """Parses one "kind:host_or_device:port_or_baud" or
@@ -67,4 +83,12 @@ def load_gateway_config(env: Mapping[str, str] = os.environ) -> GatewayConfig:
         ws_port=int(env.get("GATEWAY_WS_PORT", "8765")),
         vehicles=_parse_vehicles(env.get("GATEWAY_VEHICLES", "udpin:127.0.0.1:14550")),
         log_level=env.get("GATEWAY_LOG_LEVEL", "INFO"),
+        inbound_queue_max_size=int(env.get("GATEWAY_INBOUND_QUEUE_MAX_SIZE", "1024")),
+        hub_queue_max_size=int(env.get("GATEWAY_HUB_QUEUE_MAX_SIZE", "1024")),
+        vehicle_outbound_queue_max_size=int(env.get("GATEWAY_VEHICLE_OUTBOUND_QUEUE_MAX_SIZE", "64")),
+        reconnect_initial_backoff_s=float(env.get("GATEWAY_RECONNECT_INITIAL_BACKOFF_S", "0.5")),
+        reconnect_max_backoff_s=float(env.get("GATEWAY_RECONNECT_MAX_BACKOFF_S", "10.0")),
+        frame_max_buffer_bytes=int(env.get("GATEWAY_FRAME_MAX_BUFFER_BYTES", "8192")),
+        serial_read_timeout_s=float(env.get("GATEWAY_SERIAL_READ_TIMEOUT_S", "1.0")),
+        read_chunk_size=int(env.get("GATEWAY_READ_CHUNK_SIZE", "4096")),
     )

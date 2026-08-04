@@ -1,0 +1,1 @@
+{"schema": "skypath-region-v1", "region_id": "west", "bbox_wgs84": [0.0, 0.0, 2.0, 2.0], "metric_crs": "EPSG:32635", "grid_spacing_m": 500, "tile_size_m": 50000, "alt_layers_m": [1500, 2000, 2500]}

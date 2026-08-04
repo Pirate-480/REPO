@@ -1,7 +1,7 @@
-"""SkyPath planlayici adaptoru — eski planning/ paketinin yerine gecer.
+"""UAV planlayici adaptoru — eski planning/ paketinin yerine gecer.
 
-main.py'nin ihtiyaci olan tek yuzey: plan_skypath_mission(mission_id, payload_dict,
-csv_path) -> meta. Icerde d:/pathplanning'deki skypath paketini (PlannerService)
+main.py'nin ihtiyaci olan tek yuzey: plan_uav_mission(mission_id, payload_dict,
+csv_path) -> meta. Icerde d:/pathplanning'deki uav paketini (PlannerService)
 kullanir:
   - LazyDEMTileProvider: istenen bbox'in eksik CSR tile'larini Copernicus
     DEM'den ANINDA insa edip SQLite store'a kalici yazar (bolge basina bir
@@ -9,22 +9,28 @@ kullanir:
   - Gorev bazli no-fly zone'lar PlannerService.add_zone/remove_zone ile
     (idempotent refcount) sadece o gorev suresince maskelenir.
   - Ara noktalar (waypoints) bacak bacak planlanip tek rotada birlestirilir;
-    "Cember At" (orbit) kuyrugu SkyPath validator'undan gecirilerek eklenir.
+    "Cember At" (orbit) kuyrugu UAV validator'undan gecirilerek eklenir.
 
 Ortam degiskenleri:
-  SkyPath_ROOT         — skypath paketinin kok dizini (vars: bu reponun ebeveyni)
-  SkyPath_STORE        — canonical CSR store yolu (vars: <SkyPath_ROOT>/skypath_turkey_canonical_v2.db)
-  SkyPath_DEM_DIR      — Copernicus GeoTIFF klasoru (vars: <SkyPath_ROOT>/COP90_hh_subset_34N_43N_24E_45E)
-  SkyPath_PROFILE      — "turkey" (vars.), "resident_demo", ya da HERHANGI bir bolge
-                    id'si. "turkey" disindaki bir profil icin CRS, SkyPath_REGION_BBOX'tan
+  UAV_ROOT         — uav paketinin kok dizini (vars: bu reponun koku — uav/
+                    kinematik/'in KARDESI olarak dogrudan repo kokune vendor
+                    edildi; upstream'deki (suru_cc-proto-1.1.0/kinematik/)
+                    bir kat daha derin ic ice yerlesimin AKSINE, burada
+                    _PROJECT_ROOT = parents[1] zaten dogru kok — ekstra
+                    .parent YOK).
+  UAV_STORE        — lazy CSR store yolu (vars: <UAV_ROOT>/uav_turkey_lazy.db)
+  UAV_DEM_DIR      — Copernicus GeoTIFF klasoru (vars: <UAV_ROOT>/COP90_hh_subset_34N_43N_24E_45E)
+  UAV_PROFILE      — "global" (vars.), "turkey" (eski tek-bolge geri donusu),
+                    "resident_demo", ya da HERHANGI bir bolge
+                    id'si. "turkey" disindaki bir profil icin CRS, UAV_REGION_BBOX'tan
                     turetilir; prebuild edilmis artifact'lar varsa
-                    artifacts/<SkyPath_PROFILE>/ altindan otomatik yuklenir, yoksa
+                    <UAV_ARTIFACT_DIR>/<UAV_PROFILE>/ altindan otomatik yuklenir, yoksa
                     (hata VERMEDEN) SQLite + lazy-DEM yoluna dusulur — bkz.
                     scripts/prebuild_area.py.
-  SkyPath_REGION_BBOX  — "west,south,east,north" (WGS84) — yalniz SkyPath_PROFILE
+  UAV_REGION_BBOX  — "west,south,east,north" (WGS84) — yalniz UAV_PROFILE
                     "turkey"/"resident_demo" disindaysa gerekli; bolgeye ozel
                     dusuk-distorsiyonlu CRS bunlardan turetilir (bkz.
-                    skypath.config.PlannerConfig.for_bbox_wgs84).
+                    uav.config.PlannerConfig.for_bbox_wgs84).
 """
 from __future__ import annotations
 
@@ -39,36 +45,52 @@ from pathlib import Path
 
 import numpy as np
 from pyproj import Transformer
+from shapely.geometry import MultiPolygon
 from shapely.geometry import shape as shapely_shape
 from shapely.ops import transform as shapely_transform, unary_union
 
 _PROJECT_ROOT = Path(__file__).resolve().parents[1]
-SkyPath_ROOT = Path(os.environ.get("SkyPath_ROOT", _PROJECT_ROOT.parent))
-sys.path.insert(0, str(SkyPath_ROOT))
+# NOTE: this UAV_ROOT/sys.path.insert pair is DELIBERATELY still a raw
+# os.environ.get() call, not routed through config.py, and must stay the
+# very first thing this module does after its stdlib/numpy/pyproj/shapely
+# imports. It is what puts Code/backend (where config.py lives) on
+# sys.path in the first place when this module is the first thing imported
+# in a freshly spawned planning-pool worker process (see
+# worker_lifecycle.py's own comment on this same hazard) — importing
+# config.py any earlier than this line would ModuleNotFoundError in that
+# context. Every OTHER env-var default below this point is safe to source
+# from config.py, because by then this sys.path.insert has already run.
+UAV_ROOT = Path(os.environ.get("UAV_ROOT", _PROJECT_ROOT))
+sys.path.insert(0, str(UAV_ROOT))
 
 from skypath.config import PlannerConfig                      # noqa: E402
-from skypath.errors import SkyPathError, NoPathError               # noqa: E402
+from skypath.errors import SkyPathError as UAVError, NoPathError               # noqa: E402
 from skypath.offline import build_store, make_dem_terrain_fn  # noqa: E402
 from skypath.postprocess import ArcSeg, LineSeg, _ARC_SAMPLE_M # noqa: E402
 from skypath.resident import ResidentTileProvider              # noqa: E402
 from skypath.precomputed_csr import PrecomputedCSRCatalog, PrecomputedCSRProvider  # noqa: E402
 from skypath.service import PlannerService                    # noqa: E402
 from skypath.store import CSRStore                            # noqa: E402
-from skypath.terrain import make_canonical_terrain_fn         # noqa: E402
+from skypath.terrain import clear_terrain_caches, make_canonical_terrain_fn  # noqa: E402
 from skypath.tileprovider import SQLiteTileProvider           # noqa: E402
 from skypath.zones import NoFlyZone                           # noqa: E402
 from formation import line as line_formation              # noqa: E402
+from config import get_backend_config                      # noqa: E402 - safe here, see note above
+from console_logging import console_event_line, emit_console_line, log_event  # noqa: E402
 
-STORE_PATH = Path(os.environ.get("SkyPath_STORE", SkyPath_ROOT / "skypath_turkey_canonical_v2.db"))
-DEM_DIR = Path(os.environ.get("SkyPath_DEM_DIR", SkyPath_ROOT / "COP90_hh_subset_34N_43N_24E_45E"))
-PLANNER_PROFILE = os.environ.get("SkyPath_PROFILE", "turkey").strip().lower()
-RESIDENT_BINARY = Path(os.environ.get("SkyPath_RESIDENT_BINARY", SkyPath_ROOT / "artifacts" / "demo_erciyes_resident.bin"))
-RESIDENT_MANIFEST = Path(os.environ.get("SkyPath_RESIDENT_MANIFEST", SkyPath_ROOT / "artifacts" / "demo_erciyes_resident.manifest.json"))
-RESIDENT_LOWER_BOUND = Path(os.environ.get("SkyPath_RESIDENT_LOWER_BOUND", SkyPath_ROOT / "artifacts" / "demo_erciyes_resident_c_shaped.json"))
-CANONICAL_TERRAIN_BINARY = Path(os.environ.get("SkyPath_CANONICAL_TERRAIN_BINARY", SkyPath_ROOT / "artifacts" / "turkey_canonical_terrain_v1.bin"))
-CANONICAL_TERRAIN_MANIFEST = Path(os.environ.get("SkyPath_CANONICAL_TERRAIN_MANIFEST", SkyPath_ROOT / "artifacts" / "turkey_canonical_terrain_v1.manifest.json"))
+_CONFIG = get_backend_config()
+UAV_PATHS = _CONFIG.uav_paths
 
-# "turkey"/"resident_demo" disinda bir profil icin CRS SkyPath_REGION_BBOX'tan
+STORE_PATH = Path(UAV_PATHS.store_path)
+DEM_DIR = Path(UAV_PATHS.dem_dir)
+PLANNER_PROFILE = UAV_PATHS.profile
+RESIDENT_BINARY = Path(UAV_PATHS.resident_binary)
+RESIDENT_MANIFEST = Path(UAV_PATHS.resident_manifest)
+RESIDENT_LOWER_BOUND = Path(UAV_PATHS.resident_lower_bound)
+CANONICAL_TERRAIN_BINARY = Path(UAV_PATHS.canonical_terrain_binary)
+CANONICAL_TERRAIN_MANIFEST = Path(UAV_PATHS.canonical_terrain_manifest)
+
+# "turkey"/"resident_demo" disinda bir profil icin CRS UAV_REGION_BBOX'tan
 # turetilir (bkz. _resolve_cfg_and_transformers, _new_service icinde cagrilir —
 # ilk servis olusana kadar CFG/_TO_METRIC/_TO_WGS84 Turkiye varsayilanidir).
 CFG = PlannerConfig()
@@ -79,7 +101,7 @@ _cfg_resolved = False
 
 def _resolve_cfg_and_transformers() -> None:
     """PLANNER_PROFILE 'turkey'/'resident_demo' disindaysa (rastgele bolge
-    id'si), SkyPath_REGION_BBOX='west,south,east,north' ortam degiskeninden bolgeye
+    id'si), UAV_REGION_BBOX='west,south,east,north' ortam degiskeninden bolgeye
     ozel dusuk-distorsiyonlu bir CRS turetir ve CFG/_TO_METRIC/_TO_WGS84'u buna
     gore gunceller. Aksi halde davranis degismez (Turkiye varsayilani korunur —
     mevcut Turkiye dagitimini ETKILEMEZ). Bir kez calisir (ilk _new_service)."""
@@ -87,10 +109,10 @@ def _resolve_cfg_and_transformers() -> None:
     if _cfg_resolved or PLANNER_PROFILE in ("turkey", "resident_demo"):
         _cfg_resolved = True
         return
-    bbox_spec = os.environ.get("SkyPath_REGION_BBOX", "").strip()
+    bbox_spec = UAV_PATHS.region_bbox
     if not bbox_spec:
         raise ValueError(
-            f"SkyPath_PROFILE={PLANNER_PROFILE!r} icin SkyPath_REGION_BBOX='west,south,east,north' "
+            f"UAV_PROFILE={PLANNER_PROFILE!r} icin UAV_REGION_BBOX='west,south,east,north' "
             "ortam degiskeni gerekli (WGS84)"
         )
     west, south, east, north = (float(v) for v in bbox_spec.split(","))
@@ -101,7 +123,7 @@ def _resolve_cfg_and_transformers() -> None:
 
 
 def _region_artifact_dir() -> Path:
-    return Path(os.environ.get("SkyPath_ARTIFACT_DIR", SkyPath_ROOT / "artifacts")) / PLANNER_PROFILE
+    return Path(UAV_PATHS.artifact_dir) / PLANNER_PROFILE
 
 
 class LazyDEMTileProvider:
@@ -118,7 +140,11 @@ class LazyDEMTileProvider:
         self.store = CSRStore(db_path)
         self.store.init_schema(cfg, (0.0, 0.0))
         self._lock = threading.Lock()
-        self._cached = SQLiteTileProvider(db_path, cfg.tile_cache_budget_bytes)
+        self._cached = SQLiteTileProvider(
+            db_path,
+            cfg.tile_cache_budget_bytes,
+            cfg.graph_cache_budget_bytes,
+        )
 
     def _existing_tiles(self) -> set[tuple[int, int]]:
         table = "tiles_v2" if self.store.read_meta()["format_version"] == 2 else "tiles"
@@ -138,13 +164,30 @@ class LazyDEMTileProvider:
                     if (tx, ty) in have:
                         continue
                     core = (tx * T, ty * T, (tx + 1) * T, (ty + 1) * T)
-                    print(f"[SkyPath] tile ({tx},{ty}) DEM'den insa ediliyor (bir kez)...")
+                    log_event(
+                        "INFO",
+                        "routing",
+                        "tile_build.started",
+                        "A missing routing tile is being built from the DEM.",
+                        tile_x=tx,
+                        tile_y=ty,
+                        database_path=self.db_path,
+                        bounds_metric=core,
+                    )
                     # build_store tek tile'lik bbox ile cagrildiginda tam o
                     # tile'i insa edip ayni db'ye INSERT OR REPLACE eder.
                     build_store(
                         core, self.cfg, self.db_path,
                         terrain_fn=self.terrain_fn, origin_xy=(0.0, 0.0),
-                        progress=lambda m: print(f"[SkyPath] {m}"), format_version=1,
+                        progress=lambda progress_message: log_event(
+                            "INFO",
+                            "routing",
+                            "tile_build.progress",
+                            "Routing tile build progress was reported.",
+                            progress=progress_message,
+                            database_path=self.db_path,
+                        ),
+                        format_version=1,
                     )
 
     def get_tiles(self, bbox):
@@ -170,6 +213,10 @@ class LazyDEMTileProvider:
         for tx, ty in coords:
             self._ensure_tiles((tx * T, ty * T, (tx + 1) * T, (ty + 1) * T))
         return self._cached.get_tiles_for_coords(coords, bbox)
+
+    def close(self) -> None:
+        self._cached.close()
+        self.store.close()
 
 
 _service: PlannerService | None = None
@@ -200,9 +247,9 @@ def _new_service() -> PlannerService:
     # koridor birlestirme zstd cozmeden mmap dilimlerinden yapilir (merge
     # ~3 sn -> beklenen <1 sn). Artifact yoksa/uyumsuzsa loglu SQLite dususu —
     # SQLite yolu dogrulanmis oldugundan turkey profilinde sert hata YOK.
-    tk_bin = Path(os.environ.get("SkyPath_TURKEY_RESIDENT_BINARY", SkyPath_ROOT / "artifacts" / "turkey_canonical_resident.bin"))
-    tk_man = Path(os.environ.get("SkyPath_TURKEY_RESIDENT_MANIFEST", SkyPath_ROOT / "artifacts" / "turkey_canonical_resident.manifest.json"))
-    tk_lb = Path(os.environ.get("SkyPath_TURKEY_RESIDENT_LOWER_BOUND", SkyPath_ROOT / "artifacts" / "turkey_canonical_resident_c_shaped.json"))
+    tk_bin = Path(UAV_PATHS.turkey_resident_binary)
+    tk_man = Path(UAV_PATHS.turkey_resident_manifest)
+    tk_lb = Path(UAV_PATHS.turkey_resident_lower_bound)
     provider = None
     if tk_bin.exists() and tk_man.exists():
         try:
@@ -214,51 +261,123 @@ def _new_service() -> PlannerService:
             # RAM'e pinlenmez), yoksa sessizce ALT'siz devam (loglu).
             from skypath.alt_disk import alt_paths
             alt_tab, alt_man = alt_paths(
-                SkyPath_ROOT / "artifacts" / "turkey_alt_landmarks.npy",
-                SkyPath_ROOT / "artifacts" / "turkey_alt_landmarks.manifest.json",
+                UAV_ROOT / "artifacts" / "turkey_alt_landmarks.npy",
+                UAV_ROOT / "artifacts" / "turkey_alt_landmarks.manifest.json",
             )
             if alt_tab.exists() and alt_man.exists():
                 from skypath.alt_disk import DiskALT
                 try:
                     provider.disk_alt = DiskALT(alt_tab, alt_man)
-                    print(f"[SkyPath] disk-ALT: {provider.disk_alt.manifest['n_landmarks']} landmark (mmap)")
-                except Exception as e:
-                    print(f"[SkyPath] disk-ALT yuklenemedi ({e}) — ALT'siz devam")
+                    log_event(
+                        "INFO",
+                        "routing",
+                        "alt_landmarks.loaded",
+                        "Disk-backed ALT landmarks were memory-mapped.",
+                        planner_profile=PLANNER_PROFILE,
+                        landmark_count=provider.disk_alt.manifest["n_landmarks"],
+                        landmark_table=alt_tab,
+                    )
+                except Exception as error:
+                    log_event(
+                        "WARNING",
+                        "routing",
+                        "alt_landmarks.load_failed",
+                        "Disk-backed ALT landmarks could not be loaded; routing continues without ALT acceleration.",
+                        planner_profile=PLANNER_PROFILE,
+                        landmark_table=alt_tab,
+                        error=error,
+                    )
             else:
-                print("[SkyPath] disk-ALT tablosu yok — ALT'siz devam")
-            precomputed_dir = os.environ.get("SkyPath_PRECOMPUTED_CSR_DIR", "").strip()
+                log_event(
+                    "WARNING",
+                    "routing",
+                    "alt_landmarks.unavailable",
+                    "No disk-backed ALT landmark table is available; routing continues without ALT acceleration.",
+                    planner_profile=PLANNER_PROFILE,
+                    landmark_table=alt_tab,
+                )
+            precomputed_dir = UAV_PATHS.precomputed_csr_dir
             if precomputed_dir:
-                catalog = PrecomputedCSRCatalog(precomputed_dir)
+                catalog = PrecomputedCSRCatalog(
+                    precomputed_dir, max_open_artifacts=UAV_PATHS.precomputed_csr_max_open_artifacts,
+                )
                 provider = PrecomputedCSRProvider(catalog, provider)
-                print(f"[SkyPath] precomputed CSR katalog: {len(catalog.entries)} artifact")
-            print(f"[SkyPath] graf: resident mmap koprusu ({tk_bin.name}, "
-                  f"c_shaped={'sidecar' if tk_lb.exists() else 'yok'})")
-        except Exception as e:
-            print(f"[SkyPath] resident kopru acilamadi ({e}) — SQLite yoluna dusuluyor")
+                log_event(
+                    "INFO",
+                    "routing",
+                    "precomputed_csr.loaded",
+                    "The precomputed CSR artifact catalog was loaded.",
+                    planner_profile=PLANNER_PROFILE,
+                    artifact_directory=precomputed_dir,
+                    artifact_count=len(catalog.entries),
+                )
+            log_event(
+                "INFO",
+                "routing",
+                "graph_source.selected",
+                "The resident memory-mapped graph source was selected.",
+                planner_profile=PLANNER_PROFILE,
+                graph_source=tk_bin,
+                lower_bound_source="sidecar" if tk_lb.exists() else "unavailable",
+            )
+        except Exception as error:
+            log_event(
+                "WARNING",
+                "routing",
+                "resident_graph.fallback",
+                "The resident graph could not be opened; routing is falling back to SQLite.",
+                planner_profile=PLANNER_PROFILE,
+                graph_source=tk_bin,
+                fallback_database=STORE_PATH,
+                error=error,
+            )
             provider = None
     if provider is None:
-        print("[SkyPath] graf: SQLite + lazy DEM yolu")
+        log_event(
+            "INFO",
+            "routing",
+            "graph_source.selected",
+            "The SQLite graph with lazy DEM tile construction was selected.",
+            planner_profile=PLANNER_PROFILE,
+            database_path=STORE_PATH,
+            dem_directory=DEM_DIR,
+        )
         provider = LazyDEMTileProvider(STORE_PATH, CFG, DEM_DIR)
     # Canonical terrain mozaigi varsa runtime GeoTIFF/reproject maliyeti sifir
     # (S2 kabulu: canonical chunk'larla fark ~1e-10 m). Artifact yoksa eski
     # chunk'li DEM yolu — sessiz degil, loglu dusus.
     if CANONICAL_TERRAIN_BINARY.exists() and CANONICAL_TERRAIN_MANIFEST.exists():
-        print(f"[SkyPath] terrain: canonical mozaik ({CANONICAL_TERRAIN_BINARY.name})")
+        log_event(
+            "INFO",
+            "routing",
+            "terrain_source.selected",
+            "The canonical terrain mosaic was selected.",
+            planner_profile=PLANNER_PROFILE,
+            terrain_binary=CANONICAL_TERRAIN_BINARY,
+            terrain_manifest=CANONICAL_TERRAIN_MANIFEST,
+        )
         terrain_fn = make_canonical_terrain_fn(CANONICAL_TERRAIN_BINARY, CANONICAL_TERRAIN_MANIFEST)
     else:
-        print("[SkyPath] terrain: canonical mozaik yok — runtime DEM chunk yolu kullaniliyor")
+        log_event(
+            "WARNING",
+            "routing",
+            "terrain_source.fallback",
+            "The canonical terrain mosaic is unavailable; runtime DEM chunks will be used.",
+            planner_profile=PLANNER_PROFILE,
+            dem_directory=DEM_DIR,
+        )
         terrain_fn = make_dem_terrain_fn(DEM_DIR, CFG)
     return PlannerService(provider, terrain_fn, CFG)
 
 
 def _new_generic_region_service() -> PlannerService:
-    """SkyPath_PROFILE 'turkey'/'resident_demo' disinda HERHANGI bir bolge id'si
+    """UAV_PROFILE 'turkey'/'resident_demo' disinda HERHANGI bir bolge id'si
     oldugunda kullanilir (bkz. scripts/prebuild_area.py). Sozlesme sabit bir
-    dizin duzeni: artifacts/<SkyPath_PROFILE>/{resident.bin, resident.manifest.json,
+    dizin duzeni: artifacts/<UAV_PROFILE>/{resident.bin, resident.manifest.json,
     resident_c_shaped.json, canonical_terrain.bin, canonical_terrain.manifest.json,
     alt_landmarks.npy, alt_landmarks.manifest.json}. Hicbiri yoksa (bolge henuz
     prebuild edilmemis) hata VERMEZ — LazyDEMTileProvider ile SQLite+lazy-DEM
-    yoluna duser (SkyPath_DEM_DIR'den bolgeye ozel Copernicus tile'lari beklenir,
+    yoluna duser (UAV_DEM_DIR'den bolgeye ozel Copernicus tile'lari beklenir,
     bkz. scripts/fetch_copernicus_dem.py); boylece "operasyon bolgesi belirle,
     prebuild olmadan da calissin" garantisi korunur."""
     region_dir = _region_artifact_dir()
@@ -281,22 +400,78 @@ def _new_generic_region_service() -> PlannerService:
                 from skypath.alt_disk import DiskALT
                 try:
                     provider.disk_alt = DiskALT(alt_tab, alt_man)
-                    print(f"[SkyPath] disk-ALT ({PLANNER_PROFILE}): {provider.disk_alt.manifest['n_landmarks']} landmark (mmap)")
-                except Exception as e:
-                    print(f"[SkyPath] disk-ALT yuklenemedi ({e}) — ALT'siz devam")
-            print(f"[SkyPath] graf ({PLANNER_PROFILE}): resident mmap koprusu ({resident_bin.name})")
-        except Exception as e:
-            print(f"[SkyPath] resident kopru acilamadi ({e}) — SQLite/lazy-DEM yoluna dusuluyor")
+                    log_event(
+                        "INFO",
+                        "routing",
+                        "alt_landmarks.loaded",
+                        "Disk-backed ALT landmarks were memory-mapped.",
+                        planner_profile=PLANNER_PROFILE,
+                        landmark_count=provider.disk_alt.manifest["n_landmarks"],
+                        landmark_table=alt_tab,
+                    )
+                except Exception as error:
+                    log_event(
+                        "WARNING",
+                        "routing",
+                        "alt_landmarks.load_failed",
+                        "Disk-backed ALT landmarks could not be loaded; routing continues without ALT acceleration.",
+                        planner_profile=PLANNER_PROFILE,
+                        landmark_table=alt_tab,
+                        error=error,
+                    )
+            log_event(
+                "INFO",
+                "routing",
+                "graph_source.selected",
+                "The resident memory-mapped graph source was selected.",
+                planner_profile=PLANNER_PROFILE,
+                graph_source=resident_bin,
+                lower_bound_source=resident_lb if resident_lb.exists() else None,
+            )
+        except Exception as error:
+            log_event(
+                "WARNING",
+                "routing",
+                "resident_graph.fallback",
+                "The resident graph could not be opened; routing is falling back to SQLite with lazy DEM loading.",
+                planner_profile=PLANNER_PROFILE,
+                graph_source=resident_bin,
+                fallback_database=STORE_PATH,
+                error=error,
+            )
             provider = None
     if provider is None:
-        print(f"[SkyPath] graf ({PLANNER_PROFILE}): prebuilt artifact yok — SQLite + lazy DEM yolu")
+        log_event(
+            "INFO",
+            "routing",
+            "graph_source.selected",
+            "No prebuilt resident graph is available; SQLite with lazy DEM tile construction was selected.",
+            planner_profile=PLANNER_PROFILE,
+            database_path=STORE_PATH,
+            dem_directory=DEM_DIR,
+        )
         provider = LazyDEMTileProvider(STORE_PATH, CFG, DEM_DIR)
 
     if terrain_bin.exists() and terrain_man.exists():
-        print(f"[SkyPath] terrain ({PLANNER_PROFILE}): canonical mozaik ({terrain_bin.name})")
+        log_event(
+            "INFO",
+            "routing",
+            "terrain_source.selected",
+            "The canonical terrain mosaic was selected.",
+            planner_profile=PLANNER_PROFILE,
+            terrain_binary=terrain_bin,
+            terrain_manifest=terrain_man,
+        )
         terrain_fn = make_canonical_terrain_fn(terrain_bin, terrain_man)
     else:
-        print(f"[SkyPath] terrain ({PLANNER_PROFILE}): canonical mozaik yok — runtime DEM chunk yolu kullaniliyor")
+        log_event(
+            "WARNING",
+            "routing",
+            "terrain_source.fallback",
+            "The canonical terrain mosaic is unavailable; runtime DEM chunks will be used.",
+            planner_profile=PLANNER_PROFILE,
+            dem_directory=DEM_DIR,
+        )
         terrain_fn = make_dem_terrain_fn(DEM_DIR, CFG)
     return PlannerService(provider, terrain_fn, CFG)
 
@@ -309,8 +484,8 @@ WARM_STATE = {"state": "IDLE", "tiles": 0, "seconds": None, "bbox": None}
 # sinirlanir; cache yalniz process omru boyunca gecerlidir.
 _ROUTE_CACHE: OrderedDict[str, dict] = OrderedDict()
 _ROUTE_CACHE_BYTES = 0
-_ROUTE_CACHE_MAX_BYTES = 128 * 1024 * 1024
-_ROUTE_CACHE_MAX_ITEMS = 32
+_ROUTE_CACHE_MAX_BYTES = UAV_PATHS.route_cache_max_bytes
+_ROUTE_CACHE_MAX_ITEMS = UAV_PATHS.route_cache_max_items
 
 
 def _route_cache_key(request: dict) -> str:
@@ -354,29 +529,25 @@ def _route_cache_get(key: str):
 
 
 def warm_region(lock) -> None:
-    """Acilista varsayilan bolgeyi (SkyPath_WARM_BBOX='latmin,lonmin,latmax,lonmax';
-    vars. Marmara) planlayici onbellegine yukler. Verilen kilit (main.planning_lock)
-    ALTINDA kosar — gorevlerle veri yarisi yok; isitma bitene kadar gelen ilk
-    gorev kilitte bekler (isitmanin kendisi görev-yolu maliyetinde, ~1-3 sn)."""
+    """Acilista varsayilan bolgeyi (UAV_WARM_BBOX='latmin,lonmin,latmax,lonmax';
+    vars. Marmara) planlayici onbellegine yukler. Kilit, ayni surecte calisan
+    baska bir isin servis durumunu eszamanli degistirmesini engeller."""
     import time as _t
-    if PLANNER_PROFILE == "global":
-        # Bu isitma, tek-bolge _service_for(None)/_new_service() cagrisina
-        # dayanir ve "global" modda anlamsizdir (hangi bolgeyi isitacagini
-        # bilmez) — SkyPath_REGION_BBOX gerektiren eski profillerle ayni
-        # ValueError'a duserdi, "FAILED" olarak yanlis alarm verir. Global
-        # modda isitma zaten bolge basina, ilk gercek istekte
-        # RegionServicePool.acquire() ile (cold-load ~1-10 sn) yapiliyor;
-        # burada atlamak dogru/beklenen davranistir.
-        WARM_STATE.update(state="SKIPPED: global profilde bolge-basina lazy isitma kullanilir", bbox=None)
-        return
     # Varsayilan: Istanbul cevresi (~12-16 karo). Buyuk bolge isitmak cazip
     # gorunse de yuklu graf buyudukce HER sorgunun H on-hesabi/dizi tahsisi
     # O(N) buyur (192 karoluk denemede gorev basina +2-3 sn) — dar tut.
-    spec = os.environ.get("SkyPath_WARM_BBOX", "40.5,28.0,41.4,29.9")
+    spec = UAV_PATHS.warm_bbox
     try:
         lat0, lon0, lat1, lon1 = (float(x) for x in spec.split(","))
     except ValueError:
-        print(f"[SkyPath] isitma: gecersiz SkyPath_WARM_BBOX={spec!r} — atlandi")
+        log_event(
+            "WARNING",
+            "routing",
+            "warmup.skipped",
+            "Planner warmup was skipped because the configured bounding box is invalid.",
+            configured_bbox=spec,
+            expected_format="lat_min,lon_min,lat_max,lon_max",
+        )
         WARM_STATE.update(state="SKIPPED", bbox=spec)
         return
     WARM_STATE.update(state="WARMING", bbox=spec)
@@ -395,7 +566,14 @@ def warm_region(lock) -> None:
             keys=np.zeros((2, 3), np.int32),
         )
         _astar(_g, CFG, 0, 1)
-        print(f"[SkyPath] JIT isinmasi tamam ({_t.time() - t0:.1f} sn)")
+        log_event(
+            "INFO",
+            "routing",
+            "warmup.jit_ready",
+            "The planner JIT search kernel was compiled.",
+            elapsed_seconds=round(_t.time() - t0, 3),
+            planner_profile=PLANNER_PROFILE,
+        )
         with lock:
             svc = _service_for(None)
             x0, y0 = _TO_METRIC.transform(lon0, lat0)
@@ -432,14 +610,68 @@ def warm_region(lock) -> None:
                         pass
                     break
             WARM_STATE.update(state="READY", tiles=tiles, seconds=round(_t.time() - t0, 2))
-        print(f"[SkyPath] isitma tamam: {tiles} karo, {WARM_STATE['seconds']} sn ({spec})")
-    except Exception as e:  # isitma best-effort: hata gorev akisini etkilemez
-        WARM_STATE.update(state=f"FAILED: {e}", seconds=round(_t.time() - t0, 2))
-        print(f"[SkyPath] isitma basarisiz: {e}")
+        log_event(
+            "INFO",
+            "routing",
+            "warmup.completed",
+            "Planner warmup completed.",
+            planner_profile=PLANNER_PROFILE,
+            warmed_tile_count=tiles,
+            elapsed_seconds=WARM_STATE["seconds"],
+            configured_bbox=spec,
+        )
+    except Exception as error:  # isitma best-effort: hata gorev akisini etkilemez
+        WARM_STATE.update(state=f"FAILED: {error}", seconds=round(_t.time() - t0, 2))
+        log_event(
+            "WARNING",
+            "routing",
+            "warmup.failed",
+            "Planner warmup failed; mission planning remains available on the cold path.",
+            planner_profile=PLANNER_PROFILE,
+            configured_bbox=spec,
+            elapsed_seconds=WARM_STATE["seconds"],
+            error=error,
+        )
 
 
+# P5 prefetch tekillestirmesi: ayni ~1 km'lik hucreye ust uste istek no-op
+_PREFETCH_LAST: dict = {"key": None}
 _ZONE_PREFETCH_LAST: dict = {"key": None}
-_ZONE_PREFETCH_MAX_AREA_M2 = 2_500_000_000  # 2,500 km2: arka plan icin ust butce
+# Consolidated: this and _ROUTE_PREFETCH_MAX_AREA_M2 below were the same
+# literal (2,500,000,000 m^2) — same concept ("arka plan icin ust butce"),
+# same value, same file — now both reference config.py's single
+# UavPathsConfig.prefetch_max_area_m2 field.
+_ZONE_PREFETCH_MAX_AREA_M2 = UAV_PATHS.prefetch_max_area_m2  # 2,500 km2: arka plan icin ust butce
+_ROUTE_PREFETCH_LAST: dict = {"key": None}
+_ROUTE_PREFETCH_MAX_AREA_M2 = UAV_PATHS.prefetch_max_area_m2  # 2,500 km2: arka plan icin ust butce
+
+
+def prefetch_point(lat: float, lon: float, lock) -> None:
+    """UI niyet on-yuklemesi: kullanici ucak sectiginde start cevresini isitir.
+    Planlayici process pool'unda best-effort kosar; hata mission akisini
+    etkilemez."""
+    key = (round(lat, 2), round(lon, 2))
+    if _PREFETCH_LAST["key"] == key:
+        return
+    _PREFETCH_LAST["key"] = key
+    try:
+        with lock:
+            svc = _service_for(None)  # CFG/_TO_METRIC bolgeye gore burada cozulur
+            x, y = _TO_METRIC.transform(lon, lat)
+            svc.ensure_corridor(
+                np.array([x, y, 0.0]), np.array([x + 1_000.0, y + 1_000.0, 0.0]),
+                CFG.corridor_half_width_m,
+            )
+    except Exception as error:
+        log_event(
+            "WARNING",
+            "routing",
+            "point_prefetch.failed",
+            "Point prefetch failed; normal mission planning will load the required data.",
+            latitude=lat,
+            longitude=lon,
+            error=error,
+        )
 
 
 def prefetch_restricted_areas(features: list[dict], lock) -> None:
@@ -465,12 +697,27 @@ def prefetch_restricted_areas(features: list[dict], lock) -> None:
         bounds = unary_union([z.polygon for z in zones]).bounds
         width, height = bounds[2] - bounds[0], bounds[3] - bounds[1]
         if width * height > _ZONE_PREFETCH_MAX_AREA_M2:
-            print("[SkyPath] NFZ prefetch atlandi: bolge arka plan butcesi icin cok buyuk")
+            log_event(
+                "INFO",
+                "routing",
+                "restricted_area_prefetch.skipped",
+                "Restricted-area prefetch was skipped because the area exceeds the background budget.",
+                area_square_meters=width * height,
+                area_limit_square_meters=_ZONE_PREFETCH_MAX_AREA_M2,
+                restricted_area_count=len(zones),
+            )
             return
         # Prefetch ASLA gercek planlamayi kuyrukta bekletmez. Kilit mesgulse
         # sessizce atlanir; normal plan yine kendi guvenli maskesini kurar.
         if not lock.acquire(blocking=False):
-            print("[SkyPath] NFZ prefetch atlandi: planlama kilidi mesgul")
+            log_event(
+                "INFO",
+                "routing",
+                "restricted_area_prefetch.skipped",
+                "Restricted-area prefetch was skipped because the planner is busy.",
+                reason="planner_lock_busy",
+                restricted_area_count=len(zones),
+            )
             return
         try:
             svc = _service_for(None)
@@ -488,9 +735,103 @@ def prefetch_restricted_areas(features: list[dict], lock) -> None:
                 svc.remove_zone(zone_id)
         finally:
             lock.release()
-        print(f"[SkyPath] NFZ prefetch hazir: {len(zones)} bolge", flush=True)
-    except Exception as e:
-        print(f"[SkyPath] NFZ prefetch atlandi ({e})")
+        log_event(
+            "INFO",
+            "routing",
+            "restricted_area_prefetch.completed",
+            "Restricted-area planner data was prefetched.",
+            restricted_area_count=len(zones),
+            bounds_metric=bounds,
+        )
+    except Exception as error:
+        log_event(
+            "WARNING",
+            "routing",
+            "restricted_area_prefetch.failed",
+            "Restricted-area prefetch failed; normal mission planning will load the required data.",
+            restricted_feature_count=len(features),
+            error=error,
+        )
+
+
+def prefetch_route(points_latlon: list[tuple[float, float]], lock) -> None:
+    """Kullanici bir rota cizip bitirdiginde (henuz "Send Route" basmadan),
+    o rotanin tum kapsadigi bolgeyi (start..waypoint'ler..goal) planlama
+    oncesi isitir. Gercek plan istegi geldiginde (kullanici genelde birkac
+    saniye sonra gonderir) tile/terrain corridor'u zaten sicak olur ve
+    A* cok daha hizli doner — sunulan rota HER ZAMAN gercek istegin tam
+    kendisi icin yeniden hesaplanir, burada hicbir onbellek/kisayol rota
+    sonucunu etkilemez; yalniz I/O onceden isinir.
+
+    Best-effort: kilit mesgulse ya da bolge cok buyukse sessizce atlanir,
+    gercek planlamayi ASLA bekletmez (bkz. prefetch_restricted_areas).
+    """
+    pts = [(float(lat), float(lon)) for lat, lon in points_latlon]
+    if len(pts) < 2:
+        return
+    key = hashlib.blake2b(
+        json.dumps(pts, sort_keys=False, separators=(",", ":")).encode("utf-8"),
+        digest_size=12,
+    ).hexdigest()
+    if _ROUTE_PREFETCH_LAST["key"] == key:
+        return
+    _ROUTE_PREFETCH_LAST["key"] = key
+    try:
+        xs, ys = [], []
+        for lat, lon in pts:
+            x, y = _TO_METRIC.transform(lon, lat)
+            xs.append(x)
+            ys.append(y)
+        minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
+        width, height = maxx - minx, maxy - miny
+        if width * height > _ROUTE_PREFETCH_MAX_AREA_M2:
+            log_event(
+                "INFO",
+                "routing",
+                "route_prefetch.skipped",
+                "Route prefetch was skipped because the area exceeds the background budget.",
+                area_square_meters=width * height,
+                area_limit_square_meters=_ROUTE_PREFETCH_MAX_AREA_M2,
+                route_point_count=len(pts),
+            )
+            return
+        if not lock.acquire(blocking=False):
+            log_event(
+                "INFO",
+                "routing",
+                "route_prefetch.skipped",
+                "Route prefetch was skipped because the planner is busy.",
+                reason="planner_lock_busy",
+                route_point_count=len(pts),
+            )
+            return
+        try:
+            svc = _service_for(None)
+            cx, cy = (minx + maxx) / 2.0, (miny + maxy) / 2.0
+            half = max(CFG.corridor_half_width_m, width / 2.0 + CFG.load_margin_m,
+                       height / 2.0 + CFG.load_margin_m)
+            svc.ensure_corridor(
+                np.array([cx - 1.0, cy - 1.0, 0.0]), np.array([cx + 1.0, cy + 1.0, 0.0]), half,
+            )
+        finally:
+            lock.release()
+        log_event(
+            "INFO",
+            "routing",
+            "route_prefetch.completed",
+            "Route planner data was prefetched.",
+            route_point_count=len(pts),
+            bounds_metric=(minx, miny, maxx, maxy),
+        )
+    except Exception as error:
+        log_event(
+            "WARNING",
+            "routing",
+            "route_prefetch.failed",
+            "Route prefetch failed; normal mission planning will load the required data.",
+            route_point_count=len(pts),
+            error=error,
+        )
 
 
 def _service_for(bbox) -> PlannerService:
@@ -502,6 +843,38 @@ def _service_for(bbox) -> PlannerService:
     return _service
 
 
+def close_service() -> None:
+    global _service, _ROUTE_CACHE_BYTES
+    service = _service
+    _service = None
+    if service is not None:
+        service.close()
+    _ROUTE_CACHE.clear()
+    _ROUTE_CACHE_BYTES = 0
+    clear_terrain_caches()
+
+
+def route_cache_stats() -> dict | None:
+    """Aktif PlannerService'in tile-blob + assembled-graph LRU cache
+    istatistikleri (bkz. uav/tileprovider.py#SQLiteTileProvider) — /health'te
+    raporlanir. Servis henuz kurulmadiysa (ilk /plan cagrisindan once) veya
+    aktif profil ResidentTileProvider mmap koprusunu kullaniyorsa (bu yolun
+    SQLiteTileProvider tabanli bir LRU'su yok) None doner."""
+    svc = _service
+    if svc is None:
+        return None
+    provider = svc.provider
+    resident_stats = getattr(provider, "derived_cache_stats", None)
+    if resident_stats is not None:
+        return {"resident_derived_cache": resident_stats()}
+    sqlite_provider = getattr(provider, "_cached", provider)
+    cache_stats = getattr(sqlite_provider, "cache_stats", None)
+    graph_cache_stats = getattr(sqlite_provider, "graph_cache_stats", None)
+    if cache_stats is None or graph_cache_stats is None:
+        return None
+    return {"tile_blob_cache": cache_stats(), "assembled_graph_cache": graph_cache_stats()}
+
+
 def _to_metric_point(p: dict) -> tuple[float, float, float]:
     x, y = _TO_METRIC.transform(float(p["lon"]), float(p["lat"]))
     if not (math.isfinite(x) and math.isfinite(y)):
@@ -509,32 +882,82 @@ def _to_metric_point(p: dict) -> tuple[float, float, float]:
     return x, y, float(p["alt"])
 
 
-def _clamp_alt(svc: PlannerService, x: float, y: float, requested: float, label: str,
-               is_via: bool = False) -> float:
+# Taxi VE Takeoff (bkz. _clamp_alt'in ground_hugging parametresi) — ucak
+# GERCEKTEN yerde kalmali: Taxi'nin butun rotasi, Takeoff'un ise start
+# (pist esigi) VE goal (kalkis/liftoff noktasi) ucu bir yer manevrasidir
+# (bkz. docs/MISSION_COMMAND_CONTRACT.md'nin KALKIS satiri). Sifir DEGIL
+# (tam zemin yuksekligi z-fighting/dejenere geometriye yol acabilir), ama
+# normal ucus icin var olan PlannerConfig.vertical_clearance_m (100m!) ile
+# KIYASLANAMAYACAK kadar kucuk.
+GROUND_HUGGING_CLEARANCE_M = 2.0
+
+
+def _clamp_alt(
+    svc: PlannerService,
+    x: float,
+    y: float,
+    requested: float,
+    label: str,
+    is_via: bool = False,
+    alt_reference: str = "MSL",
+    ceiling_m: float | None = None,
+    ground_hugging: bool = False,
+) -> float:
+    """alt_reference "AGL" ise `requested` bu noktanin zemininden itibaren bir
+    yukseklik sayilir (backend'in KENDI terrain modeliyle cozulur — frontend'in
+    ayri Cesium terrain kaynagiyla olasi datum uyusmazligini onler); "MSL"
+    (varsayilan, geriye donuk uyumlu) ise `requested` dogrudan mutlak MSL
+    deger sayilir. Her iki durumda da ayni guvenlik clamp'i (zemin+clearance
+    altina asla inme) sonradan uygulanir — AGL bir istek bile zemine cok
+    yakinsa hala yukari kirpilir.
+
+    ground_hugging=True (Taxi'nin TUM rotasi VE Takeoff'un start/goal ucu,
+    bkz. uav_bridge.py#plan'in command_type'i buraya tasima nedeni): normal
+    ucus icin var olan iki mekanizma BILEREK atlanir — (1) vertical_clearance_m
+    (100m) + 5m emniyet payi YERINE cok daha kucuk GROUND_HUGGING_CLEARANCE_M
+    kullanilir, (2) ara noktalarin en yakin guvenli irtifa KATMANINA
+    (alt_layers_m, 1500m+!) yukseltilmesi TAMAMEN devre disi birakilir. Ikisi
+    de GERCEK UCUS icin var (terrain carpismasini onleme, irtifa ayrimi) — bir
+    yer manevrasina uygulanirsa ucagi "taksi"/"kalkis" sirasinda
+    yuzlerce/binlerce metre havaya kaldirirlardi (bu fonksiyonun bu davranisi
+    TAM OLARAK ureten onceki hali icin bkz. docs/WEEK4_GAP_ANALYSIS.md'nin
+    taxi-irtifa notu)."""
+    if not bool(svc.terrain.in_bounds(np.array([x]), np.array([y]))[0]):
+        raise ValueError(f"{label}: koordinat DEM kapsami disinda")
     ground = float(svc.terrain.sample(np.array([x]), np.array([y]))[0])
     if not math.isfinite(ground):
         raise ValueError(f"{label}: zemin yuksekligi okunamadi (DEM kapsami disi?)")
-    min_alt = ground + CFG.vertical_clearance_m + 5.0
-    alt = max(float(requested), min_alt)
-    if is_via:
-        # Ara nokta: en yakin guvenli grid katmanina yukselt — aksi halde
-        # (frontend alt=0 gonderir) rota her ara noktada seyir katmanindan
-        # yere inip tekrar tirmanir (yo-yo). Start/goal'de dokunulmaz
-        # (kalkis/inis noktasi gercekten alcak olabilir).
-        for layer in CFG.alt_layers_m:
-            if layer >= min_alt:
-                alt = max(alt, layer)
-                break
-    alt = min(alt, CFG.ceiling_m - 1.0)
+    requested = ground + float(requested) if alt_reference == "AGL" else float(requested)
+    cfg = svc.cfg
+    effective_ceiling = min(cfg.ceiling_m, ceiling_m) if ceiling_m is not None else cfg.ceiling_m
+    if ground_hugging:
+        min_alt = ground + GROUND_HUGGING_CLEARANCE_M
+        alt = max(float(requested), min_alt)
+    else:
+        min_alt = ground + cfg.vertical_clearance_m + 5.0
+        alt = max(float(requested), min_alt)
+        if is_via:
+            # Ara nokta: en yakin guvenli grid katmanina yukselt — aksi halde
+            # (frontend alt=0 gonderir) rota her ara noktada seyir katmanindan
+            # yere inip tekrar tirmanir (yo-yo). Start/goal'de dokunulmaz
+            # (kalkis/inis noktasi gercekten alcak olabilir).
+            for layer in cfg.alt_layers_m:
+                if layer >= min_alt:
+                    alt = max(alt, layer)
+                    break
+    alt = min(alt, effective_ceiling - 1.0)
     if alt < min_alt:
-        raise ValueError(f"{label}: guvenli irtifa araligi bos (zemin={ground:.0f}m, tavan={CFG.ceiling_m:.0f}m)")
+        raise ValueError(
+            f"{label}: guvenli irtifa araligi bos "
+            f"(zemin={ground:.0f}m, tavan={effective_ceiling:.0f}m)"
+        )
     return alt
 
 
 def _zones_from_geojson(features: list[dict], lateral_radius_m: float) -> list[NoFlyZone]:
     """Frontend'in restricted_areas GeoJSON feature'larini metrik NoFlyZone'lara
     cevirir. Rota eksenine dik formasyon yaricapi yatay tampon olarak eklenir;
-    SkyPath'nin aircraft/konum-belirsizligi tamponu buna ayrica eklenir. LINE'in
+    UAV'nin aircraft/konum-belirsizligi tamponu buna ayrica eklenir. LINE'in
     boyuna uzunlugu, takipciler ayni merkezi hatti zaman kaymali izledigi
     icin dar koridor genisligini yapay olarak buyutmez."""
     zones = []
@@ -547,8 +970,29 @@ def _zones_from_geojson(features: list[dict], lateral_radius_m: float) -> list[N
         if lateral_radius_m > 0:
             g_metric = g_metric.buffer(lateral_radius_m)
         name = (feat or {}).get("properties", {}).get("name") or f"zone-{i}"
-        zones.append(NoFlyZone(zone_id=f"mission-{name}-{i}", polygon_xy=g_metric,
-                               zmin=-np.inf, zmax=np.inf))
+        # BUG FIX: g_metric CAN come back as a MultiPolygon here even though
+        # the frontend only ever sends a single-ring "Polygon" GeoJSON
+        # feature (bkz. routes.py'nin zoneToRestrictedFeature yorumu) —
+        # buffering a SELF-INTERSECTING/bowtie zone (a degenerate shape the
+        # zone-drawing tool doesn't currently reject at draw/save time) is a
+        # well-known way for GEOS to return a valid geometry as several
+        # disjoint pieces instead of one. `NoFlyZone.__init__` (uav/zones.py)
+        # only accepts a real `Polygon` — passing it a MultiPolygon used to
+        # fall into `Polygon(polygon_xy)`, and Shapely 2.x's Polygon
+        # constructor tries to iterate that argument as a coordinate
+        # sequence, crashing with "'MultiPolygon' object is not iterable"
+        # (confirmed: this is EXACTLY the error users hit sending a mission
+        # through a bowtie-shaped restricted zone). Splitting into one
+        # NoFlyZone per sub-polygon (rather than a convex hull or picking
+        # just one piece) is the only option that neither under- nor
+        # over-blocks a safety constraint's actual footprint.
+        polys = list(g_metric.geoms) if isinstance(g_metric, MultiPolygon) else [g_metric]
+        for j, poly in enumerate(polys):
+            if poly.is_empty:
+                continue
+            suffix = f"-{j}" if len(polys) > 1 else ""
+            zones.append(NoFlyZone(zone_id=f"mission-{name}-{i}{suffix}", polygon_xy=poly,
+                                   zmin=-np.inf, zmax=np.inf))
     return zones
 
 
@@ -584,8 +1028,26 @@ def _route_to_polyline(route_segs: list[dict]) -> np.ndarray:
     return np.asarray(pts)
 
 
-TAKEOFF_LINE_SWITCH_M = 1_000.0
-TERMINAL_LINE_SWITCH_M = 3_000.0
+TAKEOFF_LINE_SWITCH_M = UAV_PATHS.takeoff_line_switch_m
+TERMINAL_LINE_SWITCH_M = UAV_PATHS.terminal_line_switch_m
+
+
+def _normalize_formation_slot_matrix(offsets: np.ndarray, label: str) -> np.ndarray:
+    """Tek bir slotu da dahil ederek sabit formasyon ofsetlerini Nx3'e cevir.
+
+    Bazi entegrasyon yollarinda tek IHA'nin ofseti ``[x, y, z]`` olarak
+    gelir. Bu, anlamsal olarak 1x3'tur; onu kabul etmek hem tek IHA'li
+    formasyonlari destekler hem de asagidaki yol-bazli slot ureticisinin
+    yalnizca iki acik bicimle calismasini saglar.
+    """
+    values = np.asarray(offsets, dtype=np.float64)
+    if values.ndim == 1 and values.shape == (3,):
+        values = values.reshape(1, 3)
+    if values.ndim != 2 or values.shape[1:] != (3,) or not np.all(np.isfinite(values)):
+        raise ValueError(
+            f"{label} Nx3 sonlu sayilardan olusmali; alinan sekil={values.shape}"
+        )
+    return values
 
 
 def _formation_phase_offsets(
@@ -613,24 +1075,6 @@ def _formation_phase_offsets(
     return out
 
 
-def _normalize_formation_slot_matrix(offsets: np.ndarray, label: str) -> np.ndarray:
-    """Tek bir slotu da dahil ederek sabit formasyon ofsetlerini Nx3'e cevir.
-
-    Bazi entegrasyon yollarinda tek IHA'nin ofseti ``[x, y, z]`` olarak
-    gelir. Bu, anlamsal olarak 1x3'tur; onu kabul etmek hem tek IHA'li
-    formasyonlari destekler hem de asagidaki yol-bazli slot ureticisinin
-    yalnizca iki acik bicimle calismasini saglar.
-    """
-    values = np.asarray(offsets, dtype=np.float64)
-    if values.ndim == 1 and values.shape == (3,):
-        values = values.reshape(1, 3)
-    if values.ndim != 2 or values.shape[1:] != (3,) or not np.all(np.isfinite(values)):
-        raise ValueError(
-            f"{label} Nx3 sonlu sayilardan olusmali; alinan sekil={values.shape}"
-        )
-    return values
-
-
 def _formation_slot_paths(points: list[np.ndarray], offsets: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """Rota basina gore dondurulmus tum formasyon slotlarini uret."""
     path = np.asarray(points, dtype=np.float64)
@@ -639,6 +1083,8 @@ def _formation_slot_paths(points: list[np.ndarray], offsets: np.ndarray) -> tupl
         raise ValueError(f"rota noktalari Mx3 sonlu sayilardan olusmali; alinan sekil={path.shape}")
     if offsets.ndim == 1 and offsets.shape == (3,):
         offsets = offsets.reshape(1, 3)
+    if len(path) < 2 or offsets.size == 0:
+        return path, np.empty((0, 3), dtype=np.float64)
     if offsets.ndim == 2:
         offsets = _normalize_formation_slot_matrix(offsets, "formasyon slotlari")
         offset_path = np.broadcast_to(offsets, (len(path),) + offsets.shape)
@@ -654,8 +1100,6 @@ def _formation_slot_paths(points: list[np.ndarray], offsets: np.ndarray) -> tupl
             "formasyon slotlari Nx3 veya rota_noktasi_x_Nx3 sonlu sayilardan "
             f"olusmali; alinan sekil={offsets.shape}, rota_noktasi={len(path)}"
         )
-    if len(path) < 2 or offset_path.shape[1] == 0:
-        return path, np.empty((0, 3), dtype=np.float64)
     dxy = np.empty((len(path), 2), dtype=np.float64)
     dxy[0] = path[1, :2] - path[0, :2]
     dxy[-1] = path[-1, :2] - path[-2, :2]
@@ -694,11 +1138,10 @@ def _formation_slot_paths(points: list[np.ndarray], offsets: np.ndarray) -> tupl
     return path, np.column_stack((xs.ravel(), ys.ravel(), zs.ravel()))
 
 
-def _formation_offsets_from_request(request: dict) -> tuple[np.ndarray, np.ndarray, float]:
-    """`request["formation_envelope"]`'den (formation_offsets, line_offsets,
-    zone_radius_m) turetir. `plan_skypath_mission` (tek-bolge) ve
-    `global_route.GlobalRegionCoordinator` (coklu-bolge) tarafindan ORTAK
-    kullanilir — davranis birebir ayni, iki yerde ayri ayri yazilmaz."""
+def _formation_offsets_from_request(
+    request: dict,
+) -> tuple[np.ndarray, np.ndarray, float]:
+    """Normalize the shared single- and multi-region formation envelope."""
     envelope = request.get("formation_envelope") or {}
     formation_offsets = _normalize_formation_slot_matrix(
         envelope.get("active_offsets_m")
@@ -706,33 +1149,40 @@ def _formation_offsets_from_request(request: dict) -> tuple[np.ndarray, np.ndarr
         or [[0.0, 0.0, 0.0]],
         "formation_envelope.centered_offsets_m",
     )
-    declared_zone_radius_m = float(envelope.get(
-        "zone_radius_m", envelope.get("lateral_radius_m", request.get("formation_radius_m") or 0.0),
-    ))
+    declared_zone_radius_m = float(
+        envelope.get(
+            "zone_radius_m",
+            envelope.get("lateral_radius_m", request.get("formation_radius_m") or 0.0),
+        )
+    )
     declared_turn_radius_m = float(envelope.get("turn_radius_m", 0.0))
-    if (not math.isfinite(declared_zone_radius_m) or declared_zone_radius_m < 0
-            or not math.isfinite(declared_turn_radius_m) or declared_turn_radius_m < 0):
+    if (
+        not math.isfinite(declared_zone_radius_m)
+        or declared_zone_radius_m < 0
+        or not math.isfinite(declared_turn_radius_m)
+        or declared_turn_radius_m < 0
+    ):
         raise ValueError("formation_envelope yaricaplari negatif olmayan sonlu sayilar olmali")
-    # Duz bacakta lateral yaricap yeterli gorunse de formasyon donuste hem
-    # boyuna hem enine acilir. Planlayici zone'u gerçek slot donus yaricapiyla
-    # inflate etmezse merkez rota guvenli olup sweep'te formasyon reddedilir.
-    # Aktif slotlardan tekrar hesaplama, eski/eksik frontend payload'larinda da
-    # guvenli alt siniri korur.
-    offset_turn_radius_m = float(np.max(np.hypot(formation_offsets[:, 0], formation_offsets[:, 1])))
-    zone_radius_m = max(declared_zone_radius_m, declared_turn_radius_m, offset_turn_radius_m)
+    offset_turn_radius_m = float(
+        np.max(np.hypot(formation_offsets[:, 0], formation_offsets[:, 1]))
+    )
     line_offsets = _normalize_formation_slot_matrix(
         line_formation(len(formation_offsets), 15.0), "LINE formasyon slotlari"
     )
     if request.get("center_formation_on_route"):
         line_offsets -= np.mean(line_offsets, axis=0, keepdims=True)
-    return formation_offsets, line_offsets, zone_radius_m
+    return (
+        formation_offsets,
+        line_offsets,
+        max(declared_zone_radius_m, declared_turn_radius_m, offset_turn_radius_m),
+    )
 
 
 def _formation_altitude_raise(points: list[np.ndarray], offsets: np.ndarray, svc: PlannerService) -> float:
     """Tum slotlar icin gereken tekdüze MSL yukselme payini bul.
 
     Yatay rota zarf icin uygun olsa da dis kanat altinda arazi daha yuksek
-    olabilir. Tum rotayi ayni pay kadar kaldirmak, SkyPath'nin zaten dogrulanmis
+    olabilir. Tum rotayi ayni pay kadar kaldirmak, UAV'nin zaten dogrulanmis
     yatay geometrisini ve gamma sinirlarini koruyarak formasyonu guvenli hale
     getirir.
     """
@@ -743,7 +1193,10 @@ def _formation_altitude_raise(points: list[np.ndarray], offsets: np.ndarray, svc
     for start in range(0, len(slots), 50_000):
         chunk = slots[start:start + 50_000]
         terrain = svc.terrain.sample(chunk[:, 0], chunk[:, 1])
-        required_raise = max(required_raise, float(np.max(terrain + CFG.vertical_clearance_m - chunk[:, 2])))
+        required_raise = max(
+            required_raise,
+            float(np.max(terrain + svc.validator.cfg.vertical_clearance_m - chunk[:, 2])),
+        )
     return max(0.0, required_raise)
 
 
@@ -768,7 +1221,9 @@ def _validate_formation_sweep(
     for start in range(0, len(slots), 50_000):
         chunk = slots[start:start + 50_000]
         terrain = svc.terrain.sample(chunk[:, 0], chunk[:, 1])
-        unsafe = np.nonzero(chunk[:, 2] < terrain + CFG.vertical_clearance_m - 1e-9)[0]
+        unsafe = np.nonzero(
+            chunk[:, 2] < terrain + svc.validator.cfg.vertical_clearance_m - 1e-9
+        )[0]
         if len(unsafe):
             flat_idx = start + int(unsafe[0])
             route_idx, slot_idx = divmod(flat_idx, slot_count)
@@ -776,7 +1231,7 @@ def _validate_formation_sweep(
                 f"formasyon zarfı araziye guvenli degil: rota noktasi {route_idx}, "
                 f"UAV slotu {slot_idx + 1}"
             )
-        if np.any(chunk[:, 2] > CFG.ceiling_m):
+        if np.any(chunk[:, 2] > svc.validator.cfg.ceiling_m):
             raise NoPathError("formasyon zarfı servis tavanini asiyor")
 
         for zone in sweep_zones:
@@ -818,7 +1273,7 @@ def _validate_formation_sweep(
         max_gamma_deg = math.degrees(float(svc.validator.cfg.max_gamma_rad))
         if gamma_deg > max_gamma_deg + 1e-9:
             detail = f"tirmanis/alis acisi {gamma_deg:.1f}° > {max_gamma_deg:.1f}°"
-        elif max(float(p0_bad[2]), float(p1_bad[2])) > CFG.ceiling_m + 1e-9:
+        elif max(float(p0_bad[2]), float(p1_bad[2])) > svc.validator.cfg.ceiling_m + 1e-9:
             detail = f"servis tavani asildi ({max(float(p0_bad[2]), float(p1_bad[2])):.1f} m MSL)"
         else:
             detail = "iki rota noktasi arasinda arazi acikligi yetersiz"
@@ -881,7 +1336,7 @@ def _build_checkpoint_fillet(p_prev, p, p_next, r, step_m=_ARC_SAMPLE_M):
     farkli irtifadaysa (kose bir tirmanis/alcalis gecisinin ustune
     denk gelirse) z, yay boyunca dogrusal enterpole edilir.
 
-    `skypath.postprocess._build_fillet`'in aksine sabit-z sartini aramaz:
+    `uav.postprocess._build_fillet`'in aksine sabit-z sartini aramaz:
     tirmanisli donusun fiziksel olarak gecerli olup olmadigina bu fonksiyon
     degil, ciktiyi tekrar arazi/zone/gamma icin sinayan `svc.validator.path_ok`
     cagrisi karar verir. Boylece checkpoint tam da bir irtifa gecisinin
@@ -925,27 +1380,21 @@ def _build_checkpoint_fillet(p_prev, p, p_next, r, step_m=_ARC_SAMPLE_M):
     ])
 
 
+_STRAIGHT_JUNCTION_TOLERANCE_DEG = 2.0
+
+
 def _soften_waypoint_junctions(
     points: np.ndarray,
     junction_indices: list[int],
     svc: PlannerService,
     capture_radius_m: float,
-    cfg: PlannerConfig | None = None,
 ):
     """Checkpoint kavsaklarini rota boyunca yeterli mesafe bularak fillet'le.
 
     Her checkpoint sert bir "mutlaka kosede don" emri degil, bir capture
     yaricapi icindeki gecis hedefidir. Yay, hem yeni kisa baglanti
     segmentleriyle hem de aktif arazi/zone dogrulamasiyla sinanir.
-
-    ``cfg``: donus yaricapi (r_min) hesaplarinin kaynagi. Verilmezse modul-
-    global ``CFG`` kullanilir (mevcut tek-bolge davranisi degismez). Sinir-
-    gecisli (cok bolgeli) kavsaklarda cagiran taraf, dikilen noktalarin ait
-    oldugu bolgenin KENDI cfg'sini gecmelidir — r_min baska bir bolgenin
-    ucus zarfina gore hesaplanirsa donus yaricapi o bolgede gecersiz olabilir.
     """
-    if cfg is None:
-        cfg = CFG
     out = np.asarray(points, np.float64)
     details = []
     shift = 0
@@ -961,8 +1410,28 @@ def _soften_waypoint_junctions(
             continue
 
         corner = out[i]
-        u = corner[:2] - out[i - 1, :2]
-        w = out[i + 1, :2] - corner[:2]
+        # ONEMLI (BUG FIX): u/w'yi HEMEN komsu ornekten (out[i-1]/out[i+1])
+        # DEGIL, en az ucagin kendi minimum donus yaricapi kadar (r_min_m,
+        # tipik olarak ~200 m) uzaktaki bir noktadan olcuyoruz. Duz bacaklar
+        # artik ~20 m araliklarla yogun ornekleniyor (bkz. _route_to_polyline)
+        # — bu yuzden HEMEN komsu ornek, ucagin gercekte onemsemedigi bir
+        # olcekte (attach/A*'nin waypoint'e tam oturmak icin yaptigi bir
+        # piksel-duzeyi kivrilma gibi) kucuk bir yerel gurultuyu, gercekte
+        # var olmayan neredeyse tam bir U-donusu (straight_angle ~170°) gibi
+        # OLCUYORDU — canli testte dogrulandi: gercekte duz olan 3+ ara
+        # noktali rotalar bu yuzden "checkpoint fiziksel donuse uygun degil"
+        # ile HAKSIZ YERE reddediliyordu. _walk_route_distance ile asagidaki
+        # fillet tanjant hesabinin KENDISI de ayni mesafe olcegini kullanir;
+        # burada da ayni olcek kullanilarak tutarlilik saglanir.
+        angle_sample_m = max(100.0, float(svc.cfg.r_min_m))
+        prev_idx = _walk_route_distance(out, i, -1, angle_sample_m, lower)
+        next_idx = _walk_route_distance(out, i, +1, angle_sample_m, upper)
+        if prev_idx is None:
+            prev_idx = lower
+        if next_idx is None:
+            next_idx = upper
+        u = corner[:2] - out[prev_idx, :2]
+        w = out[next_idx, :2] - corner[:2]
         nu, nw = np.linalg.norm(u), np.linalg.norm(w)
         if nu < 1e-6 or nw < 1e-6:
             detail["reason"] = "sifir uzunluklu rota parcasi"
@@ -970,7 +1439,7 @@ def _soften_waypoint_junctions(
             continue
         straight_angle = math.degrees(math.acos(float(np.clip(np.dot(u, w) / (nu * nw), -1.0, 1.0))))
         detail.update(straight_angle_deg=round(straight_angle, 3), turn_angle_deg=round(180.0 - straight_angle, 3))
-        if straight_angle < 1.0:
+        if straight_angle < _STRAIGHT_JUNCTION_TOLERANCE_DEG:
             detail.update(status="STRAIGHT", achieved_capture_m=0.0)
             details.append(detail)
             continue
@@ -978,7 +1447,7 @@ def _soften_waypoint_junctions(
         applied = None
         min_capture = math.inf
         failure_reason = "minimum donus yaricapi icin yeterli yaklasma mesafesi yok"
-        for radius in (cfg.r_min_m, cfg.r_min_at_vmin_m):
+        for radius in (CFG.r_min_m, CFG.r_min_at_vmin_m):
             # tangent_m, _build_checkpoint_fillet'in kullandigi ayni yon-sapma
             # acisiyla (straight_angle, 0=duz - 180=tam geri donus) hesaplanir.
             # Daha once buradaki "turn_angle" (=180-straight_angle, ic aci)
@@ -1030,7 +1499,7 @@ def _soften_waypoint_junctions(
     return out, details
 
 
-def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
+def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
     """request: {start, goal, waypoints:[...], restricted_features:[...],
     orbit_center, orbit_radius_m, formation_envelope, initial_heading_deg,
     hold_altitude_msl} — start/goal/waypoint'ler
@@ -1052,23 +1521,31 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
     checkpoint_mode = str(request.get("checkpoint_mode") or "PASS_THROUGH").upper()
     if checkpoint_mode != "PASS_THROUGH":
         raise ValueError("checkpoint_mode yalnizca PASS_THROUGH olabilir")
-    checkpoint_capture_radius_m = float(request.get("checkpoint_capture_radius_m", 250.0))
+    checkpoint_capture_radius_m = float(
+        request.get("checkpoint_capture_radius_m", _CONFIG.validation_limits.default_checkpoint_capture_radius_m)
+    )
     if not math.isfinite(checkpoint_capture_radius_m) or checkpoint_capture_radius_m < 0:
         raise ValueError("checkpoint_capture_radius_m negatif olmayan sonlu bir sayi olmali")
+    mission_ceiling_msl = request.get("mission_ceiling_msl")
+    if mission_ceiling_msl is not None:
+        mission_ceiling_msl = float(mission_ceiling_msl)
+        if not math.isfinite(mission_ceiling_msl) or mission_ceiling_msl <= 0.0:
+            raise ValueError("mission_ceiling_msl pozitif ve sonlu bir sayi olmali")
+        if mission_ceiling_msl > CFG.ceiling_m + 1e-9:
+            raise ValueError(
+                f"mission ceiling {mission_ceiling_msl:.1f} m aircraft service ceiling "
+                f"{CFG.ceiling_m:.1f} m ustunde"
+            )
+    effective_ceiling_m = min(CFG.ceiling_m, mission_ceiling_msl or CFG.ceiling_m)
     hold_altitude_msl = request.get("hold_altitude_msl")
     if hold_altitude_msl is not None:
         hold_altitude_msl = float(hold_altitude_msl)
         if not math.isfinite(hold_altitude_msl):
             raise ValueError("hold_altitude_msl sonlu bir sayi olmali")
-    mission_ceiling_msl = request.get("mission_ceiling_msl")
-    if mission_ceiling_msl is not None:
-        mission_ceiling_msl = float(mission_ceiling_msl)
-        if not math.isfinite(mission_ceiling_msl) or mission_ceiling_msl <= 0:
-            raise ValueError("mission_ceiling_msl pozitif ve sonlu olmali")
-        if mission_ceiling_msl > CFG.ceiling_m + 1e-9:
-            raise ValueError(
-                f"mission_ceiling_msl {mission_ceiling_msl:.0f} m, arac servis tavanini "
-                f"({CFG.ceiling_m:.0f} m) asamaz"
+        if hold_altitude_msl > effective_ceiling_m + 1e-9:
+            raise NoPathError(
+                "mevcut irtifa mission irtifa tavaninin ustunde; "
+                "tavan havadaki araca aniden uygulanamaz"
             )
     metric_pts = [_to_metric_point(p) for p in leg_points]
     orbit_center = request.get("orbit_center")
@@ -1095,6 +1572,11 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
     # Yeni istemci, formasyon tipine gore merkezlenmis enine zarfi gonderir.
     # Eski artefaktlar icin eski yari-cap anahtari daha tutucu fallback'tir.
     formation_offsets, line_offsets, zone_radius_m = _formation_offsets_from_request(request)
+    # Duz bacakta lateral yaricap yeterli gorunse de formasyon donuste hem
+    # boyuna hem enine acilir. Planlayici zone'u gerçek slot donus yaricapiyla
+    # inflate etmezse merkez rota guvenli olup sweep'te formasyon reddedilir.
+    # Aktif slotlardan tekrar hesaplama, eski/eksik frontend payload'larinda da
+    # guvenli alt siniri korur.
     restricted_features = request.get("restricted_features") or []
     # Arama, formasyonun enine zarfiyla genisletilmis zone'larda yapilir.
     # Sonraki sweep denetimi ise yalniz temel emniyet tamponlu ham zone'lara
@@ -1117,7 +1599,16 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             "restricted_geometry": unary_union([z.polygon for z in zones]) if zones else None,
             "cache_hit": True,
         })
-        print(f"[SkyPath] {mission_id}: rota cache hit ({len(arr)} nokta)", flush=True)
+        log_event(
+            "INFO",
+            "routing",
+            "route_cache.hit",
+            "Mission planning reused a cached route.",
+            mission_id=mission_id,
+            route_point_count=len(arr),
+            cache_entry_count=len(_ROUTE_CACHE),
+            cache_bytes=_ROUTE_CACHE_BYTES,
+        )
         return cached_meta
     added_ids = []
     hold_altitude_applied = False
@@ -1129,11 +1620,20 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             added_ids.append(z.zone_id)
 
         # Endpoint irtifalarini guvenli aralige oturt (frontend alt=0 gonderir)
+        # ground_hugging: bkz. _clamp_alt'in dosya basi yorumu — Taxi (tum
+        # rota) VE Takeoff (start=pist esigi, goal=kalkis/liftoff noktasi,
+        # ikisi de fiziksel olarak yerde) icin normal ucus dikey emniyet
+        # payini/katman atlamasini devre disi birakir, aksi halde bir yer
+        # manevrasi yuzlerce/binlerce metre havaya kalkar.
+        ground_hugging = request.get("command_type") in ("TAXI", "TAKEOFF")
         coords = []
         last_i = len(leg_points) - 1
         for i, (p, (x, y, alt_req)) in enumerate(zip(leg_points, metric_pts[: len(leg_points)])):
             alt = _clamp_alt(svc, x, y, alt_req, f"({p['lat']:.4f},{p['lon']:.4f})",
-                             is_via=(0 < i < last_i))
+                             is_via=(0 < i < last_i),
+                             alt_reference=p.get("alt_reference") or "MSL",
+                             ceiling_m=effective_ceiling_m,
+                             ground_hugging=ground_hugging)
             coords.append((x, y, alt))
 
         # "Cember At": cemberin ALTINDAKI araziye gore guvenli orbit irtifasini
@@ -1149,24 +1649,37 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             )
             ground_max = float(np.max(svc.terrain.sample(probe[:, 0], probe[:, 1])))
             # Sabit irtifa istegi ancak tum rota dogrulandiktan sonra uygulanir.
-            # Burada once SkyPath'nin guvenli orbit irtifasiyla planla; sabit irtifa
+            # Burada once UAV'nin guvenli orbit irtifasiyla planla; sabit irtifa
             # uygunsa asagida circle da o irtifada ayrica dogrulanir.
-            z_orbit = min(max(galt, ground_max + CFG.vertical_clearance_m + 5.0),
-                          CFG.ceiling_m - 1.0)
+            z_orbit = min(
+                max(galt, ground_max + CFG.vertical_clearance_m + 5.0),
+                effective_ceiling_m - 1.0,
+            )
             coords[-1] = (gx, gy, z_orbit)
 
         # Bacak bacak planla, tek polyline'da birlestir. incoming_heading: bir
         # onceki bacagin GERCEK varis yonu — sonraki bacagin baslangic donusunu
-        # bu yonle r_min-uyumlu olacak sekilde sinirlar (bkz. skypath/attach.py).
+        # bu yonle r_min-uyumlu olacak sekilde sinirlar (bkz. uav/attach.py).
         # Bagimsiz planlanan bacaklarin, aktif bir no-fly zone yuzunden bir
         # onceki bacaktan geldigi yola ~180 derece geri donerek devam etmesini
-        # engeller (SkyPath_sifirdan_kurulum_promptu.md §12'nin isaret ettigi bacak-
+        # engeller (UAV_sifirdan_kurulum_promptu.md §12'nin isaret ettigi bacak-
         # sinirinda zigzag/geri-donus bug sinifi).
         smoothed: list[np.ndarray] = []
         junction_indices: list[int] = []
         raw_count = 0
+        # PlannerService.plan()'in her bacak icin dondurdugu stats.corridor_
+        # widening_count (bkz. uav/service.py — A* NoPathError verirse
+        # koridor W,2W,4W,8W genisletilerek yeniden dener) — SADECE gozlem
+        # icin toplanir (mission_route_cache_stats ile ayni ruhta, bkz.
+        # o alanin state.py yorumu): hangi mission'larin ne siklikta ve kac
+        # adim genisletmeye ihtiyac duydugunu /debug/missions'ta gormek,
+        # corridor_half_width_m/corridor_max_expansions varsayilanlarini
+        # KORNER veriyle (rastgele degil) ayarlamayi mumkun kilar.
+        widening_legs = 0
+        widening_steps_total = 0
+        widening_max = 0
         # Havada rota degistiren bir grubun ilk bacagi, son telemetriden gelen
-        # bas vektoruyle attach edilir. SkyPath metrik CRS'lerinde x=Dogı/y=Kuzey
+        # bas vektoruyle attach edilir. UAV metrik CRS'lerinde x=Dogı/y=Kuzey
         # oldugu icin pusula derecesi (0=Kuzey, saat yonu) bu vektore dogrudan
         # donusebilir. Vektor uzunlugu, mevcut hizdaki (en az cruise emniyet
         # zarfindaki) donus yaricapinin iki katidir; attach bu sanal gelen
@@ -1183,38 +1696,112 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             incoming_heading = np.asarray([
                 inbound_leg_m * math.sin(heading_rad), inbound_leg_m * math.cos(heading_rad), 0.0,
             ], dtype=np.float64)
-        for i in range(len(coords) - 1):
-            r = svc.plan(coords[i], coords[i + 1], mission_id=f"{mission_id}-leg{i}",
-                        incoming_heading=incoming_heading,
-                        mission_ceiling_m=mission_ceiling_msl)
-            print(f"[SkyPath-FAZ] {mission_id}-leg{i}: timings={r['stats'].get('timings')} "
-                  f"load={r['stats'].get('load_breakdown')}", flush=True)
-            if r["state"] != "READY":
-                raise NoPathError(f"bacak {i + 1}/{len(coords) - 1}: {r['error_details']}")
-            leg = _route_to_polyline(r["route"])
-            raw_count += r["stats"]["n_segments"]
-            if i > 0:
-                junction_indices.append(len(smoothed) - 1)
-            smoothed.extend(leg if i == 0 else leg[1:])
-            incoming_heading = (leg[-1] - leg[-2]) if len(leg) >= 2 else None
+        if ground_hugging:
+            # Taxi/Takeoff: operator (Taxi) ya da validate_mission_payload'in
+            # zorunlu kildigi (Takeoff: pist esigi->liftoff, waypoint'siz)
+            # TAM OLARAK bu noktalar arasinda bir yer manevrasi tanimlar.
+            # Terrain-koridoru A* arama grafi (svc.plan) offline INSA
+            # EDILIRKEN her dugumu zeminden +vertical_clearance_m (100m)
+            # yukselecek sekilde uretilmistir (bkz. uav/validate.py#point_ok,
+            # uav/attach.py'nin "start/goal noktasi guvenli degil" kontrolu)
+            # — bu, GERCEK UCUS icin dogru bir grafik ama bir yer manevrasi
+            # icin YAPISAL olarak kullanilamaz: _clamp_alt'e ne kadar kucuk
+            # bir ground_hugging payi verilirse verilsin, svc.plan() yine de
+            # graf uzerinden (dolayisiyla ~100m+ irtifada) bir rota bulur ya
+            # da grafin dugumleri zaten yuksekte oldugu icin "nokta guvenli
+            # degil" ile reddeder. Bu yuzden arama TAMAMEN atlanir; rota
+            # dogrudan cizilen coords'tan (zaten ground_hugging ile araziye
+            # yakin irtifada) olusturulur — fillet/donus-yumusatma da
+            # atlanir (Taxi'de TAXI_ROLL_MAX_DEG, Takeoff'ta normal roll_max
+            # zaten SwarmEngine'de uygulanir, bkz. physics.py#_fly_towards).
+            smoothed = [np.asarray(c, np.float64) for c in coords]
+            checkpoint_junctions = []
+            raw_count = len(smoothed)
+        else:
+            for i in range(len(coords) - 1):
+                r = svc.plan(coords[i], coords[i + 1], mission_id=f"{mission_id}-leg{i}",
+                            incoming_heading=incoming_heading,
+                            mission_ceiling_m=mission_ceiling_msl)
+                log_event(
+                    "INFO",
+                    "routing",
+                    "mission_leg.completed",
+                    "A mission route leg completed planner processing.",
+                    mission_id=mission_id,
+                    leg_index=i,
+                    leg_count=len(coords) - 1,
+                    planner_state=r["state"],
+                    timings_seconds=r["stats"].get("timings"),
+                    graph_load=r["stats"].get("load_breakdown"),
+                    expanded_nodes=r["stats"].get("expanded_nodes"),
+                )
+                leg_widening = r["stats"].get("corridor_widening_count") or 0
+                if leg_widening:
+                    widening_legs += 1
+                    widening_steps_total += leg_widening
+                    widening_max = max(widening_max, leg_widening)
+                    log_event(
+                        "INFO",
+                        "routing",
+                        "mission_leg.corridor_widened",
+                        "The route corridor was widened before a path was found.",
+                        mission_id=mission_id,
+                        leg_index=i,
+                        widening_count=leg_widening,
+                        final_corridor_width_m=r["stats"].get("corridor_width_m"),
+                    )
+                if r["state"] != "READY":
+                    # corridor_widening_count HALA burada bulunur (bkz. service.py'nin
+                    # FAILED dalina eklenen alan) — genisletme tukendigi icin mi yoksa
+                    # HIC denenmeden mi basarisiz oldugu, bu metin olmadan
+                    # mission_statuses'ta ayirt edilemezdi (istisna, r["stats"]'i
+                    # tasimaz — sadece bu metin tasir).
+                    widening_note = (
+                        f" (corridor widened {leg_widening}x to {r['stats'].get('corridor_width_m')}m, still no path)"
+                        if leg_widening else ""
+                    )
+                    raise NoPathError(f"bacak {i + 1}/{len(coords) - 1}: {r['error_details']}{widening_note}")
+                leg = _route_to_polyline(r["route"])
+                raw_count += r["stats"]["n_segments"]
+                if i > 0:
+                    junction_indices.append(len(smoothed) - 1)
+                smoothed.extend(leg if i == 0 else leg[1:])
+                incoming_heading = (leg[-1] - leg[-2]) if len(leg) >= 2 else None
 
-        smoothed_arr, checkpoint_junctions = _soften_waypoint_junctions(
-            np.asarray(smoothed, np.float64), junction_indices, svc, checkpoint_capture_radius_m
-        )
-        rejected = [j for j in checkpoint_junctions if j["status"] == "SKIPPED"]
-        if rejected:
-            first = rejected[0]
-            required = first.get("required_capture_m")
-            required_text = f"; gereken capture yaricapi >= {required:.1f} m" if required is not None else ""
-            raise NoPathError(
-                f"checkpoint {first['checkpoint']} fiziksel donuse uygun degil: "
-                f"{first.get('reason', 'bilinmeyen neden')}{required_text}"
+            smoothed_arr, checkpoint_junctions = _soften_waypoint_junctions(
+                np.asarray(smoothed, np.float64), junction_indices, svc, checkpoint_capture_radius_m
             )
-        smoothed = list(smoothed_arr)
+            # ONEMLI (BUG FIX): SKIPPED bir checkpoint burada goreve TUM olarak
+            # reddetmek yerine sadece LOGLANIR — _soften_waypoint_junctions zaten
+            # fillet uygulanamayan bir kosede orijinal SERT koseyi (out'u
+            # degistirmeden) birakip devam eder (eski, swap-oncesi davranisla
+            # AYNI). Canli testte dogrulandi: ardisik bacaklarin BAGIMSIZ A*
+            # aramalari (her biri sadece kendi start/goal'una gore en ucuz yolu
+            # bulur, komsu bacagin gidis yonunu bilmez) ayni geometrik olarak
+            # duz gorunen rotalarda bile varis/kalkis yonlerinde gercek bir
+            # uyusmazlik uretebiliyor (bkz. CHANGELOG — 3+ ara noktali rotalarin
+            # "checkpoint fiziksel donuse uygun degil" ile HER ZAMAN reddedildigi
+            # bulundu). Sert bir kose gercek bir guvenlik sorunu DEGIL — SwarmEngine
+            # zaten kendi donus hizi/hiz limitleriyle yumusatir (bkz. physics.py#
+            # _fly_towards) — ama gorevi TAMAMEN reddetmek (ucak hic hareket
+            # etmez) bundan CIDDI olarak daha kotu.
+            rejected = [j for j in checkpoint_junctions if j["status"] == "SKIPPED"]
+            if rejected:
+                log_event(
+                    "WARNING",
+                    "routing",
+                    "checkpoint_fillet.skipped",
+                    "Some checkpoint turns could not be filleted; their original hard corners were preserved.",
+                    mission_id=mission_id,
+                    skipped_checkpoint_count=len(rejected),
+                    checkpoint_indices=[junction["checkpoint"] for junction in rejected],
+                    capture_radius_m=checkpoint_capture_radius_m,
+                )
+            smoothed = list(smoothed_arr)
 
         # Canli yeniden hedeflemede once mevcut MSL irtifasini korumayi dene.
         # Bu irtifa tum koridor boyunca emniyetliyse rota tamamen sabit kalir.
-        # Degilse route'u reddetmek yerine, mevcut konumdan SkyPath'nin arazi-guvenli
+        # Degilse route'u reddetmek yerine, mevcut konumdan UAV'nin arazi-guvenli
         # rotasina bir tirmanis gecisi ekle. Boylece arac ne aniden yukariya
         # isinlanir ne de daha once calisan rota gereksiz yere kaybolur.
         if hold_altitude_msl is not None:
@@ -1229,32 +1816,19 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                 live_start = np.asarray([metric_pts[0][0], metric_pts[0][1], hold_altitude_msl], np.float64)
                 if np.linalg.norm(np.asarray(smoothed[0]) - live_start) > 1e-6:
                     smoothed.insert(0, live_start)
-                print(
-                    f"[SkyPath] {mission_id}: mevcut irtifa {hold_altitude_msl:.1f} m MSL koridor boyunca "
-                    f"guvenli degil ({why}); guvenli rota irtifasina yumusak tirmanis gecisi eklendi.",
-                    flush=True,
+                log_event(
+                    "WARNING",
+                    "routing",
+                    "altitude_hold.transition_added",
+                    "The current MSL altitude was unsafe across the corridor; a gradual transition to the safe route altitude was added.",
+                    mission_id=mission_id,
+                    requested_hold_altitude_msl=hold_altitude_msl,
+                    transition_inserted=True,
                 )
 
-        # "Cember At": dairesel kuyrugu formasyon emniyet taramasindan ONCE
-        # ekle. Aksi halde phase_offsets yalniz yaklasim rotasinin uzunlugunda
-        # kalir; cember eklendikten sonra formasyon sweep'i farkli uzunlukta
-        # iki diziyle calismaya ve/veya cember slotlarini taramamaya baslar.
-        orbit_loop_start_idx = None
-        if orbit_center is not None:
-            ocx, ocy, _ = metric_pts[len(leg_points)]
-            last = smoothed[-1]
-            circle = _circle_points(
-                ocx, ocy, float(request["orbit_radius_m"]), last[0], last[1], float(last[2])
-            )
-            closed = np.asarray(circle + [circle[0]], np.float64)
-            ok, why = svc.validator.path_ok(closed, svc.zones.active_zones)
-            if not ok:
-                raise NoPathError(f"cember bu yaricap/irtifada guvenli degil: {why}")
-            orbit_loop_start_idx = len(smoothed)
-            smoothed.extend(np.asarray(circle, np.float64))
         # Enine acilimi olan formasyonlarda dis slotlar, merkez hattindan
         # farkli arazi yuksekliklerinin ustunden ucar. Yatay zarf uygunsa
-        # ilk tercih rotayi reddetmek degil, SkyPath'nin dogrulanmis z profilini
+        # ilk tercih rotayi reddetmek degil, UAV'nin dogrulanmis z profilini
         # tekduze yukselterek tum slotlara clearance vermektir. Tekduze pay
         # gamma'yi bozmaz. Canli redirect'te ise arac mevcut MSL'den aniden
         # yukseltilmez; o senaryoda mevcut climb gecisi korunur ve gerekirse
@@ -1271,19 +1845,48 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                     )
                 elevated = np.asarray(smoothed, np.float64).copy()
                 elevated[:, 2] += formation_altitude_raise_m
-                if float(np.max(elevated[:, 2])) > CFG.ceiling_m:
+                if float(np.max(elevated[:, 2])) > effective_ceiling_m:
                     raise NoPathError(
                         f"formasyon zarfi icin gereken +{formation_altitude_raise_m:.1f} m "
                         "irtifa servis tavanini asiyor"
                     )
                 smoothed = list(elevated)
                 phase_offsets = _formation_phase_offsets(smoothed, formation_offsets, line_offsets)
-                print(
-                    f"[SkyPath] {mission_id}: formasyon zarfı icin rota "
-                    f"+{formation_altitude_raise_m:.1f} m yukseltilerek guvenli hale getirildi.",
-                    flush=True,
+                log_event(
+                    "INFO",
+                    "routing",
+                    "formation_clearance.route_elevated",
+                    "The route altitude was raised to provide terrain clearance for the formation envelope.",
+                    mission_id=mission_id,
+                    altitude_raise_m=formation_altitude_raise_m,
+                    mission_ceiling_msl=mission_ceiling_msl,
                 )
 
+        # "Cember At": goal'e varistan sonra sonsuz dairesel kuyruk
+        orbit_loop_start_idx = None
+        if orbit_center is not None:
+            ocx, ocy, oc_alt_req = metric_pts[len(leg_points)]
+            last = smoothed[-1]
+            circle = _circle_points(
+                ocx, ocy, float(request["orbit_radius_m"]), last[0], last[1], float(last[2])
+            )
+            closed = np.asarray(circle + [circle[0]], np.float64)
+            ok, why = svc.validator.path_ok(closed, svc.zones.active_zones)
+            if not ok:
+                raise NoPathError(f"cember bu yaricap/irtifada guvenli degil: {why}")
+            orbit_loop_start_idx = len(smoothed)
+            smoothed.extend(np.asarray(circle, np.float64))
+            # ONEMLI (BUG FIX): phase_offsets yukarida (formation_altitude_
+            # raise blogundan once/sonra) hep cemberin EKLENMESINDEN ONCEKI
+            # smoothed uzunluguna gore hesaplanmisti. Cember buraya eklendikten
+            # sonra smoothed uzadigi icin, phase_offsets'i yeniden hesaplamadan
+            # asagidaki sweep dogrulamasina gecmek "formasyon slotlari Nx3 ...
+            # olmali" hatasiyla PATLAR (offsets.shape[0] artik len(path)'e
+            # esit degil) — canli testte dogrulandi: N>1 + enine acilimi olan
+            # HERHANGI bir formasyonla YAPILAN HER cember gorevi (orbit_center
+            # verilen HER istek) bu yuzden reddediliyordu.
+            if has_lateral_formation_extent:
+                phase_offsets = _formation_phase_offsets(smoothed, formation_offsets, line_offsets)
 
         # Tek UAV ve LINE icin rota merkezi, ucaklarin paylastigi koridordur:
         # LINE'daki takipciler bu hatti zaman kaymali izler. Boyuna mesafeyi
@@ -1327,9 +1930,9 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         "waypoint_junction_angles_deg": [j.get("straight_angle_deg") for j in checkpoint_junctions],
         "orbit_loop_start_idx": orbit_loop_start_idx,
         "hold_altitude_msl": hold_altitude_msl,
-        "mission_ceiling_msl": mission_ceiling_msl,
         "hold_altitude_applied": hold_altitude_applied,
         "hold_altitude_reason": hold_altitude_reason,
+        "mission_ceiling_msl": mission_ceiling_msl,
         "formation_altitude_raise_m": round(float(formation_altitude_raise_m), 3),
         "takeoff_line_switch_m": TAKEOFF_LINE_SWITCH_M,
         "terminal_line_switch_m": TERMINAL_LINE_SWITCH_M,
@@ -1338,6 +1941,15 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
         "store": str(STORE_PATH),
         "planner_profile": PLANNER_PROFILE,
         "cache_hit": False,
+        # bkz. yukaridaki widening_legs/widening_steps_total/widening_max
+        # yorumu — 0 legs_widened, HICBIR bacagin A* icin koridoru
+        # genisletmesi gerekmedigi (yaygin/hizli yol) anlamina gelir.
+        "corridor_widening": {
+            "legs_widened": widening_legs,
+            "total_legs": len(coords) - 1,
+            "widening_steps_total": widening_steps_total,
+            "max_widening_count": widening_max,
+        },
     }
     # Shapely geometri ve lat/lon satirlari her mission icin yeniden uretilir;
     # cache'de yalniz rota dizisi ve JSON-benzeri sabit meta tutulur.
@@ -1346,39 +1958,24 @@ def plan_skypath_mission(mission_id: str, request: dict, csv_path: str) -> dict:
     return result
 
 
-# ==============================================================================
-# GLOBAL (coklu-bolge) mod — SkyPath_PROFILE="global" iken devrede.
-#
-# KURESEL_OLCEK_PLAN.md'nin ilk uygulanabilir dilimi (bkz. proje plani
-# graceful-noodling-flask.md). PLANNER_PROFILE "global" DEGILSE bu blok hic
-# calismaz; `plan_skypath_mission_auto` dogrudan mevcut `plan_skypath_mission`'a
-# devreder — tum diger profillerin (turkey, resident_demo, tekli bolge id'si)
-# davranisi BIT-BIT korunur.
-# ==============================================================================
 _region_catalog = None
 _region_pool = None
 
 
 def _global_catalog_and_pool():
-    """RegionCatalog/RegionServicePool'u tembel kurar (yalniz global modda
-    cagrilir); ayni worker surecinde tekrar tekrar acilip kapatilmaz."""
     global _region_catalog, _region_pool
     if _region_catalog is None:
         from skypath.region_catalog import RegionCatalog
         from skypath.region_pool import RegionServicePool
-        artifact_dir = Path(os.environ.get("SkyPath_ARTIFACT_DIR", SkyPath_ROOT / "artifacts"))
+
+        artifact_dir = Path(UAV_PATHS.artifact_dir)
         _region_catalog = RegionCatalog(artifact_dir)
-        max_open = int(os.environ.get("SkyPath_REGION_POOL_MAX_OPEN", "4"))
+        max_open = UAV_PATHS.region_pool_max_open
         _region_pool = RegionServicePool(_region_catalog, max_open=max_open)
     return _region_catalog, _region_pool
 
 
 def _activate_region_runtime(runtime) -> None:
-    """Modul-global CFG/_TO_METRIC/_TO_WGS84/_service'i verilen bolge
-    runtime'ina yonlendirir. Yalniz global modda, tek-worker
-    ProcessPoolExecutor'in (main.py#_get_planner_pool, max_workers=1) istekleri
-    SERI isledigi varsayimiyla guvenlidir — istek basina cagrilip HEMEN
-    ardindan kullanilir, iki istek arasinda yarisma yoktur."""
     global CFG, _TO_METRIC, _TO_WGS84, _service, _cfg_resolved
     CFG = runtime.cfg
     _TO_METRIC = runtime.to_metric
@@ -1387,72 +1984,252 @@ def _activate_region_runtime(runtime) -> None:
     _cfg_resolved = True
 
 
-def plan_skypath_mission_auto(mission_id: str, request: dict, csv_path: str) -> dict:
-    """`plan_skypath_mission` ile AYNI sozlesme, ama `PLANNER_PROFILE == "global"`
-    iken start/goal'un WGS84 konumuna gore dogru bolgeyi/bolgeleri secer:
-
-    - `PLANNER_PROFILE != "global"`: dogrudan `plan_skypath_mission`'a devreder
-      (yeni kod devreye GIRMEZ — mevcut tum profillerin davranisi degismez).
-    - start/goal ayni bolgede: o bolgenin RegionRuntime'i `RegionServicePool`'dan
-      alinip modul globalleri ona yonlendirilir, sonra mevcut
-      `plan_skypath_mission` DEGISTIRILMEDEN cagrilir — NFZ/formasyon/orbit/
-      checkpoint'lerin TAMAMI bu yolda calismaya devam eder.
-    - start/goal FARKLI bolgelerde: `GlobalRegionCoordinator` (bkz.
-      `global_route.py`) ile sinir gecisli bir rota planlanir. Bolgeler
-      DOGRUDAN komsu olmak zorunda degildir — komsuluk grafinde EN KISA
-      zincir (BFS, `RegionCatalog.shortest_region_path`) uzerinden birden
-      fazla sinir art arda gecilebilir (ornegin balkans-01 -> europe-central-01
-      -> europe-west-01). Surus/formasyon (LINE, V, WALL, echelon, TURAN —
-      herhangi bir N) DESTEKLENIR: dikilmis merkez rota, formasyonun TUM
-      slotlari icin arazi/tavan acisindan guvenli olacak sekilde dogrulanir/
-      gerekirse yukseltilir. NFZ/waypoint/orbit henuz DESTEKLENMEZ — istek
-      bunlardan birini iceriyorsa acik `ValueError`.
-    - start/goal arasinda komsuluk grafinde (azami `DEFAULT_MAX_HOPS` sicrama
-      icinde) hicbir zincir yoksa: `RegionRoutingError`.
-    """
+def global_routing_status() -> dict:
     if PLANNER_PROFILE != "global":
-        return plan_skypath_mission(mission_id, request, csv_path)
+        return {"enabled": False, "profile": PLANNER_PROFILE}
+    catalog, pool = _global_catalog_and_pool()
+    from skypath.region_pool import missing_bundle_artifacts
+
+    missing_artifacts = {}
+    for manifest in catalog.all_regions():
+        missing_paths = missing_bundle_artifacts(manifest)
+        if missing_paths:
+            missing_artifacts[manifest.region_id] = missing_paths
+    return {
+        "enabled": True,
+        "artifact_dir": str(Path(UAV_PATHS.artifact_dir)),
+        "regions": len(catalog),
+        "load_errors": catalog.load_errors(),
+        "missing_artifacts": missing_artifacts,
+        "open_regions": pool.open_region_ids(),
+    }
+
+
+def ensure_global_routing_ready() -> None:
+    routing_status = global_routing_status()
+    if not routing_status["enabled"]:
+        return
+    readiness_failures = []
+    if routing_status["regions"] == 0:
+        readiness_failures.append(
+            f"no regional manifests found under {routing_status['artifact_dir']}"
+        )
+    if routing_status["load_errors"]:
+        readiness_failures.append(f"invalid manifests: {routing_status['load_errors']}")
+    if routing_status["missing_artifacts"]:
+        readiness_failures.append(
+            f"incomplete regional bundles: {routing_status['missing_artifacts']}"
+        )
+    if readiness_failures:
+        raise RuntimeError(
+            "Global routing data is not ready: " + "; ".join(readiness_failures)
+        )
+
+
+def _database_file_context(database_path: Path) -> dict:
+    resolved_path = database_path.expanduser().resolve()
+    try:
+        size_bytes = resolved_path.stat().st_size
+    except OSError as exc:
+        return {"path": resolved_path, "available": False, "error": exc}
+    return {
+        "path": resolved_path,
+        "available": True,
+        "size_bytes": size_bytes,
+        "size_mib": round(size_bytes / (1024 * 1024), 1),
+    }
+
+
+def routing_database_report_lines() -> list[str]:
+    """Describe configured planner databases without opening their graphs."""
+    if PLANNER_PROFILE != "global":
+        return [
+            console_event_line(
+                "INFO",
+                "database",
+                "routing_profile.active",
+                "The legacy single-database routing profile is active.",
+                active_profile=PLANNER_PROFILE,
+                routing_mode="legacy_single_database",
+            ),
+            console_event_line(
+                "INFO",
+                "database",
+                "planner_database.configured",
+                "The active planner database is configured for on-demand access.",
+                status="ACTIVE_ON_DEMAND",
+                profile=PLANNER_PROFILE,
+                engine="sqlite",
+                **_database_file_context(STORE_PATH),
+            ),
+            console_event_line(
+                "INFO",
+                "database",
+                "regional_catalog.inactive",
+                "The regional routing database catalog is inactive.",
+                path=Path(UAV_PATHS.artifact_dir).expanduser().resolve(),
+            ),
+        ]
 
     catalog, pool = _global_catalog_and_pool()
-    start, goal = request["start"], request["goal"]
-    start_lon, start_lat = float(start["lon"]), float(start["lat"])
-    goal_lon, goal_lat = float(goal["lon"]), float(goal["lat"])
+    open_region_ids = set(pool.open_region_ids())
+    report_lines = [
+        console_event_line(
+            "INFO",
+            "database",
+            "routing_profile.active",
+            "The global regional-database routing profile is active.",
+            active_profile="global",
+            routing_mode="regional_database_catalog",
+            catalog_path=Path(UAV_PATHS.artifact_dir).expanduser().resolve(),
+            configured_region_count=len(catalog),
+            resident_runtime_limit=pool.max_open,
+        )
+    ]
+    for manifest in sorted(catalog.all_regions(), key=lambda region: region.region_id):
+        database_status = (
+            "METADATA_SOURCE_FOR_ACTIVE_RUNTIME"
+            if manifest.region_id in open_region_ids
+            else "CONFIGURED_ON_DEMAND"
+        )
+        report_lines.append(
+            console_event_line(
+                "INFO",
+                "database",
+                "planner_database.configured",
+                "A regional planner metadata database is configured.",
+                status=database_status,
+                region_id=manifest.region_id,
+                engine="sqlite",
+                usage="runtime_metadata",
+                graph_source=manifest.artifact_dir / "resident.bin",
+                graph_format_version=manifest.graph_format_version,
+                region_build_id=manifest.region_build_id or "unspecified",
+                metric_crs=manifest.metric_crs,
+                bbox_wgs84=manifest.bbox_wgs84,
+                **_database_file_context(manifest.artifact_dir / "store_v2.db"),
+            )
+        )
+    report_lines.append(
+        console_event_line(
+            "INFO",
+            "database",
+            "planner_database.inactive",
+            "The legacy Turkey planner database is available only as an explicit rollback profile.",
+            status="LEGACY_INACTIVE",
+            profile="turkey",
+            engine="sqlite",
+            **_database_file_context(STORE_PATH),
+        )
+    )
+    return report_lines
 
-    region_a = catalog.best_region_for_point(start_lon, start_lat)
-    region_b = catalog.best_region_for_point(goal_lon, goal_lat)
 
-    if region_a.region_id == region_b.region_id:
-        runtime = pool.acquire(region_a.region_id)
+def print_routing_database_report() -> None:
+    for report_line in routing_database_report_lines():
+        emit_console_line(report_line)
+
+
+def plan_uav_mission_auto(mission_id: str, request: dict, csv_path: str) -> dict:
+    """Dispatch to one regional runtime or the cross-region coordinator.
+
+    Legacy/custom profiles remain on the established single-region path.
+    The default ``UAV_PROFILE=global`` selects the regional catalog.
+    """
+    if PLANNER_PROFILE != "global":
+        log_event(
+            "INFO",
+            "routing",
+            "mission.database_selected",
+            "The legacy planner database was selected for mission planning.",
+            mission_id=mission_id,
+            routing_mode="legacy_single_database",
+            planner_profile=PLANNER_PROFILE,
+            database_path=STORE_PATH.expanduser().resolve(),
+        )
+        return plan_uav_mission(mission_id, request, csv_path)
+
+    catalog, pool = _global_catalog_and_pool()
+    start = request["start"]
+    goal = request["goal"]
+    start_region = catalog.best_region_for_point(
+        float(start["lon"]), float(start["lat"])
+    )
+    goal_region = catalog.best_region_for_point(
+        float(goal["lon"]), float(goal["lat"])
+    )
+    if start_region.region_id == goal_region.region_id:
+        region_database = start_region.artifact_dir / "store_v2.db"
+        log_event(
+            "INFO",
+            "routing",
+            "mission.database_selected",
+            "A single regional planner database was selected for mission planning.",
+            mission_id=mission_id,
+            routing_mode="GLOBAL_SINGLE_REGION",
+            region_ids=[start_region.region_id],
+            metadata_database_paths=[region_database],
+        )
+        runtime = pool.acquire(start_region.region_id)
         try:
             _activate_region_runtime(runtime)
-            return plan_skypath_mission(mission_id, request, csv_path)
+            result = plan_uav_mission(mission_id, request, csv_path)
+            result["planner_profile"] = start_region.region_id
+            result["store"] = str(runtime.manifest.artifact_dir / "store_v2.db")
+            result["global"] = {
+                "planner_mode": "GLOBAL_SINGLE_REGION",
+                "regions": [start_region.region_id],
+                "hops": 0,
+                "portals_wgs84": [],
+            }
+            return result
         finally:
-            pool.release(region_a.region_id)
+            pool.release(start_region.region_id)
 
-    unsupported_reasons = []
+    unsupported = []
     if request.get("waypoints"):
-        unsupported_reasons.append("waypoints")
+        unsupported.append("waypoints")
     if request.get("restricted_features"):
-        unsupported_reasons.append("restricted_features (NFZ)")
+        unsupported.append("restricted_features (NFZ)")
     if request.get("orbit_center") is not None:
-        unsupported_reasons.append("orbit_center")
-    if unsupported_reasons:
+        unsupported.append("orbit_center")
+    if request.get("hold_altitude_msl") is not None:
+        unsupported.append("hold_altitude_msl")
+    for label in ("start", "goal"):
+        if str(request[label].get("alt_reference") or "MSL").upper() != "MSL":
+            unsupported.append(f"{label}.alt_reference")
+    if unsupported:
         raise ValueError(
-            "sinir gecisli (coklu bolge) rotalar simdilik su alanlari "
-            f"desteklemiyor: {', '.join(unsupported_reasons)}"
+            "sinir gecisli rotalar simdilik su alanlari desteklemiyor: "
+            + ", ".join(unsupported)
         )
-    formation_offsets, line_offsets, _zone_radius_m = _formation_offsets_from_request(request)
 
+    formation_offsets, line_offsets, _ = _formation_offsets_from_request(request)
     from global_route import GlobalRegionCoordinator
-    coordinator = GlobalRegionCoordinator(catalog, pool)
-    return coordinator.plan(
-        mission_id, start, goal, csv_path,
+
+    return GlobalRegionCoordinator(catalog, pool).plan(
+        mission_id,
+        start,
+        goal,
+        csv_path,
         mission_ceiling_msl=request.get("mission_ceiling_msl"),
-        formation_offsets=formation_offsets, line_offsets=line_offsets,
+        formation_offsets=formation_offsets,
+        line_offsets=line_offsets,
     )
 
 
 __all__ = [
-    "plan_skypath_mission", "plan_skypath_mission_auto", "SkyPathError", "NoPathError",
-    "STORE_PATH", "DEM_DIR", "CFG", "PLANNER_PROFILE",
+    "plan_uav_mission",
+    "plan_uav_mission_auto",
+    "global_routing_status",
+    "ensure_global_routing_ready",
+    "routing_database_report_lines",
+    "print_routing_database_report",
+    "route_cache_stats",
+    "UAVError",
+    "NoPathError",
+    "STORE_PATH",
+    "DEM_DIR",
+    "CFG",
+    "PLANNER_PROFILE",
 ]

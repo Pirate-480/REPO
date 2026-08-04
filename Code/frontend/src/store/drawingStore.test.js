@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from "vitest";
+import { afterEach, describe, it, expect, vi } from "vitest";
 import { createDrawingStore } from "./drawingStore.js";
 import { buildAvoidingRoute } from "../engine/geometry.js";
 
@@ -45,6 +45,39 @@ describe("createDrawingStore — add/update/remove/clear", () => {
     expect(store.getByType("marker")).toHaveLength(1);
     store.clear();
     expect(store.getAll()).toHaveLength(0);
+  });
+
+  it("updates and removes drawing batches with one notification per batch", () => {
+    const store = createDrawingStore();
+    const first = store.add("marker", [40, 29], { name: "A" });
+    const second = store.add("marker", [41, 30], { name: "B" });
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(store.updateMany([
+      { id: first, patch: { properties: { name: "Updated" } } },
+      { id: "marker-missing", patch: { properties: { name: "Missing" } } },
+    ])).toEqual({ updatedCount: 1, missingIds: ["marker-missing"] });
+    expect(store.getAll().find(drawing => drawing.id === first).properties.name).toBe("Updated");
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    expect(store.removeMany([first, second, "marker-missing", first])).toEqual({
+      removedCount: 2,
+      removedIds: [first, second],
+      missingIds: ["marker-missing"],
+    });
+    expect(store.getAll()).toEqual([]);
+    expect(listener).toHaveBeenCalledTimes(2);
+  });
+
+  it("does not notify for empty or missing-only drawing batches", () => {
+    const store = createDrawingStore();
+    const listener = vi.fn();
+    store.subscribe(listener);
+
+    expect(store.updateMany([])).toEqual({ updatedCount: 0, missingIds: [] });
+    expect(store.removeMany(["zone-missing"]).removedCount).toBe(0);
+    expect(listener).not.toHaveBeenCalled();
   });
 
   it("subscribe her değişiklikte dinleyicileri bilgilendirir", () => {
@@ -195,5 +228,32 @@ describe("createDrawingStore — toJSON", () => {
     const other = createDrawingStore();
     expect(() => other.loadJSON(json)).not.toThrow();
     expect(other.getAll()).toHaveLength(1);
+  });
+});
+
+describe("createDrawingStore — completed drawing persistence", () => {
+  const storageKey = "gcs.drawing-store.v1";
+
+  afterEach(() => window.localStorage.removeItem(storageKey));
+
+  it("restores finished routes and measurements when the map store is recreated", () => {
+    const store = createDrawingStore(undefined, { persist: true });
+    store.add("route", [[40.9, 28.8], [40.95, 28.85]], { name: "Persistent route" });
+    store.add("measurement", [[40.9, 28.8], [40.91, 28.82]], { kind: "LINEAR" });
+
+    const remounted = createDrawingStore(undefined, { persist: true });
+
+    expect(remounted.getByType("route")).toHaveLength(1);
+    expect(remounted.getByType("measurement")).toHaveLength(1);
+    expect(remounted.getByType("route")[0].properties.name).toBe("Persistent route");
+  });
+
+  it("ignores corrupt persisted data and keeps drawing usable", () => {
+    window.localStorage.setItem(storageKey, "{broken");
+
+    const store = createDrawingStore(undefined, { persist: true });
+
+    expect(store.getAll()).toEqual([]);
+    expect(() => store.add("marker", [40, 29])).not.toThrow();
   });
 });

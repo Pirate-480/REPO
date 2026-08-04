@@ -1,5 +1,28 @@
-import { describe, expect, it, vi } from "vitest";
-import { createTerrainSampler, TERRAIN_SAMPLE_STATUS } from "./terrainSampling.js";
+import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
+import { createTerrainSampler, createHeightLockGroup, RELOCK_INTERVAL_MS, TERRAIN_SAMPLE_STATUS } from "./terrainSampling.js";
+
+// A minimal stand-in for Cesium's Event class — addEventListener/
+// removeEventListener plus a test-only fire() to simulate camera.moveStart/
+// camera.moveEnd without a real Cesium viewer.
+function createFakeCameraEvent() {
+  const listeners = new Set();
+  return {
+    addEventListener: fn => listeners.add(fn),
+    removeEventListener: fn => listeners.delete(fn),
+    fire: () => listeners.forEach(fn => fn()),
+  };
+}
+
+function createFakeViewer(getHeight) {
+  return {
+    camera: { moveStart: createFakeCameraEvent(), moveEnd: createFakeCameraEvent() },
+    scene: { globe: { getHeight } },
+  };
+}
+
+function fakeEntity() {
+  return { position: null, point: {}, label: undefined };
+}
 
 describe("createTerrainSampler", () => {
   it("does not report ellipsoid fallback as real elevation", async () => {
@@ -38,6 +61,37 @@ describe("createTerrainSampler", () => {
     positions[0].height = 5;
     resolveSample(positions);
     expect(await first).toEqual(await second);
+  });
+
+  it("evicts old coordinate samples and rejects excess concurrent work", async () => {
+    const sample = vi.fn(async (_provider, _level, positions) => {
+      positions[0].height = 10;
+      return positions;
+    });
+    const sampler = createTerrainSampler(
+      { isRealTerrain: true },
+      { sample, maxCacheEntries: 2 },
+    );
+    await sampler.sample([1, 1]);
+    await sampler.sample([2, 2]);
+    await sampler.sample([3, 3]);
+    expect(sampler.cacheSize()).toBe(2);
+
+    let resolveSample;
+    const slowSample = vi.fn(() => new Promise(resolve => { resolveSample = resolve; }));
+    const constrained = createTerrainSampler(
+      { isRealTerrain: true },
+      { sample: slowSample, maxInFlight: 1 },
+    );
+    const first = constrained.sample([4, 4]);
+    await expect(constrained.sample([5, 5])).resolves.toMatchObject({
+      status: TERRAIN_SAMPLE_STATUS.ERROR,
+      reason: "TERRAIN_SAMPLE_BACKPRESSURE",
+    });
+    const positions = slowSample.mock.calls[0][2];
+    positions[0].height = 10;
+    resolveSample(positions);
+    await first;
   });
 
   it("skips a fresh sample when the cursor moves within the same retained tile", async () => {
@@ -125,5 +179,85 @@ describe("createTerrainSampler", () => {
     expect(result.sampleLevel).toBe(5);
     expect(result.ellipsoidHeightMeters).toBe(42);
     expect(sample).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("createHeightLockGroup", () => {
+  beforeEach(() => vi.useFakeTimers());
+  afterEach(() => vi.useRealTimers());
+
+  it("relocks every tracked point once on moveEnd", () => {
+    const getHeight = vi.fn(() => 100);
+    const viewer = createFakeViewer(getHeight);
+    const group = createHeightLockGroup(viewer);
+    const a = fakeEntity();
+    const b = fakeEntity();
+    group.track(a, [40, 29]);
+    group.track(b, [41, 30]);
+
+    viewer.camera.moveEnd.fire();
+
+    expect(getHeight).toHaveBeenCalledTimes(2);
+    expect(a.position).not.toBeNull();
+    expect(b.position).not.toBeNull();
+  });
+
+  it("keeps relocking on an interval while the camera is actively moving (moveStart before moveEnd)", () => {
+    const getHeight = vi.fn(() => 100);
+    const viewer = createFakeViewer(getHeight);
+    const group = createHeightLockGroup(viewer);
+    group.track(fakeEntity(), [40, 29]);
+
+    viewer.camera.moveStart.fire();
+    vi.advanceTimersByTime(RELOCK_INTERVAL_MS * 3);
+
+    // At least 3 interval ticks' worth, without moveEnd ever firing.
+    expect(getHeight.mock.calls.length).toBeGreaterThanOrEqual(3);
+  });
+
+  it("stops the interval once moveEnd fires", () => {
+    const getHeight = vi.fn(() => 100);
+    const viewer = createFakeViewer(getHeight);
+    const group = createHeightLockGroup(viewer);
+    group.track(fakeEntity(), [40, 29]);
+
+    viewer.camera.moveStart.fire();
+    vi.advanceTimersByTime(RELOCK_INTERVAL_MS);
+    viewer.camera.moveEnd.fire();
+    const callsAtMoveEnd = getHeight.mock.calls.length;
+    vi.advanceTimersByTime(RELOCK_INTERVAL_MS * 5);
+
+    expect(getHeight.mock.calls.length).toBe(callsAtMoveEnd);
+  });
+
+  it("dispose() removes listeners and clears any pending interval", () => {
+    const getHeight = vi.fn(() => 100);
+    const viewer = createFakeViewer(getHeight);
+    const group = createHeightLockGroup(viewer);
+    group.track(fakeEntity(), [40, 29]);
+
+    viewer.camera.moveStart.fire();
+    vi.advanceTimersByTime(RELOCK_INTERVAL_MS);
+    const callsBeforeDispose = getHeight.mock.calls.length;
+    group.dispose();
+
+    vi.advanceTimersByTime(RELOCK_INTERVAL_MS * 5);
+    viewer.camera.moveEnd.fire();
+
+    expect(getHeight.mock.calls.length).toBe(callsBeforeDispose);
+  });
+
+  it("never relocks the point currently being dragged (callers simply don't track it)", () => {
+    // Documents the contract DrawingEditHandlesLayer.jsx relies on: track()
+    // is only ever called for handles NOT under an active drag, so a relock
+    // firing mid-drag can't yank the dragged point away from the cursor.
+    const getHeight = vi.fn(() => 100);
+    const viewer = createFakeViewer(getHeight);
+    createHeightLockGroup(viewer);
+    const dragged = fakeEntity();
+    // dragged is intentionally never tracked.
+    viewer.camera.moveEnd.fire();
+    expect(getHeight).not.toHaveBeenCalled();
+    expect(dragged.position).toBeNull();
   });
 });

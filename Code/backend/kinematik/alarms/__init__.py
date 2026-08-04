@@ -16,6 +16,7 @@ from .config import (
     CONNECTION_LOST_TIMEOUT_S,
     DEFAULT_MAX_ALTITUDE_M,
     DEFAULT_MAX_SPEED_MPS,
+    SEPARATION_MIN_M,
 )
 from .manager import AlarmManager
 from .models import Alarm, AlarmCode, AlarmSeverity
@@ -36,4 +37,5 @@ __all__ = [
     "CONNECTION_LOST_TIMEOUT_S",
     "DEFAULT_MAX_ALTITUDE_M",
     "DEFAULT_MAX_SPEED_MPS",
+    "SEPARATION_MIN_M",
 ]

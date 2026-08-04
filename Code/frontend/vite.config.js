@@ -2,6 +2,7 @@ import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vite'
 import react from '@vitejs/plugin-react'
 import { viteStaticCopy } from 'vite-plugin-static-copy'
+import { frontendTerminalLogger } from './plugins/frontendTerminalLogger.js'
 
 // Code/proxy (sibling of this project, NOT under src/) is the self-contained
 // backend<->frontend bridge module — REST mission-planning client, MAVLink
@@ -22,8 +23,19 @@ const cesiumSourceDepth = cesiumSource.split('/').length
 
 // https://vite.dev/config/
 export default defineConfig({
+  build: {
+    // Gzip-size reporting compresses every emitted chunk in memory after the
+    // real build is already complete. CI/deploy performs compression itself,
+    // so skip that duplicate peak allocation in local and CI builds.
+    reportCompressedSize: false,
+    // Vite's built-in public copier is a synchronous, one-file-at-a-time
+    // recursion. The offline map contains thousands of small files, so the
+    // build script performs an equivalent bounded concurrent copy afterward.
+    copyPublicDir: false,
+  },
   plugins: [
     react(),
+    frontendTerminalLogger(),
     viteStaticCopy({
       targets: [
         { src: `${cesiumSource}/Assets`, dest: 'cesium', rename: { stripBase: cesiumSourceDepth } },
@@ -40,6 +52,19 @@ export default defineConfig({
     },
   },
   server: {
+    // Mirror application diagnostics into the Vite terminal while preserving
+    // their original browser-console output. Vite installs this bridge only
+    // for the development server; preview and production builds are unchanged.
+    forwardConsole: {
+      unhandledErrors: true,
+      logLevels: [],
+    },
+    // Offline map mirrors are immutable during normal UI development. Watching
+    // their thousands of tiles consumed thousands of Windows handles and more
+    // than a gigabyte of private memory without providing useful HMR.
+    watch: {
+      ignored: ['**/public/assets/**'],
+    },
     fs: {
       // Vite's dev-server file serving otherwise refuses paths outside this
       // project root (searchForWorkspaceRoot's default only reaches as far

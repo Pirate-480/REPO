@@ -33,10 +33,22 @@ class ZoneMaskManager:
         self._node_ref = np.zeros(graph.n_nodes, np.int32)
         self._edge_ref = np.zeros(graph.n_edges, np.int32)
         self._zones: dict[str, tuple[InflatedZone, np.ndarray, np.ndarray]] = {}
-        # edge kaynak dizisi (bir kez hesapla)
-        self._src = np.repeat(
-            np.arange(graph.n_nodes, dtype=np.int64), np.diff(graph.indptr)
-        )
+        # Edge kaynak dizisi — SADECE _edge_mask (yalniz add()'ten cagrilir)
+        # tarafindan okunur. Bir mission'in HIC no-fly zone'u yoksa (yaygin
+        # durum — ozellikle corridor-widening'in NoPathError sonrasi tekrar
+        # tekrar YENI bir ZoneMaskManager kurdugu, genellikle zone'suz "arazi
+        # dar/koridor cok kisitli" hatalarinda) bu O(n_edges) dizinin her
+        # widening adiminda yeniden kurulmasi tamamen bosa giderdi. Lazy:
+        # ilk add() cagrisina kadar hesaplanmaz.
+        self._src_cache: np.ndarray | None = None
+
+    @property
+    def _src(self) -> np.ndarray:
+        if self._src_cache is None:
+            self._src_cache = np.repeat(
+                np.arange(self.graph.n_nodes, dtype=np.int64), np.diff(self.graph.indptr)
+            )
+        return self._src_cache
 
     # ---------- sorgu ----------
 

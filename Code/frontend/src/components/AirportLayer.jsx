@@ -23,10 +23,16 @@ import { loadAirportsForView } from "../engine/airportData.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 import Icon from "./icons/Icon.jsx";
+import { AIRPORT_LAYER_CONFIG } from "../config/index.js";
 
-const LABEL_HEIGHT_THRESHOLD_M = 60000; // camera below this altitude → labels turn on
-const LABEL_HEIGHT_HYSTERESIS_M = 8000; // buffer so hovering right at the boundary doesn't flicker on/off
-const MAX_LABELS = 150; // hard cap regardless of zoom, see header comment
+const LABEL_HEIGHT_THRESHOLD_M = AIRPORT_LAYER_CONFIG.labelHeightThresholdMeters; // camera below this altitude → labels turn on
+const LABEL_HEIGHT_HYSTERESIS_M = AIRPORT_LAYER_CONFIG.labelHeightHysteresisMeters; // buffer so hovering right at the boundary doesn't flicker on/off
+const MAX_LABELS = AIRPORT_LAYER_CONFIG.maxLabels; // hard cap regardless of zoom, see header comment
+// Structural array config (camera-height-tiered marker budget) — left as a
+// local constant rather than moved into config/index.js: its shape (an
+// ordered array of {maxHeight, types, limit} tuples) doesn't fit the
+// flat-value convention the rest of this file's centralized constants use,
+// and it isn't duplicated anywhere else.
 const AIRPORT_RENDER_BUDGETS = [
   { maxHeight: 250000, types: new Set(["large_airport", "medium_airport", "small_airport", "heliport"]), limit: 1800 },
   { maxHeight: 1000000, types: new Set(["large_airport", "medium_airport", "small_airport"]), limit: 1200 },
@@ -34,7 +40,7 @@ const AIRPORT_RENDER_BUDGETS = [
   { maxHeight: Infinity, types: new Set(["large_airport"]), limit: 350 },
 ];
 const ICON_SIZE = { large_airport: 22, medium_airport: 18, small_airport: 14, heliport: 18 };
-const HOVER_THROTTLE_MS = 60;
+const HOVER_THROTTLE_MS = AIRPORT_LAYER_CONFIG.hoverThrottleMs;
 const AIRPORT_MARKER_PREFIX = "airport-marker-";
 
 const TYPE_LABELS = {

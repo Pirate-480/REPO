@@ -23,6 +23,21 @@ export function polylineLengthMeters(points) {
   return total;
 }
 
+// Cheap "how big is this boundary" proxy — a bounding-box diagonal in
+// meters. Used to size ground-polygon tessellation adaptively (see
+// engine/drawingLineStyle.js#groundPolygonGranularity) instead of off one
+// fixed constant that's either too coarse for a small zone (visible gap
+// against its own border line) or wastefully fine for a huge one.
+export function boundaryDiagonalMeters(boundary) {
+  if (!Array.isArray(boundary) || boundary.length < 2) return 0;
+  const lats = boundary.map(p => p[0]);
+  const lngs = boundary.map(p => p[1]);
+  return haversineMeters(
+    [Math.min(...lats), Math.min(...lngs)],
+    [Math.max(...lats), Math.max(...lngs)],
+  );
+}
+
 // Çokgen alanı (m²) — enlem/boylamı yerel bir düzleme (metre) izdüşürüp shoelace
 // formülüyle hesaplar. Bölgesel ölçekte (birkaç km) yeterli hassasiyette.
 export function polygonAreaM2(points) {
@@ -90,6 +105,141 @@ function segmentIntersection(startA, endA, startB, endB) {
     u: clampedU,
     point: [ay + ry * clampedT, ax + rx * clampedT],
   };
+}
+
+// Spherical (great-circle) interpolation between two [lat,lng] points
+// (degrees) at fraction f in [0,1]. Treats Earth as a sphere — the true
+// rendered edge is a WGS84-ellipsoid geodesic (see drawingLineStyle.js's
+// GROUND_DRAWING_ARC_TYPE), but sphere- vs ellipsoid-geodesic disagree by at
+// most a few hundred meters even at continental scale, which is far below
+// what matters for a drawn zone boundary.
+function geodesicPoint(a, b, f) {
+  const latA = toRad(a[0]), lngA = toRad(a[1]);
+  const latB = toRad(b[0]), lngB = toRad(b[1]);
+  const ax = Math.cos(latA) * Math.cos(lngA), ay = Math.cos(latA) * Math.sin(lngA), az = Math.sin(latA);
+  const bx = Math.cos(latB) * Math.cos(lngB), by = Math.cos(latB) * Math.sin(lngB), bz = Math.sin(latB);
+  const dot = Math.max(-1, Math.min(1, ax * bx + ay * by + az * bz));
+  const theta = Math.acos(dot);
+  if (theta < 1e-12) return [a[0], a[1]];
+  const sinTheta = Math.sin(theta);
+  const weightA = Math.sin((1 - f) * theta) / sinTheta;
+  const weightB = Math.sin(f * theta) / sinTheta;
+  const x = ax * weightA + bx * weightB, y = ay * weightA + by * weightB, z = az * weightA + bz * weightB;
+  return [Math.atan2(z, Math.sqrt(x * x + y * y)) * 180 / Math.PI, Math.atan2(y, x) * 180 / Math.PI];
+}
+
+// Cesium's polygon tessellation (PolygonGeometry, angular/radian-granularity)
+// and its ground-polyline tessellation (GroundPolylineGeometry, surface-
+// distance/metre-granularity — see groundPolylineGranularityMeters' own
+// comment) are two DIFFERENT algorithms. Even handed the exact same nominal
+// granularity value, they are not guaranteed to place their subdivision
+// points at the same spots along an edge — invisible at ordinary zoom, but
+// at extreme close zoom (individual buildings, sub-metre screen scale) that
+// divergence shows up as the fill's facet edges not quite lining up with the
+// border's. This sidesteps the problem entirely rather than trying to keep
+// two separate algorithms in sync: subdivide the boundary ourselves, once,
+// per edge, and hand BOTH the polygon hierarchy and the polyline positions
+// the exact same dense point list. There is no Cesium-internal subdivision
+// left to disagree, because there's nothing left for Cesium to subdivide.
+//
+// Segment length is a FIXED target (not scaled to the whole shape's size,
+// unlike boundaryDiagonalMeters-based sizing) applied per EDGE — the whole
+// point is that the same physical edge, whether walked as part of one face
+// or as part of the whole boundary, always gets subdivided identically.
+// MAX_SEGMENTS_PER_EDGE bounds a single edge's cost for a theater-scale
+// zone; MIN_SEGMENTS_PER_EDGE avoids pointlessly subdividing an edge
+// already shorter than the target.
+const DENSE_TARGET_SEGMENT_METERS = 4;
+const DENSE_MIN_SEGMENTS_PER_EDGE = 1;
+const DENSE_MAX_SEGMENTS_PER_EDGE = 250;
+
+export function boundaryGeodesicSubdivided(boundary) {
+  if (!Array.isArray(boundary) || boundary.length < 2) return Array.isArray(boundary) ? boundary : [];
+  const points = [boundary[0]];
+  for (let i = 0; i < boundary.length; i++) {
+    const start = boundary[i];
+    const end = boundary[(i + 1) % boundary.length];
+    const edgeMeters = haversineMeters(start, end);
+    const segments = Math.min(
+      DENSE_MAX_SEGMENTS_PER_EDGE,
+      Math.max(DENSE_MIN_SEGMENTS_PER_EDGE, Math.ceil(edgeMeters / DENSE_TARGET_SEGMENT_METERS)),
+    );
+    for (let s = 1; s <= segments; s++) {
+      points.push(s === segments ? end : geodesicPoint(start, end, s / segments));
+    }
+  }
+  points.pop(); // last pushed point is boundary[0] again (the wraparound edge's end) — stays an OPEN ring, matching this codebase's boundary convention
+  return points;
+}
+
+function boundsOverlap(aStart, aEnd, bStart, bEnd) {
+  const aMinLat = Math.min(aStart[0], aEnd[0]), aMaxLat = Math.max(aStart[0], aEnd[0]);
+  const aMinLng = Math.min(aStart[1], aEnd[1]), aMaxLng = Math.max(aStart[1], aEnd[1]);
+  const bMinLat = Math.min(bStart[0], bEnd[0]), bMaxLat = Math.max(bStart[0], bEnd[0]);
+  const bMinLng = Math.min(bStart[1], bEnd[1]), bMaxLng = Math.max(bStart[1], bEnd[1]);
+  return aMinLat <= bMaxLat + BOUNDARY_EPSILON && aMaxLat >= bMinLat - BOUNDARY_EPSILON &&
+    aMinLng <= bMaxLng + BOUNDARY_EPSILON && aMaxLng >= bMinLng - BOUNDARY_EPSILON;
+}
+
+// Cesium's own GroundPolylineGeometry (what clampToGround actually builds
+// for every border/underlay/hit-line in this app) subdivides a GEODESIC
+// polyline edge using its own granularity — 9999m (~10km) by default when
+// the caller doesn't set one, which none of this app's polylines do — via a
+// real EllipsoidGeodesic, i.e. the true WGS84 curve, not a flat lat/lng
+// chord. To land on (not just near) that same rendered curve, this needs to
+// subdivide at least that finely; a fixed step count that's fine for a small
+// zone but coarser than ~10km per step on an 800km zone edge (ZONE-27-sized)
+// is exactly what left a tens-of-metres-visible gap between the computed
+// crossing and the actual rendered lines at close zoom.
+const GEODESIC_TARGET_STEP_METERS = 5000;
+const GEODESIC_MIN_STEPS = 8;
+const GEODESIC_MAX_STEPS = 400;
+
+// Two independent geodesicSegmentIntersection() calls that rediscover the
+// SAME true crossing — e.g. once when a boundary is first split (see
+// boundaryWithIntersectionPoints below), then again by filledPolygonFaces
+// re-detecting it from a different, already-split edge pairing — land a few
+// metres apart, not bit-for-bit identical (each subdivides its own edge
+// independently; see geodesicSegmentIntersection's own comment). Every place
+// that needs to recognize "this is the same crossing as that other point"
+// shares this one tolerance so they never disagree with each other about it.
+const CROSSING_DEDUP_METERS = 25;
+
+function geodesicStepCount(a, b) {
+  const steps = Math.ceil(haversineMeters(a, b) / GEODESIC_TARGET_STEP_METERS);
+  return Math.min(GEODESIC_MAX_STEPS, Math.max(GEODESIC_MIN_STEPS, steps));
+}
+
+// segmentIntersection() above treats every edge as a straight chord in raw
+// lat/lng space — a fine approximation for a small zone, but measurably
+// wrong for one spanning hundreds of km (this app's theater-scale zones
+// genuinely get that big): the edge Cesium actually renders is a geodesic
+// curve, not that chord, so the reported crossing can land tens of km from
+// where the lines visibly cross on screen. Every caller that needs the
+// crossing's real location (not just whether one exists) should use this
+// instead: it subdivides each edge into short geodesic steps first — steps
+// short enough (see geodesicStepCount) that each one's own chord-vs-arc
+// error is a couple of metres — and only then runs the flat test, on those
+// short steps rather than the full edge. A cheap bounding-box reject keeps
+// the common (non-crossing) case cheap.
+function geodesicSegmentIntersection(startA, endA, startB, endB) {
+  if (!boundsOverlap(startA, endA, startB, endB)) return null;
+  const stepCountA = geodesicStepCount(startA, endA);
+  const stepCountB = geodesicStepCount(startB, endB);
+  const stepsA = Array.from({ length: stepCountA + 1 }, (_, i) => geodesicPoint(startA, endA, i / stepCountA));
+  const stepsB = Array.from({ length: stepCountB + 1 }, (_, i) => geodesicPoint(startB, endB, i / stepCountB));
+  for (let i = 0; i < stepsA.length - 1; i++) {
+    for (let j = 0; j < stepsB.length - 1; j++) {
+      const hit = segmentIntersection(stepsA[i], stepsA[i + 1], stepsB[j], stepsB[j + 1]);
+      if (!hit) continue;
+      return {
+        t: (i + hit.t) / stepCountA,
+        u: (j + hit.u) / stepCountB,
+        point: hit.point,
+      };
+    }
+  }
+  return null;
 }
 
 function signedPlanarArea(points) {
@@ -162,13 +312,26 @@ export function filledPolygonFaces(points) {
     for (let second = first + 1; second < edgeCount; second++) {
       const adjacent = second === first + 1 || (first === 0 && second === edgeCount - 1);
       if (adjacent) continue;
-      const hit = segmentIntersection(
+      const hit = geodesicSegmentIntersection(
         boundary[first], boundary[(first + 1) % edgeCount],
         boundary[second], boundary[(second + 1) % edgeCount]
       );
       if (!hit) continue;
-      splits[first].push({ t: hit.t, point: hit.point });
-      splits[second].push({ t: hit.u, point: hit.point });
+      // If this crossing is already an explicit vertex somewhere in the
+      // boundary — most commonly because boundaryWithIntersectionPoints()
+      // already spliced it in for this very crossing, on a DIFFERENT
+      // (longer, pre-split) edge pairing than the one just re-detected it
+      // here — snap onto that exact vertex rather than trusting this
+      // independently-recomputed point. Without this, the face graph below
+      // (which merges vertices via pointKey's sub-millimetre-exact hash)
+      // would build a second, almost-but-not-quite-coincident vertex right
+      // next to the real one, and the fill's lobe corner would sit a few
+      // metres off from the border's own kink at that same crossing —
+      // invisible until zoomed in close enough to see it.
+      const known = boundary.find(vertex => haversineMeters(vertex, hit.point) < CROSSING_DEDUP_METERS);
+      const point = known ?? hit.point;
+      splits[first].push({ t: hit.t, point });
+      splits[second].push({ t: hit.u, point });
     }
   }
 
@@ -261,8 +424,145 @@ export function filledPolygonFaces(points) {
   return faces;
 }
 
+// filledPolygonFaces() above treats a self-crossing edge as splitting there
+// for fill/area purposes WITHOUT touching the input array — a crossing only
+// ever exists inside its internal graph, never as a real vertex the operator
+// can select or drag. This is the explicit, persisted counterpart: walks the
+// boundary in its own original winding order and splices each crossing in
+// as ONE real point, right where it falls on an edge. Called both when a
+// self-intersecting zone/area is FINISHED (ZoneDrawLayer.jsx/MeasureLayer.jsx
+// finish()) and after every vertex drag that can introduce a brand new
+// crossing (DrawingEditHandlesLayer.jsx's drag-end) — every downstream
+// consumer (faces, area, centroid, labels, edit handles) reads the boundary
+// AFTER this runs, so they all agree on the crossing as an ordinary corner
+// with no separate "adjust for intersections" step needed anywhere else.
+// A single pass tests every ORIGINAL edge pair against its full extent, so
+// it already finds every crossing the CURRENT boundary contains — splicing a
+// point onto an edge at a spot already on that edge's own straight/geodesic
+// path doesn't change the path's shape at all (A split into A-X and X-B
+// traces the exact same line A-B did), so it can't manufacture a crossing
+// that wasn't already there. One pass is therefore provably enough for any
+// STATIC boundary. boundaryWithIntersectionPoints below still loops this to
+// an explicit fixed point rather than relying on that argument alone —
+// cheap insurance against any numerical-precision edge case, and it turns
+// "should be idempotent" into a structural guarantee instead of a hopeful
+// one: calling it again on an already-normalized boundary costs one more
+// full scan that's immediately confirmed to find nothing new.
+function singleIntersectionPass(boundary) {
+  const edgeCount = boundary.length;
+  if (edgeCount < 3) return boundary;
+
+  // A crossing that's already a real vertex somewhere in the ring (either an
+  // original corner, or one this same function spliced in on a PRIOR call)
+  // must be recognized and skipped wherever it's rediscovered — not just
+  // when it lands on the endpoint of the two edges currently being compared.
+  // Once a crossing is split onto one edge, that edge's own endpoint now
+  // sits exactly on the OTHER, still-unsplit edge; re-scanning finds that as
+  // a "new" t-in-the-interior hit on the other edge unless checked against
+  // every vertex up front — which is exactly what made an earlier version of
+  // this function non-idempotent (a second call kept re-adding the same
+  // point). This also doubles as the "did this drag introduce a genuinely
+  // NEW crossing" check DrawingEditHandlesLayer.jsx's drag-end relies on.
+  //
+  // The match itself has to be metres-based, not the raw-degree
+  // BOUNDARY_EPSILON used for exact-input dedup elsewhere: geodesicSegment-
+  // Intersection reconstructs a crossing from whichever pair of short
+  // subdivision steps happens to straddle it (see its own comment), so two
+  // separate calls that rediscover the SAME true crossing from different
+  // edge pairings can land a few metres apart from each other, not
+  // sub-millimetre apart — a degree-tight check treated those as two
+  // different points and kept re-adding them without ever converging.
+  const isSameCrossing = (a, b) => haversineMeters(a, b) < CROSSING_DEDUP_METERS;
+  const isExistingVertex = (point) => boundary.some(vertex => isSameCrossing(vertex, point));
+
+  const splitsByEdge = Array.from({ length: edgeCount }, () => []);
+  const scheduled = [];
+  for (let first = 0; first < edgeCount; first++) {
+    for (let second = first + 1; second < edgeCount; second++) {
+      const adjacent = second === first + 1 || (first === 0 && second === edgeCount - 1);
+      if (adjacent) continue;
+      const hit = geodesicSegmentIntersection(
+        boundary[first], boundary[(first + 1) % edgeCount],
+        boundary[second], boundary[(second + 1) % edgeCount],
+      );
+      if (!hit) continue;
+      if (isExistingVertex(hit.point) || scheduled.some(point => isSameCrossing(point, hit.point))) continue;
+      // One crossing is one point in space — splice it into exactly ONE of
+      // the two edges, never both. The other edge is a straight line that
+      // already passes through that exact location, so it renders
+      // identically either way; giving it its own copy of the same vertex
+      // would leave two coincident-but-independent points that fall out of
+      // sync the instant either one gets dragged. Prefer the lower-indexed
+      // edge (first); fall back to the other only when the crossing lands on
+      // (or within epsilon of) edge `first`'s own endpoint, i.e. it has
+      // nothing to split there.
+      if (hit.t > BOUNDARY_EPSILON && hit.t < 1 - BOUNDARY_EPSILON) {
+        splitsByEdge[first].push({ t: hit.t, point: hit.point });
+      } else if (hit.u > BOUNDARY_EPSILON && hit.u < 1 - BOUNDARY_EPSILON) {
+        splitsByEdge[second].push({ t: hit.u, point: hit.point });
+      } else {
+        continue;
+      }
+      scheduled.push(hit.point);
+    }
+  }
+
+  const result = [];
+  for (let index = 0; index < edgeCount; index++) {
+    result.push(boundary[index]);
+    const edgeSplits = splitsByEdge[index].sort((a, b) => a.t - b.t);
+    for (const split of edgeSplits) {
+      const previous = result[result.length - 1];
+      if (!isSameCrossing(previous, split.point)) result.push(split.point);
+    }
+  }
+  return result;
+}
+
+// Generous — real input converges in a single extra confirmation pass (see
+// singleIntersectionPass's own comment for why); this just bounds the loop
+// so a pathological or corrupted boundary can never spin forever instead of
+// returning its best-effort result.
+const MAX_NORMALIZATION_PASSES = 10;
+
+export function boundaryWithIntersectionPoints(points) {
+  let boundary = normalizeBoundary(points);
+  for (let pass = 0; pass < MAX_NORMALIZATION_PASSES; pass++) {
+    const next = singleIntersectionPass(boundary);
+    if (next.length === boundary.length) return next;
+    boundary = next;
+  }
+  return boundary;
+}
+
 export function isFillableBoundary(points) {
   return filledPolygonFaces(points).length > 0;
+}
+
+// A route/LINEAR measurement needs at least 2 geometrically DISTINCT points,
+// not just a length >= 2 — unlike zones/AREA measurements (guarded by
+// isFillableBoundary above), nothing previously stopped a fast double-click
+// that barely moves the cursor from saving (and rendering) a zero-length
+// clampToGround polyline. A degenerate ground-clamped line like that is the
+// same class of crash the polygon guards above exist for (see
+// ZoneDrawLayer.jsx's hasValidRing comment on CLAMP_TO_GROUND + a NaN
+// cartesian): Cesium tessellates GroundPolylinePrimitive geometry on a worker
+// thread, and a zero-length segment's degenerate normal/cross-product makes
+// that tessellation fail — silently, and only for THIS entity, which is why
+// it looked like "the shape vanishes but everything else on the map (and the
+// sidebar's own record of it) is fine".
+export function isValidLine(points) {
+  if (!Array.isArray(points)) return false;
+  let distinctCount = 0;
+  let previous = null;
+  for (const point of points) {
+    if (!finiteBoundaryPoint(point)) return false;
+    if (!previous || !pointsMatch(previous, point, BOUNDARY_EPSILON)) {
+      distinctCount += 1;
+      previous = point;
+    }
+  }
+  return distinctCount >= 2;
 }
 
 export function filledPolygonAreaM2(points) {

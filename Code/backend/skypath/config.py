@@ -69,15 +69,12 @@ class PlannerConfig:
     # (bir kademe daha — 25km tabani 60km'den dar basladigi icin).
     corridor_half_width_m: float = 25_000.0
     corridor_max_expansions: int = 3   # W, 2W, 4W, 8W
-    # 2 GB -> 8 GB (2026-07-21): kullanici raporu — aktif ucan bir gorevin
-    # yakinina yeni hedef gonderildiginde bu koridorun tile'lari, aradaki
-    # ILGISIZ (uzak bolgeli) planlama trafigi tarafindan 2 GB'lik LRU'dan
-    # tasinip atilabiliyordu; sonraki "yakin" istek boylece sicak degil,
-    # soguk basliyordu. Makine 32 GB RAM'e sahip; 8 GB cok daha fazla
-    # kosut/art arda koridorun ayni anda sicak kalmasina izin verir,
-    # herhangi bir mimari degisiklik gerektirmez (bkz. tileprovider.py#
-    # SQLiteTileProvider._cache, salt-LRU, "pin" mantigi yok).
-    tile_cache_budget_bytes: int = 8 * 1024**3
+    # Butceler worker BASINADIR. Iki worker'daki eski 8 GiB tile + 1 GiB
+    # graph tavani, terrain ve aktif sorgular sayilmadan 18 GiB'a izin
+    # veriyordu. Bu tavanlar sicak tekrar kullanimi korurken toplam resident
+    # bellegi tahmin edilebilir tutar.
+    tile_cache_budget_bytes: int = 512 * 1024**2
+    graph_cache_budget_bytes: int = 256 * 1024**2
 
     # --- projeksiyon ---
     metric_crs: str = TURKEY_LCC

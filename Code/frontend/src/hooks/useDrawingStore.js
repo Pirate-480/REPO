@@ -9,7 +9,7 @@ import { createDrawingStore } from "../store/drawingStore.js";
 
 export function useDrawingStore(initial) {
   const storeRef = useRef(null);
-  if (!storeRef.current) storeRef.current = createDrawingStore(initial);
+  if (!storeRef.current) storeRef.current = createDrawingStore(initial, { persist: true });
   const store = storeRef.current;
 
   const drawingsRef = useRef(store.getAll());
@@ -34,9 +34,14 @@ export function useDrawingStore(initial) {
     history,
     add: store.add,
     update: store.update,
+    updateMany: store.updateMany,
     remove: store.remove,
+    removeMany: store.removeMany,
+    clear: store.clear,
     toJSON: store.toJSON,
     validateJSON: store.validateJSON,
     loadJSON: store.loadJSON,
+    replaceFromAuthority: store.replaceFromAuthority,
+    subscribe: store.subscribe,
   }), [drawings, history, store]);
 }

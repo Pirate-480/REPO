@@ -12,6 +12,7 @@ import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { worldToWindowPx, aircraftDisplayHeight, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
+import { AIRCRAFT_LAYER_CONFIG, SWARM_COLOR_CACHE_MAX } from "../config/index.js";
 
 // İz her tick'te (33ms) değil, uçak başına ~200ms'de bir güncellenir — bir iz
 // çizgisinin göze çarpır şekilde her karede değişmesi gerekmiyor. YAYILMIŞ:
@@ -20,22 +21,22 @@ import { groupByScreenGrid } from "../engine/clustering.js";
 // her uçak `frame % N === ac.id % N` olduğunda KENDİ sırası geldiğinde
 // güncellenir — aynı toplam iş 6 kareye eşit dağılır, tek bir karede yük
 // zirvesi (spike) oluşmaz.
-const TRAIL_UPDATE_EVERY_N_TICKS = 6;
-const GUIDANCE_UPDATE_EVERY_N_TICKS = 3;
+const TRAIL_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.trailUpdateEveryNTicks;
+const GUIDANCE_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.guidanceUpdateEveryNTicks;
 
 // Ekran-uzayı kümeleme — uzaklaşınca/yoğun bölgelerde çakışan billboard'ları
 // TEK bir uçak ikonu + üzerinde sayı rozetiyle değiştirir (metin etiketi
 // DEĞİL — "12 adet HA" yazısı yerine ikonun üzerine bindirilmiş "12" rozeti).
 // Throttle edilir (~6/sn @33ms tick) — worldToWindowPx her uçak için matris
 // dönüşümü gerektirir, her karede koşulsuz çağırmak gereksiz maliyet olurdu.
-const CLUSTER_UPDATE_EVERY_N_TICKS = 5;
+const CLUSTER_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.clusterUpdateEveryNTicks;
 // Hücre boyutu billboard genişliğine (34px) yakın tutulur — daha büyük bir
 // hücre, ikonlar ekranda birbirine henüz DEĞMEDEN kümelemeyi tetikliyordu
 // ("kümeleme çok erken oluyor" şikayeti). CLUSTER_MIN_COUNT de 3'ten 4'e
 // çıkarıldı — 3 uçaklık küçük gruplar artık kümeye düşmeden kendi
 // ikonlarıyla görünür kalır, kümeleme sadece gerçekten kalabalık noktalarda devreye girer.
-const CLUSTER_CELL_PX = 34;
-const CLUSTER_MIN_COUNT = 4; // 1-3'lük gruplar normal billboard olarak kalır
+const CLUSTER_CELL_PX = AIRCRAFT_LAYER_CONFIG.clusterCellPx;
+const CLUSTER_MIN_COUNT = AIRCRAFT_LAYER_CONFIG.clusterMinCount; // 1-3'lük gruplar normal billboard olarak kalır
 // Zaten kümeli bir uçak, ızgara hücre sınırında bir-iki komşusunu geçici
 // kaybetse bile kümede KALIR (CLUSTER_MIN_COUNT'a değil bu daha düşük eşiğe
 // bakılır) — Schmitt-trigger (giriş/çıkış eşiği farklı) deseni: tek bir sabit
@@ -65,7 +66,9 @@ const displayHeight = (aircraft, viewer) => aircraftDisplayHeight(aircraft, view
 // mutasyona uğratılmaz, bu yüzden paylaşım güvenli.
 // swarmId sayacı oturum boyunca hep artar (bkz. swarmColors.js'teki AYNI
 // gerekçe) — sınırsız büyümeyi önlemek için aynı FIFO üst sınır burada da uygulanır.
-const SWARM_COLOR_OBJ_CACHE_MAX = 500;
+// Shared verbatim with FleetTrailLayer.jsx's identical cache-size constant —
+// see config/index.js's SWARM_COLOR_CACHE_MAX comment.
+const SWARM_COLOR_OBJ_CACHE_MAX = SWARM_COLOR_CACHE_MAX;
 const swarmColorObjCache = new Map();
 function swarmColorObj(swarmId) {
   let color = swarmColorObjCache.get(swarmId);
@@ -244,6 +247,24 @@ export default function AircraftLayer({
   const showClustersRef = useRef(showClusters); showClustersRef.current = showClusters;
   const trailScratchPoolRef = useRef(new Map());
   const guidanceScratchPoolRef = useRef(new Map());
+  // aircraftId -> last successfully-sampled guidance-line target height
+  // (meters). groundRenderHeightMeters (engine/cesiumInteraction.js) returns
+  // null whenever the terrain tile under the target hasn't finished loading
+  // yet at THIS sampling tick (documented on that function itself) — falling
+  // back to a hard 0 in that case snaps the line's endpoint to ellipsoid sea
+  // level, which can be meaningfully different from wherever the SAME
+  // coordinate's Target/GCS/Marker/Airport billboard actually renders (those
+  // all use Cesium's own continuously-updating HeightReference.CLAMP_TO_GROUND,
+  // which doesn't have this one-shot-sample gap) — the reported "guidance
+  // line doesn't reach the target, only when zoomed in" symptom. Falling
+  // back to the last REAL sample for this aircraft instead of a hard 0 keeps
+  // the line at approximately the right height through a brief tile-loading
+  // gap instead of visibly snapping to sea level.
+  const guidanceTargetHeightByIdRef = useRef(new Map());
+  // Uçak billboard/polyline'larının YAŞADIĞI kalıcı koleksiyonlar — artık
+  // SADECE viewer değişince kurulur/yıkılır (bkz. aşağıdaki kurulum effect'i).
+  const billboardsCollectionRef = useRef(null);
+  const polylinesCollectionRef = useRef(null);
 
   useEffect(() => {
     polylineByIdRef.current.forEach(line => { line.show = showTrails; });
@@ -263,7 +284,20 @@ export default function AircraftLayer({
     billboardByIdRef.current.forEach(billboard => { billboard.show = true; });
   }, [showClusters]);
 
-  // ── Billboard/polyline kurulumu — SADECE filo değiştiğinde (uçak sayısı/reset) ──
+  // ── Koleksiyon kurulumu — SADECE viewer değişince (bkz. dosya başı roadmap
+  // notu: "AircraftLayer.jsx'in fleetVersion-değişince-TAM-yeniden-kurulum
+  // sorunu"). ESKİDEN bu effect `engine.fleetVersion`'a da bağımlıydı — filo
+  // id KÜMESİ her değiştiğinde (yeni mission dispatch, redirect, stale-
+  // eviction — normal operasyon sırasında sık sık olan şeyler, ÖZELLİKLE
+  // yüzlerce uçaklık bir filoda) TÜM billboard/polyline/guidance koleksiyonu
+  // yıkılıp SIFIRDAN kuruluyordu: N uçaklık bir filoda tek bir uçağın
+  // gelmesi/gitmesi bile geri kalan N-1 uçağın da GPU tarafındaki texture/
+  // buffer'larının atılıp yeniden tahsis edilmesi demekti. 500 uçaklık bir
+  // filoda tekrarlayan mission dispatch'leri boyunca bu döngü, "mid of
+  // missions" bildirilen bellek büyümesinin asıl kaynağıydı — artık bu
+  // koleksiyonlar viewer'ın YAŞAM SÜRESİ boyunca sabit kalıyor, uçak başına
+  // entity'ler aşağıdaki applyFrame içinde TEK TEK/artımlı olarak
+  // ekleniyor/kaldırılıyor (bkz. ensureAircraftEntity/removeAircraftEntity).
   useEffect(() => {
     if (!viewer) return;
 
@@ -275,6 +309,8 @@ export default function AircraftLayer({
     viewer.scene.primitives.add(polylines);
     viewer.scene.primitives.add(clusterBillboards);
     viewer.scene.primitives.add(clusterBadges);
+    billboardsCollectionRef.current = billboards;
+    polylinesCollectionRef.current = polylines;
     clusterBillboardsRef.current = clusterBillboards;
     clusterBadgesRef.current = clusterBadges;
     clusterSlotsRef.current = [];
@@ -286,11 +322,37 @@ export default function AircraftLayer({
     clusterStickyKeyRef.current = new Map();
     trailScratchPoolRef.current = new Map();
     guidanceScratchPoolRef.current = new Map();
+    guidanceTargetHeightByIdRef.current = new Map();
 
-    engine.acRef.current.forEach(ac => {
-      // Geç/eksik telemetri karesi — konumsuz bir uçak için billboard/iz
-      // kurmaya çalışmak Cesium'u (ve dolayısıyla tüm haritayı) çökertir.
-      if (!ac || !ac.currentCoords) return;
+    return () => {
+      safeViewerCleanup(viewer, () => {
+        viewer.scene.primitives.remove(billboards);
+        viewer.scene.primitives.remove(polylines);
+        viewer.scene.primitives.remove(clusterBillboards);
+        viewer.scene.primitives.remove(clusterBadges);
+      });
+      billboardsCollectionRef.current = null;
+      polylinesCollectionRef.current = null;
+      clusterBillboardsRef.current = null;
+      clusterBadgesRef.current = null;
+      clusterSlotsRef.current = [];
+    };
+  }, [viewer]);
+
+  // ── Her tick'te imperatif güncelleme — motora doğrudan abone, throttle YOK ──
+  useEffect(() => {
+    if (!viewer) return;
+    let frame = 0;
+
+    // Tek bir uçak için billboard + iz + rehber çizgisi kurar — eskiden
+    // yukarıdaki kurulum effect'inin TÜM filo için tek seferde yaptığı işin
+    // AYNISI, artık yeni görülen HER uçak için tek tek (bkz. applyFrame'in
+    // başındaki uzlaştırma döngüsü).
+    const ensureAircraftEntity = (ac) => {
+      const billboards = billboardsCollectionRef.current;
+      const polylines = polylinesCollectionRef.current;
+      if (!billboards || !polylines || billboardByIdRef.current.has(ac.id)) return;
+
       const line = polylines.add({
         positions: trailPositions(ac.trail, ac, viewer, trailScratchPoolRef.current, ac.id),
         width: 1.2,
@@ -326,33 +388,65 @@ export default function AircraftLayer({
       billboard.setImage(`aircraft-${key}`, AIRCRAFT_ICON_CANVASES[key]);
       stateKeyByIdRef.current.set(ac.id, key);
       billboardByIdRef.current.set(ac.id, billboard);
-    });
-
-    return () => {
-      safeViewerCleanup(viewer, () => {
-        viewer.scene.primitives.remove(billboards);
-        viewer.scene.primitives.remove(polylines);
-        viewer.scene.primitives.remove(clusterBillboards);
-        viewer.scene.primitives.remove(clusterBadges);
-      });
-      clusterBillboardsRef.current = null;
-      clusterBadgesRef.current = null;
-      clusterSlotsRef.current = [];
     };
-    // engine.fleetVersion: WS motorunda veri asenkron geldiğinden (mount anında
-    // acRef boş olabilir), aircraftCount tek başına yeterli değil — filo BÜYÜKLÜĞÜ
-    // gerçekten değiştiğinde (0→N ilk frame dahil) de yeniden kurulum gerekir.
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [viewer, engine, engine.fleetVersion]);
 
-  // ── Her tick'te imperatif güncelleme — motora doğrudan abone, throttle YOK ──
-  useEffect(() => {
-    if (!viewer) return;
-    let frame = 0;
+    // Filodan düşmüş (redirect edilmiş/stale/mission bitmiş) bir uçağın
+    // entity'lerini kaldırır — koleksiyonun KENDİSİNİ değil, sadece bu TEK
+    // uçağın billboard/polyline/guidance'ını (BillboardCollection.remove/
+    // PolylineCollection.remove tek bir öğeyi serbest bırakır, komşularına
+    // dokunmaz).
+    const removeAircraftEntity = (id) => {
+      const billboards = billboardsCollectionRef.current;
+      const polylines = polylinesCollectionRef.current;
+      const billboard = billboardByIdRef.current.get(id);
+      if (billboard) { if (billboards) billboards.remove(billboard); billboardByIdRef.current.delete(id); }
+      const line = polylineByIdRef.current.get(id);
+      if (line) { if (polylines) polylines.remove(line); polylineByIdRef.current.delete(id); }
+      const guidance = guidanceByIdRef.current.get(id);
+      if (guidance) { if (polylines) polylines.remove(guidance); guidanceByIdRef.current.delete(id); }
+      stateKeyByIdRef.current.delete(id);
+      trailScratchPoolRef.current.delete(id);
+      guidanceScratchPoolRef.current.delete(id);
+      guidanceTargetHeightByIdRef.current.delete(id);
+      // Was missing (bkz. bu oturumun OOM denetimi): clustering.js'in
+      // stickyKeyById'si bu Map'e her kumeleme gecisinde yazar ama hicbir
+      // yerde silmiyordu — bu ucak filodan tamamen ayrilsa bile (redirect/
+      // stale-eviction) burada sonsuza dek bir giris olarak kaliyordu.
+      // MAVLink systemId alani (1-255) tarafindan zaten sinirlandigi icin tek
+      // basina bir OOM nedeni degil, ama gercek bir sizinti — digerleriyle
+      // AYNI temizlik disiplinine tabi olmali.
+      clusterStickyKeyRef.current.delete(id);
+    };
 
-    const applyFrame = () => {
+    // forceCluster: kamera moveEnd'ten tetiklendiğinde true — bkz. applyFrame
+    // altındaki çağrı sitesi ve viewer.camera.moveEnd.addEventListener bloğu.
+    // Kümeleme, worldToWindowPx ile EKRAN-UZAYI piksel konumlarına dayanır;
+    // bu konumlar sadece uçağın telemetri konumu değişince değil, KAMERA
+    // (zoom/pan/tilt) değişince de değişir. applyFrame eskiden SADECE
+    // engine.subscribe (yeni telemetri karesi) ile tetikleniyordu — WS akışı
+    // olmayan statik/"CONFIGURED" uçaklar (ör. Fleet Management'tan toplu
+    // JSON import) için kamera hareket ettikçe hiçbir yeniden hesaplama
+    // olmuyordu, küme rozeti/ikonu son hesaplandığı ekran konumunda donuk
+    // kalıyordu (bkz. "101 uçaklık küme zoom'da bölünmüyor" şikayeti).
+    const applyFrame = (forceCluster = false) => {
       frame++;
-      const doCluster = frame % CLUSTER_UPDATE_EVERY_N_TICKS === 0;
+
+      // ── Artımlı uzlaştırma — bu tick'te GERÇEKTEN yeni görülen uçaklar
+      // için entity kur, artık listede olmayanlar için kaldır. Aşağıdaki
+      // ana güncelleme döngüsü zaten HER uçak için engine.acRef.current'ı
+      // dolaşıyor — bu ayrı bir ek geçiş değil, sadece o döngüden ÖNCE
+      // eksik/fazla entity'leri tamamlıyor.
+      const currentIds = new Set();
+      for (const ac of engine.acRef.current) {
+        if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
+        currentIds.add(ac.id);
+        if (!billboardByIdRef.current.has(ac.id)) ensureAircraftEntity(ac);
+      }
+      for (const id of billboardByIdRef.current.keys()) {
+        if (!currentIds.has(id)) removeAircraftEntity(id);
+      }
+
+      const doCluster = forceCluster || frame % CLUSTER_UPDATE_EVERY_N_TICKS === 0;
       const selected = selection.selectedRef.current;
 
       // ── Ekran-uzayı kümeleme — throttled, O(n) grid bucketing. Metin etiketi
@@ -479,7 +573,9 @@ export default function AircraftLayer({
               const scratch = guidanceScratchPoolRef.current.get(ac.id);
               const height = displayHeight(ac, viewer);
               Cesium.Cartesian3.fromDegrees(ac.currentCoords[1], ac.currentCoords[0], height, undefined, scratch[0]);
-              const targetHeight = groundRenderHeightMeters(viewer, target) ?? 0;
+              const sampledHeight = groundRenderHeightMeters(viewer, target);
+              const targetHeight = sampledHeight ?? guidanceTargetHeightByIdRef.current.get(ac.id) ?? 0;
+              if (sampledHeight != null) guidanceTargetHeightByIdRef.current.set(ac.id, sampledHeight);
               Cesium.Cartesian3.fromDegrees(target[1], target[0], targetHeight, undefined, scratch[1]);
               guidance.positions = [scratch[0], scratch[1]];
               guidance.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.72);
@@ -491,7 +587,27 @@ export default function AircraftLayer({
 
     const unsub = engine.subscribe(applyFrame);
     applyFrame();
-    return unsub;
+
+    // Kamera zoom/pan/tilt bitince (moveEnd — AirspaceLayer.jsx:56-57'deki
+    // AYNI desen) kümelemeyi ZORLA yeniden hesapla. moveEnd, bir sürükleme/
+    // zoom hareketi SETTLE olunca tek sefer ateşlenir (camera.changed'in
+    // sürekli-tetiklenen yüzde-eşik varyantı DEĞİL) — bu yüzden throttle'a
+    // gerek yok, forceCluster=true ile CLUSTER_UPDATE_EVERY_N_TICKS
+    // modülosunu (frame sayacı hizasız kalabileceğinden statik filolarda hiç
+    // tutmayabilir) bu ÇAĞRIYA özel atlıyoruz. Billboard konum güncelleme
+    // döngüsü (applyFrame'in alt kısmı) buna ihtiyaç duymaz — billboard'lar
+    // zaten dünya-uzayı Cartesian3 konumunda tutulur, Cesium'un kendi render
+    // döngüsü kamera değiştiğinde bunları otomatik yeniden projekte eder;
+    // SADECE kümeleme bloğu kendi ekran-uzayı piksel hesaplamasını
+    // (worldToWindowPx) kendi başına yapıyor, dolayısıyla SADECE o bloğun
+    // kamera event'ine ihtiyacı var.
+    const onCameraSettle = () => applyFrame(true);
+    viewer.camera.moveEnd.addEventListener(onCameraSettle);
+
+    return () => {
+      safeViewerCleanup(viewer, () => viewer.camera.moveEnd.removeEventListener(onCameraSettle));
+      unsub();
+    };
   }, [viewer, engine, selection]);
 
   return null;

@@ -13,10 +13,12 @@
 // formülünden ayırt edilemeyecek kadar hassas, ama projenin geri kalanıyla
 // aynı basitlik seviyesinde.
 
-export const DIVE_ANGLE_DEG = 25;
+import { DIVE_PREDICTION_CONFIG } from "../config/index.js";
+
+export const DIVE_ANGLE_DEG = DIVE_PREDICTION_CONFIG.angleDeg;
 // Bu hızın altında ("duruyor" sayılır) dalış tahmini anlamsız/kararsız olur
 // (yatay mesafe sonlu kalsa da varış süresi anlamsızca büyür/sonsuza yaklaşır).
-export const MIN_SPEED_KMH = 5;
+export const MIN_SPEED_KMH = DIVE_PREDICTION_CONFIG.minSpeedKmh;
 
 const M_PER_DEG_LAT = 111320; // bkz. geometry.js — aynı sabit, tutarlılık için
 const FEET_TO_METERS = 0.3048;

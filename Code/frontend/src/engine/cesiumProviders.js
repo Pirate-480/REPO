@@ -14,6 +14,20 @@ import { FallbackTerrainProvider } from "./fallbackTerrainProvider.js";
 import { loadVerticalDatumModels } from "./verticalDatum.js";
 import { SATELLITE_TILE_URL_TEMPLATE } from "../services/config.js";
 import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
+import { MAP_CONFIG, CAMERA_CONFIG } from "../config/index.js";
+import { createConsoleLogger } from "@proxy/consoleLogger.js";
+
+// Not every Cesium imagery/terrain provider type implements `destroy()` (the
+// plain URL/quantized-mesh providers used here generally don't hold
+// resources that need it), so this guards defensively rather than asserting
+// its presence — used by every viewer owner (hooks/useCesiumViewer.js's
+// hot-swap, components/MissionHistoryPanel.jsx's cancelled-effect cleanup)
+// that replaces or discards an already-created provider.
+export function destroyProvider(provider) {
+  if (typeof provider?.destroy === "function" && !provider.isDestroyed?.()) {
+    provider.destroy();
+  }
+}
 
 // Vite `public/` dizinini site köküne aynen kopyalar — bu yüzden yol BAŞTA
 // `/` OLMADAN göreli bırakılıyor: tarayıcı bunu sayfanın kendi origin'ine
@@ -27,7 +41,7 @@ import { GEODESY_CONFIG, HEIGHT_DATUM } from "../config/geodesy.js";
 export const LOCAL_TILES_URL_TEMPLATE = "assets/tiles/{z}/{x}/{y}.jpg";
 export const LOCAL_TILES_MANIFEST_URL = "assets/tiles/manifest.json";
 export const LOCAL_TILES_COVERAGE_URL = "assets/tiles/coverage.json";
-export const LOCAL_TILES_FALLBACK_MAXIMUM_LEVEL = 20;
+export const LOCAL_TILES_FALLBACK_MAXIMUM_LEVEL = MAP_CONFIG.localTilesFallbackMaxLevel;
 export const LOCAL_TERRAIN_URL = "assets/terrain";
 export const OFFLINE_GLOBAL_TERRAIN_URL = "assets/terrain-global";
 export const DEFAULT_GLOBAL_TERRAIN_URL = "https://terrain.reearth.land/cesium-mesh/ellipsoid";
@@ -38,7 +52,7 @@ export const LOCAL_TERRAIN_COVERAGE = Object.freeze({
   north: 43,
 });
 
-const MINIMUM_REGIONAL_TERRAIN_LEVEL = 4;
+const MINIMUM_REGIONAL_TERRAIN_LEVEL = MAP_CONFIG.minimumRegionalTerrainLevel;
 const GLOBAL_TERRAIN_URL = import.meta.env.VITE_GLOBAL_TERRAIN_URL?.trim() || DEFAULT_GLOBAL_TERRAIN_URL;
 const CESIUM_ION_TOKEN = import.meta.env.VITE_CESIUM_ION_TOKEN?.trim() || null;
 let localImageryManifestPromise = null;
@@ -52,6 +66,7 @@ const GLOBAL_TERRAIN_DATUM = ({
   EGM2008: HEIGHT_DATUM.EGM2008_MSL,
   EGM2008_MSL: HEIGHT_DATUM.EGM2008_MSL,
 })[import.meta.env.VITE_GLOBAL_TERRAIN_HEIGHT_DATUM?.trim()?.toUpperCase()] ?? HEIGHT_DATUM.WGS84_ELLIPSOID;
+const logger = createConsoleLogger("frontend", "cesium_providers");
 
 export const TERRAIN_SOURCES = Object.freeze({
   regional: Object.freeze({
@@ -127,7 +142,7 @@ async function loadOfflineGlobalManifest() {
 
 async function endpointAvailable(rootUrl) {
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), 3000);
+  const timeout = setTimeout(() => controller.abort(), MAP_CONFIG.terrainProbeTimeoutMs);
   try {
     const response = await fetch(`${rootUrl.replace(/\/$/, "")}/layer.json`, { signal: controller.signal });
     if (!response.ok) return false;
@@ -379,7 +394,7 @@ async function localTilesAvailable() {
 // salt res.ok yeterli değil) kısa bir zaman aşımıyla dener. AbortController
 // olmadan fetch, çevrimdışı bir ağda onlarca saniye asılı kalabilir — bu da
 // haritanın "hiçbir zaman kaybolmasın" garantisini geciktirirdi.
-const NETWORK_PROBE_TIMEOUT_MS = 2500;
+const NETWORK_PROBE_TIMEOUT_MS = MAP_CONFIG.imageryProbeTimeoutMs;
 async function networkImageryAvailable() {
   if (!networkImageryAvailablePromise) {
     networkImageryAvailablePromise = (async () => {
@@ -435,7 +450,8 @@ async function createBundledOfflineImageryProvider() {
 // never probes the network (skips straight from local tiles to the bundled
 // NaturalEarthII fallback, so forcing this mode guarantees zero calls to
 // Google and is the only mode where hiding map attribution is legitimate —
-// see the credit-visibility effect in hooks/useCesiumViewer.js); "online"
+// see requiresImageryAttribution below and hooks/useCesiumViewer.js's
+// credit-visibility effect); "online"
 // skips the local-tile-first preference and requires the network satellite
 // source, reporting a distinct "online-unavailable" tier (rather than
 // silently reusing local tiles) if it can't be reached; "auto" (default)
@@ -460,30 +476,62 @@ export async function createImageryProvider(mode = "auto") {
   }
   if (mode !== "offline") {
     if (await networkImageryAvailable()) {
-      console.warn(
-        `Local map tiles were not found ("${LOCAL_TILES_URL_TEMPLATE}"); using online satellite imagery. ` +
-        "For offline or air-gapped deployments, place a real tile set under public/assets/tiles."
+      logger.warning(
+        "imagery.local_tiles_unavailable",
+        "Local map tiles were not found; online satellite imagery will be used.",
+        {
+          requestedMode: mode,
+          localTemplate: LOCAL_TILES_URL_TEMPLATE,
+          fallbackTemplate: SATELLITE_TILE_URL_TEMPLATE,
+          offlineInstallPath: "public/assets/tiles",
+        },
       );
       return {
-        provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: 20 }),
+        provider: new Cesium.UrlTemplateImageryProvider({ url: SATELLITE_TILE_URL_TEMPLATE, maximumLevel: MAP_CONFIG.onlineImageryMaxLevel }),
         tier: "online",
-        prewarm: imageryPrewarmConfig(SATELLITE_TILE_URL_TEMPLATE, 0, 20),
+        prewarm: imageryPrewarmConfig(SATELLITE_TILE_URL_TEMPLATE, 0, MAP_CONFIG.onlineImageryMaxLevel),
       };
     }
     if (mode === "online") {
-      console.warn(
-        "Online map imagery was requested (HUD map-mode control) but no network-reachable satellite " +
-        "source was found; using the bundled offline basemap instead."
+      logger.warning(
+        "imagery.online_source_unavailable",
+        "Online imagery was requested, but no satellite source is reachable; the bundled offline basemap will be used.",
+        {
+          requestedMode: mode,
+          onlineTemplate: SATELLITE_TILE_URL_TEMPLATE,
+          fallbackTier: "online-unavailable",
+        },
       );
       return { provider: await createBundledOfflineImageryProvider(), tier: "online-unavailable", prewarm: null };
     }
   }
-  console.warn(
-    "Neither local map tiles nor network imagery are available; using Cesium's low-resolution " +
-    "NaturalEarthII imagery offline. For full fidelity, place a real tile set under " +
-    "public/assets/tiles (see docs/offline-map.md)."
+  logger.warning(
+    "imagery.all_primary_sources_unavailable",
+    "Neither local map tiles nor online imagery are available; Cesium NaturalEarthII imagery will be used.",
+    {
+      requestedMode: mode,
+      localTemplate: LOCAL_TILES_URL_TEMPLATE,
+      onlineTemplate: SATELLITE_TILE_URL_TEMPLATE,
+      fallbackTier: "bundled-offline",
+      offlineInstallPath: "public/assets/tiles",
+    },
   );
   return { provider: await createBundledOfflineImageryProvider(), tier: "bundled-offline", prewarm: null };
+}
+
+// Attribution requirement is a property of which licensed dataset is
+// actually on screen, NOT of whether fetching it happened to need a network
+// request. "local" (locally mirrored EOX Sentinel-2, see
+// createLocalImageryProvider above) is served with zero network calls but
+// its own public/assets/tiles/coverage.json states "Attribution required"
+// and already carries that string as the provider's Cesium `credit`; hiding
+// the credit container for that tier suppressed a legitimately-required
+// attribution. "online" (Google) also requires it. "online-unavailable" and
+// "bundled-offline" both resolve to Cesium's own bundled NaturalEarthII
+// (createBundledOfflineImageryProvider) and carry no separate licensed-data
+// attribution obligation from this application.
+export function requiresImageryAttribution(imageryTier) {
+  return imageryTier === "online" || imageryTier === "local";
 }
 
 // Quantized-mesh formatındaki yerel arazi sunucusuna bağlanır. `fromUrl`,
@@ -516,10 +564,14 @@ async function createRegionalTerrainProvider(globalTerrain) {
       globalSource: globalTerrain.source,
     });
   } catch (err) {
-    console.warn(
-      `Yerel arazi sunucusuna ulaşılamadı ("${LOCAL_TERRAIN_URL}") — düz zemine (EllipsoidTerrainProvider) düşülüyor. ` +
-      "Gerçek irtifa/kamera-odak davranışı için quantized-mesh arazi verisini bu yola yerleştirin.",
-      err
+    logger.warning(
+      "terrain.regional_source_unavailable",
+      "The regional terrain source is unavailable; the configured global terrain provider will be used.",
+      {
+        regionalTerrainUrl: LOCAL_TERRAIN_URL,
+        globalTerrainSource: globalTerrain.source?.id ?? "unavailable",
+        error: err,
+      },
     );
     return null;
   }
@@ -538,7 +590,17 @@ export async function createTerrainProvider(mode = "auto", { preferRegional = tr
   try {
     globalTerrain = await createGlobalTerrainProvider(mode);
   } catch (error) {
-    console.error("Configured global terrain could not be loaded; global elevation is unavailable.", error);
+    logger.error(
+      "terrain.global_source_unavailable",
+      "The configured global terrain source could not be loaded; global elevation data is unavailable.",
+      {
+        requestedMode: mode,
+        globalTerrainUrl: GLOBAL_TERRAIN_URL,
+        offlineGlobalTerrainUrl: OFFLINE_GLOBAL_TERRAIN_URL,
+        cesiumIonConfigured: Boolean(CESIUM_ION_TOKEN),
+        error,
+      },
+    );
     globalTerrain = {
       provider: annotateTerrainProvider(new Cesium.EllipsoidTerrainProvider(), TERRAIN_SOURCES.unavailable),
       source: TERRAIN_SOURCES.unavailable,
@@ -568,4 +630,22 @@ export async function createTerrainProvider(mode = "auto", { preferRegional = tr
 
 export async function createLocalTerrainProvider() {
   return (await createTerrainProvider()).provider;
+}
+
+// Kameranın yer yüzeyinin (gerçek arazinin) altına girmesini engeller ve
+// zoom/oklüzyon davranışını arazi yüksekliğine göre sabitler. Düz zeminde
+// (EllipsoidTerrainProvider) varsayılan zoom her zaman irtifa=0 hedefliyordu;
+// gerçek bir TerrainProvider yüklendiğinde Cesium'un kendi ScreenSpaceCameraController'ı
+// zoom hedefini otomatik olarak arazi yüksekliğine göre hesaplar — burada
+// yapılan ek ayarlar SADECE "kamera zeminin altına/içine giremesin" ve
+// "arazi arkasındaki nesneler gizlensin" garantisini ekler.
+export function applyTerrainAwareCameraSettings(viewer) {
+  const ctrl = viewer.scene.screenSpaceCameraController;
+  ctrl.enableCollisionDetection = true; // kamera zeminin altına inemez
+  ctrl.minimumZoomDistance = CAMERA_CONFIG.minimumZoomDistanceMeters; // metre — zeminin içine girecek kadar yakınlaşmayı engeller
+  // Columbus View's projected map plane is finite — without a ceiling here,
+  // zooming out kept going past its edge into empty black space (see
+  // config/index.js CAMERA_CONFIG.maximumZoomDistanceMeters).
+  ctrl.maximumZoomDistance = CAMERA_CONFIG.maximumZoomDistanceMeters;
+  viewer.scene.globe.depthTestAgainstTerrain = true; // arazi arkasında kalan noktalar/karolar gizlenir
 }

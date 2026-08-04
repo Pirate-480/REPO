@@ -1,0 +1,20 @@
+# Code/backend/.dockerignore
+# database/ is git-ignored and always bind-mounted at run time (see
+# Dockerfile's header comment + docker-compose.yml) — never part of the
+# build context, both because of size (300MB+ per file) and because a fresh
+# checkout may not even have it yet (it's produced by a separate offline
+# build step, not shipped in git).
+database/
+.venv/
+**/__pycache__/
+**/*.pyc
+kinematik/.pytest_cache/
+kinematik/.test-tmp/
+kinematik/tests/
+kinematik/missions/
+kinematik/alarms/
+kinematik/scratch/
+kinematik/*.csv
+kinematik/.env
+compression/
+.git/

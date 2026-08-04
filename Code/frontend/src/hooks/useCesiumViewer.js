@@ -8,7 +8,8 @@ import { useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { GEODESY_CONFIG } from "../config/geodesy.js";
 import {
-  createImageryProvider, createTerrainProvider,
+  createImageryProvider, createTerrainProvider, applyTerrainAwareCameraSettings,
+  requiresImageryAttribution, destroyProvider,
 } from "../engine/cesiumProviders.js";
 import {
   wrapTerrainProviderWithRegionFilter, wrapImageryProviderWithRegionFilter,
@@ -20,14 +21,14 @@ import {
 import { clearTerrainSampler } from "../engine/terrainSampling.js";
 import { setInitialColumbusView } from "../engine/columbusCamera.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
+import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
+import { MAP_CONFIG } from "../config/index.js";
+import {
+  COLUMBUS_SCENE_MODE, columbusMapProjection,
+  applyColumbusTranslateController, logColumbusDiagnostics,
+} from "../engine/cesiumViewerOptions.js";
 
-const GLOBE_TILE_CACHE_SIZE = 800;
-
-function destroyProvider(provider) {
-  if (typeof provider?.destroy === "function" && !provider.isDestroyed?.()) {
-    provider.destroy();
-  }
-}
+export const GLOBE_TILE_CACHE_SIZE = FRONTEND_MEMORY_LIMITS.globeTileCache;
 
 // `terrainRegionFilter`/`customAreasById`/`zoomCeiling` are read live (via a
 // ref, not a dependency of the provider-creation effect below) so toggling
@@ -64,13 +65,18 @@ export function useCesiumViewer(
     // sunucusundan (bkz. engine/cesiumProviders.js) geliyor.
     const v = new Cesium.Viewer(mapDivRef.current, {
       baseLayer: false,
-      sceneMode: Cesium.SceneMode.COLUMBUS_VIEW,
-      mapProjection: new Cesium.GeographicProjection(),
       // Viewer senkron kurulur ama gerçek arazi (quantized-mesh) yüklemesi
       // asenkron (CesiumTerrainProvider.fromUrl) — bu yüzden burada geçici
       // olarak düz zemin kullanılır, imagery/terrain effect'i hazır olunca
       // hot-swap eder.
       terrainProvider: new Cesium.EllipsoidTerrainProvider(),
+      // Columbus View (2.5D) is the ONLY supported scene for this map — see
+      // docs/COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md. sceneMode/mapProjection
+      // are a fixed construction-time contract, not a runtime-selectable
+      // option; there is no scene picker, morph action, or SCENE3D branch
+      // anywhere in this application.
+      sceneMode: COLUMBUS_SCENE_MODE,
+      mapProjection: columbusMapProjection(),
       requestRenderMode: false, // uçaklar sürekli hareket ediyor, sahne asla idle değil
       animation: false, timeline: false, baseLayerPicker: false, geocoder: false,
       homeButton: false, sceneModePicker: false, navigationHelpButton: false,
@@ -80,7 +86,9 @@ export function useCesiumViewer(
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
     // A decoded 256px imagery tile plus mipmaps is roughly 300-400KB. Keep
     // the globe near 240-320MB instead of the former 6000-tile, 2GB+ target
-    // that could force WebGL context loss on a 4GB adapter.
+    // that could force WebGL context loss on a 4GB adapter. The validated
+    // config helper (config/memoryLimits.js) prevents a build override from
+    // restoring that former multi-GB envelope.
     v.scene.globe.tileCacheSize = GLOBE_TILE_CACHE_SIZE;
     v.scene.globe.preloadAncestors = true;
     v.scene.globe.preloadSiblings = true;
@@ -106,11 +114,12 @@ export function useCesiumViewer(
     const ctrl = v.scene.screenSpaceCameraController;
     ctrl.enableRotate = false;
     ctrl.enableTilt = false;
-    // Native Columbus translation keeps the 2.5D screen anchor stable at wide scales.
-    ctrl.enableTranslate = true;
-    ctrl.translateEventTypes = [Cesium.CameraEventType.MIDDLE_DRAG];
-    ctrl.inertiaTranslate = 0;
     ctrl.enableLook = false;
+    // Middle-drag pan uses Cesium's own native Columbus translation instead
+    // of application rotation math — see engine/cesiumViewerOptions.js and
+    // hooks/usePointerActions.js (which only classifies the gesture on the
+    // same raw events; it no longer moves the camera itself).
+    applyColumbusTranslateController(v);
     ctrl.zoomEventTypes = [Cesium.CameraEventType.WHEEL, Cesium.CameraEventType.PINCH];
     // Cesium'un varsayılan tekerlek-zoom momentumu (inertiaZoom=0.8) her
     // tekerlek "tık"ından sonra kamerayı bir süre KENDİLİĞİNDEN kaymaya devam
@@ -121,14 +130,27 @@ export function useCesiumViewer(
     // sıfırlamak her tekerlek olayının kendi zoom adımını ANINDA ve TAM
     // uygulamasını sağlar, çakışan animasyon kalmaz.
     ctrl.inertiaZoom = 0;
-    ctrl.minimumZoomDistance = 50;
-    ctrl.maximumZoomDistance = 12_000_000;
-
+    // Sets minimumZoomDistance/maximumZoomDistance from CAMERA_CONFIG, keeps
+    // the camera from entering real terrain, and hides geometry occluded by
+    // it — see engine/cesiumProviders.js#applyTerrainAwareCameraSettings.
+    applyTerrainAwareCameraSettings(v);
 
     // Çizim araçlarının kendi çift-tık-ile-bitir mantığıyla çakışmasın diye
     // Cesium'un varsayılan "çift tıkla → entity'ye zoom" davranışı kapatılır.
     v.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
 
+    // TODO(merge): proto-1.0.0 framed the initial view with
+    // camera.lookAt(...)+lookAtTransform(IDENTITY) (engine/cesiumCamera.js#
+    // initialColumbusView), reasoning that lookAt derives the eye position
+    // FROM the target so it stays framed even at a steep pitch. HEAD's later
+    // "finalize Columbus 2.5D operations" commit (5498d9db) deliberately
+    // replaced every remaining lookAt/HeadingPitchRange camera path
+    // (a globe-orbit primitive) with rectangle-based Columbus camera
+    // operations (engine/columbusCamera.js#setInitialColumbusView) as part of
+    // removing the last 3D-only camera math. Keeping HEAD's rectangle-based
+    // call as the architecturally current choice; if the framing regresses
+    // for a steep initial pitch, initialColumbusView above is still exported
+    // and tested (engine/cesiumCamera.test.js) as a fallback reference.
     const initialView = GEODESY_CONFIG.initialView;
     setInitialColumbusView(v, initialView);
     setViewer(v);
@@ -189,7 +211,7 @@ export function useCesiumViewer(
     const queuePrewarm = (immediate = false) => {
       if (timer) clearTimeout(timer);
       const now = typeof performance !== "undefined" ? performance.now() : Date.now();
-      const delay = immediate ? 0 : Math.max(0, 180 - (now - lastRun));
+      const delay = immediate ? 0 : Math.max(0, MAP_CONFIG.imageryPrewarmDebounceMs - (now - lastRun));
       timer = setTimeout(() => {
         timer = null;
         lastRun = typeof performance !== "undefined" ? performance.now() : Date.now();
@@ -209,18 +231,24 @@ export function useCesiumViewer(
     };
   }, [viewer, imageryPrewarm]);
 
-  // Attribution must stay visible whenever a licensed online source is
-  // actually being displayed (Google satellite imagery and/or the
-  // Mapterhorn/EGM2008/OSM-attributed online global terrain) and can only be
-  // hidden once neither is in use (fully offline/bundled tiles + terrain) —
-  // see engine/cesiumProviders.js TERRAIN_SOURCES and the map-mode control.
+  // Attribution must stay visible whenever a licensed source is actually
+  // being displayed — see engine/cesiumProviders.js#requiresImageryAttribution
+  // for why that is NOT the same test as "requires a network request" (the
+  // locally mirrored EOX tiles need attribution despite zero network calls).
   useEffect(() => {
     if (!viewer) return;
-    const usesOnlineImagery = mapSource.imagery === "online";
-    const usesOnlineTerrain = mapSource.terrain?.global?.delivery === "ONLINE"
+    const requiresTerrainAttribution = mapSource.terrain?.global?.delivery === "ONLINE"
       || mapSource.terrain?.global?.delivery === "HYBRID";
-    viewer.cesiumWidget.creditContainer.style.display = (usesOnlineImagery || usesOnlineTerrain) ? "block" : "none";
+    viewer.cesiumWidget.creditContainer.style.display =
+      (requiresImageryAttribution(mapSource.imagery) || requiresTerrainAttribution) ? "block" : "none";
   }, [viewer, mapSource.imagery, mapSource.terrain]);
+
+  // Dev-only sanity check that the Columbus-only contract actually held —
+  // see engine/cesiumViewerOptions.js. No-ops (and logs nothing) outside
+  // development builds.
+  useEffect(() => {
+    logColumbusDiagnostics(viewer, mapSource);
+  }, [viewer, mapSource]);
 
   // ── Kapsayıcı boyutu CSS ile değişince (mini-PIP, komut çubuğu açılışı)
   // Cesium bunu kendiliğinden fark etmez — Leaflet'teki invalidateSize()'ın
