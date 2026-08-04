@@ -259,13 +259,32 @@ function RouteDrawLayer({
   // hover marker even more wasteful than a plain point would be.
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
-    const entities = points.map((p, i) => viewer.entities.add(
-      numberedPoint(groundPointPosition(viewer, p), i, {
-        activeVertex: i === points.length - 1,
-        count: points.length,
-      })
-    ));
-    return () => removeCesiumEntities(viewer, entities);
+    const cancelledRef = { current: false };
+    // Same height-lock treatment as the saved-routes effect below (see its
+    // comment) — a placed-during-draw vertex is just as static as a saved
+    // one until the NEXT point is added, so without this it renders at
+    // groundPointPosition's immediate current-render-LOD height, which can
+    // measurably disagree with the clamped line at extreme zoom on sloped
+    // terrain ("point renders below the cursor mid-draw, correct once the
+    // drawing finishes" — finishing is exactly when the saved-routes effect,
+    // which already had this lock, took over).
+    const heightLocks = createHeightLockGroup(viewer);
+    const entities = points.map((p, i) => {
+      const entity = viewer.entities.add(
+        numberedPoint(groundPointPosition(viewer, p), i, {
+          activeVertex: i === points.length - 1,
+          count: points.length,
+        })
+      );
+      lockPointToSampledHeight(viewer, entity, p, cancelledRef);
+      heightLocks.track(entity, p);
+      return entity;
+    });
+    return () => {
+      cancelledRef.current = true;
+      heightLocks.dispose();
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, active, points, color]);
 
   // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.

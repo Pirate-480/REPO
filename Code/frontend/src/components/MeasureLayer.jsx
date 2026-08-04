@@ -557,25 +557,42 @@ function MeasureLayer({
   // with point count on a large area/long line.
   useEffect(() => {
     if (!viewer || !active || mode === "CIRCLE" || points.length === 0) return;
-    const entities = points.map((p, i) => viewer.entities.add({
-      position: groundPointPosition(viewer, p),
-      point: drawingPointStyle({
-        color: MEASURE_COLOR,
-        fillColor: i === 0 && nearClose
-          ? Cesium.Color.WHITE.withAlpha(0.92)
-          : i === points.length - 1
-            ? Cesium.Color.WHITE.withAlpha(0.9)
-            : MEASURE_COLOR.withAlpha(0.84),
-        // Matches ZoneDrawLayer.jsx's identical "about to close" cue —
-        // same close-indicator color on the first point's outline, not
-        // just a plain fill-color change.
-        outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : MEASURE_COLOR,
-        outlineWidth: i === 0 && nearClose ? 3 : 2,
-        size: i === 0 ? (nearClose ? "close" : "endpoint") : i === points.length - 1 ? "active" : "vertex",
-        geometryMode,
-      }),
-    }));
-    return () => removeCesiumEntities(viewer, entities);
+    const cancelledRef = { current: false };
+    // Same height-lock treatment as the saved-measurement markers below
+    // (see terrainSampling.js#lockPointToSampledHeight) — a point placed
+    // mid-draw is just as static as a saved one until the NEXT point is
+    // added, so without this it stays at groundPointPosition's immediate
+    // current-render-LOD height, which can measurably disagree with the
+    // clamped line at extreme zoom on sloped terrain.
+    const heightLocks = createHeightLockGroup(viewer);
+    const entities = points.map((p, i) => {
+      const entity = viewer.entities.add({
+        position: groundPointPosition(viewer, p),
+        point: drawingPointStyle({
+          color: MEASURE_COLOR,
+          fillColor: i === 0 && nearClose
+            ? Cesium.Color.WHITE.withAlpha(0.92)
+            : i === points.length - 1
+              ? Cesium.Color.WHITE.withAlpha(0.9)
+              : MEASURE_COLOR.withAlpha(0.84),
+          // Matches ZoneDrawLayer.jsx's identical "about to close" cue —
+          // same close-indicator color on the first point's outline, not
+          // just a plain fill-color change.
+          outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : MEASURE_COLOR,
+          outlineWidth: i === 0 && nearClose ? 3 : 2,
+          size: i === 0 ? (nearClose ? "close" : "endpoint") : i === points.length - 1 ? "active" : "vertex",
+          geometryMode,
+        }),
+      });
+      lockPointToSampledHeight(viewer, entity, p, cancelledRef);
+      heightLocks.track(entity, p);
+      return entity;
+    });
+    return () => {
+      cancelledRef.current = true;
+      heightLocks.dispose();
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, active, mode, points, nearClose, geometryMode]);
 
   // AREA's translucent fill preview — split out from the outline/points

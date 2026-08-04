@@ -426,18 +426,35 @@ function ZoneDrawLayer({
   // count on a large zone.
   useEffect(() => {
     if (!viewer || !active || points.length === 0) return;
-    const entities = points.map((p, i) => viewer.entities.add({
-      position: groundPointPosition(viewer, p),
-      point: drawingPointStyle({
-        color: previewColor,
-        fillColor: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor.withAlpha(0.86),
-        outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : Cesium.Color.WHITE.withAlpha(0.88),
-        outlineWidth: i === 0 && nearClose ? 3 : 2,
-        size: i === 0 ? (nearClose ? "close" : "endpoint") : "vertex",
-        geometryMode,
-      }),
-    }));
-    return () => removeCesiumEntities(viewer, entities);
+    const cancelledRef = { current: false };
+    // Same height-lock treatment as the saved-zones effect above (see its
+    // "warning dot slowly drifts" comment) — a corner placed mid-draw is
+    // just as static as a saved one until the NEXT corner is added, so
+    // without this it stays at groundPointPosition's immediate current-
+    // render-LOD height, which can measurably disagree with the clamped
+    // border at extreme zoom on sloped terrain.
+    const heightLocks = createHeightLockGroup(viewer);
+    const entities = points.map((p, i) => {
+      const entity = viewer.entities.add({
+        position: groundPointPosition(viewer, p),
+        point: drawingPointStyle({
+          color: previewColor,
+          fillColor: i === 0 && nearClose ? Cesium.Color.WHITE.withAlpha(0.92) : previewColor.withAlpha(0.86),
+          outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : Cesium.Color.WHITE.withAlpha(0.88),
+          outlineWidth: i === 0 && nearClose ? 3 : 2,
+          size: i === 0 ? (nearClose ? "close" : "endpoint") : "vertex",
+          geometryMode,
+        }),
+      });
+      lockPointToSampledHeight(viewer, entity, p, cancelledRef);
+      heightLocks.track(entity, p);
+      return entity;
+    });
+    return () => {
+      cancelledRef.current = true;
+      heightLocks.dispose();
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, active, points, nearClose, geometryMode, previewColor]);
 
   // The zone's translucent fill preview — split out from the outline/points

@@ -13,10 +13,21 @@ function createFakeCameraEvent() {
   };
 }
 
+// Cesium's tileLoadProgressEvent listeners are called with the queue length
+// (0 once every pending tile has finished loading) — the fake mirrors that.
+function createFakeQueueEvent() {
+  const listeners = new Set();
+  return {
+    addEventListener: fn => listeners.add(fn),
+    removeEventListener: fn => listeners.delete(fn),
+    fire: (queuedTileCount) => listeners.forEach(fn => fn(queuedTileCount)),
+  };
+}
+
 function createFakeViewer(getHeight) {
   return {
     camera: { moveStart: createFakeCameraEvent(), moveEnd: createFakeCameraEvent() },
-    scene: { globe: { getHeight } },
+    scene: { globe: { getHeight, tileLoadProgressEvent: createFakeQueueEvent() } },
   };
 }
 
@@ -243,8 +254,40 @@ describe("createHeightLockGroup", () => {
 
     vi.advanceTimersByTime(RELOCK_INTERVAL_MS * 5);
     viewer.camera.moveEnd.fire();
+    viewer.scene.globe.tileLoadProgressEvent.fire(0);
 
     expect(getHeight.mock.calls.length).toBe(callsBeforeDispose);
+  });
+
+  it("relocks once the tile load queue drains, even with no camera movement at all", () => {
+    // The gap this closes: the camera can settle (moveEnd) before the finer
+    // tile a tracked point needs has finished streaming in — relockPointToRenderedHeight
+    // silently no-ops on that moveEnd (tile not loaded yet) and, since the
+    // interval only runs DURING camera motion, nothing was ever going to
+    // retry. Draining tileLoadProgressEvent back to 0 is the terrain-side
+    // signal that a retry is finally worth attempting.
+    const getHeight = vi.fn(() => 100);
+    const viewer = createFakeViewer(getHeight);
+    const group = createHeightLockGroup(viewer);
+    const a = fakeEntity();
+    group.track(a, [40, 29]);
+
+    viewer.scene.globe.tileLoadProgressEvent.fire(0);
+
+    expect(getHeight).toHaveBeenCalledTimes(1);
+    expect(a.position).not.toBeNull();
+  });
+
+  it("does not relock while the tile load queue is still draining (nonzero count)", () => {
+    const getHeight = vi.fn(() => 100);
+    const viewer = createFakeViewer(getHeight);
+    const group = createHeightLockGroup(viewer);
+    group.track(fakeEntity(), [40, 29]);
+
+    viewer.scene.globe.tileLoadProgressEvent.fire(3);
+    viewer.scene.globe.tileLoadProgressEvent.fire(1);
+
+    expect(getHeight).not.toHaveBeenCalled();
   });
 
   it("never relocks the point currently being dragged (callers simply don't track it)", () => {
