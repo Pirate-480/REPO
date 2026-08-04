@@ -53,7 +53,7 @@ function pathLengthM(points) {
 
 function GroundPhaseDrawLayer({
   viewer, active, phase, maxPoints = null, onFinish, onCancel,
-  snapEnabled = false, snapCandidates = [],
+  snapEnabled = false, snapCandidates = [], initialPoints = null,
 }) {
   const [points, setPoints] = useState([]);
   const [hoverPoint, setHoverPoint] = useState(null);
@@ -62,8 +62,18 @@ function GroundPhaseDrawLayer({
   onFinishRef.current = onFinish;
   const { color: phaseColor, label } = PHASE_STYLE[phase];
 
+  // See RouteDrawLayer.jsx's identical initialPointsRef — resumes a
+  // "Continue editing" draw session (RouteConfirmModal.jsx) with its prior
+  // points instead of starting empty; read only at the `active` edge.
+  const initialPointsRef = useRef(initialPoints);
+  initialPointsRef.current = initialPoints;
+
   useEffect(() => {
-    if (active) { pointsRef.current = []; setPoints([]); }
+    if (active) {
+      const seed = initialPointsRef.current ?? [];
+      pointsRef.current = seed;
+      setPoints(seed);
+    }
     setHoverPoint(null);
   }, [active]);
 

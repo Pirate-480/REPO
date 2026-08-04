@@ -31,6 +31,7 @@ class CommandType(StrEnum):
     LEAVE_SWARM = "LEAVE_SWARM"
     GO_TO_POINT = "GO_TO_POINT"
     GO_TO_TARGET = "GO_TO_TARGET"
+    GO_TO_MARKER = "GO_TO_MARKER"
     DIVE_NOW = "DIVE_NOW"
     RETURN_TO_RUNWAY = "RETURN_TO_RUNWAY"
 
@@ -134,6 +135,13 @@ class GoToTargetParameters(_CommandParameters):
     hold_after_arrival: bool = True
 
 
+class GoToMarkerParameters(_CommandParameters):
+    marker_id: str = Field(min_length=1)
+    marker: GeoPoint | None = None
+    arrival_radius_m: float = Field(default=80, gt=0)
+    hold_after_arrival: bool = True
+
+
 class DiveNowParameters(_CommandParameters):
     target: GeoPoint
     min_agl_m: float = Field(gt=0)
@@ -159,6 +167,7 @@ _PARAMETER_MODELS: dict[CommandType, type[_CommandParameters]] = {
     CommandType.LEAVE_SWARM: LeaveSwarmParameters,
     CommandType.GO_TO_POINT: GoToPointParameters,
     CommandType.GO_TO_TARGET: GoToTargetParameters,
+    CommandType.GO_TO_MARKER: GoToMarkerParameters,
     CommandType.DIVE_NOW: DiveNowParameters,
     CommandType.RETURN_TO_RUNWAY: ReturnToRunwayParameters,
 }

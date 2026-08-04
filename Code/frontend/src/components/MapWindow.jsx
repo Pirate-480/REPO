@@ -107,6 +107,7 @@ import ImmediateDiveConfirmModal from "./ImmediateDiveConfirmModal.jsx";
 import JoinSwarmModal from "./JoinSwarmModal.jsx";
 import GroundPhaseDrawLayer from "./GroundPhaseDrawLayer.jsx";
 import ClimbAltitudeModal from "./ClimbAltitudeModal.jsx";
+import RouteConfirmModal from "./RouteConfirmModal.jsx";
 import SwarmHoldLayer from "./SwarmHoldLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import FleetTrailLayer from "./FleetTrailLayer.jsx";
@@ -503,6 +504,7 @@ export default function MapWindow() {
     phase: "TAXI", interactionMode, toggle, setInteractionMode,
     selection, formationRef, notify: mapNotice.show,
     dispatch: (points, selectedIds, formationMode) => engine.sendTaxi(points, selectedIds, formationMode, missionConstraints),
+    confirmRequired: true,
   });
   const takeoffTool = useGroundPhaseTool({
     phase: "TAKEOFF", maxPoints: 2, interactionMode, toggle, setInteractionMode,
@@ -1766,7 +1768,7 @@ export default function MapWindow() {
             <GroundInfrastructureLayer
               viewer={viewer}
               sites={groundSites}
-              visible={layerVisibility.zones}
+              visible={false}
               showLabels={layerVisibility.labels}
             />
             <RouteDrawLayer
@@ -1781,6 +1783,7 @@ export default function MapWindow() {
               snapCandidates={snapCandidates}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
+              initialPoints={routeTool.resumePoints}
             />
             <MissionRouteLayer
               viewer={viewer}
@@ -1796,6 +1799,7 @@ export default function MapWindow() {
               onCancel={taxiTool.onCancel}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
+              initialPoints={taxiTool.resumePoints}
             />
             <GroundPhaseDrawLayer
               viewer={viewer}
@@ -2007,6 +2011,26 @@ export default function MapWindow() {
           selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
           onConfirm={handleConfirmClimb}
           onClose={() => setClimbPendingPoints(null)}
+        />
+      )}
+
+      {routeTool.pendingRoute && (
+        <RouteConfirmModal
+          title="CONFIRM ROUTE"
+          waypoints={routeTool.pendingRoute}
+          selectedAircraft={[...selection.selectedRef.current]}
+          onConfirm={routeTool.confirmPendingRoute}
+          onContinueEditing={routeTool.continueEditingPendingRoute}
+        />
+      )}
+
+      {taxiTool.pendingPath && (
+        <RouteConfirmModal
+          title="CONFIRM TAXI ROUTE"
+          waypoints={taxiTool.pendingPath}
+          selectedAircraft={[...selection.selectedRef.current]}
+          onConfirm={taxiTool.confirmPendingPath}
+          onContinueEditing={taxiTool.continueEditingPendingPath}
         />
       )}
 

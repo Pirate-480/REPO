@@ -30,7 +30,8 @@
       "Bash(curl -s -o /dev/null http://127.0.0.1:8000/health)",
       "Bash(break)",
       "Bash(../.venv/Scripts/python.exe -c \"import py_compile; py_compile.compile\\('main.py', doraise=True\\); print\\('OK'\\)\")",
-      "Bash(../.venv/Scripts/python.exe -c ' *)"
+      "Bash(../.venv/Scripts/python.exe -c ' *)",
+      "Bash(node -e ' *)"
     ]
   }
 }

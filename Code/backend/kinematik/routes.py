@@ -77,7 +77,9 @@ router = APIRouter()
 # duvar saatine göre zamanlanır, /sim/time'daki scale/pause bunu etkilemez
 # (bilinen sınırlama, gerçek ihtiyaç çıkarsa ayrı bir iş olarak yapılacak).
 swarm_registry = SwarmRegistry()
-ground_operations = GroundOperationsService()
+ground_operations = GroundOperationsService(
+    pending_command_lookup=timeline_store.has_ready_task_for_aircraft,
+)
 simulation_twin = SimulationTwin()
 command_service = CommandService(
     swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids,
@@ -1195,7 +1197,9 @@ async def api_simulation_reset(payload: dict):
     state.mission_failure_geometry.clear()
     simulation_twin.reset()
     swarm_registry = SwarmRegistry()
-    ground_operations = GroundOperationsService()
+    ground_operations = GroundOperationsService(
+        pending_command_lookup=timeline_store.has_ready_task_for_aircraft,
+    )
     command_service = CommandService(swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids)
     return {"reset": True, "aircraft": 0, "swarms": 0, "commands": 0}
 
@@ -1215,7 +1219,10 @@ async def api_simulation_purge(payload: dict):
     simulation_twin.reset()
     simulation_purge_generation += 1
     swarm_registry = SwarmRegistry()
-    ground_operations = GroundOperationsService(sites=[])
+    ground_operations = GroundOperationsService(
+        sites=[],
+        pending_command_lookup=timeline_store.has_ready_task_for_aircraft,
+    )
     command_service = CommandService(swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids)
     return {"purged": True, "aircraft": 0, "swarms": 0, "commands": 0, "ground_sites": 0}
 

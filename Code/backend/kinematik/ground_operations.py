@@ -11,7 +11,7 @@ from collections import deque
 from dataclasses import dataclass, field
 from enum import StrEnum
 from threading import RLock
-from typing import Literal
+from typing import Callable, Literal
 import math
 import time
 
@@ -293,7 +293,11 @@ def default_ground_sites() -> list[AirportGroundSite]:
 
 
 class GroundOperationsService:
-    def __init__(self, sites: list[AirportGroundSite] | None = None) -> None:
+    def __init__(
+        self,
+        sites: list[AirportGroundSite] | None = None,
+        pending_command_lookup: Callable[[str], bool] | None = None,
+    ) -> None:
         self._lock = RLock()
         self._sites = {site.airport_id: site for site in (default_ground_sites() if sites is None else sites)}
         self._aircraft: dict[str, GroundAircraftState] = {}
@@ -306,6 +310,12 @@ class GroundOperationsService:
         self._audit: list[GroundAuditEvent] = []
         self._next_audit_id = 0
         self._command_outcomes: dict[str, dict[str, str]] = {}
+        # (aircraft_id) -> bool: is a QUEUED/READY Timeline task already
+        # waiting for this aircraft? Injected (rather than importing
+        # timeline_store directly) to avoid a module-level dependency from
+        # this ground-truth simulation service onto the operator task
+        # ledger — see _finish_command_or_loiter.
+        self._pending_command_lookup = pending_command_lookup
 
     def infrastructure(self) -> list[AirportGroundSite]:
         with self._lock:
@@ -461,7 +471,7 @@ class GroundOperationsService:
                     state.route_progress = 1.0
                 if not item.get("active_command_id") and str(item.get("state")) == GroundPhase.LOITERING.value:
                     state.active_command_id = None
-                    self._enter_loiter(state, now, "AWAITING_ROUTE_COMMAND")
+                    self._finish_command_or_loiter(state, now, "AWAITING_ROUTE_COMMAND")
 
     def audit_history(self, limit: int = 500) -> list[GroundAuditEvent]:
         with self._lock:
@@ -796,8 +806,12 @@ class GroundOperationsService:
                     state.position = state.position.model_copy(update={"alt": start_altitude + (target_altitude - start_altitude) * progress})
                     if operation.complete_at <= now:
                         state.position = state.position.model_copy(update={"alt": target_altitude})
-                        self._enter_loiter(state, now, "AWAITING_ROUTE_COMMAND")
-                        events.append(GroundLifecycleEvent(operation.command_id, operation.aircraft_id, GroundPhase.LOITERING, completed=True))
+                        chained = self._finish_command_or_loiter(state, now, "AWAITING_ROUTE_COMMAND")
+                        events.append(GroundLifecycleEvent(
+                            operation.command_id, operation.aircraft_id,
+                            GroundPhase.EXECUTING_COMMAND if chained else GroundPhase.LOITERING,
+                            completed=True,
+                        ))
                     else:
                         remaining.append(operation)
                     continue
@@ -862,9 +876,10 @@ class GroundOperationsService:
                         runway_id=operation.runway_id,
                     ))
                     state.loiter_pattern = operation.loiter_pattern or state.loiter_pattern
-                    self._enter_loiter(state, now, "AWAITING_CLIMB_OR_ROUTE_COMMAND")
+                    chained = self._finish_command_or_loiter(state, now, "AWAITING_CLIMB_OR_ROUTE_COMMAND")
                     events.append(GroundLifecycleEvent(
-                        operation.command_id, operation.aircraft_id, GroundPhase.LOITERING,
+                        operation.command_id, operation.aircraft_id,
+                        GroundPhase.EXECUTING_COMMAND if chained else GroundPhase.LOITERING,
                         completed=True, runway_id=operation.runway_id,
                     ))
                 else:
@@ -960,6 +975,34 @@ class GroundOperationsService:
         state.loiter_center = centre.model_copy(deep=True)
         state.loiter_route = self._loiter_geometry(centre, pattern)
         self._loiter_origins[state.aircraft_id] = (centre, now)
+
+    def _finish_command_or_loiter(self, state: GroundAircraftState, now: float, reason: str) -> bool:
+        """KOMUT_UYGULANIYOR/KALKIS bitince: sırada komut varsa LOITER'a
+        uğramadan zincirle, yoksa normal loiter'a gir.
+
+        Returns True when a queued command was found (caller should NOT also
+        emit a LOITERING lifecycle event for this completion). The aircraft is
+        left in EXECUTING_COMMAND with no active_command_id — the Timeline
+        dispatcher's next claim_task()/begin_airborne_command() call picks it
+        straight back up, so the operator never observes a LOITERING frame in
+        between two chained commands.
+        """
+        if self._pending_command_lookup is not None and self._pending_command_lookup(state.aircraft_id):
+            state.phase = GroundPhase.EXECUTING_COMMAND
+            state.active_command_id = None
+            state.active_route = []
+            state.remaining_route = []
+            state.active_waypoint_index = None
+            state.active_waypoint_node_id = None
+            state.route_progress = 1.0
+            state.wait_reason = "COMMAND_CHAIN_READY"
+            self._audit_event(
+                "COMMAND_CHAIN_READY", aircraft_ids=[state.aircraft_id],
+                staging_zone_id=state.staging_zone_id, reason=reason,
+            )
+            return True
+        self._enter_loiter(state, now, reason)
+        return False
 
     @staticmethod
     def _loiter_geometry(centre: GeoPoint, pattern: DefaultLoiterPattern, segments: int = 48) -> list[GeoPoint]:

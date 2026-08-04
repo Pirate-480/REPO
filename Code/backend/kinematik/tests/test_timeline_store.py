@@ -36,6 +36,18 @@ def test_task_survives_store_reload(store_path):
     assert rows[0]["status"] == "QUEUED"
 
 
+def test_has_ready_task_for_aircraft_reflects_queued_status_only(store_path):
+    assert timeline_store.has_ready_task_for_aircraft(17, path=store_path) is False
+
+    task = timeline_store.create_task(_payload(aircraft_ids=[17]), now=1_000.0, path=store_path)
+    assert timeline_store.has_ready_task_for_aircraft(17, path=store_path) is True
+    assert timeline_store.has_ready_task_for_aircraft("17", path=store_path) is True
+    assert timeline_store.has_ready_task_for_aircraft(99, path=store_path) is False
+
+    timeline_store.cancel_task(task["id"], now=1_000.0, path=store_path)
+    assert timeline_store.has_ready_task_for_aircraft(17, path=store_path) is False
+
+
 def test_due_task_can_only_be_claimed_once(store_path):
     task = timeline_store.create_task(
         _payload(scheduled_at=900.0),

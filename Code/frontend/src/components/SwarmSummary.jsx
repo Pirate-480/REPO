@@ -34,7 +34,7 @@ export default function SwarmSummary({ acs, swarmNames = {} }) {
         aria-expanded={!collapsed}
       >
         <span>SWARMS ({swarms.length})</span>
-        <span>{collapsed ? "▸" : "▾"}</span>
+        <span className={`swarm-summary__arrow ${collapsed ? "" : "is-open"}`} aria-hidden="true"/>
       </button>
       {!collapsed && (
         <div className="swarm-summary__list">

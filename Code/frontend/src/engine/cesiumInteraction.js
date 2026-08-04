@@ -151,6 +151,18 @@ export function groundRenderHeightMeters(viewer, [lat, lng]) {
   return Number.isFinite(height) ? height : null;
 }
 
+// [lat,lng] noktasını, o an yüklü arazi karosunun GERÇEK render yüksekliğinde
+// bir Cartesian3'e çevirir — Zone/Route/Measure/DrawingEditHandles'ın nokta
+// entity'leri artık bunu kullanıyor, heightReference: CLAMP_TO_GROUND YERİNE
+// (bkz. drawingColumbusStyle.test.js'in "keeps every live drawing and
+// edit-handle owner off ground-clamped points" testi — Columbus View'da
+// clamp-to-ground noktaları güvenilmez şekilde titriyordu). Arazi karosu
+// henüz yüklenmediyse (groundRenderHeightMeters null) 0'a düşer — aynı `?? 0`
+// yedeği pixelDistance'ın zaten kullandığıyla tutarlı.
+export function groundPointPosition(viewer, [lat, lng]) {
+  return latLngToCartesian([lat, lng], groundRenderHeightMeters(viewer, [lat, lng]) ?? 0);
+}
+
 // [lat,lng] noktasının ekran pikseli — kamera arkasında/görünmezse undefined.
 // height: o noktanın hangi rakımda render edildiği (varsayılan 0 = zemin).
 // Uçaklar için mutlaka aircraftDisplayHeight(ac) geçilmeli — aksi halde

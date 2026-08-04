@@ -695,8 +695,7 @@ export function useBackendTelemetryEngine(
               etaSeconds: extra.mission?.etaSeconds ?? null,
               status: extra.mission?.status ?? "ACTIVE",
               commandStatus: null,
-              // Timeline swim-lane view (MissionTimelineView.jsx) reads this —
-              // real backend command history (bkz. state.py#record_command),
+              // Real backend command history (bkz. state.py#record_command),
               // already piggybacked on this SAME 2s poll, no new round trip.
               commands,
             };

@@ -367,16 +367,6 @@ export const MEASURE_CONFIG = Object.freeze({
   minCircleRadiusMeters: 1, // min valid circle-measurement radius
 });
 
-export const TIMELINE_VIEW_CONFIG = Object.freeze({
-  defaultCommandDurationMs: 5 * 60_000, // default timeline-bar duration for a command with no explicit one (5min)
-  pollIntervalMs: 1000, // timeline task poll cadence
-  initialWindowBeforeMs: 15 * 60_000, // initial/"jump to now" view window: minutes before "now"
-  initialWindowAfterMs: 45 * 60_000, // ...minutes after "now"
-  // MIN_VIEW_SPAN_MS / MAX_VIEW_SPAN_MS / TICK_INTERVALS_MS are deliberately
-  // left as local constants in components/MissionTimelineView.jsx (Tier 3 —
-  // pure UI-feel tuning, not duplicated, no operational significance).
-});
-
 export const ROUTE_PREFLIGHT_CONFIG = Object.freeze({
   minClearanceMeters: 60, // min terrain clearance before a "danger" warning (safety-adjacent)
 });

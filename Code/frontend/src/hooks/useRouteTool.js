@@ -211,6 +211,13 @@ export function useRouteTool({
   geometryMode, enforceBoundaryRules, missionConstraints = {},
 }) {
   const [editingId, setEditingId] = useState(null);
+  // Draw-then-confirm (spec: double-click finishes the draw, but sending to
+  // the fleet waits for an explicit "Confirm" — "Continue editing" reopens
+  // the tool with the same points via resumePoints/RouteDrawLayer's
+  // initialPoints, see RouteConfirmModal.jsx). `pendingRoute` holds the
+  // just-finished points while that modal is open; null the rest of the time.
+  const [pendingRoute, setPendingRoute] = useState(null);
+  const [resumePoints, setResumePoints] = useState(null);
   // Guards onFinish (auto-send-on-draw, when a fleet is already selected) and
   // sendToSelection ("Send Selected UAVs to This Route") against firing a
   // SECOND overlapping /plan dispatch while one is still in flight. Real
@@ -237,7 +244,18 @@ export function useRouteTool({
   // a plain inline function here would give it a fresh reference every
   // MapWindow render, defeating the memo before it runs. Same fix already
   // applied to useZoneTool.js/useTargetTool.js/useGcsTool.js.
-  const onFinish = useCallback(async (waypoints) => {
+  //
+  // Double-click only STAGES the drawn points now — RouteConfirmModal.jsx
+  // ("Onayla"/"Düzenlemeye devam et") decides whether this actually runs.
+  const onFinish = useCallback((waypoints) => {
+    setInteractionMode("NORMAL");
+    if (waypoints && waypoints.length >= 2) setPendingRoute(waypoints);
+  }, [setInteractionMode]);
+
+  const confirmPendingRoute = useCallback(async () => {
+    const waypoints = pendingRoute;
+    setPendingRoute(null);
+    setResumePoints(null);
     if (waypoints && waypoints.length >= 2) {
       drawingStore.add("route", waypoints, {
         name: "",
@@ -253,7 +271,6 @@ export function useRouteTool({
       // starting cold. Never affects the actual planned route in any way.
       prefetchRouteCorridor(waypoints.map(([lat, lon]) => ({ lat, lon }))).catch(() => {});
     }
-    setInteractionMode("NORMAL");
     if (selection.selectedRef.current.size > 0) {
       if (routeSendInFlightRef.current) {
         notify("Route saved, but not sent — a previous route-send is still being planned (this can take up to several minutes with restricted zones). Wait for it to finish, then use \"Send Selected UAVs to This Route\" from the Routes list.");
@@ -293,9 +310,18 @@ export function useRouteTool({
       notify("Route saved but not sent to any UAV (nothing was selected) — open it from the Routes list and use \"Send Selected UAVs to This Route\" to assign it later.");
     }
   }, [
-    drawingStore, setInteractionMode, selection, geometryMode, enforceBoundaryRules,
+    pendingRoute, drawingStore, selection, geometryMode, enforceBoundaryRules,
     engine, formationRef, missionConstraints, notify,
   ]);
+
+  // "Düzenlemeye devam et" — closes the modal without sending; the drawn
+  // points are handed back to RouteDrawLayer (via resumePoints/initialPoints)
+  // instead of being discarded.
+  const continueEditingPendingRoute = useCallback(() => {
+    setResumePoints(pendingRoute);
+    setPendingRoute(null);
+    setInteractionMode("DRAW_ROUTE");
+  }, [pendingRoute, setInteractionMode]);
 
   // Kayıtlı/düzenlenen bir rotayı (RouteDetailsPanel — ters çevrilmiş veya
   // waypoint'leri elle değiştirilmiş hâliyle) seçili İHA'lara GÖNDERİR.
@@ -342,7 +368,8 @@ export function useRouteTool({
     engine, formationRef, missionConstraints, notify,
   ]);
 
-  const toggleDraw = useCallback(() => toggle("DRAW_ROUTE"), [toggle]);
+  // A fresh "Çiz" press must never resume a stale, previously-declined draft.
+  const toggleDraw = useCallback(() => { setResumePoints(null); toggle("DRAW_ROUTE"); }, [toggle]);
   const onCancel = useCallback(() => setInteractionMode("NORMAL"), [setInteractionMode]);
   const closeEditing = useCallback(() => setEditingId(null), []);
   const save = useCallback((id, patch) => drawingStore.update(id, patch), [drawingStore]);
@@ -359,5 +386,9 @@ export function useRouteTool({
     remove: drawingStore.remove,
     closeEditing,
     sendToSelection,
+    pendingRoute,
+    confirmPendingRoute,
+    continueEditingPendingRoute,
+    resumePoints,
   };
 }

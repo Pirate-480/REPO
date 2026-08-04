@@ -349,16 +349,6 @@ if you want the default, omit the variable entirely rather than setting it empty
 | `EXPANDER_PANEL_CONFIG.eventLimit` | count | `60` | `10` | `60` | `500` | Event mini-list cap. |
 | `MEASURE_CONFIG.minCircleRadiusMeters` | m | `1` | `0.1` | `1` | `10` | Min valid circle-measurement radius. |
 
-### B15. `TIMELINE_VIEW_CONFIG` — mission timeline swim-lane view
-
-| Key | Unit | Default | Min | Mid | Max | Notes |
-|---|---|---|---|---|---|---|
-| `defaultCommandDurationMs` | ms | `300,000` (5 min) | `30,000` | `300,000` | `3,600,000` | Default timeline-bar duration for a command with no explicit duration. |
-| `pollIntervalMs` | ms | `1,000` | `250` | `1,000` | `5,000` | Timeline task poll cadence. |
-| `initialWindowBeforeMs` | ms | `900,000` (15 min) | `60,000` | `900,000` | `3,600,000` | How far "before now" the initial/"jump to now" view window starts. |
-| `initialWindowAfterMs` | ms | `2,700,000` (45 min) | `300,000` | `2,700,000` | `21,600,000` | How far "after now" it extends. |
-| *(Tier-3, intentionally NOT in index.js — local to `MissionTimelineView.jsx`)* `MIN_VIEW_SPAN_MS`/`MAX_VIEW_SPAN_MS`/`TICK_INTERVALS_MS` | — | 2min / 24h / array | N/A | — | N/A | Pure UI-feel zoom-scale tuning, deliberately kept local — edit directly in the component if ever needed. |
-
 ### B16. `ROUTE_PREFLIGHT_CONFIG` / `ROUTE_PLANNING_CONFIG` / `FORMATION_CONFIG`
 
 | Key | Unit | Default | Min | Mid | Max | Notes |

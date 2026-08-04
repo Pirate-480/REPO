@@ -60,6 +60,34 @@ class GroundOperationsTests(unittest.TestCase):
         self.assertEqual(state.position.alt, 1200)
         self.assertIsNone(state.active_command_id)
 
+    def test_takeoff_completion_chains_directly_into_pending_command_without_loiter(self):
+        # KALKIS -> KOMUT_UYGULANIYOR: a Timeline task is already queued for
+        # this aircraft when takeoff finishes, so it must skip LOITERING
+        # entirely (see ground_operations.py#_finish_command_or_loiter).
+        service = GroundOperationsService(pending_command_lookup=lambda aircraft_id: aircraft_id == "uav-1")
+        service.stage_aircraft(StageAircraftRequest(aircraft_id="uav-1", staging_zone_id="stg-marmara-01"))
+        service.start_taxi("cmd-taxi", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
+        service.tick(20)
+        service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
+        service.tick(20)
+        events = service.tick(100)
+        state = next(state for state in service.aircraft_states() if state.aircraft_id == "uav-1")
+        self.assertEqual(events[-1].phase, GroundPhase.EXECUTING_COMMAND)
+        self.assertTrue(events[-1].completed)
+        self.assertEqual(state.phase, GroundPhase.EXECUTING_COMMAND)
+        self.assertIsNone(state.active_command_id)
+        self.assertEqual(state.wait_reason, "COMMAND_CHAIN_READY")
+
+    def test_takeoff_completion_enters_loiter_when_no_command_is_pending(self):
+        service = GroundOperationsService(pending_command_lookup=lambda aircraft_id: False)
+        service.stage_aircraft(StageAircraftRequest(aircraft_id="uav-1", staging_zone_id="stg-marmara-01"))
+        service.start_taxi("cmd-taxi", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
+        service.tick(20)
+        service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
+        service.tick(20)
+        events = service.tick(100)
+        self.assertEqual(events[-1].phase, GroundPhase.AIRBORNE_LOITER)
+
     def test_staging_apply_is_idempotent_and_reports_capacity(self):
         initial = self.service.stage_aircraft(StageAircraftRequest(aircraft_id="uav-1", staging_zone_id="stg-marmara-01"))
         repeated = self.service.stage_aircraft(StageAircraftRequest(aircraft_id="uav-1", staging_zone_id="stg-marmara-01"))

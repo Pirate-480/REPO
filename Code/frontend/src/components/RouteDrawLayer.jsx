@@ -39,6 +39,7 @@ function RouteDrawLayer({
   snapCandidates = [],
   datumMode,
   showElevation = true,
+  initialPoints = null,
 }) {
   const [points, setPoints] = useState([]);
   const [hoverPoint, setHoverPoint] = useState(null);
@@ -51,8 +52,21 @@ function RouteDrawLayer({
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
 
+  // Read only at the moment `active` flips true — a resumed "Continue
+  // editing" session (see RouteConfirmModal.jsx/useRouteTool.js's
+  // resumePoints) seeds the draw back where the operator left off instead of
+  // starting empty; a fresh "Çiz" always passes null. Deliberately NOT an
+  // effect dependency: it must not re-seed mid-draw if the caller's
+  // reference changes for an unrelated reason.
+  const initialPointsRef = useRef(initialPoints);
+  initialPointsRef.current = initialPoints;
+
   useEffect(() => {
-    if (active) { pointsRef.current = []; setPoints([]); }
+    if (active) {
+      const seed = initialPointsRef.current ?? [];
+      pointsRef.current = seed;
+      setPoints(seed);
+    }
     setHoverPoint(null);
     setHoverElevation(null);
   }, [active]);

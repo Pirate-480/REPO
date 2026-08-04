@@ -28,8 +28,14 @@ TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED"}
 EDITABLE_STATUSES = {"QUEUED", "READY"}
 VALID_COMMAND_TYPES = {
     "TAXI", "TAKEOFF", "CLIMB", "FOLLOW_ROUTE", "LOITER",
-    "JOIN_SWARM", "LEAVE_SWARM", "GOTO_POINT", "GOTO_TARGET",
+    "JOIN_SWARM", "LEAVE_SWARM", "GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER",
     "IMMEDIATE_DIVE", "RTB", "REFORM",
+    # command_service.py's CommandType uses a differently-cased/worded set
+    # for the same concepts (GO_TO_POINT/GO_TO_TARGET/GO_TO_MARKER/DIVE_NOW/
+    # RETURN_TO_RUNWAY) — accepted here too so tasks created from that surface
+    # aren't rejected. See routes.py's /timeline/tasks handlers for the two
+    # command surfaces that feed this store.
+    "GO_TO_POINT", "GO_TO_TARGET", "GO_TO_MARKER", "DIVE_NOW", "RETURN_TO_RUNWAY",
 }
 MAX_TASKS = _TIMELINE_CONFIG.max_tasks
 MAX_TASK_VALUE_BYTES = _TIMELINE_CONFIG.max_task_value_bytes
@@ -278,6 +284,26 @@ def list_tasks(*, now: float | None = None, path: Path | None = None) -> list[di
         if _refresh_due(current):
             _persist(resolved)
         return [_copy(task) for task in sorted(_tasks.values(), key=lambda row: row["scheduled_at"])]
+
+
+def has_ready_task_for_aircraft(aircraft_id: str, *, now: float | None = None, path: Path | None = None) -> bool:
+    """True if a QUEUED/READY task is already waiting for this aircraft.
+
+    Used by ground_operations.py to decide, at the moment an airborne command
+    or takeoff/climb completes, whether to chain straight into the next
+    command (KOMUT_UYGULANIYOR -> KOMUT_UYGULANIYOR / KALKIS -> KOMUT_UYGULANIYOR)
+    instead of dropping into LOITER first — see GroundOperationsService's
+    `_finish_command_or_loiter`. Only QUEUED/READY count as "waiting"; a task
+    already DISPATCHING/PLANNED/EXECUTING is being handled by someone else.
+    """
+    target = str(aircraft_id)
+    with _lock:
+        _ensure_loaded(path)
+        return any(
+            task["status"] in EDITABLE_STATUSES
+            and target in {str(value) for value in task["aircraft_ids"]}
+            for task in _tasks.values()
+        )
 
 
 def get_task(task_id: str, *, path: Path | None = None) -> dict[str, Any] | None:

@@ -103,6 +103,7 @@ from fastapi.responses import JSONResponse
 
 import state
 import skypath_adapter as uav_adapter
+from ground_command_bridge import ground_command_bridge_loop
 from mission_tasks import _worker_noop, cancel_background_futures
 from operational_hub import OperationalHub
 from operational_routes import router as operational_router
@@ -229,6 +230,7 @@ async def start_simulation():
         operational_database_watch_loop(app.state.operational_store, app.state.operational_hub),
         "operational-database-watch",
     )
+    _start_runtime_task(ground_command_bridge_loop(), "ground-command-bridge")
 
 
 @app.on_event("shutdown")

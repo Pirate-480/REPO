@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Icon from "./icons/Icon.jsx";
 import {
@@ -18,6 +18,7 @@ const COMMANDS = [
   ["LEAVE_SWARM", "Leave swarm", "formation"],
   ["GO_TO_POINT", "Go to point", "mission"],
   ["GO_TO_TARGET", "Go to target", "mission"],
+  ["GO_TO_MARKER", "Go to marker", "mission"],
   ["DIVE_NOW", "Dive now", "emergency"],
   ["RETURN_TO_RUNWAY", "Return to runway", "emergency"],
 ].map(([type, label, tone]) => ({ type, label, tone }));
@@ -31,6 +32,7 @@ const DEFAULT_PARAMETERS = {
   LEAVE_SWARM: { exit_direction: "RIGHT", separation_distance_m: 100, next_action: "LOITER" },
   GO_TO_POINT: { point: { lat: null, lon: null, alt: 1200 }, arrival_radius_m: 80, hold_after_arrival: false, allow_auto_launch: false },
   GO_TO_TARGET: { target_id: "", target: null, approach_mode: "STANDOFF", standoff_distance_m: 300, heading_constraint_deg: null, hold_after_arrival: true },
+  GO_TO_MARKER: { marker_id: "", marker: null, arrival_radius_m: 80, hold_after_arrival: true },
   DIVE_NOW: { target: { lat: null, lon: null, alt: 600 }, min_agl_m: 150, max_descent_rate_mps: 12, pullout_altitude_msl: 900, post_dive_action: "CLIMB" },
   RETURN_TO_RUNWAY: { airport_id: "", runway_id: "", arrival_altitude_msl: 900, go_around_policy: "AUTO", land_sequentially: true },
 };
@@ -40,6 +42,63 @@ const stableId = () => globalThis.crypto?.randomUUID?.() ?? Math.random().toStri
 const TIMELINE_MIN_HEIGHT = 220;
 const TIMELINE_BOTTOM_OFFSET = 28;
 const TIMELINE_HEIGHT_STORAGE_KEY = "uav-gcs.timeline-height";
+
+// Zaman ekseni (spec §5) — video düzenleme uygulamalarındaki gibi ESNEK:
+// zoom, saniye başına piksel yoğunluğunu (pixelsPerSecond) sürekli olarak
+// değiştirir; bu hem komut bloklarının GENİŞLİĞİNİ/pozisyonunu hem de
+// track'in TOPLAM (kaydırılabilir) piksel genişliğini büyütüp küçültür —
+// yakınlaşınca track genişler (daha fazla yatay kaydırma gerekir, saniye
+// seviyesinde çözünürlük), uzaklaşınca daralır (günlerce aralık tek
+// ekranda). Temsil edilen gerçek zaman penceresi (TOTAL_SPAN_S) sabittir;
+// değişen SADECE bu pencerenin kaç piksele yayıldığıdır. Saniyeler
+// cinsinden — bu dosyadaki tüm zaman değerleri (simTime/scheduledFor/
+// executeAt) zaten saniye.
+const TOTAL_SPAN_S = 48 * 3600; // "now" etrafında her zaman temsil edilen sabit pencere (±24s)
+const MIN_PIXELS_PER_SECOND = 0.006; // TOTAL_SPAN_S'i en az ~900px'e sığdırır (bkz. trackWidthPx)
+const MAX_PIXELS_PER_SECOND = 6;     // saniye seviyesinde çözünürlük
+const TICK_INTERVALS_S = [
+  1, 5, 10, 30,
+  60, 5 * 60, 10 * 60, 30 * 60,
+  3600, 3 * 3600, 6 * 3600, 12 * 3600, 24 * 3600,
+];
+const TICK_TARGET_SPACING_PX = 90;
+const ZOOM_PRESETS = [["MINUTE", 1.2], ["HOUR", 0.16], ["DAY", 0.025]];
+const DEFAULT_PIXELS_PER_SECOND = 0.16; // "HOUR" preset
+const TIMELINE_ZOOM_STORAGE_KEY = "uav-gcs.timeline-pixels-per-second";
+
+function readTimelinePixelsPerSecond() {
+  try {
+    const saved = Number(globalThis.localStorage?.getItem(TIMELINE_ZOOM_STORAGE_KEY));
+    return Number.isFinite(saved)
+      ? Math.min(MAX_PIXELS_PER_SECOND, Math.max(MIN_PIXELS_PER_SECOND, saved))
+      : DEFAULT_PIXELS_PER_SECOND;
+  } catch {
+    return DEFAULT_PIXELS_PER_SECOND;
+  }
+}
+
+// En az ~90px ara ile "güzel" bir tick aralığı seçer (1sn...1gün) — zoom
+// seviyesine göre etiket yoğunluğu otomatik kademelenir (spec: "Yakınlaştıkça
+// çözünürlük saniye/dakika seviyesine iner, uzaklaştıkça saat/gün seviyesine
+// çıkar"), sadece pixelsPerSecond'un fonksiyonu (toplam span'dan bağımsız).
+function niceTickIntervalS(pixelsPerSecond) {
+  const target = TICK_TARGET_SPACING_PX / pixelsPerSecond;
+  return TICK_INTERVALS_S.find(interval => interval >= target) ?? TICK_INTERVALS_S.at(-1);
+}
+
+function timelineTicks(startTime, span, interval) {
+  const first = Math.ceil(startTime / interval) * interval;
+  const ticks = [];
+  for (let t = first; t <= startTime + span; t += interval) ticks.push(t);
+  return ticks;
+}
+
+function formatTickLabel(seconds, interval) {
+  const date = new Date(seconds * 1000);
+  const time = date.toLocaleTimeString("tr-TR", { hour: "2-digit", minute: "2-digit", second: interval < 60 ? "2-digit" : undefined });
+  if (interval < 6 * 3600) return time;
+  return `${date.toLocaleDateString("tr-TR", { day: "2-digit", month: "short" })} ${time}`;
+}
 
 function readTimelineHeight() {
   try {
@@ -112,20 +171,66 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
   const [editor, setEditor] = useState(null);
   const [previews, setPreviews] = useState({});
   const [notice, setNotice] = useState("BACKEND TIMELINE: connecting");
-  const [zoom, setZoom] = useState("HOUR");
+  const [pixelsPerSecond, setPixelsPerSecond] = useState(readTimelinePixelsPerSecond);
   const [openSwarms, setOpenSwarms] = useState(() => new Set());
   const [timelineHeight, setTimelineHeight] = useState(readTimelineHeight);
   const [isResizing, setIsResizing] = useState(false);
   const gridRef = useRef(null);
+  const trackRef = useRef(null);
   const resizePointerId = useRef(null);
   const latestEventId = useRef(0);
   const entities = useMemo(() => makeEntities(acs, swarms), [acs, swarms]);
   const commands = useMemo(() => replayCommands(events), [events]);
   const latestGroundAudit = groundOperationStatus.history?.at(-1) ?? null;
-  const pixelsPerSecond = zoom === "MINUTE" ? 1.2 : zoom === "HOUR" ? 0.16 : 0.025;
-  const unit = zoom === "MINUTE" ? 60 : zoom === "HOUR" ? 900 : 3600;
-  const span = unit * 80;
+  const span = TOTAL_SPAN_S;
   const startTime = (simTime ?? 0) - span / 2;
+  const trackWidthPx = Math.max(900, span * pixelsPerSecond);
+  const tickIntervalS = niceTickIntervalS(pixelsPerSecond);
+
+  useEffect(() => {
+    try { globalThis.localStorage?.setItem(TIMELINE_ZOOM_STORAGE_KEY, String(pixelsPerSecond)); } catch { /* Storage is optional. */ }
+  }, [pixelsPerSecond]);
+
+  // Video düzenleme uygulamalarındaki gibi sürekli/esnek zoom: cetvel
+  // üzerinde tekerlek pixelsPerSecond'u değiştirir — track piksel genişliği
+  // ve komut bloklarının boyutu/konumu buna göre büyür/küçülür, gerçek
+  // zaman penceresi (TOTAL_SPAN_S) sabit kalır. Kaydırma (.timeline-grid'in
+  // native yatay scrollbar'ı) ile yatayda geçmişe/geleceğe gidilir.
+  const zoomBy = useCallback(factor => {
+    setPixelsPerSecond(current => Math.min(MAX_PIXELS_PER_SECOND, Math.max(MIN_PIXELS_PER_SECOND, current * factor)));
+  }, []);
+  const zoomAtWheel = useCallback(event => {
+    event.preventDefault();
+    zoomBy(event.deltaY > 0 ? 1.2 : 1 / 1.2);
+  }, [zoomBy]);
+
+  // "Şu an" göstergesi (timeline-now-line) her zaman içeriğin TAM ORTASINDA
+  // çizilir (startTime = simTime - span/2 olduğundan matematiksel olarak
+  // sabit %50) — ama .timeline-grid'in scrollLeft'i varsayılan 0'da
+  // başladığından, geniş bir track'te bu nokta panel ilk açıldığında
+  // görünür alanın DIŞINDA kalabilir (spec talebi: "şu an neredeyiz
+  // algılayamıyorum" tam olarak bu). Panel açılışında ve "NOW" butonuyla,
+  // "şu an" çizgisini görünür alanın ortasına kaydırır.
+  const jumpToNow = useCallback(() => {
+    const grid = gridRef.current;
+    const track = trackRef.current;
+    if (!grid || !track) return;
+    const gridRect = grid.getBoundingClientRect();
+    const trackRect = track.getBoundingClientRect();
+    const trackStartInContent = grid.scrollLeft + (trackRect.left - gridRect.left);
+    const target = trackStartInContent + trackWidthPx / 2 - grid.clientWidth / 2;
+    grid.scrollLeft = Math.max(0, target);
+  }, [trackWidthPx]);
+
+  // Panel açılışında VE her zoom adımında "şu an"a ortala — zoom sonrası
+  // track genişliği değiştiğinde "now" çizgisi görünür alanın dışına
+  // kaymasın diye (video editörlerindeki "zoom at playhead" davranışının
+  // basitleştirilmiş hâli: burada her zaman odak "now"). Panel açıkken
+  // kullanıcı elle kaydırırsa (zoom yapmadan) buna müdahale edilmez;
+  // "NOW" butonu da istenildiğinde aynı ortalamayı tetikler.
+  useEffect(() => {
+    jumpToNow();
+  }, [jumpToNow]);
 
   const maxTimelineHeight = () => Math.max(TIMELINE_MIN_HEIGHT, (globalThis.innerHeight || 900) - TIMELINE_BOTTOM_OFFSET - 30);
   const clampTimelineHeight = value => Math.round(Math.min(maxTimelineHeight(), Math.max(TIMELINE_MIN_HEIGHT, value)));
@@ -226,11 +331,19 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
     setMenu({ x: event.clientX, y: event.clientY, target, executeAt });
   };
 
-  const commandForEntity = entity => commands.filter(command =>
-    entity.kind === "swarm"
+  // Görünür pencere dışındaki komut bloklarını hiç render etmeden ele:
+  // sanal kaydırma (spec §5) — düşük zoom'da (span büyürken) çok sayıda
+  // komut birikmiş olabilir, hepsini DOM'a basmak yerine sadece
+  // [startTime, startTime+span] aralığına düşenler çizilir. `left:%`
+  // pozisyonlaması yine de tam pencereye göre olduğundan davranış değişmez.
+  const commandForEntity = entity => commands.filter(command => {
+    if (command.scheduledFor < startTime || command.scheduledFor > startTime + span) return false;
+    return entity.kind === "swarm"
       ? command.swarmId === entity.id
-      : command.aircraftIds.includes(entity.id) && !command.swarmId
-  );
+      : command.aircraftIds.includes(entity.id) && !command.swarmId;
+  });
+  const ticks = timelineTicks(startTime, span, tickIntervalS);
+  const nowLeftPercent = simTime != null ? (simTime - startTime) / span * 100 : null;
   return <section className={`expander-panel expander-panel--timeline${isResizing ? " is-resizing" : ""}`} style={{ "--timeline-height": `${timelineHeight}px` }}>
     <div
       className="timeline-resize-handle"
@@ -250,12 +363,24 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
     />
     <header className="timeline-header">
       <div className="timeline-header__title"><Icon name="expander" size={14}/> COMMAND TIMELINE</div>
-      <div className="timeline-usage-hint">RIGHT-CLICK: ADD · DRAG: RESCHEDULE · SIM TIME</div>
+      <div className="timeline-usage-hint">RIGHT-CLICK: ADD · DRAG: RESCHEDULE · SCROLL RULER: ZOOM · SIM TIME</div>
       <div role="status" className="timeline-usage-hint">{notice}</div>
       <div className="timeline-usage-hint"><Icon name="orbit" size={11}/> TAKEOFF DEFAULT · No destination selected — will loiter after takeoff.</div>
       {latestGroundAudit && <div className="timeline-usage-hint"><Icon name="list" size={11}/> GROUND AUDIT · {latestGroundAudit.type} · {(latestGroundAudit.aircraft_ids ?? []).join(", ") || latestGroundAudit.staging_zone_id || "system"}</div>}
       <div className="timeline-header__actions">
-        {["MINUTE", "HOUR", "DAY"].map(value => <button key={value} className={zoom === value ? "is-active" : ""} onClick={() => setZoom(value)}>{value}</button>)}
+        {ZOOM_PRESETS.map(([label, presetPixelsPerSecond]) => (
+          <button
+            key={label}
+            className={pixelsPerSecond === presetPixelsPerSecond ? "is-active" : ""}
+            onClick={() => setPixelsPerSecond(presetPixelsPerSecond)}
+            title={`Jump to ${label.toLowerCase()}-level zoom`}
+          >
+            {label}
+          </button>
+        ))}
+        <button onClick={() => zoomBy(1.5)} title="Zoom out (or scroll down on the ruler)">−</button>
+        <button onClick={() => zoomBy(1 / 1.5)} title="Zoom in (or scroll up on the ruler)">+</button>
+        <button onClick={jumpToNow} title="Center the view on the current sim time">NOW</button>
         <button onClick={() => refresh().catch(error => setNotice(error.message))}>REFRESH</button>{onReset && <button className="is-emergency" onClick={onReset} title="Remove all volatile simulation data; airport infrastructure remains">RESET SIMULATION</button>}
         <button onClick={onClose} title="Close timeline"><Icon name="close" size={13}/></button>
       </div>
@@ -272,8 +397,17 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
           {entity.kind === "swarm" && openSwarms.has(entity.id) && entity.members.map(member => <div className="timeline-entity timeline-entity--member" key={member.id} title={`Member of ${entity.label}: ${member.name ?? `UAV-${member.id}`}`}><span className="timeline-entity__branch" aria-hidden="true">↳</span><span className="timeline-target-kind">UAV</span><span className="timeline-target-label">{member.name ?? `UAV-${member.id}`}</span></div>)}
         </div>)}
       </aside>
-      <main className="timeline-track" style={{ minWidth: Math.max(900, span * pixelsPerSecond) }}>
-        <div className="timeline-scale">{Array.from({ length: 9 }, (_, index) => <span key={index}>{labelTime(startTime + index * span / 8)}</span>)}</div>
+      <main className="timeline-track" ref={trackRef} style={{ minWidth: trackWidthPx }}>
+        <div className="timeline-scale" onWheel={zoomAtWheel} title="Scroll to zoom the time axis">
+          {ticks.map(tick => (
+            <span key={tick} className="timeline-scale__tick" style={{ left: `${(tick - startTime) / span * 100}%` }}>
+              {formatTickLabel(tick, tickIntervalS)}
+            </span>
+          ))}
+        </div>
+        {nowLeftPercent != null && nowLeftPercent >= 0 && nowLeftPercent <= 100 && (
+          <span className="timeline-now-line" style={{ left: `${nowLeftPercent}%` }} title="Now (sim time)"/>
+        )}
         {entities.map(entity => <div key={entity.kind + entity.id}>
           <TimelineLane target={entity} commands={commandForEntity(entity)} startTime={startTime} span={span} pixelsPerSecond={pixelsPerSecond} previews={previews} onContextMenu={onLaneMenu} onReschedule={requestReschedule}/>
           {entity.kind === "swarm" && openSwarms.has(entity.id) && entity.members.map(member => <TimelineLane key={member.id} target={{ id: String(member.id), kind: "aircraft", label: member.name ?? `UAV-${member.id}` }} commands={commands.filter(command => !command.swarmId && command.aircraftIds.includes(String(member.id)))} startTime={startTime} span={span} pixelsPerSecond={pixelsPerSecond} previews={previews} onContextMenu={onLaneMenu} onReschedule={requestReschedule}/>)}
@@ -388,6 +522,7 @@ function CommandEditor({ editor, taxiOptions = { airports: [] }, groundOperation
     {editor.definition.type === "TAKEOFF" && <label>BACKEND RUNWAY<select aria-label="Backend runway" value={parameters.runway_id ?? ""} onChange={event => updateParameters({ runway_id: event.target.value })}>{selectableRunways.map(runway => <option key={runway.runway_id} value={runway.runway_id}>{runway.runway_id} - {runway.available ? "available" : runway.reason ?? "unavailable"} ({runway.queue_length}/{runway.capacity})</option>)}</select></label>}
     {editor.definition.type === "FOLLOW_ROUTE" && <label>MAP ROUTE<select aria-label="Map route" value={parameters.route_id ?? ""} onChange={event => { const route = routes.find(item => String(item.id) === event.target.value); if (route) updateParameters({ route_id: String(route.id), waypoints: routeWaypoints(route) }); }}><option value="">Select a saved route</option>{routes.map(route => <option key={route.id} value={route.id}>{drawingLabel(route, "Route")}</option>)}</select></label>}
     {editor.definition.type === "GO_TO_TARGET" && <label>MAP TARGET<select aria-label="Map target" value={parameters.target_id ?? ""} onChange={event => { const target = targets.find(item => String(item.id) === event.target.value); const point = drawingPoint(target); if (target && point) updateParameters({ target_id: String(target.id), target: point }); }}><option value="">Select a map target</option>{targets.map(target => <option key={target.id} value={target.id}>{drawingLabel(target, "Target")}</option>)}</select></label>}
+    {editor.definition.type === "GO_TO_MARKER" && <label>MAP MARKER<select aria-label="Map marker" value={parameters.marker_id ?? ""} onChange={event => { const marker = markers.find(item => String(item.id) === event.target.value); const point = drawingPoint(marker); if (marker && point) updateParameters({ marker_id: String(marker.id), marker: point }); }}><option value="">Select a map marker</option>{markers.map(marker => <option key={marker.id} value={marker.id}>{drawingLabel(marker, "Marker")}</option>)}</select></label>}
     {editor.definition.type === "GO_TO_POINT" && <label>MAP POINT<select aria-label="Map point" value="" onChange={event => { const option = mapPoints.find(item => String(item.item.id) === event.target.value); const point = drawingPoint(option?.item); if (point) updateParameters({ point }); }}><option value="">Select a target or marker</option>{mapPoints.map(option => <option key={option.item.id} value={option.item.id}>{option.label}</option>)}</select></label>}
     {editor.definition.type === "JOIN_SWARM" && <label>TARGET SWARM<select aria-label="Target swarm" value={parameters.target_swarm_id ?? ""} onChange={event => { const swarm = swarms.find(item => String(item.swarm_id) === event.target.value); if (swarm) updateParameters({ target_swarm_id: swarm.swarm_id, target_mission_id: swarm.active_mission_id ?? "" }); }}><option value="">Select a backend swarm</option>{swarms.map(swarm => <option key={swarm.swarm_id} value={swarm.swarm_id}>{swarm.name} - {swarm.member_ids.length} aircraft</option>)}</select></label>}
     {editor.definition.type === "LEAVE_SWARM" && <label>NEXT ACTION<select aria-label="Leave swarm next action" value={parameters.next_action ?? "LOITER"} onChange={event => updateParameters({ next_action: event.target.value })}><option value="LOITER">Loiter</option><option value="FOLLOW_ROUTE">Follow route</option></select></label>}

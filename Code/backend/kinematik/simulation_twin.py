@@ -115,7 +115,7 @@ class SimulationTwin:
         """Validate and apply a Timeline command; returns per-UAV outcomes."""
         with self._lock:
             outcomes: dict[str, str] = {}
-            if swarm_id and swarm_context and command_type in {"FOLLOW_ROUTE", "GO_TO_POINT", "GO_TO_TARGET", "DIVE_NOW", "RETURN_TO_RUNWAY"}:
+            if swarm_id and swarm_context and command_type in {"FOLLOW_ROUTE", "GO_TO_POINT", "GO_TO_TARGET", "GO_TO_MARKER", "DIVE_NOW", "RETURN_TO_RUNWAY"}:
                 return self._apply_swarm_route(command_id, command_type, aircraft_ids, parameters, swarm_id, swarm_context, runway_lookup)
             for aircraft_id in aircraft_ids:
                 vehicle = self._vehicle(aircraft_id)
@@ -129,8 +129,8 @@ class SimulationTwin:
                     if command_type == "FOLLOW_ROUTE":
                         route = self._route_from_current_position(vehicle, parameters["waypoints"])
                         self._set_route(vehicle, command_id, route, "FOLLOWING_ROUTE")
-                    elif command_type in {"GO_TO_POINT", "GO_TO_TARGET"}:
-                        target = parameters.get("point") or parameters.get("target")
+                    elif command_type in {"GO_TO_POINT", "GO_TO_TARGET", "GO_TO_MARKER"}:
+                        target = parameters.get("point") or parameters.get("target") or parameters.get("marker")
                         if not target: raise ValueError("TARGET_COORDINATE_MISSING")
                         self._set_route(vehicle, command_id, [dict(vehicle.position), _point(target)], "GOING_TO_TARGET")
                     elif command_type == "DIVE_NOW":
@@ -189,8 +189,8 @@ class SimulationTwin:
     def _route_for_command(self, vehicle: TwinVehicle, command_type: str, parameters: dict[str, Any], runway_lookup) -> tuple[list[dict[str, float]], str]:
         if command_type == "FOLLOW_ROUTE":
             return self._route_from_current_position(vehicle, parameters["waypoints"]), "FOLLOWING_ROUTE"
-        if command_type in {"GO_TO_POINT", "GO_TO_TARGET"}:
-            target = parameters.get("point") or parameters.get("target")
+        if command_type in {"GO_TO_POINT", "GO_TO_TARGET", "GO_TO_MARKER"}:
+            target = parameters.get("point") or parameters.get("target") or parameters.get("marker")
             if not target: raise ValueError("TARGET_COORDINATE_MISSING")
             # A target is direct; LOITERING is only the post-arrival wait state.
             return [dict(vehicle.position), _point(target)], "GOING_TO_TARGET"
