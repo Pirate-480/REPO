@@ -24,7 +24,6 @@ import { useInteractionMode } from "../hooks/useInteractionMode.js";
 import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
 import { useRouteTool } from "../hooks/useRouteTool.js";
-import { useGroundPhaseTool } from "../hooks/useGroundPhaseTool.js";
 import { useTargetTool } from "../hooks/useTargetTool.js";
 import { useGcsTool } from "../hooks/useGcsTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
@@ -81,6 +80,7 @@ import AircraftLayer  from "./AircraftLayer.jsx";
 import MapLasso       from "./MapLasso.jsx";
 import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
+import { COMMAND_TYPE_STYLE } from "../engine/routeDrawStyle.js";
 import MissionRouteLayer from "./MissionRouteLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
@@ -106,7 +106,6 @@ import DivePredictionLayer from "./DivePredictionLayer.jsx";
 import DiveTrajectoryLayer from "./DiveTrajectoryLayer.jsx";
 import ImmediateDiveConfirmModal from "./ImmediateDiveConfirmModal.jsx";
 import JoinSwarmModal from "./JoinSwarmModal.jsx";
-import GroundPhaseDrawLayer from "./GroundPhaseDrawLayer.jsx";
 import ClimbAltitudeModal from "./ClimbAltitudeModal.jsx";
 import TakeoffBehaviorModal from "./TakeoffBehaviorModal.jsx";
 import SwarmHoldLayer from "./SwarmHoldLayer.jsx";
@@ -439,9 +438,9 @@ export default function MapWindow() {
     geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
     missionConstraints,
   });
-  // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
-  // useGroundPhaseTool.js/GroundPhaseDrawLayer.jsx'in dosya basi yorumu).
-  // Climb/Takeoff tek basina dispatch etmez — onPathReady, cizilen path'i
+  // Taxi/Takeoff/Climb — draw+dispatch commands reusing useRouteTool.js
+  // (bkz. o dosyanin commandType yorumu) instead of a separate, non-
+  // persisted mechanism. Climb/Takeoff tek basina dispatch etmez — onPathReady, cizilen path'i
   // climbPendingPoints/takeoffPendingPoints'e koyup ilgili modali acar; asil
   // sendClimb/sendTakeoff cagrisi o modalin onaylanmasinda olur (bkz.
   // handleConfirmClimb/handleConfirmTakeoff).
@@ -488,28 +487,56 @@ export default function MapWindow() {
   // silently applies to the NEXT, unrelated immediate-dispatch draw of the
   // same phase.
   const clearScheduledDrawRequest = () => setScheduledDrawRequest(null);
-  const taxiTool = useGroundPhaseTool({
-    phase: "TAXI", interactionMode, toggle, setInteractionMode,
-    selection, formationRef, notify: mapNotice.show,
-    dispatch: (points, selectedIds, formationMode) => {
-      if (scheduledDrawRequest?.commandType === "TAXI") {
+  // Taxi/Takeoff/Climb reuse useRouteTool.js — the SAME drawingStore-backed
+  // persistence/rendering/editing Route already has, only recolored (bkz.
+  // RouteDrawLayer.jsx'in COMMAND_TYPE_STYLE'i) — instead of the old
+  // GroundPhaseDrawLayer/useGroundPhaseTool mechanism, whose drawn path only
+  // existed for as long as the backend mission's WebSocket stayed open.
+  const taxiTool = useRouteTool({
+    drawingStore, interactionMode, toggle, setInteractionMode,
+    engine, selection, formationRef, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
+    commandType: "TAXI",
+    interactionModeKey: "DRAW_TAXI",
+    dispatchOverride: scheduledDrawRequest?.commandType === "TAXI"
+      ? (points) => {
         const request = scheduledDrawRequest;
         setScheduledDrawRequest(null);
         return queueScheduledCommand(request, { waypoints: points });
       }
-      return engine.sendTaxi(points, selectedIds, formationMode, missionConstraints);
-    },
+      : null,
   });
-  const takeoffTool = useGroundPhaseTool({
-    phase: "TAKEOFF", maxPoints: 2, interactionMode, toggle, setInteractionMode,
-    selection, formationRef, notify: mapNotice.show,
+  const takeoffTool = useRouteTool({
+    drawingStore, interactionMode, toggle, setInteractionMode,
+    engine, selection, formationRef, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
+    commandType: "TAKEOFF",
+    interactionModeKey: "DRAW_TAKEOFF",
     onPathReady: setTakeoffPendingPoints,
   });
-  const climbTool = useGroundPhaseTool({
-    phase: "CLIMB", interactionMode, toggle, setInteractionMode,
-    selection, formationRef, notify: mapNotice.show,
+  const climbTool = useRouteTool({
+    drawingStore, interactionMode, toggle, setInteractionMode,
+    engine, selection, formationRef, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
+    commandType: "CLIMB",
+    interactionModeKey: "DRAW_CLIMB",
     onPathReady: setClimbPendingPoints,
   });
+  // Route/Taxi/Takeoff/Climb all share the drawingStore "route" type (bkz.
+  // useRouteTool.js'in commandType yorumu) — a clicked entity's OWN
+  // commandType (not which tool happens to be "active") decides which
+  // tool's .edit(id) actually finds it in its (commandType-filtered) items.
+  const selectRouteForEdit = (id) => {
+    const drawing = drawingStore.drawings.find(d => d.id === id);
+    const clickedCommandType = drawing?.properties?.commandType ?? null;
+    if (clickedCommandType === "TAXI") taxiTool.edit(id);
+    else if (clickedCommandType === "TAKEOFF") takeoffTool.edit(id);
+    else if (clickedCommandType === "CLIMB") climbTool.edit(id);
+    else routeTool.edit(id);
+  };
 
   // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
   // parallel to zoneTool/targetTool/gcsTool's editingId pattern, but not a
@@ -765,6 +792,12 @@ export default function MapWindow() {
   // off (default) each `.applyPatch` is a transparent passthrough to
   // xxxTool.save, i.e. today's immediate-commit behavior, byte-for-byte.
   const routeReview = useDraftEditSession(routeTool.editing, hudConfig.editReviewMode, routeTool.save);
+  // Taxi/Takeoff/Climb reuse the SAME review-session mechanism Route uses —
+  // one instance each, mirroring routeTool/routeReview exactly (bkz.
+  // useRouteTool.js'in commandType yorumu).
+  const taxiReview = useDraftEditSession(taxiTool.editing, hudConfig.editReviewMode, taxiTool.save);
+  const takeoffReview = useDraftEditSession(takeoffTool.editing, hudConfig.editReviewMode, takeoffTool.save);
+  const climbReview = useDraftEditSession(climbTool.editing, hudConfig.editReviewMode, climbTool.save);
   const zoneReview = useDraftEditSession(zoneTool.editing, hudConfig.editReviewMode, zoneTool.save);
   const measureReview = useDraftEditSession(measureTool.editing, hudConfig.editReviewMode, measureTool.save);
   // Set when a reviewed editor closes with pending draft changes — renders
@@ -816,6 +849,25 @@ export default function MapWindow() {
       ? routeTool.items.map(route => route.id === routeReview.current.id ? routeReview.current : route)
       : routeTool.items,
     [routeTool.items, routeReview.current],
+  );
+  // Same live-draft-preview swap as renderedRoutes, for Taxi/Takeoff/Climb.
+  const renderedTaxiRoutes = useMemo(
+    () => taxiReview.current
+      ? taxiTool.items.map(route => route.id === taxiReview.current.id ? taxiReview.current : route)
+      : taxiTool.items,
+    [taxiTool.items, taxiReview.current],
+  );
+  const renderedTakeoffRoutes = useMemo(
+    () => takeoffReview.current
+      ? takeoffTool.items.map(route => route.id === takeoffReview.current.id ? takeoffReview.current : route)
+      : takeoffTool.items,
+    [takeoffTool.items, takeoffReview.current],
+  );
+  const renderedClimbRoutes = useMemo(
+    () => climbReview.current
+      ? climbTool.items.map(route => route.id === climbReview.current.id ? climbReview.current : route)
+      : climbTool.items,
+    [climbTool.items, climbReview.current],
   );
   const renderedZones = useMemo(
     () => zoneReview.current
@@ -946,7 +998,10 @@ export default function MapWindow() {
     setInteractionMode,
     setEditingTargetId: targetTool.edit,
     setEditingZoneId: zoneTool.edit,
-    setEditingRouteId: routeTool.edit,
+    // A clicked "route-" entity may belong to any of the 4 tool instances
+    // sharing that drawingStore type (bkz. useRouteTool.js'in commandType
+    // yorumu) — route the click to whichever one's `items` actually holds it.
+    setEditingRouteId: selectRouteForEdit,
     setEditingMeasurementId: measureTool.edit,
     setEditingGcsId: gcsTool.edit,
     setSelectedAirportId,
@@ -1790,33 +1845,50 @@ export default function MapWindow() {
               visible={layerVisibility.routes}
               routes={hasLocalTelemetry ? null : synchronizedMissionRoutes}
             />
-            <GroundPhaseDrawLayer
+            <RouteDrawLayer
               viewer={viewer}
-              phase="TAXI"
+              routes={renderedTaxiRoutes}
               active={taxiTool.active}
               onFinish={taxiTool.onFinish}
               onCancel={() => { clearScheduledDrawRequest(); taxiTool.onCancel(); }}
+              visible={layerVisibility.routes}
+              showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
+              color={COMMAND_TYPE_STYLE.TAXI.color}
+              label={COMMAND_TYPE_STYLE.TAXI.label}
             />
-            <GroundPhaseDrawLayer
+            <RouteDrawLayer
               viewer={viewer}
-              phase="TAKEOFF"
-              maxPoints={takeoffTool.maxPoints}
+              routes={renderedTakeoffRoutes}
               active={takeoffTool.active}
               onFinish={takeoffTool.onFinish}
               onCancel={() => { clearScheduledDrawRequest(); takeoffTool.onCancel(); }}
+              visible={layerVisibility.routes}
+              showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
+              color={COMMAND_TYPE_STYLE.TAKEOFF.color}
+              label={COMMAND_TYPE_STYLE.TAKEOFF.label}
             />
-            <GroundPhaseDrawLayer
+            <RouteDrawLayer
               viewer={viewer}
-              phase="CLIMB"
+              routes={renderedClimbRoutes}
               active={climbTool.active}
               onFinish={climbTool.onFinish}
               onCancel={() => { clearScheduledDrawRequest(); climbTool.onCancel(); }}
+              visible={layerVisibility.routes}
+              showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
+              color={COMMAND_TYPE_STYLE.CLIMB.color}
+              label={COMMAND_TYPE_STYLE.CLIMB.label}
             />
             <TargetLayer
               viewer={viewer}
@@ -2214,33 +2286,48 @@ export default function MapWindow() {
         />
       )}
 
-      {routeTool.editing && (
-        <RouteDetailsPanel
-          route={routeReview.current}
-          onSave={routeReview.applyPatch}
-          onDelete={(id) => deleteReviewed("route", routeTool.remove, routeTool.closeEditing, id)}
-          onClose={() => closeReviewedEditor("route", routeReview, routeTool.closeEditing)}
-          selCount={selCount}
-          onSendToSelection={routeTool.sendToSelection}
-          onRequestPinpoint={pinpoint.request}
-          pinpointActiveRef={pinpoint.activeRef}
-          onCenterPoint={focusCameraOnPoint}
-          onCenterGeometry={focusCameraOnGeometry}
-          commandEnabled={engine.commandCapabilities.target}
-          onCommandPoint={handleSendSelectedToTarget}
-          preflight={routePreflightById[routeReview.current.id] ?? null}
-          reviewMode={hudConfig.editReviewMode}
-          canUndo={routeReview.canUndo}
-          canRedo={routeReview.canRedo}
-          onUndo={routeReview.undo}
-          onRedo={routeReview.redo}
-          sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
-          datumMode={hudConfig.datumMode}
-          pinpointCameraMode={hudConfig.pinpointCameraMode}
-          viewer={viewer}
-          showElevation={hudConfig.showPointElevation}
-        />
-      )}
+      {(() => {
+        // Whichever of the 4 (Route/Taxi/Takeoff/Climb) tool instances
+        // currently has an editingId resolves the details panel — see
+        // selectRouteForEdit above. Only one is ever non-null at a time.
+        const active = routeTool.editing
+          ? { kind: "route", tool: routeTool, review: routeReview }
+          : taxiTool.editing
+          ? { kind: "taxi", tool: taxiTool, review: taxiReview }
+          : takeoffTool.editing
+          ? { kind: "takeoff", tool: takeoffTool, review: takeoffReview }
+          : climbTool.editing
+          ? { kind: "climb", tool: climbTool, review: climbReview }
+          : null;
+        if (!active) return null;
+        return (
+          <RouteDetailsPanel
+            route={active.review.current}
+            onSave={active.review.applyPatch}
+            onDelete={(id) => deleteReviewed(active.kind, active.tool.remove, active.tool.closeEditing, id)}
+            onClose={() => closeReviewedEditor(active.kind, active.review, active.tool.closeEditing)}
+            selCount={selCount}
+            onSendToSelection={active.tool.sendToSelection}
+            onRequestPinpoint={pinpoint.request}
+            pinpointActiveRef={pinpoint.activeRef}
+            onCenterPoint={focusCameraOnPoint}
+            onCenterGeometry={focusCameraOnGeometry}
+            commandEnabled={engine.commandCapabilities.target}
+            onCommandPoint={handleSendSelectedToTarget}
+            preflight={active.kind === "route" ? (routePreflightById[active.review.current.id] ?? null) : null}
+            reviewMode={hudConfig.editReviewMode}
+            canUndo={active.review.canUndo}
+            canRedo={active.review.canRedo}
+            onUndo={active.review.undo}
+            onRedo={active.review.redo}
+            sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
+            datumMode={hudConfig.datumMode}
+            pinpointCameraMode={hudConfig.pinpointCameraMode}
+            viewer={viewer}
+            showElevation={hudConfig.showPointElevation}
+          />
+        );
+      })()}
 
       {editingMissionRoute && (
         <MissionRouteEditPanel

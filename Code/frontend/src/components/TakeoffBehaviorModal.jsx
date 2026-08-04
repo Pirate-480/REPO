@@ -1,5 +1,5 @@
 // components/TakeoffBehaviorModal.jsx
-// Second stage of the Takeoff draw flow (bkz. useGroundPhaseTool.js'in
+// Second stage of the Takeoff draw flow (bkz. useRouteTool.js'in
 // onPathReady deseni, ClimbAltitudeModal.jsx'in AYNI iki-asamali deseni) —
 // path (liftoff->cruise noktasi) cizildikten SONRA, gonderilmeden ONCE
 // operator ucak seyir irtifasina (drawn 2. nokta = goal, bkz.

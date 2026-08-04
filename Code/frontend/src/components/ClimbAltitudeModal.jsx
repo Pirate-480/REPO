@@ -1,5 +1,5 @@
 // components/ClimbAltitudeModal.jsx
-// Second stage of the Climb draw flow (bkz. useGroundPhaseTool.js'in
+// Second stage of the Climb draw flow (bkz. useRouteTool.js'in
 // onPathReady deseni) — path cizildikten SONRA, gonderilmeden ONCE hedef
 // irtifayi toplar. SwarmCreateModal.jsx/ImmediateDiveConfirmModal.jsx ile
 // AYNI modal-overlay/modal-box iskeleti. Backend'in gercek fizibilite

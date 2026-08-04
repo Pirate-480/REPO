@@ -7,7 +7,15 @@
 // Kalıcı (kaydedilmiş) rotalar da bu bileşen tarafından render edilir — id'ler
 // "route-" önekiyle etiketlenir, MapLasso bu öneki tıklama yönlendirmesinde
 // tanır (RouteDetailsPanel'i açmak için).
-
+//
+// Taxi/Takeoff/Climb (bkz. useRouteTool.js'in commandType parametresi) AYNI
+// bu bileşeni, AYNI drawingStore "route" tipini kullanir — sadece properties.
+// commandType farkli bir renkle render edilir (colorForRoute) VE aktif
+// cizimin kendi rengi (color prop) farkli olur. Boylece cizilen yol backend
+// mission WS'inden TAMAMEN bagimsiz kalicilanir (bkz. store/drawingStore.js)
+// — "cizim kayboluyor" bug sinifinin KOKU (mission WS kapaninca render
+// verisi de siliniyordu) burada yapisal olarak yok: bu bilesen HICBIR mission
+// telemetrisine bakmaz.
 import { memo, useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import {
@@ -22,10 +30,14 @@ import { isValidLine } from "../engine/geometry.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { COMMAND_TYPE_STYLE, ROUTE_COLOR, colorForRoute, labelForRoute } from "../engine/routeDrawStyle.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
-const ROUTE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
+// Re-exported so MapWindow.jsx's existing `import { COMMAND_TYPE_STYLE }
+// from "./RouteDrawLayer.jsx"` keeps working — the actual definition now
+// lives in engine/routeDrawStyle.js (see that file's header comment for why).
+export { COMMAND_TYPE_STYLE };
 
 function RouteDrawLayer({
   viewer,
@@ -39,6 +51,13 @@ function RouteDrawLayer({
   snapCandidates = [],
   datumMode,
   showElevation = true,
+  // Taxi/Takeoff/Climb pass their own PHASE_STYLE-equivalent color/label for
+  // the LIVE in-progress draw (only one tool is ever active at a time, so a
+  // single prop is enough here — SAVED routes each resolve their own color
+  // from properties.commandType via colorForRoute/labelForRoute above,
+  // since several command types' routes can be on the map simultaneously).
+  color = ROUTE_COLOR,
+  label = "ROUTE",
 }) {
   const [points, setPoints] = useState([]);
   const [hoverPoint, setHoverPoint] = useState(null);
@@ -153,7 +172,7 @@ function RouteDrawLayer({
   // "endpoint" treatment the FIRST point (index 0) already had — previously
   // only the start was visually distinguished from a plain intermediate
   // vertex; the true route end rendered identically to any middle waypoint.
-  const numberedPoint = (position, index, { alpha = 1, activeVertex = false, id, count = 0 } = {}) => {
+  const numberedPoint = (position, index, { alpha = 1, activeVertex = false, id, count = 0, pointColor = color } = {}) => {
     const isEnd = !activeVertex && count > 1 && index === count - 1;
     const isEndpoint = index === 0 || isEnd;
     const markerSize = activeVertex ? 13 : (isEndpoint ? 12 : 10);
@@ -161,16 +180,16 @@ function RouteDrawLayer({
       id,
       position,
       point: drawingPointStyle({
-        color: ROUTE_COLOR.withAlpha(alpha),
-        fillColor: activeVertex ? Cesium.Color.WHITE.withAlpha(0.92) : ROUTE_COLOR.withAlpha(0.28 * alpha),
-        outlineColor: ROUTE_COLOR.withAlpha(alpha),
+        color: pointColor.withAlpha(alpha),
+        fillColor: activeVertex ? Cesium.Color.WHITE.withAlpha(0.92) : pointColor.withAlpha(0.28 * alpha),
+        outlineColor: pointColor.withAlpha(alpha),
         outlineWidth: activeVertex ? 3 : 2,
         size: activeVertex ? "active" : isEndpoint ? "endpoint" : "vertex",
       }),
       label: {
         text: String(index + 1),
         font: `800 ${markerSize >= 13 ? 11 : 10}px monospace`,
-        fillColor: activeVertex ? ROUTE_COLOR : Cesium.Color.WHITE.withAlpha(alpha),
+        fillColor: activeVertex ? pointColor : Cesium.Color.WHITE.withAlpha(alpha),
         outlineColor: Cesium.Color.BLACK.withAlpha(0.75),
         outlineWidth: 2,
         style: Cesium.LabelStyle.FILL_AND_OUTLINE,
@@ -186,9 +205,9 @@ function RouteDrawLayer({
   const previewPoint = (position) => ({
     position,
     point: drawingPointStyle({
-      color: ROUTE_COLOR,
+      color,
       fillColor: Cesium.Color.WHITE.withAlpha(0.88),
-      outlineColor: ROUTE_COLOR,
+      outlineColor: color,
       outlineWidth: 2,
       size: "hover",
     }),
@@ -211,7 +230,7 @@ function RouteDrawLayer({
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.liveLine - 1,
-           material: ROUTE_COLOR.withAlpha(0.46),
+           material: color.withAlpha(0.46),
         },
       }));
       entities.push(viewer.entities.add({
@@ -221,7 +240,7 @@ function RouteDrawLayer({
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.liveLine,
-           material: dashedLineMaterial(ROUTE_COLOR, 0.82),
+           material: dashedLineMaterial(color, 0.82),
         },
       }));
     }
@@ -229,7 +248,7 @@ function RouteDrawLayer({
       entities.push(viewer.entities.add(previewPoint(groundPointPosition(viewer, hoverPoint))));
     }
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points, hoverPoint]);
+  }, [viewer, active, points, hoverPoint, color]);
 
   // Placed-waypoint markers — split out from the live preview above so
   // they're rebuilt only when a waypoint is actually added/removed/undone,
@@ -247,7 +266,7 @@ function RouteDrawLayer({
       })
     ));
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points]);
+  }, [viewer, active, points, color]);
 
   // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.
   // clampToGround: true — bkz. ZoneDrawLayer.jsx'in CLAMP_TO_GROUND yorumu,
@@ -268,6 +287,7 @@ function RouteDrawLayer({
       // polyline, whichever path put it there.
       if (!isValidLine(r.coordinates)) return;
       const routeId = `route-${r.id}`;
+      const routeColor = colorForRoute(r);
       const positions = r.coordinates.map(p => latLngToCartesian(p));
       const underlayEntity = viewer.entities.add({
         id: `${routeId}#underlay`,
@@ -277,7 +297,7 @@ function RouteDrawLayer({
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.routeUnderlay,
-           material: ROUTE_COLOR.withAlpha(0.42),
+           material: routeColor.withAlpha(0.42),
         },
       });
       const lineEntity = viewer.entities.add({
@@ -288,7 +308,7 @@ function RouteDrawLayer({
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.routeLine,
-           material: dashedLineMaterial(ROUTE_COLOR, 0.78),
+           material: dashedLineMaterial(routeColor, 0.78),
         },
       });
       // Invisible, much wider companion line classifying back to the same
@@ -325,6 +345,7 @@ function RouteDrawLayer({
             alpha: 0.9,
             id: `${routeId}#v${i}`,
             count: r.coordinates.length,
+            pointColor: routeColor,
           })
         );
         entities.push(vertexEntity);
@@ -342,7 +363,7 @@ function RouteDrawLayer({
   const labelItems = visible && showLabels ? routes.map(r => ({
     id: r.id,
     anchor: r.coordinates[0],
-    label: r.properties.name ? `ROUTE: ${r.properties.name}` : "ROUTE",
+    label: r.properties.name ? `${labelForRoute(r)}: ${r.properties.name}` : labelForRoute(r),
     className: "cesium-route-label",
   })) : [];
 
@@ -364,14 +385,14 @@ function RouteDrawLayer({
       {active && (
         <div className="zone-draw-controls" onPointerDown={event => event.stopPropagation()}>
           <div className="zone-draw-controls__status">
-            <span>ROUTE</span>
+            <span>{label}</span>
             <strong>{points.length} {points.length === 1 ? "POINT" : "POINTS"}</strong>
           </div>
           <button type="button" onClick={undoLastPoint} disabled={points.length === 0} title="Undo last point (Backspace)">
             Undo
           </button>
-          <button type="button" className="zone-draw-controls__close" onClick={() => finish()} disabled={points.length < 2} title="Finish route (Enter, or double-click on the map)">
-            Finish Route
+          <button type="button" className="zone-draw-controls__close" onClick={() => finish()} disabled={points.length < 2} title="Finish (Enter, or double-click on the map)">
+            Finish {label}
           </button>
           <button type="button" className="zone-draw-controls__cancel" onClick={onCancel} title="Cancel drawing (Esc)">
             Cancel

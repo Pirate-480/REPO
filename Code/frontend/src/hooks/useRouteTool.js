@@ -22,7 +22,13 @@ import { toBackendFormationName } from "@proxy/backendFormationMap.js";
 import { createConsoleLogger } from "@proxy/consoleLogger.js";
 import { ROUTE_PLANNING_CONFIG } from "../config/index.js";
 
-const isRoute = (d) => d.type === "route";
+// commandType tag distinguishes a plain Route (null) from a Taxi/Takeoff/
+// Climb drawing sharing the SAME drawingStore "route" type (see this file's
+// commandType comment further down) — each tool instance only considers its
+// OWN drawings, so a Taxi drawing never shows up as a plain Route's "items".
+const isRouteOfCommandType = (commandType) => (d) => (
+  d.type === "route" && (d.properties?.commandType ?? null) === commandType
+);
 const logger = createConsoleLogger("frontend", "route_planning");
 
 // A route-send that can't reach the backend planner (not running, network
@@ -189,9 +195,57 @@ async function planSafeRoute(
   return avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundaryRules);
 }
 
+// commandType: null (default) = a plain Follow Route mission, exactly the
+// original behavior below. "TAXI" | "TAKEOFF" | "CLIMB" reuse this EXACT
+// same hook (persistence via drawingStore, backend-planner-with-fallback
+// avoidance, editing, "send to selection") for those three ground-phase
+// commands instead of duplicating it — see RouteDrawLayer.jsx's matching
+// commandType-aware color/label. This is a deliberate architecture choice:
+// those three used to be a separate, NON-persisted draw+dispatch mechanism
+// (useGroundPhaseTool.js/GroundPhaseDrawLayer.jsx, now removed) whose drawn
+// path only existed for as long as the backend mission's WebSocket stayed
+// open — the moment a (typically SECONDS-long) Taxi/Takeoff/Climb leg
+// completed and the backend closed that socket, the drawing vanished with
+// nothing left to look at or select. Routing them through the SAME
+// drawingStore-backed mechanism as every other route makes their visibility
+// structurally independent of mission/telemetry state, exactly like Route.
+//
+// interactionModeKey: lets 4 independent tool instances (Route/Taxi/Takeoff/
+// Climb) coexist without fighting over the same "DRAW_ROUTE" mode.
+//
+// onPathReady: Takeoff/Climb need ONE more piece of information collected
+// via a confirmation modal (TakeoffBehaviorModal.jsx's post-liftoff
+// behavior / ClimbAltitudeModal.jsx's target altitude) before the real
+// engine.sendTakeoff/sendClimb call, which needs args this hook has no way
+// to collect itself — so for those two, onFinish/sendToSelection persist
+// the drawing (same as always) but hand the points to the caller instead of
+// dispatching directly; the caller's modal confirm handler calls
+// engine.sendTakeoff/sendClimb itself (their signatures need extra args —
+// post-liftoff behavior / target altitude — this hook has no way to
+// collect; MapWindow.jsx's onPathReady always provides a value for those
+// two, so the branch below never actually needs to dispatch them itself).
+// Taxi (and plain Route) have no such extra step and dispatch immediately.
+function directDispatchFor(engine, commandType) {
+  return commandType === "TAXI" ? engine.sendTaxi : engine.sendRoute;
+}
+
+const COMMAND_TYPE_NOUN = { TAXI: "Taxi", TAKEOFF: "Takeoff", CLIMB: "Climb" };
+
 export function useRouteTool({
   drawingStore, interactionMode, toggle, setInteractionMode, engine, selection, formationRef, notify,
   geometryMode, enforceBoundaryRules, missionConstraints = {},
+  commandType = null,
+  interactionModeKey = "DRAW_ROUTE",
+  onPathReady = null,
+  // Taxi-only (bkz. MapWindow.jsx'in scheduledDrawRequest'i — Timeline'in
+  // "Draw path on map…" secenegi): verilirse directDispatchFor(engine,
+  // commandType) YERINE bu fonksiyon cagrilir, AYNI (waypoints, selectedIds,
+  // formationMode, missionConstraints) imzasiyla — Taxi'nin cizimi hemen
+  // gonderme YERINE bir Timeline task'i olarak kuyruklamasi gerektiginde
+  // kullanilir. Takeoff/Climb bu ihtiyaci onPathReady uzerinden zaten kendi
+  // modal onay handler'larinda (handleConfirmTakeoff/handleConfirmClimb)
+  // cozer, bu parametreye gerek duymazlar.
+  dispatchOverride = null,
 }) {
   const [editingId, setEditingId] = useState(null);
   // Guards onFinish (auto-send-on-draw, when a fleet is already selected) and
@@ -210,10 +264,12 @@ export function useRouteTool({
   // frontend from waiting, it does not stop a second send from starting.
   const routeSendInFlightRef = useRef(false);
 
+  const noun = COMMAND_TYPE_NOUN[commandType] ?? "Route";
+
   // See useStableFilteredList.js — stable across unrelated (different-type
   // or different-record) store mutations, including every ~30Hz commit from
   // a zone/measurement/target being drag-edited elsewhere.
-  const items = useStableFilteredList(drawingStore.drawings, isRoute);
+  const items = useStableFilteredList(drawingStore.drawings, isRouteOfCommandType(commandType));
 
   // useCallback so RouteDrawLayer.jsx (a React.memo'd, otherwise mostly-idle
   // layer) can actually skip re-rendering on an unrelated telemetry tick —
@@ -229,37 +285,63 @@ export function useRouteTool({
         checkpointMode: missionConstraints.checkpointMode ?? DEFAULT_CHECKPOINT_MODE,
         checkpointCaptureRadiusM: missionConstraints.checkpointCaptureRadiusM
           ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
+        commandType,
       });
-      // Fire-and-forget the instant the route is drawn (before "Send Route"
-      // is even pressed) — warms the backend's tile/terrain cache for this
-      // corridor so the real /plan call below (or a later manual send) isn't
-      // starting cold. Never affects the actual planned route in any way.
-      prefetchRouteCorridor(waypoints.map(([lat, lon]) => ({ lat, lon }))).catch(() => {});
+      if (commandType === null) {
+        // Fire-and-forget the instant the route is drawn (before "Send Route"
+        // is even pressed) — warms the backend's tile/terrain cache for this
+        // corridor so the real /plan call below (or a later manual send)
+        // isn't starting cold. Taxi/Takeoff/Climb skip this: they never go
+        // through the backend corridor planner at all (ground_hugging/
+        // gamma-clamped direct legs, see uav_adapter.py), so there's no
+        // corridor cache to warm.
+        prefetchRouteCorridor(waypoints.map(([lat, lon]) => ({ lat, lon }))).catch(() => {});
+      }
     }
     setInteractionMode("NORMAL");
+
+    if (commandType !== null && onPathReady) {
+      // Takeoff/Climb: already persisted above; the real dispatch needs one
+      // more piece of info collected via a confirmation modal (see this
+      // file's onPathReady comment) — hand off instead of sending now.
+      if (waypoints && waypoints.length >= 2) onPathReady(waypoints);
+      return;
+    }
+
     if (selection.selectedRef.current.size > 0) {
       if (routeSendInFlightRef.current) {
-        notify("Route saved, but not sent — a previous route-send is still being planned (this can take up to several minutes with restricted zones). Wait for it to finish, then use \"Send Selected UAVs to This Route\" from the Routes list.");
+        notify(`${noun} saved, but not sent — a previous ${noun.toLowerCase()}-send is still being planned (this can take up to several minutes with restricted zones). Wait for it to finish, then use "Send Selected UAVs to This Route" from the Routes list.`);
         return;
       }
       routeSendInFlightRef.current = true;
       try {
         const effectiveMissionConstraints = normalizeMissionConstraints(missionConstraints);
-        const safe = await planSafeRoute(
-          waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
-          {
-            aircraftIds: [...selection.selectedRef.current],
-            configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
-            formationMode: formationRef.current,
-            missionConstraints: effectiveMissionConstraints,
-          },
-        );
-        if (safe.blocked) {
-          notify("Route saved but not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
-          return;
+        // Route alone pre-plans a SAFE path (backend corridor planner with a
+        // client-side No-Fly-Zone-avoidance fallback) before sending — Taxi
+        // (and Takeoff/Climb, though they never reach this branch — see
+        // onPathReady above) skip it: sendTaxi's own dispatchToBackend
+        // already computes zone-awareness itself, and running a ground leg
+        // through the FLIGHT-envelope corridor planner would fight its
+        // ground_hugging semantics rather than help them.
+        let sendWaypoints = waypoints;
+        if (commandType === null) {
+          const safe = await planSafeRoute(
+            waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
+            {
+              aircraftIds: [...selection.selectedRef.current],
+              configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
+              formationMode: formationRef.current,
+              missionConstraints: effectiveMissionConstraints,
+            },
+          );
+          if (safe.blocked) {
+            notify("Route saved but not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
+            return;
+          }
+          sendWaypoints = safe.waypoints;
         }
-        const result = await engine.sendRoute(
-          safe.waypoints,
+        const result = await (dispatchOverride ?? directDispatchFor(engine, commandType))(
+          sendWaypoints,
           selection.selectedRef.current,
           formationRef.current,
           effectiveMissionConstraints,
@@ -273,11 +355,11 @@ export function useRouteTool({
       // Sessizce hiçbir şey olmaması ("uçaklar rotayı takip etmiyor" şikayeti)
       // kafa karıştırıcıydı — seçim yokken çizilen rotanın SADECE kaydedildiğini,
       // hiçbir İHA'ya gönderilmediğini açıkça bildir.
-      notify("Route saved but not sent to any UAV (nothing was selected) — open it from the Routes list and use \"Send Selected UAVs to This Route\" to assign it later.");
+      notify(`${noun} saved but not sent to any UAV (nothing was selected) — open it from the Routes list and use "Send Selected UAVs to This Route" to assign it later.`);
     }
   }, [
     drawingStore, setInteractionMode, selection, geometryMode, enforceBoundaryRules,
-    engine, formationRef, missionConstraints, notify,
+    engine, formationRef, missionConstraints, notify, commandType, onPathReady, noun, dispatchOverride,
   ]);
 
   // Kayıtlı/düzenlenen bir rotayı (RouteDetailsPanel — ters çevrilmiş veya
@@ -286,8 +368,15 @@ export function useRouteTool({
   // hiçbir komut basmaz.
   const sendToSelection = useCallback(async (waypoints, routeConstraints = null) => {
     if (selection.selectedRef.current.size === 0 || !waypoints || waypoints.length < 2) return;
+    if (commandType !== null && onPathReady) {
+      // Same hand-off as onFinish above — the route is already saved (this
+      // is re-sending an EXISTING drawingStore entry), only the dispatch
+      // itself needs the modal's extra info.
+      onPathReady(waypoints);
+      return;
+    }
     if (routeSendInFlightRef.current) {
-      notify("Not sent — a route-send is already being planned (this can take up to several minutes with restricted zones). Wait for it to finish before sending another.");
+      notify(`Not sent — a ${noun.toLowerCase()}-send is already being planned (this can take up to several minutes with restricted zones). Wait for it to finish before sending another.`);
       return;
     }
     routeSendInFlightRef.current = true;
@@ -296,21 +385,25 @@ export function useRouteTool({
         ...missionConstraints,
         ...routeConstraints,
       });
-      const safe = await planSafeRoute(
-        waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
-        {
-          aircraftIds: [...selection.selectedRef.current],
-          configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
-          formationMode: formationRef.current,
-          missionConstraints: effectiveMissionConstraints,
-        },
-      );
-      if (safe.blocked) {
-        notify("Route not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
-        return;
+      let sendWaypoints = waypoints;
+      if (commandType === null) {
+        const safe = await planSafeRoute(
+          waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
+          {
+            aircraftIds: [...selection.selectedRef.current],
+            configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
+            formationMode: formationRef.current,
+            missionConstraints: effectiveMissionConstraints,
+          },
+        );
+        if (safe.blocked) {
+          notify("Route not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
+          return;
+        }
+        sendWaypoints = safe.waypoints;
       }
-      const result = await engine.sendRoute(
-        safe.waypoints,
+      const result = await (dispatchOverride ?? directDispatchFor(engine, commandType))(
+        sendWaypoints,
         selection.selectedRef.current,
         formationRef.current,
         effectiveMissionConstraints,
@@ -322,17 +415,17 @@ export function useRouteTool({
     }
   }, [
     selection, drawingStore, geometryMode, enforceBoundaryRules,
-    engine, formationRef, missionConstraints, notify,
+    engine, formationRef, missionConstraints, notify, commandType, onPathReady, noun, dispatchOverride,
   ]);
 
-  const toggleDraw = useCallback(() => toggle("DRAW_ROUTE"), [toggle]);
+  const toggleDraw = useCallback(() => toggle(interactionModeKey), [toggle, interactionModeKey]);
   const onCancel = useCallback(() => setInteractionMode("NORMAL"), [setInteractionMode]);
   const closeEditing = useCallback(() => setEditingId(null), []);
   const save = useCallback((id, patch) => drawingStore.update(id, patch), [drawingStore]);
 
   return {
     items,
-    active: interactionMode === "DRAW_ROUTE",
+    active: interactionMode === interactionModeKey,
     toggleDraw,
     onFinish,
     onCancel,

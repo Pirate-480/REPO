@@ -244,14 +244,26 @@ export default function SidePanel({
     active: measureActive = false, toggleDraw: onToggleMeasure = () => {},
   } = measureTool;
   const { items: markers = [], remove: onRemoveMarker = () => {} } = markerTool;
-  // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
-  // useGroundPhaseTool.js), "Draw" flyoutunun bir parcasi olarak Route/Zone
-  // ile AYNI subtool desenini kullanir; drawingStore'da kalici bir "items"
-  // listeleri OLMADIGI icin (bkz. o hook'un dosya basi yorumu) buradan
-  // SADECE active/toggleDraw okunur.
-  const { active: taxiDrawActive = false, toggleDraw: onToggleTaxiDraw = () => {} } = taxiTool;
-  const { active: takeoffDrawActive = false, toggleDraw: onToggleTakeoffDraw = () => {} } = takeoffTool;
-  const { active: climbDrawActive = false, toggleDraw: onToggleClimbDraw = () => {} } = climbTool;
+  // Taxi/Takeoff/Climb — draw+dispatch commands reusing useRouteTool.js
+  // (bkz. o dosyanin commandType yorumu), "Draw" flyoutunun bir parcasi
+  // olarak Route/Zone ile AYNI subtool desenini kullanir; items/remove/edit/
+  // sendToSelection routeTool ile AYNI sekilde okunur — Routes popup'i
+  // (bkz. ROUTES case) hepsini tek listede, tipe gore bolumlenmis gosterir.
+  const {
+    items: taxiRoutes = [], remove: onRemoveTaxi = () => {}, edit: onEditTaxi = () => {},
+    active: taxiDrawActive = false, toggleDraw: onToggleTaxiDraw = () => {},
+    sendToSelection: onSendTaxiToSelection = () => {},
+  } = taxiTool;
+  const {
+    items: takeoffRoutes = [], remove: onRemoveTakeoff = () => {}, edit: onEditTakeoff = () => {},
+    active: takeoffDrawActive = false, toggleDraw: onToggleTakeoffDraw = () => {},
+    sendToSelection: onSendTakeoffToSelection = () => {},
+  } = takeoffTool;
+  const {
+    items: climbRoutes = [], remove: onRemoveClimb = () => {}, edit: onEditClimb = () => {},
+    active: climbDrawActive = false, toggleDraw: onToggleClimbDraw = () => {},
+    sendToSelection: onSendClimbToSelection = () => {},
+  } = climbTool;
 
   // Zone/Route/Target/Measurement Details panels are a separate popup system
   // from this component's own openPopups (they're opened by clicking a
@@ -286,6 +298,15 @@ export default function SidePanel({
   // editor opened via a Fleet row click specifically — see pinFleetHub prop)
   // is still open on top of it.
   const [fleetAutoPinned, setFleetAutoPinned] = useState(false);
+  // Which groupedAssetList group headers (Routes popup: Route/Taxi/Takeoff/
+  // Climb) the operator has collapsed — keyed by label, empty by default
+  // (every group starts expanded).
+  const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
+  const toggleGroupCollapsed = (label) => setCollapsedGroups(prev => {
+    const next = new Set(prev);
+    if (next.has(label)) next.delete(label); else next.add(label);
+    return next;
+  });
   const zCounterRef = useRef(0);
   const rulerButtonRef = useRef(null);
   const drawButtonRef = useRef(null);
@@ -499,8 +520,11 @@ export default function SidePanel({
 
   const effectiveLayerVisibility = { ...DEFAULT_LAYER_VISIBILITY, ...layerVisibility };
   const enabledLayerCount = Object.values(effectiveLayerVisibility).filter(Boolean).length;
+  // ROUTES badge/count covers all 4 draw kinds sharing the "route"
+  // drawingStore type (bkz. ROUTES popup case'inin ayni gruplamasi).
+  const allRoutesCount = routes.length + taxiRoutes.length + takeoffRoutes.length + climbRoutes.length;
   const categoryCount = (id) => ({
-    ZONES: zones.length, GCS: stations.length, ROUTES: routes.length, TARGETS: targets.length,
+    ZONES: zones.length, GCS: stations.length, ROUTES: allRoutesCount, TARGETS: targets.length,
     MEASUREMENTS: measurements.length, MARKERS: markers.length,
     MISSIONS: activeMissions.length, LAYERS: enabledLayerCount, LOITER: selCount, ALERTS: alertCount, FLEET: acs.length,
   }[id] ?? null);
@@ -640,12 +664,57 @@ export default function SidePanel({
       : <div className="flyout-list">{items.map(render)}</div>
   );
 
+  // Same as assetList, but for a popup covering SEVERAL distinct kinds at
+  // once sharing one underlying store type (Routes: plain Route/Taxi/
+  // Takeoff/Climb all persist as drawingStore "route" entries, see
+  // useRouteTool.js's commandType comment) — one clickable, collapsible
+  // header per non-empty group (icon + label + count on the left, a
+  // chevron on the right — bkz. collapsedGroups/toggleGroupCollapsed),
+  // each followed by its own rows unless collapsed. Falls back to emptyMsg
+  // only when EVERY group is empty. Unlike assetList, `items` here are
+  // ALREADY-RENDERED rows (each group needs its own onEdit/onRemove/
+  // onSendToSelection, so the caller renders per group before handing the
+  // JSX in — there's no single shared render function).
+  const groupedAssetList = (groups, emptyMsg) => {
+    const nonEmpty = groups.filter(g => g.items.length > 0);
+    if (nonEmpty.length === 0) return <div className="flyout-empty">{emptyMsg}</div>;
+    return (
+      <div className="flyout-list">
+        {nonEmpty.map(group => {
+          const isCollapsed = collapsedGroups.has(group.label);
+          return (
+            <div key={group.label}>
+              <button
+                type="button"
+                className="flyout-group-title flyout-group-title--collapsible"
+                onClick={() => toggleGroupCollapsed(group.label)}
+                aria-expanded={!isCollapsed}
+                title={isCollapsed ? `Show ${group.label}` : `Hide ${group.label}`}
+              >
+                <span className="flyout-group-title__lead">
+                  {group.icon && (
+                    <span style={group.color ? { color: group.color } : undefined}>
+                      <Icon name={group.icon} size={11}/>
+                    </span>
+                  )}
+                  <span>{group.label} ({group.items.length})</span>
+                </span>
+                <Icon name={isCollapsed ? "chevron-down" : "chevron-up"} size={11}/>
+              </button>
+              {!isCollapsed && group.items}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   // Live per-layer counts/breakdowns for the Layers row detail popups — only
   // populated for layers whose source data already lives in this component's
   // scope (airports/airspaces/grid load their own data deep inside their map
   // layer components, so they're left as description-only).
   const layerCounts = {
-    zones: zones.length, routes: routes.length, targets: targets.length,
+    zones: zones.length, routes: allRoutesCount, targets: targets.length,
     measurements: measurements.length, markers: markers.length,
     gcs: stations.length, gcsCoverage: stations.length,
     fleetConflicts: fleetValidation.conflicts.length,
@@ -729,30 +798,56 @@ export default function SidePanel({
             actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
           />
         ), "No GCS locations placed yet.") };
-      case "ROUTES":
-        return { title: "Routes", body: assetList(routes, r => (
-          (() => {
-            const preflight = routePreflightById[r.id];
-            const warningCount = preflight?.warnings?.length ?? 0;
-            const meta = `${r.coordinates.length} pts${warningCount ? ` · ${warningCount} warning${warningCount > 1 ? "s" : ""}` : ""}`;
-            return (
-          <AssetRow key={r.id}
-            title={r.properties.name || r.id.replace("route-", "ROUTE-")}
-            meta={meta}
-            onClick={() => onEditRoute(r.id)}
-            onDelete={() => onRemoveRoute(r.id)}
-            actions={[
-              { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(r.coordinates) },
-              selCount > 0 && {
-                icon: "plane-send",
-                title: `Send ${selCount} selected UAV${selCount > 1 ? "s" : ""} to this route`,
-                onClick: () => onSendRouteToSelection(r.coordinates),
-              },
-            ].filter(Boolean)}
-          />
-            );
-          })()
-        ), "No routes drawn yet.") };
+      case "ROUTES": {
+        // Route/Taxi/Takeoff/Climb all persist as drawingStore "route"
+        // entries (bkz. useRouteTool.js'in commandType yorumu) — each drawn
+        // via its own tool instance, so each needs its OWN onEdit/onRemove/
+        // onSendToSelection here, grouped under its own heading rather than
+        // mixed into one undifferentiated list.
+        const renderRouteRow = (r, { onEdit, onRemove, onSendToSelection, idPrefix }) => {
+          const preflight = routePreflightById[r.id];
+          const warningCount = preflight?.warnings?.length ?? 0;
+          const meta = `${r.coordinates.length} pts${warningCount ? ` · ${warningCount} warning${warningCount > 1 ? "s" : ""}` : ""}`;
+          return (
+            <AssetRow key={r.id}
+              title={r.properties.name || r.id.replace("route-", `${idPrefix}-`)}
+              meta={meta}
+              onClick={() => onEdit(r.id)}
+              onDelete={() => onRemove(r.id)}
+              actions={[
+                { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(r.coordinates) },
+                selCount > 0 && {
+                  icon: "plane-send",
+                  title: `Send ${selCount} selected UAV${selCount > 1 ? "s" : ""} to this route`,
+                  onClick: () => onSendToSelection(r.coordinates),
+                },
+              ].filter(Boolean)}
+            />
+          );
+        };
+        // Same colors as the map lines themselves (bkz.
+        // engine/routeDrawStyle.js's COMMAND_TYPE_STYLE) — kept as plain CSS
+        // hex here rather than importing that module, which pulls in Cesium
+        // for no other reason than these 4 strings.
+        return { title: "Routes", body: groupedAssetList([
+          {
+            label: "Route", icon: "route", color: "#00c2ff", items: routes,
+            render: r => renderRouteRow(r, { onEdit: onEditRoute, onRemove: onRemoveRoute, onSendToSelection: onSendRouteToSelection, idPrefix: "ROUTE" }),
+          },
+          {
+            label: "Taxi", icon: "route", color: "#f5a623", items: taxiRoutes,
+            render: r => renderRouteRow(r, { onEdit: onEditTaxi, onRemove: onRemoveTaxi, onSendToSelection: onSendTaxiToSelection, idPrefix: "TAXI" }),
+          },
+          {
+            label: "Takeoff", icon: "route", color: "#8bc34a", items: takeoffRoutes,
+            render: r => renderRouteRow(r, { onEdit: onEditTakeoff, onRemove: onRemoveTakeoff, onSendToSelection: onSendTakeoffToSelection, idPrefix: "TAKEOFF" }),
+          },
+          {
+            label: "Climb", icon: "route", color: "#b388ff", items: climbRoutes,
+            render: r => renderRouteRow(r, { onEdit: onEditClimb, onRemove: onRemoveClimb, onSendToSelection: onSendClimbToSelection, idPrefix: "CLIMB" }),
+          },
+        ].map(g => ({ ...g, items: g.items.map(g.render) })), "No routes drawn yet.") };
+      }
       case "LAYERS":
         return { title: "Layers", width: LAYERS_POPUP_WIDTH, body: (
           <LayerManager

@@ -501,6 +501,22 @@ button.fleet-validation-item { cursor:pointer; }
   letter-spacing: .12em;
   text-transform: uppercase;
 }
+/* Routes popup (SidePanel.jsx#groupedAssetList): a clickable section
+   header — type icon + label + count on the left, a chevron on the right
+   that flips between chevron-down/chevron-up as the group toggles. */
+.flyout-group-title--collapsible {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  width: 100%;
+  background: none;
+  border: none;
+  padding: 4px;
+  cursor: pointer;
+  font: inherit;
+}
+.flyout-group-title--collapsible:hover { color: var(--c-text); }
+.flyout-group-title__lead { display: flex; align-items: center; gap: 5px; }
 .asset-row {
   display: flex;
   align-items: stretch;
