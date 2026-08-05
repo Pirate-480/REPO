@@ -3567,6 +3567,13 @@ button { -webkit-tap-highlight-color: transparent; }
   color:#f0ce83;
   cursor:move;
 }
+.mission-timeline__block.is-waiting {
+  border-style:dotted;
+  border-color:#a15fcf;
+  background:rgba(78,32,110,.32);
+  color:#d8aef2;
+  cursor:move;
+}
 .mission-timeline__block.is-planned { border-color:#39728b; background:#102937; color:#9fcbdc; }
 .mission-timeline__block.is-executing,
 .mission-timeline__block.is-dispatching { border-color:#308d68; background:#123c2e; color:#a7dfc5; }

@@ -34,7 +34,7 @@ const TICK_INTERVALS_MS = [
 ];
 
 const STATUS_FILTERS = [
-  "ALL", "QUEUED", "READY", "DISPATCHING", "PLANNED",
+  "ALL", "QUEUED", "READY", "WAITING", "DISPATCHING", "PLANNED",
   "EXECUTING", "COMPLETED", "FAILED", "CANCELLED",
 ];
 
@@ -160,7 +160,7 @@ function TimelineCommandBlock({
       };
   const style = visibleBlockStyle(previewCommand, view, plotWidth, now);
   if (!style) return null;
-  const editable = command.origin === "task" && ["QUEUED", "READY"].includes(command.status);
+  const editable = command.origin === "task" && ["QUEUED", "READY", "WAITING"].includes(command.status);
 
   const beginDrag = event => {
     if (!editable || resizeRef.current) return;
@@ -222,7 +222,7 @@ function TimelineCommandBlock({
       type="button"
       className={`mission-timeline__block is-${command.status.toLowerCase()} ${selected ? "is-selected" : ""}`}
       style={style}
-      title={`${command.label} / ${command.status}${editable ? " / drag to reschedule or reassign" : ""}`}
+      title={`${command.label} / ${command.status}${command.waitReason ? ` / ${command.waitReason}` : ""}${editable ? " / drag to reschedule or reassign" : ""}`}
       aria-label={`${command.code} ${command.label} ${command.status}`}
       onClick={event => {
         event.stopPropagation();
@@ -646,6 +646,7 @@ export default function MissionTimelineView({
           <span><b>{aircraft.length}</b> UAVs</span>
           <span><b>{backendCommands.length}</b> records</span>
           <span><b>{taskCommands.filter(command => ["QUEUED", "READY"].includes(command.status)).length}</b> queued</span>
+          <span><b>{taskCommands.filter(command => command.status === "WAITING").length}</b> waiting</span>
         </div>
         <button type="button" className="mission-timeline__close" onClick={onClose} title="Close full timeline">
           <Icon name="close" size={14}/>

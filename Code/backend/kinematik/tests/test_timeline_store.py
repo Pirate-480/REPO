@@ -67,22 +67,76 @@ def test_expired_dispatch_lease_returns_task_to_ready(store_path):
     assert "lease expired" in recovered["error"]
 
 
-def test_overlapping_task_for_same_aircraft_is_rejected(store_path):
-    timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+def test_overlapping_task_for_same_aircraft_waits_instead_of_being_rejected(store_path):
+    blocker = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
 
-    with pytest.raises(timeline_store.TimelineTaskConflict):
-        timeline_store.create_task(
-            _payload(aircraft_ids=[18], scheduled_at=2_100.0),
-            now=1_000.0,
-            path=store_path,
-        )
+    waiting = timeline_store.create_task(
+        _payload(aircraft_ids=[18], scheduled_at=2_100.0),
+        now=1_000.0,
+        path=store_path,
+    )
+    assert waiting["status"] == "WAITING"
+    assert blocker["id"] in waiting["wait_reason"]
 
+    # A WAITING task still occupies its aircraft's schedule (it's active,
+    # just blocked) - a third task landing inside its window chains behind
+    # it too, so this has to clear both the blocker's window (2000-2300)
+    # AND the waiting task's own window (2100-2400).
     non_overlapping = timeline_store.create_task(
-        _payload(aircraft_ids=[18], scheduled_at=2_301.0),
+        _payload(aircraft_ids=[18], scheduled_at=2_401.0),
         now=1_000.0,
         path=store_path,
     )
     assert non_overlapping["status"] == "QUEUED"
+
+
+def test_waiting_task_recovers_to_ready_once_its_blocker_clears(store_path):
+    blocker = timeline_store.create_task(_payload(scheduled_at=900.0), now=1_000.0, path=store_path)
+    waiting = timeline_store.create_task(
+        _payload(aircraft_ids=[18], scheduled_at=950.0),
+        now=1_000.0,
+        path=store_path,
+    )
+    assert waiting["status"] == "WAITING"
+
+    timeline_store.cancel_task(blocker["id"], now=1_001.0, path=store_path)
+    [recovered] = [
+        row for row in timeline_store.list_tasks(now=1_002.0, path=store_path)
+        if row["id"] == waiting["id"]
+    ]
+
+    assert recovered["status"] == "READY"
+    assert recovered["wait_reason"] == ""
+
+
+def test_waiting_task_is_editable_and_cancellable_like_a_queued_one(store_path):
+    timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    waiting = timeline_store.create_task(
+        _payload(aircraft_ids=[18], scheduled_at=2_100.0),
+        now=1_000.0,
+        path=store_path,
+    )
+
+    moved = timeline_store.update_task(
+        waiting["id"], {"scheduled_at": 2_400.0}, now=1_000.0, path=store_path,
+    )
+    assert moved["status"] == "QUEUED"
+    assert moved["wait_reason"] == ""
+
+    cancelled = timeline_store.cancel_task(waiting["id"], now=1_001.0, path=store_path)
+    assert cancelled["status"] == "CANCELLED"
+
+
+def test_waiting_task_cannot_be_claimed(store_path):
+    timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    waiting = timeline_store.create_task(
+        _payload(aircraft_ids=[18], scheduled_at=2_100.0),
+        now=1_000.0,
+        path=store_path,
+    )
+
+    with pytest.raises(timeline_store.TimelineTaskError, match="WAITING"):
+        timeline_store.claim_task(waiting["id"], now=1_000.0, path=store_path)
 
 
 def test_reschedule_reassign_and_cancel_are_durable(store_path):

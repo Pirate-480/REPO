@@ -23,9 +23,13 @@ from config import get_backend_config
 
 _TIMELINE_CONFIG = get_backend_config().timeline
 
-ACTIVE_STATUSES = {"QUEUED", "READY", "DISPATCHING", "PLANNED", "EXECUTING"}
+ACTIVE_STATUSES = {"QUEUED", "READY", "WAITING", "DISPATCHING", "PLANNED", "EXECUTING"}
 TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED"}
-EDITABLE_STATUSES = {"QUEUED", "READY"}
+# WAITING is included here (not just QUEUED/READY): a task blocked on another
+# task's schedule for the same aircraft is still just proposed scheduling —
+# the operator can drag it to a non-conflicting time exactly like a QUEUED
+# one (see _resolve_waiting below).
+EDITABLE_STATUSES = {"QUEUED", "READY", "WAITING"}
 VALID_COMMAND_TYPES = {
     "TAXI", "TAKEOFF", "CLIMB", "FOLLOW_ROUTE", "LOITER",
     "JOIN_SWARM", "LEAVE_SWARM", "GOTO_POINT", "GOTO_TARGET",
@@ -233,7 +237,45 @@ def _refresh_due(now: float) -> bool:
             task["status"] = "READY"
             task["updated_at"] = now
             changed = True
+        if task["status"] == "WAITING":
+            if _resolve_waiting(task, now):
+                changed = True
     return changed
+
+
+def _resolve_waiting(task: dict[str, Any], now: float) -> bool:
+    """Re-check a WAITING task's schedule conflict; unblock it once clear.
+
+    Mirrors the old command_service.process_due(can_start=...) polling
+    model: a blocked task never silently disappears, it just keeps its
+    wait_reason (naming the still-conflicting task) until that task
+    completes/is cancelled/moves, at which point the next poll (list_tasks,
+    called every ~1s by the frontend) flips it back to QUEUED/READY.
+    """
+    blocker_id = _conflicting_task_id(
+        task["scheduled_at"], task["duration_seconds"], task["aircraft_ids"], exclude_id=task["id"],
+    )
+    if blocker_id is None:
+        task["status"] = "READY" if task["scheduled_at"] <= now else "QUEUED"
+        task["wait_reason"] = ""
+        task["updated_at"] = now
+        return True
+    reason = _wait_reason_for(blocker_id)
+    if task.get("wait_reason") != reason:
+        task["wait_reason"] = reason
+        task["updated_at"] = now
+        return True
+    return False
+
+
+def _wait_reason_for(blocker_id: str) -> str:
+    blocker = _tasks.get(blocker_id)
+    if blocker is None:
+        return f"Waiting for task {blocker_id} to clear its schedule."
+    return (
+        f"Waiting for {blocker['command_type']} task {blocker_id} "
+        f"({blocker['status']}) to clear its schedule for a shared aircraft."
+    )
 
 
 def _copy(task: dict[str, Any]) -> dict[str, Any]:
@@ -252,23 +294,17 @@ def _overlaps(left: dict[str, Any], right_start: float, right_duration: float, a
     return left_start < right_end and right_start < left_end
 
 
-def _assert_no_conflict(
+def _conflicting_task_id(
     scheduled_at: float,
     duration_seconds: float,
     aircraft_ids: list[Any],
     *,
     exclude_id: str | None = None,
-) -> None:
-    conflicts = [
-        task["id"]
-        for task in _tasks.values()
-        if task["id"] != exclude_id and _overlaps(task, scheduled_at, duration_seconds, aircraft_ids)
-    ]
-    if conflicts:
-        raise TimelineTaskConflict(
-            "The task overlaps another active task for one or more assigned UAVs: "
-            + ", ".join(conflicts[:5])
-        )
+) -> str | None:
+    for task in _tasks.values():
+        if task["id"] != exclude_id and _overlaps(task, scheduled_at, duration_seconds, aircraft_ids):
+            return task["id"]
+    return None
 
 
 def list_tasks(*, now: float | None = None, path: Path | None = None) -> list[dict[str, Any]]:
@@ -307,9 +343,10 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
             raise TimelineTaskError("params must be an object.")
         _assert_json_budget(params, "params")
         _refresh_due(current)
-        _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids)
+        blocker_id = _conflicting_task_id(scheduled_at, duration_seconds, aircraft_ids)
         _make_room_for_task()
         task_id = uuid.uuid4().hex
+        status = "WAITING" if blocker_id else ("READY" if scheduled_at <= current else "QUEUED")
         task = {
             "id": task_id,
             "task_type_id": str(payload.get("task_type_id") or command_type),
@@ -317,7 +354,8 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
             "aircraft_ids": aircraft_ids,
             "swarm_id": payload.get("swarm_id"),
             "params": params,
-            "status": "READY" if scheduled_at <= current else "QUEUED",
+            "status": status,
+            "wait_reason": _wait_reason_for(blocker_id) if blocker_id else "",
             "scheduled_at": scheduled_at,
             "duration_seconds": duration_seconds,
             "created_at": current,
@@ -360,7 +398,7 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
         if not isinstance(params, dict):
             raise TimelineTaskError("params must be an object.")
         _assert_json_budget(params, "params")
-        _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids, exclude_id=task_id)
+        blocker_id = _conflicting_task_id(scheduled_at, duration_seconds, aircraft_ids, exclude_id=task_id)
         previous_task = _copy(task)
         task.update({
             "scheduled_at": scheduled_at,
@@ -368,7 +406,8 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
             "aircraft_ids": aircraft_ids,
             "swarm_id": patch.get("swarm_id", task["swarm_id"]),
             "params": params,
-            "status": "READY" if scheduled_at <= current else "QUEUED",
+            "status": "WAITING" if blocker_id else ("READY" if scheduled_at <= current else "QUEUED"),
+            "wait_reason": _wait_reason_for(blocker_id) if blocker_id else "",
             "updated_at": current,
             "error": "",
             "claim_expires_at": None,
