@@ -35,7 +35,7 @@ const TICK_INTERVALS_MS = [
 
 const STATUS_FILTERS = [
   "ALL", "QUEUED", "READY", "WAITING", "DISPATCHING", "PLANNED",
-  "EXECUTING", "COMPLETED", "FAILED", "CANCELLED",
+  "EXECUTING", "COMPLETED", "FAILED", "REJECTED", "CANCELLED",
 ];
 
 function selectedAircraft(aircraft, selectedIds) {

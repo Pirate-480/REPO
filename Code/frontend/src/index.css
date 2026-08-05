@@ -3579,6 +3579,7 @@ button { -webkit-tap-highlight-color: transparent; }
 .mission-timeline__block.is-dispatching { border-color:#308d68; background:#123c2e; color:#a7dfc5; }
 .mission-timeline__block.is-completed { border-color:#426e89; background:#152b38; color:#9fb8c7; opacity:.84; }
 .mission-timeline__block.is-failed { border-color:#8d3838; background:#351619; color:#e9a2a2; }
+.mission-timeline__block.is-rejected { border-color:#b9552e; background:#3a2010; color:#f0b48c; opacity:.84; }
 .mission-timeline__block.is-cancelled { border-color:#4d555b; background:#161b1f; color:#7d898f; opacity:.7; }
 .mission-timeline__block.is-selected { outline:1px solid #d8edf4; outline-offset:1px; z-index:5; }
 .mission-timeline__block .mission-timeline__resize-handle {

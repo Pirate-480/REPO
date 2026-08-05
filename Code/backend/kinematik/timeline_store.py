@@ -24,7 +24,7 @@ from config import get_backend_config
 _TIMELINE_CONFIG = get_backend_config().timeline
 
 ACTIVE_STATUSES = {"QUEUED", "READY", "WAITING", "DISPATCHING", "PLANNED", "EXECUTING"}
-TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED"}
+TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED", "REJECTED"}
 # WAITING is included here (not just QUEUED/READY): a task blocked on another
 # task's schedule for the same aircraft is still just proposed scheduling —
 # the operator can drag it to a non-conflicting time exactly like a QUEUED
@@ -468,7 +468,11 @@ def complete_task(
     path: Path | None = None,
 ) -> dict[str, Any]:
     normalized_status = str(status).upper()
-    if normalized_status not in {"PLANNED", "EXECUTING", "COMPLETED", "FAILED"}:
+    # REJECTED: the underlying mission never started for ANY aircraft (e.g.
+    # validate_mission_payload/flight_state.check_command_legal rejected it
+    # before dispatch) - distinct from FAILED, where it started and then
+    # broke mid-flight. See routes.py#_reconcile_timeline_tasks.
+    if normalized_status not in {"PLANNED", "EXECUTING", "COMPLETED", "FAILED", "REJECTED"}:
         raise TimelineTaskError(f"Unsupported completion status: {normalized_status}.")
     _assert_json_budget(result, "result")
     with _lock:
@@ -490,7 +494,7 @@ def complete_task(
         })
         if normalized_status == "EXECUTING" and task["started_at"] is None:
             task["started_at"] = current
-        if normalized_status in {"COMPLETED", "FAILED"}:
+        if normalized_status in {"COMPLETED", "FAILED", "REJECTED"}:
             task["completed_at"] = current
         try:
             _persist(resolved)

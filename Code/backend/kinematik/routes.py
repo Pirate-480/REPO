@@ -59,8 +59,14 @@ def _reconcile_timeline_tasks() -> None:
         if entry is None:
             mission_status = state.mission_statuses.get(mission_id, "")
             if isinstance(mission_status, str) and mission_status.startswith(("FAILED", "REJECTED")):
+                # REJECTED: the mission never started for any aircraft
+                # (validate_mission_payload/flight_state.check_command_legal
+                # rejected it before dispatch - see api_plan). Kept distinct
+                # from FAILED (started, then broke) instead of collapsing
+                # both into FAILED here.
+                terminal_status = "REJECTED" if mission_status.startswith("REJECTED") else "FAILED"
                 timeline_store.complete_task(
-                    task["id"], status="FAILED", mission_id=mission_id,
+                    task["id"], status=terminal_status, mission_id=mission_id,
                     error=mission_status.split(":", 1)[-1].strip(),
                 )
             continue
