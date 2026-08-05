@@ -8,10 +8,14 @@
 # round trips, not mocked.
 #
 # Takeoff's payload shape (see useBackendTelemetryEngine.js#sendTakeoff and
-# uav_adapter.py#plan_uav_mission's ground_hugging_points): start = the
-# aircraft's REAL current position (no longer a drawn point), exactly ONE
-# waypoint = the liftoff (wheels-up) point, goal = where cruise altitude is
-# reached. start->liftoff hugs the ground; liftoff->goal is a real climb.
+# uav_adapter.py#plan_uav_mission's ground_hugging_points/bypass_leg_start_
+# points): start = the aircraft's REAL current position (no longer a drawn
+# point), waypoints = a DYNAMIC number of operator-drawn points, each tagged
+# GROUND or CLIMB via takeoff_waypoint_stages (omitted => every waypoint is
+# GROUND, reproducing the original single-liftoff-point behavior), goal =
+# where cruise altitude is reached. Every GROUND-stage leg hugs the ground;
+# every leg landing on a CLIMB-stage waypoint or goal is a real, gamma-
+# clamped climb.
 import math
 import time
 
@@ -82,17 +86,114 @@ def test_taxi_accepts_flat_path():
 
 def test_takeoff_rejects_zero_waypoints():
     payload = MissionPayload(**_payload(command_type="TAKEOFF"))  # no waypoints
-    with pytest.raises(ValueError, match="tam olarak bir ara nokta"):
+    with pytest.raises(ValueError, match="en az bir ara nokta"):
         validate_mission_payload(payload)
 
 
-def test_takeoff_rejects_more_than_one_waypoint():
+def test_takeoff_accepts_more_than_one_waypoint_defaulting_every_stage_to_ground():
+    # Stages omitted — every waypoint defaults to GROUND (see
+    # _resolve_takeoff_stages), so a multi-point ground roll split across
+    # several (e.g. turning) legs is now allowed, not just the original
+    # single liftoff point.
+    mid_ground_point = {"lat": 40.97705, "lon": 28.8115, "alt": 300.0}
     payload = MissionPayload(**_payload(
         command_type="TAKEOFF",
-        waypoints=[LIFTOFF, {"lat": 40.978, "lon": 28.81, "alt": 300.0}],
+        waypoints=[mid_ground_point, LIFTOFF],
     ))
-    with pytest.raises(ValueError, match="tam olarak bir ara nokta"):
+    validate_mission_payload(payload)  # does not raise
+
+
+def test_takeoff_waypoint_stages_must_match_waypoints_length():
+    payload = MissionPayload(**_payload(
+        command_type="TAKEOFF", waypoints=[LIFTOFF], takeoff_waypoint_stages=["GROUND", "CLIMB"],
+    ))
+    with pytest.raises(ValueError, match="ayni uzunlukta"):
         validate_mission_payload(payload)
+
+
+def test_takeoff_waypoint_stages_rejects_ground_after_climb():
+    climb_checkpoint = {"lat": 40.9773, "lon": 28.807, "alt": 500.0}
+    payload = MissionPayload(**_payload(
+        command_type="TAKEOFF",
+        waypoints=[LIFTOFF, climb_checkpoint, {"lat": 40.9776, "lon": 28.804, "alt": 300.0}],
+        takeoff_waypoint_stages=["GROUND", "CLIMB", "GROUND"],
+    ))
+    with pytest.raises(ValueError, match="tekrar 'GROUND'a donemez"):
+        validate_mission_payload(payload)
+
+
+def test_takeoff_waypoint_stages_rejects_all_climb_with_no_ground_stage():
+    payload = MissionPayload(**_payload(
+        command_type="TAKEOFF", waypoints=[LIFTOFF], takeoff_waypoint_stages=["CLIMB"],
+    ))
+    with pytest.raises(ValueError, match="en az bir 'GROUND'"):
+        validate_mission_payload(payload)
+
+
+def test_takeoff_ground_roll_distance_sums_across_multiple_ground_waypoints():
+    # START->LIFTOFF is ~361m total (see the module comment above); split
+    # into three ~120m GROUND legs via two intermediate points, each
+    # INDIVIDUALLY under MIN_TAKEOFF_DISTANCE_M (150m) but summing well above
+    # it — the total ground-roll distance (not a single leg) is what must be
+    # checked against the minimum runway length.
+    mid1 = {"lat": 40.97700, "lon": 28.8122, "alt": 300.0}
+    mid2 = {"lat": 40.97710, "lon": 28.8108, "alt": 300.0}
+    payload = MissionPayload(**_payload(
+        command_type="TAKEOFF",
+        waypoints=[mid1, mid2, LIFTOFF],
+        takeoff_waypoint_stages=["GROUND", "GROUND", "GROUND"],
+    ))
+    validate_mission_payload(payload)  # does not raise — cumulative distance clears the minimum
+
+
+def test_takeoff_ground_roll_distance_rejects_when_cumulative_stays_short():
+    # Same idea in reverse: several GROUND legs that are each individually
+    # (and cumulatively) short must still be rejected, not just a single-leg
+    # check that a multi-point path could route around.
+    near1 = {"lat": START["lat"] + 0.00003, "lon": START["lon"], "alt": START["alt"]}
+    near2 = {"lat": START["lat"] + 0.00006, "lon": START["lon"], "alt": START["alt"]}
+    payload = MissionPayload(**_payload(
+        command_type="TAKEOFF",
+        waypoints=[near1, near2],
+        takeoff_waypoint_stages=["GROUND", "GROUND"],
+    ))
+    with pytest.raises(ValueError, match="pist uzunlugundan"):
+        validate_mission_payload(payload)
+
+
+def test_takeoff_emergency_landing_requires_a_prior_climb_stage():
+    payload = MissionPayload(**_payload(
+        command_type="TAKEOFF", waypoints=[LIFTOFF],
+        takeoff_waypoint_stages=["GROUND"], takeoff_emergency_landing=True,
+    ))
+    with pytest.raises(ValueError, match="en az bir 'CLIMB'"):
+        validate_mission_payload(payload)
+
+
+def test_takeoff_emergency_landing_rejects_post_takeoff_behavior_together():
+    climb_checkpoint = {"lat": 40.9773, "lon": 28.807, "alt": 500.0}
+    payload = MissionPayload(**_payload(
+        command_type="TAKEOFF", waypoints=[LIFTOFF, climb_checkpoint],
+        takeoff_waypoint_stages=["GROUND", "CLIMB"],
+        takeoff_emergency_landing=True, post_takeoff_behavior="LOITER",
+    ))
+    with pytest.raises(ValueError, match="post_takeoff_behavior"):
+        validate_mission_payload(payload)
+
+
+def test_takeoff_emergency_landing_rejected_on_a_non_takeoff_command():
+    payload = MissionPayload(**_payload(command_type="GOTO_POINT", takeoff_emergency_landing=True))
+    with pytest.raises(ValueError, match="takeoff_emergency_landing"):
+        validate_mission_payload(payload)
+
+
+def test_takeoff_emergency_landing_accepts_a_valid_combination():
+    climb_checkpoint = {"lat": 40.9773, "lon": 28.807, "alt": 500.0}
+    payload = MissionPayload(**_payload(
+        command_type="TAKEOFF", waypoints=[LIFTOFF, climb_checkpoint],
+        takeoff_waypoint_stages=["GROUND", "CLIMB"], takeoff_emergency_landing=True,
+    ))
+    validate_mission_payload(payload)  # does not raise
 
 
 def test_takeoff_rejects_a_runway_shorter_than_the_minimum():
@@ -263,6 +364,91 @@ def test_takeoff_mission_ground_roll_stays_low_then_climbs_to_cruise_altitude():
             f"Takeoff never climbed: liftoff={liftoff_alt:.0f}m, goal={goal_alt:.0f}m — "
             "expected a real climb to a safe cruise altitude after liftoff."
         )
+
+
+def test_takeoff_mission_with_a_climb_checkpoint_stages_the_climb():
+    # A CLIMB-stage waypoint between liftoff and goal — the aircraft climbs
+    # in TWO legs (liftoff->checkpoint, checkpoint->goal) instead of one,
+    # each independently gamma-clamped for feasibility (bkz. uav_adapter.py's
+    # per-leg clamp loop, generalized from the original single liftoff->goal
+    # clamp).
+    agl_zero = {"alt": 0.0, "alt_reference": "AGL"}
+    climb_checkpoint = {
+        "lat": (LIFTOFF["lat"] + GOAL["lat"]) / 2,
+        "lon": (LIFTOFF["lon"] + GOAL["lon"]) / 2,
+        **agl_zero,
+    }
+    with TestClient(app) as client:
+        response = client.post("/plan", json=_payload(
+            command_type="TAKEOFF", N=1,
+            start={**START, **agl_zero},
+            waypoints=[{**LIFTOFF, **agl_zero}, climb_checkpoint],
+            goal={**GOAL, **agl_zero},
+            takeoff_waypoint_stages=["GROUND", "CLIMB"],
+        ))
+        assert response.status_code == 200
+        mission_id = response.json()["mission_id"]
+
+        status = _wait_for_status(client, mission_id)
+        assert status == "READY", f"Takeoff mission did not become READY: {status}"
+
+        swarm = state.active_missions[mission_id]
+        planned_altitudes_m = swarm.center_uav.route_xyz[:, 2]
+        assert len(planned_altitudes_m) == 4, (
+            "expected exactly [start, liftoff, climb_checkpoint, goal] — every "
+            "leg bypasses A* (bypass_leg_start_points), no intermediate smoothing"
+        )
+        start_alt, liftoff_alt, checkpoint_alt, goal_alt = (float(v) for v in planned_altitudes_m)
+
+        assert start_alt < 150.0, f"Takeoff start reached {start_alt:.0f}m MSL — should hug the ground."
+        assert liftoff_alt < 150.0, f"Liftoff point reached {liftoff_alt:.0f}m MSL — should hug the ground."
+        assert checkpoint_alt > liftoff_alt, (
+            f"First climb leg never climbed: liftoff={liftoff_alt:.0f}m, checkpoint={checkpoint_alt:.0f}m."
+        )
+        assert goal_alt >= checkpoint_alt, (
+            f"Second climb leg lost altitude: checkpoint={checkpoint_alt:.0f}m, goal={goal_alt:.0f}m."
+        )
+
+
+def test_takeoff_emergency_landing_climbs_then_descends_back_to_the_ground():
+    # takeoff_emergency_landing=True — goal is no longer "cruise altitude
+    # reached", it's "landed back on the ground" (the takeoff is cancelled).
+    # The aircraft still climbs to the checkpoint (real Takeoff physics up to
+    # that point), then the final leg is a REAL, gamma-clamped DESCENT back
+    # to ground level instead of a further climb.
+    agl_zero = {"alt": 0.0, "alt_reference": "AGL"}
+    climb_checkpoint = {
+        "lat": (LIFTOFF["lat"] + GOAL["lat"]) / 2,
+        "lon": (LIFTOFF["lon"] + GOAL["lon"]) / 2,
+        **agl_zero,
+    }
+    with TestClient(app) as client:
+        response = client.post("/plan", json=_payload(
+            command_type="TAKEOFF", N=1,
+            start={**START, **agl_zero},
+            waypoints=[{**LIFTOFF, **agl_zero}, climb_checkpoint],
+            goal={**GOAL, **agl_zero},
+            takeoff_waypoint_stages=["GROUND", "CLIMB"],
+            takeoff_emergency_landing=True,
+        ))
+        assert response.status_code == 200
+        mission_id = response.json()["mission_id"]
+
+        status = _wait_for_status(client, mission_id)
+        assert status == "READY", f"Takeoff mission did not become READY: {status}"
+
+        swarm = state.active_missions[mission_id]
+        assert swarm.center_uav.takeoff_ends_grounded is True
+        planned_altitudes_m = swarm.center_uav.route_xyz[:, 2]
+        start_alt, liftoff_alt, checkpoint_alt, goal_alt = (float(v) for v in planned_altitudes_m)
+
+        assert checkpoint_alt > liftoff_alt, (
+            f"Never climbed to the checkpoint: liftoff={liftoff_alt:.0f}m, checkpoint={checkpoint_alt:.0f}m."
+        )
+        assert goal_alt < checkpoint_alt, (
+            f"Never descended for the emergency landing: checkpoint={checkpoint_alt:.0f}m, goal={goal_alt:.0f}m."
+        )
+        assert goal_alt < 150.0, f"Emergency-landing goal reached {goal_alt:.0f}m MSL — should hug the ground."
 
 
 def test_climb_mission_reaches_ready_and_gains_altitude():

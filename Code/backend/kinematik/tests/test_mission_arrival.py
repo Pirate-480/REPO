@@ -16,17 +16,18 @@ import state
 
 
 class _FakeCenterUav:
-    def __init__(self, current_idx, total_points, orbit_loop_start_idx=None):
+    def __init__(self, current_idx, total_points, orbit_loop_start_idx=None, post_takeoff_behavior=None):
         self.current_idx = current_idx
         self.total_points = total_points
         self.orbit_loop_start_idx = orbit_loop_start_idx
+        self.post_takeoff_behavior = post_takeoff_behavior
 
 
 class _FakeSwarm:
     """physics.SwarmEngine.is_finished'in GERÇEK property mantığını, ağır
     __init__ (CSV/DEM) olmadan çalıştırmak için — bkz. dosya başı notu."""
-    def __init__(self, current_idx, total_points, orbit_loop_start_idx=None):
-        self.center_uav = _FakeCenterUav(current_idx, total_points, orbit_loop_start_idx)
+    def __init__(self, current_idx, total_points, orbit_loop_start_idx=None, post_takeoff_behavior=None):
+        self.center_uav = _FakeCenterUav(current_idx, total_points, orbit_loop_start_idx, post_takeoff_behavior)
 
     is_finished = physics.SwarmEngine.is_finished
 
@@ -54,6 +55,27 @@ def test_is_finished_orbit_mission_asla_true_olmaz():
     # is_finished HER ZAMAN False olmalı.
     swarm = _FakeSwarm(current_idx=10, total_points=10, orbit_loop_start_idx=3)
     assert swarm.is_finished is False
+
+
+@pytest.mark.parametrize("behavior", ["LOITER", "CONTINUE", "CLIMB_THEN_LOITER"])
+def test_is_finished_false_when_post_takeoff_behavior_set_even_at_route_end(behavior):
+    # Regression test: a Takeoff mission with post_takeoff_behavior set must
+    # NEVER report finished once the drawn route ends — update() transitions
+    # it into that behavior (hold/continue/climb forever) at EXACTLY this
+    # same current_idx>=total_points condition. Before this fix, is_finished
+    # went True on that same tick, routes.py's websocket_telemetry closed the
+    # WS immediately, and not a single hold/continue/climb frame was ever
+    # sent ("after take off plans doesn't work").
+    swarm = _FakeSwarm(current_idx=10, total_points=10, post_takeoff_behavior=behavior)
+    assert swarm.is_finished is False
+
+
+def test_is_finished_true_when_post_takeoff_behavior_is_none_default_freeze():
+    # Every other command type (post_takeoff_behavior always None) keeps its
+    # existing, unchanged behavior — this is not a blanket "Takeoff never
+    # finishes," only "Takeoff with an explicit post-takeoff behavior".
+    swarm = _FakeSwarm(current_idx=10, total_points=10, post_takeoff_behavior=None)
+    assert swarm.is_finished is True
 
 
 @pytest.fixture(autouse=True)

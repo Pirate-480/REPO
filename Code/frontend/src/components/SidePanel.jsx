@@ -159,6 +159,7 @@ export default function SidePanel({
   timeline: _timeline = null,
   selCount, movingCount, alertCount,
   onOpenReport, alertLogRef,
+  groundOpsLogRef = null,
   onSelectMany = () => {},
   wsStatus = "IDLE",
   telemetryUrl = "",
@@ -803,16 +804,81 @@ export default function SidePanel({
           })),
         "No zones drawn yet.") };
       }
-      case "GCS":
-        return { title: "Ground Control Stations", body: assetList(stations, g => (
-          <AssetRow key={g.id}
-            title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
-            meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}`}
-            onClick={() => onEditGcs(g.id)}
-            onDelete={() => onRemoveGcs(g.id)}
-            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
-          />
-        ), "No GCS locations placed yet.") };
+      case "GCS": {
+        // Ground ops summary — "GCS should hold the information of takeoffs/
+        // landings... how many aircraft parked at staging vs in the sky".
+        // fleetStatus (engine/fleetReconciliation.js#mergeFleetAircraft)
+        // already distinguishes a live/dispatched aircraft ("CONNECTED",
+        // receiving real telemetry from an active mission — "UNCONFIGURED"
+        // is the same live-telemetry case for an aircraft with no fleet
+        // match) from an idle one ("CONFIGURED"/"AWAITING_TELEMETRY") — no
+        // new position/zone-membership computation needed, this is exactly
+        // "airborne" for this purpose. assignedStartZoneId is the SAME
+        // field the Zones popup's own capacity check already uses.
+        const isAirborne = (a) => a.fleetStatus === "CONNECTED" || a.fleetStatus === "UNCONFIGURED";
+        const airborneCount = acs.filter(isAirborne).length;
+        const startZones = zones.filter(z => zoneKindOf(z) === ZONE_KIND.GROUND_START);
+        const stagingByZone = startZones.map(z => ({
+          id: z.id,
+          name: z.properties?.name || z.id.replace("zone-", "ZONE-"),
+          count: acs.filter(a => !isAirborne(a) && a.assignedStartZoneId === z.id).length,
+          capacity: z.properties?.maxAircraftCapacity ?? null,
+        }));
+        const unassignedParkedCount = acs.filter(a => !isAirborne(a) && !a.assignedStartZoneId && a.fleetStatus !== "DISABLED").length;
+        // Session-local (bkz. useBackendTelemetryEngine.js#groundOpsLogRef'in
+        // yorumu) — sayfa yenilenince sifirlanir, kalici bir gecmis DEGILDIR.
+        const recentLog = [...(groundOpsLogRef?.current ?? [])].reverse().slice(0, 15);
+        const GROUND_OPS_EVENT_LABEL = { TAKEOFF_ISSUED: "Takeoff", LANDED: "Landed" };
+
+        return { title: "Ground Control Stations", body: (
+          <>
+            <div className="flyout-section-header">Ground Ops</div>
+            <div style={{ padding: "0 8px" }}>
+              <div className="report-row">
+                <span className="report-row__label">Airborne</span>
+                <span className="report-row__val">{airborneCount}</span>
+              </div>
+              {stagingByZone.map(z => (
+                <div className="report-row" key={z.id}>
+                  <span className="report-row__label">{z.name}</span>
+                  <span className="report-row__val">{z.count}{z.capacity != null ? ` / ${z.capacity}` : ""}</span>
+                </div>
+              ))}
+              {unassignedParkedCount > 0 && (
+                <div className="report-row">
+                  <span className="report-row__label">Parked (no staging zone)</span>
+                  <span className="report-row__val">{unassignedParkedCount}</span>
+                </div>
+              )}
+            </div>
+            {recentLog.length > 0 && (
+              <>
+                <div className="flyout-section-header">Recent Takeoffs / Landings</div>
+                <div style={{ padding: "0 8px" }}>
+                  {recentLog.map((entry, i) => (
+                    <div className="report-row" key={i}>
+                      <span className="report-row__label">
+                        <time>{new Date(entry.at).toLocaleTimeString("en-GB", { hour12: false })}</time> {GROUND_OPS_EVENT_LABEL[entry.type] ?? entry.type}
+                      </span>
+                      <span className="report-row__val">{entry.aircraftIds.length} UAV{entry.aircraftIds.length > 1 ? "s" : ""}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+            <div className="flyout-section-header">Stations</div>
+            {assetList(stations, g => (
+              <AssetRow key={g.id}
+                title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
+                meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}`}
+                onClick={() => onEditGcs(g.id)}
+                onDelete={() => onRemoveGcs(g.id)}
+                actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
+              />
+            ), "No GCS locations placed yet.")}
+          </>
+        ) };
+      }
       case "ROUTES": {
         // Route/Taxi/Takeoff/Climb all persist as drawingStore "route"
         // entries (bkz. useRouteTool.js'in commandType yorumu) — each drawn

@@ -81,12 +81,26 @@ def test_post_takeoff_behavior_is_rejected_on_a_non_takeoff_command():
         validate_mission_payload(payload)
 
 
+def test_formation_transition_altitude_m_is_rejected_on_a_non_takeoff_command():
+    payload = _payload(command_type="GOTO_POINT", formation_transition_altitude_m=500.0)
+    with pytest.raises(ValueError, match="formation_transition_altitude_m"):
+        validate_mission_payload(payload)
+
+
+def test_formation_transition_altitude_m_accepted_on_takeoff():
+    validate_mission_payload(_payload(formation_transition_altitude_m=500.0))  # does not raise
+
+
 # ── physics — SwarmEngine/CoordinatedUAVEngine, no DEM required ────────────
 
 def test_default_none_still_freezes_like_every_other_command_type(tmp_path):
     swarm = _make_swarm(tmp_path, behavior=None)
     swarm.start_flight()
     assert _run_to_route_completion(swarm), "route never completed"
+    # No post_takeoff_behavior set — is_finished must still go True normally,
+    # closing the WS exactly like every other command type (not a blanket
+    # "Takeoff never finishes").
+    assert swarm.is_finished is True
     z_at_completion = swarm.center_uav.z
     for _ in range(40):
         swarm.update(0.05)
@@ -98,6 +112,11 @@ def test_loiter_holds_at_the_liftoff_point_instead_of_freezing(tmp_path):
     swarm = _make_swarm(tmp_path, behavior="LOITER")
     swarm.start_flight()
     assert _run_to_route_completion(swarm), "route never completed"
+    # Regression test: routes.py's websocket_telemetry closes the mission's
+    # WS the instant is_finished goes True — before this fix it went True on
+    # this EXACT tick (route just completed), closing the connection before
+    # a single hold frame was ever sent ("after take off plans don't work").
+    assert swarm.is_finished is False
 
     for _ in range(40):
         swarm.update(0.05)
@@ -116,6 +135,9 @@ def test_continue_keeps_flying_straight_and_level_indefinitely(tmp_path):
     swarm = _make_swarm(tmp_path, behavior="CONTINUE")
     swarm.start_flight()
     assert _run_to_route_completion(swarm), "route never completed"
+    # CONTINUE has no dedicated flag (unlike hold_active/_post_takeoff_climbing)
+    # — is_finished must key off post_takeoff_behavior itself to catch this case.
+    assert swarm.is_finished is False
 
     z_at_completion = swarm.center_uav.z
     x_before, y_before = swarm.center_uav.x, swarm.center_uav.y
@@ -133,6 +155,7 @@ def test_climb_then_loiter_reaches_cruise_altitude_then_holds(tmp_path):
     swarm = _make_swarm(tmp_path, altitude=z0, behavior="CLIMB_THEN_LOITER", cruise_altitude_m=cruise)
     swarm.start_flight()
     assert _run_to_route_completion(swarm), "route never completed"
+    assert swarm.is_finished is False
     # current_idx flips to total_points INSIDE the same tick's lookahead
     # calculation (see _route_lookahead_target) — the completion branch
     # itself (which starts the climb) only runs on the FOLLOWING tick.

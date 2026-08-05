@@ -993,7 +993,7 @@ describe("useBackendTelemetryEngine", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("sendTakeoff dispatches with command_type TAKEOFF and rejects anything but exactly two points", async () => {
+  it("sendTakeoff dispatches with command_type TAKEOFF and rejects fewer than two points", async () => {
     const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
     const { fetchMock, plannedPayloads } = makeFetchMock();
     global.fetch = fetchMock;
@@ -1001,8 +1001,6 @@ describe("useBackendTelemetryEngine", () => {
 
     const tooFew = await result.current.sendTakeoff([[40.9, 28.8]], new Set([1]), "NONE");
     expect(tooFew.ok).toBe(false);
-    const tooMany = await result.current.sendTakeoff([[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([1]), "NONE");
-    expect(tooMany.ok).toBe(false);
     expect(fetchMock).not.toHaveBeenCalled();
 
     let response;
@@ -1013,6 +1011,88 @@ describe("useBackendTelemetryEngine", () => {
     expect(plannedPayloads[0].command_type).toBe("TAKEOFF");
     expect(plannedPayloads[0].post_takeoff_behavior).toBeNull();
     expect(plannedPayloads[0].post_takeoff_cruise_altitude_m).toBeNull();
+    expect(plannedPayloads[0].takeoff_waypoint_stages).toBeNull();
+  });
+
+  it("sendTakeoff accepts more than two drawn points and forwards takeoff_waypoint_stages, one entry per point except the last (goal)", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    // Three drawn points: two waypoints (a ground-roll point, then a climb
+    // checkpoint) + goal — stages has one entry per waypoint, not per point.
+    const mismatched = await result.current.sendTakeoff(
+      [[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([1]), "NONE",
+      null, null, null, ["GROUND"],
+    );
+    expect(mismatched.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendTakeoff(
+        [[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([1]), "NONE",
+        null, null, null, ["GROUND", "CLIMB"],
+      );
+    });
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].waypoints).toEqual([
+      { lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" },
+      { lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" },
+    ]);
+    expect(plannedPayloads[0].goal).toMatchObject({ lat: 40.902, lon: 28.802 });
+    expect(plannedPayloads[0].takeoff_waypoint_stages).toEqual(["GROUND", "CLIMB"]);
+  });
+
+  it("sendTakeoff rejects emergencyLanding without a CLIMB-staged point, and forwards takeoff_emergency_landing when valid", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    const allGround = await result.current.sendTakeoff(
+      [[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([1]), "NONE",
+      null, null, null, ["GROUND", "GROUND"], true,
+    );
+    expect(allGround.ok).toBe(false);
+    expect(fetchMock).not.toHaveBeenCalled();
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendTakeoff(
+        [[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([1]), "NONE",
+        null, null, null, ["GROUND", "CLIMB"], true,
+      );
+    });
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].takeoff_emergency_landing).toBe(true);
+  });
+
+  it("sendTakeoff forwards formationTransitionAltitudeM as formation_transition_altitude_m (null when not given)", async () => {
+    // Two separate aircraft (not the same one twice) — avoids the still-
+    // connecting handoff wait a same-aircraft re-dispatch would hit with no
+    // telemetry fed in between (see the dedicated handoff-wait tests above).
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-2", { systemId: 2, position: [40.9, 28.8] }),
+    ]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    await act(async () => {
+      await result.current.sendTakeoff([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
+    });
+    expect(plannedPayloads[0].formation_transition_altitude_m).toBeNull();
+
+    await act(async () => {
+      await result.current.sendTakeoff(
+        [[40.9, 28.8], [40.901, 28.801]], new Set([2]), "NONE",
+        null, null, null, null, false, 500,
+      );
+    });
+    expect(plannedPayloads[1].formation_transition_altitude_m).toBe(500);
   });
 
   it("sendTakeoff forwards postTakeoffBehavior/postTakeoffCruiseAltitudeM as post_takeoff_behavior/post_takeoff_cruise_altitude_m, and rejects CLIMB_THEN_LOITER without an altitude", async () => {
@@ -1098,6 +1178,153 @@ describe("useBackendTelemetryEngine", () => {
     const takeoffPayload = plannedPayloads.at(-1);
     expect(takeoffPayload.start.lat).toBeCloseTo(40.95, 3);
     expect(takeoffPayload.start.lon).toBeCloseTo(28.85, 3);
+  });
+
+  describe("groundOpsLogRef (GCS ground-ops dashboard)", () => {
+    it("records TAKEOFF_ISSUED on a successful Takeoff dispatch", async () => {
+      const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+      const { fetchMock } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      await act(async () => {
+        await result.current.sendTakeoff([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
+      });
+
+      expect(result.current.groundOpsLogRef.current).toHaveLength(1);
+      // dispatchedIdSet (the source for aircraftIds here) holds the numeric
+      // MAVLink systemId, not the fleet's string id — same as everywhere
+      // else missionsRef/dispatchedIdSet is keyed.
+      expect(result.current.groundOpsLogRef.current[0]).toMatchObject({ type: "TAKEOFF_ISSUED", aircraftIds: [1] });
+    });
+
+    it("does not record TAKEOFF_ISSUED for other command types", async () => {
+      const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+      const { fetchMock } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      await act(async () => {
+        await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+      });
+
+      expect(result.current.groundOpsLogRef.current).toHaveLength(0);
+    });
+
+    it("records LANDED when a Taxi mission completes naturally, but not a plain GOTO_POINT mission", async () => {
+      const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] })]);
+      const { fetchMock } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      await act(async () => {
+        await result.current.sendTaxi([[10.0, 10.0], [40.95, 28.85]], new Set([1]), "NONE");
+      });
+      const ws = FakeWebSocket.instances.at(-1);
+      act(() => { ws.onclose({ code: 1000, reason: "mission_completed" }); });
+
+      const landedEntries = result.current.groundOpsLogRef.current.filter(e => e.type === "LANDED");
+      expect(landedEntries).toHaveLength(1);
+      expect(landedEntries[0].aircraftIds).toEqual([1]);
+    });
+
+    it("records LANDED for an emergency-landing Takeoff's natural completion, but not a normal Takeoff's", async () => {
+      const fleetStore = makeFleetStore([
+        makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] }),
+        makeAircraftEntity("aircraft-2", { systemId: 2, position: [40.9, 28.8] }),
+      ]);
+      const { fetchMock } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      // Normal Takeoff (no emergency landing) — its natural completion must NOT log LANDED.
+      await act(async () => {
+        await result.current.sendTakeoff([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
+      });
+      const normalWs = FakeWebSocket.instances.at(-1);
+      act(() => { normalWs.onclose({ code: 1000, reason: "mission_completed" }); });
+      expect(result.current.groundOpsLogRef.current.some(e => e.type === "LANDED")).toBe(false);
+
+      // Emergency-landing Takeoff — its natural completion MUST log LANDED.
+      await act(async () => {
+        await result.current.sendTakeoff(
+          [[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([2]), "NONE",
+          null, null, null, ["GROUND", "CLIMB"], true,
+        );
+      });
+      const emergencyWs = FakeWebSocket.instances.at(-1);
+      act(() => { emergencyWs.onclose({ code: 1000, reason: "mission_completed" }); });
+
+      const landedEntries = result.current.groundOpsLogRef.current.filter(e => e.type === "LANDED");
+      expect(landedEntries).toHaveLength(1);
+      expect(landedEntries[0].aircraftIds).toEqual([2]);
+    });
+  });
+
+  describe("dispatchToBackend waits for a still-connecting aircraft instead of silently dropping it", () => {
+    it("includes the aircraft once its earlier mission's first telemetry frame arrives mid-wait", async () => {
+      // Regression test: select a group, Taxi, then IMMEDIATELY (same
+      // selection) Takeoff — the classic chained-command workflow. The Taxi
+      // mission is `pending` the instant it's created, but missionOwnerRef/
+      // missionByIdRef only populate on its first real telemetry frame. The
+      // old code dropped the aircraft from the Takeoff dispatch silently the
+      // moment that hadn't happened yet ("not all planes follow the order").
+      const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+      const { fetchMock, plannedPayloads } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      await act(async () => {
+        await result.current.sendTaxi([[40.9, 28.8], [40.95, 28.85]], new Set([1]), "NONE");
+      });
+      const taxiWs = FakeWebSocket.instances.at(-1);
+      // Deliberately NOT feeding the Taxi mission any telemetry yet — it's
+      // still "connecting" from the aircraft's point of view.
+
+      let response;
+      // Intentionally not awaited yet — sendTakeoff is now in flight
+      // (mid-wait for the handoff) while the test injects the telemetry
+      // frame below, so it must stay a bare promise here.
+      const takeoffPromise = result.current.sendTakeoff(
+        [[40.96, 28.86], [40.97, 28.87]], new Set([1]), "NONE",
+      ).then(r => { response = r; });
+      // Real short wait so at least one poll tick has already run (and found
+      // nothing) before the telemetry frame lands mid-wait — matches how the
+      // real race actually unfolds.
+      await new Promise(resolve => setTimeout(resolve, 50));
+      act(() => {
+        taxiWs.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409500000, lon: 288500000 }), 1) });
+      });
+      await act(async () => { await takeoffPromise; });
+
+      expect(response.ok).toBe(true);
+      // client_aircraft_ids uses the fleet's stable string id (clientId),
+      // not the numeric MAVLink systemId — same for idle or live dispatch.
+      expect(plannedPayloads.at(-1).client_aircraft_ids).toEqual(["aircraft-1"]);
+    }, 10000);
+
+    it("gives up after the handoff timeout and alerts instead of silently dropping the aircraft", async () => {
+      const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+      const { fetchMock, plannedPayloads } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      await act(async () => {
+        await result.current.sendTaxi([[40.9, 28.8], [40.95, 28.85]], new Set([1]), "NONE");
+      });
+      const payloadCountBeforeTakeoff = plannedPayloads.length;
+      // Telemetry never arrives for the Taxi mission at all.
+
+      let response;
+      await act(async () => {
+        response = await result.current.sendTakeoff(
+          [[40.96, 28.86], [40.97, 28.87]], new Set([1]), "NONE",
+        );
+      });
+
+      expect(response.ok).toBe(false);
+      expect(plannedPayloads.length).toBe(payloadCountBeforeTakeoff); // no Takeoff /plan was ever sent
+    }, 10000);
   });
 
   it("sendClimb dispatches with command_type CLIMB, the aircraft's real current position as mission start (not the drawn point), and an absolute MSL goal altitude override", async () => {

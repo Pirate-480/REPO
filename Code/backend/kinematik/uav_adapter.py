@@ -1588,26 +1588,43 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             added_ids.append(z.zone_id)
 
         # Endpoint irtifalarini guvenli aralige oturt (frontend alt=0 gonderir)
-        # ground_hugging_points[i]: coords[i] bir yer/dusuk-irtifa noktasi mi
-        # — bkz. _clamp_alt'in dosya basi yorumu. TAXI'de HEPSI True (tum
-        # rota bir yer manevrasidir). TAKEOFF'ta SON nokta (goal) HARIC hepsi
-        # True: start ucagin GERCEK o anki (yerdeki) konumu, waypoints[0]
-        # liftoff (tekerlek kesme) noktasi — ikisi de yerde; goal ise ARTIK
-        # "seyir irtifasina ulasilan nokta"dir (bkz. validate_mission_
-        # payload'in TAKEOFF yorumu), GERCEK bir tirmanisla ulasilir, bu
-        # yuzden ground_hugging DEGILDIR — normal ucus dikey emniyet payi
-        # gecerlidir (asagidaki bacak dongusu bunu per-bacak A* ile planlar).
+        # ground_hugging_points[i]: coords[i]'de _clamp_alt HANGI dikey emniyet
+        # payini uygulamali — bkz. _clamp_alt'in dosya basi yorumu. TAXI'de
+        # HEPSI True (tum rota bir yer manevrasidir). TAKEOFF'ta operatorun
+        # PER-WAYPOINT isaretledigi "GROUND"/"CLIMB" asamasini izler (bkz.
+        # models.py'nin takeoff_waypoint_stages yorumu) — start HER ZAMAN
+        # True (ucagin GERCEK o anki yerdeki konumu), goal normalde False
+        # ("seyir irtifasina ulasilan nokta"dir, GERCEK bir tirmanisla
+        # ulasilir) — takeoff_emergency_landing=True ISE True'ya doner (goal
+        # ARTIK "acil inisle yere donulen nokta"dir, bkz. models.py'nin
+        # takeoff_emergency_landing yorumu). bypass_leg_start_points ise AYRI bir kaygi: HANGI
+        # bacagin A*'i (asagidaki bacak dongusu) bypass edip DOGRUDAN/gamma-
+        # kirpmali kurulacagi — TAKEOFF'ta operatorun CLIMB isaretledigi ara
+        # noktalar bile A*'i bypass etmeye DEVAM eder (asagidaki bacak
+        # dongusunun yorumuna bkz.: kisa/sentetik bir kalkis manevrasi icin
+        # A* corridor aramasi yerine dogrudan gamma-kirpmali bacak HER ZAMAN
+        # tercih edilir) — ground_hugging_points'ten kasitli olarak AYRILIR.
         command_type = request.get("command_type")
         if command_type == "TAXI":
             ground_hugging_points = [True] * len(leg_points)
+            bypass_leg_start_points = ground_hugging_points
         elif command_type == "TAKEOFF":
-            ground_hugging_points = [True] * (len(leg_points) - 1) + [False]
+            takeoff_stages = request.get("takeoff_waypoint_stages") or ["GROUND"] * (len(leg_points) - 2)
+            # takeoff_emergency_landing: True ise goal ARTIK "seyir irtifasina
+            # ulasilan nokta" DEGIL, "acil inisle yere donulen nokta"dir —
+            # goal'un ground_hugging'i de (normalde HER ZAMAN False) buna gore
+            # True'ya doner (bkz. models.py'nin takeoff_emergency_landing
+            # yorumu, validation.py'nin en az bir "CLIMB" sarti).
+            emergency_landing = bool(request.get("takeoff_emergency_landing"))
+            ground_hugging_points = [True] + [s == "GROUND" for s in takeoff_stages] + [emergency_landing]
+            bypass_leg_start_points = [True] * (len(leg_points) - 1) + [False]
         else:
             ground_hugging_points = [False] * len(leg_points)
+            bypass_leg_start_points = ground_hugging_points
         # ground_hugging: rotanin fillet/donus-yumusatma atlanmasi gereken
-        # (asagida) genel gorev turu — TAKEOFF'ta bile True: TEK gecis noktasi
-        # (liftoff) fiziksel olarak SERT bir kose olmasi BEKLENEN bir andir
-        # (tekerlekler yerden kesildigi an), yumusatma aranmaz.
+        # (asagida) genel gorev turu — TAKEOFF'ta bile True: HER gecis noktasi
+        # (yer->tirmanis VEYA tirmanis kontrol noktalari arasi) fiziksel
+        # olarak SERT bir kose olmasi BEKLENEN bir andir, yumusatma aranmaz.
         ground_hugging = command_type in ("TAXI", "TAKEOFF")
         coords = []
         last_i = len(leg_points) - 1
@@ -1620,26 +1637,44 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             coords.append((x, y, alt))
 
         if command_type == "TAKEOFF" and len(coords) >= 2:
-            # Liftoff->goal (tirmanis) bacagi A*'i bypass eder (asagidaki
-            # bacak dongusu — bacagin BASLANGICI olan liftoff noktasi
-            # ground_hugging'dir, attach_endpoints bunu HER ZAMAN reddeder)
-            # — bu yuzden gamma fizibilitesi burada MANUEL kontrol/kirpilir:
-            # operator liftoff ve goal noktalarini birbirine COK yakin
-            # cizerse, goal icin _clamp_alt'in urettigi (ground+vertical_
-            # clearance_m+5) irtifa, aradaki yatay mesafeye gore imkansiz
-            # dik bir tirmanis TALEP edebilir. Reddetmek yerine
-            # (hold_altitude_msl'in "guvenli degilse gecis ekle" felsefesiyle
-            # AYNI ruhta) goal irtifasi bu mesafede ULASILABILIR olacak
-            # sekilde asagi kirpilir — gamma_max'in KUCUK bir payla altinda
+            # HER tirmanis/alcalis bacagi (varis VEYA baslangic noktasindan
+            # SADECE biri ground_hugging olan) A*'i bypass eder (bkz. asagidaki
+            # bacak dongusunun yorumu — bacagin BASLANGICI bir ground_hugging
+            # nokta ise attach_endpoints bunu HER ZAMAN reddeder) — bu yuzden
+            # gamma fizibilitesi burada MANUEL kontrol/kirpilir, HER bacak icin
+            # ayri ayri, SOLDAN SAGA (bir onceki bacaktaki kirpma varsa
+            # sonrakinin "via" irtifasina zaten yansimis olur): operator iki
+            # ardisik noktayi birbirine COK yakin cizerse, o bacaga
+            # _clamp_alt'in urettigi irtifa aradaki yatay mesafeye gore
+            # imkansiz dik bir tirmanis/alcalis TALEP edebilir. Reddetmek
+            # yerine (hold_altitude_msl'in "guvenli degilse gecis ekle"
+            # felsefesiyle AYNI ruhta) varis irtifasi bu mesafede ULASILABILIR
+            # olacak sekilde kirpilir — gamma_max'in KUCUK bir payla altinda
             # tutulur (tam sinirda kayan-noktali yuvarlama reddini onlemek icin).
-            via_x, via_y, via_z = coords[-2]
-            goal_x, goal_y, goal_z = coords[-1]
-            horizontal_m = math.hypot(goal_x - via_x, goal_y - via_y)
-            if horizontal_m < 1e-6:
-                raise NoPathError("Takeoff'un liftoff->goal (tirmanis) bacaginin yatay mesafesi sifir olamaz")
-            max_feasible_z = via_z + horizontal_m * math.tan(CFG.max_gamma_rad * 0.9)
-            if goal_z > max_feasible_z:
-                coords[-1] = (goal_x, goal_y, max_feasible_z)
+            for i in range(len(coords) - 1):
+                arriving_ground = ground_hugging_points[i + 1]
+                departing_ground = ground_hugging_points[i]
+                if arriving_ground and departing_ground:
+                    continue  # ikisi de yerde (GROUND->GROUND) — irtifa kaygisi yok
+                via_x, via_y, via_z = coords[i]
+                dest_x, dest_y, dest_z = coords[i + 1]
+                horizontal_m = math.hypot(dest_x - via_x, dest_y - via_y)
+                if horizontal_m < 1e-6:
+                    raise NoPathError(f"Takeoff'un {i}. bacaginin yatay mesafesi sifir olamaz")
+                if not arriving_ground:
+                    # Tirmanis (GROUND/CLIMB -> CLIMB, ya da normal goal).
+                    max_feasible_z = via_z + horizontal_m * math.tan(CFG.max_gamma_rad * 0.9)
+                    if dest_z > max_feasible_z:
+                        coords[i + 1] = (dest_x, dest_y, max_feasible_z)
+                else:
+                    # Alcalis (CLIMB -> GROUND/acil inis goal'u) — SIMETRIK
+                    # kirpma: via_z'den bu mesafede ULASILABILIR olacak kadar
+                    # ASAGI inilebilir, daha fazlasi degil (asagi kirpmak
+                    # YERINE varis irtifasini YUKARI kirpar — cok dik bir
+                    # dalis TALEP edilmis olur).
+                    min_feasible_z = via_z - horizontal_m * math.tan(CFG.max_gamma_rad * 0.9)
+                    if dest_z < min_feasible_z:
+                        coords[i + 1] = (dest_x, dest_y, min_feasible_z)
 
         # "Cember At": cemberin ALTINDAKI araziye gore guvenli orbit irtifasini
         # onceden hesapla ve goal'u (cemberin kenar/yaklasim noktasi) o irtifaya
@@ -1707,21 +1742,20 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             incoming_heading = np.asarray([
                 inbound_leg_m * math.sin(heading_rad), inbound_leg_m * math.cos(heading_rad), 0.0,
             ], dtype=np.float64)
-        # Bacak bacak: HER bacak KENDI BASLANGICININ (coords[i]) ground_
-        # hugging olup olmadigina gore karar verir — bitisin (coords[i+1])
-        # DEGIL: uav/attach.py#attach_endpoints HEM start HEM goal'u
-        # point_ok ile dogrular (ikisi de terrain-korido­ru grafinin
-        # +100m tabanina gore), yani bacagin BASLANGICI zeminden sadece
-        # birkac metre yukselen bir ground_hugging nokta ise A* bu bacagi
-        # HER ZAMAN reddeder — VARIS noktasi (Takeoff'un liftoff->goal
-        # bacaginda goal, ARTIK gercek seyir irtifasinda) yuksek olsa BILE.
-        # Bu yuzden Takeoff'un liftoff->goal (tirmanis) bacagi da bypass
-        # EDILIR — A* DEGIL, asagidaki gamma-fizibilite kirpmasiyla
-        # (goal_z via_z'den max_gamma_rad kadar yukseklenebilir) dogrudan
-        # bir tirmanis segmenti kurulur. Taxi'de HER bacak (ikisi de
-        # ground_hugging) zaten bypass'tir.
+        # Bacak bacak: HER bacak KENDI BASLANGICININ (coords[i]) bypass_leg_
+        # start_points'e gore karar verir — bitisin (coords[i+1]) DEGIL:
+        # uav/attach.py#attach_endpoints HEM start HEM goal'u point_ok ile
+        # dogrular (ikisi de terrain-koridoru grafinin +100m tabanina gore),
+        # yani bacagin BASLANGICI zeminden sadece birkac metre yukselen bir
+        # ground_hugging nokta ise A* bu bacagi HER ZAMAN reddeder — VARIS
+        # noktasi yuksek olsa BILE. Bu yuzden TAKEOFF'ta HER bacak (yer
+        # bacaklari VE operatorun CLIMB isaretledigi tirmanis bacaklari)
+        # bypass EDILIR — A* DEGIL, yukaridaki gamma-fizibilite kirpmasiyla
+        # dogrudan kurulur (kisa/sentetik bir kalkis manevrasi icin bu, A*
+        # corridor aramasindan daha guvenilir — bkz. bypass_leg_start_
+        # points'in yukaridaki yorumu). Taxi'de HER bacak zaten bypass'tir.
         for i in range(len(coords) - 1):
-            if ground_hugging_points[i]:
+            if bypass_leg_start_points[i]:
                 end = np.asarray(coords[i + 1], np.float64)
                 smoothed.append(end)
                 raw_count += 1

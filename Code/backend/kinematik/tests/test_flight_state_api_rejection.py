@@ -57,7 +57,7 @@ def _make_swarm(tmp_path, name, *, n=1, altitude=1000.0, x0=500000, y0=4500000):
     return SwarmEngine(str(route_path), N=n, formation_name="LINE", d=15.0, crs="EPSG:32635")
 
 
-def _make_short_swarm(tmp_path, name, *, altitude=1000.0, x0=500000, y0=4500000, length_m=100):
+def _make_short_swarm(tmp_path, name, *, altitude=1000.0, x0=500000, y0=4500000, length_m=100, **engine_kwargs):
     """A short route that a single UAV (default V_max=25 m/s, accel 4 m/s^2)
     genuinely finishes within a few seconds — for settle tests, which only
     care about the route-completion signal, not travel distance."""
@@ -68,7 +68,7 @@ def _make_short_swarm(tmp_path, name, *, altitude=1000.0, x0=500000, y0=4500000,
         f"{x0 + length_m},{y0},{altitude}\n",
         encoding="utf-8",
     )
-    return SwarmEngine(str(route_path), N=1, formation_name="LINE", d=15.0, crs="EPSG:32635")
+    return SwarmEngine(str(route_path), N=1, formation_name="LINE", d=15.0, crs="EPSG:32635", **engine_kwargs)
 
 
 # ── /plan ────────────────────────────────────────────────────────────────
@@ -212,6 +212,27 @@ def test_settle_flight_states_resolves_taking_off_to_airborne_on_route_completio
     simulation._settle_flight_states()
 
     assert flight_state.current_state("ac-1") == flight_state.AIRBORNE
+
+
+def test_settle_flight_states_resolves_taking_off_to_grounded_for_an_emergency_landing(tmp_path):
+    # models.py#takeoff_emergency_landing — the route ends back on the
+    # ground (a cancelled takeoff), not at cruise altitude, so settlement
+    # must land on GROUNDED, not the normal Takeoff AIRBORNE outcome.
+    swarm = _make_short_swarm(tmp_path, "settle-emergency-landing", takeoff_ends_grounded=True)
+    swarm.start_flight()
+    state.active_missions["settle-emergency-mission"] = swarm
+    state.mission_client_aircraft_ids["settle-emergency-mission"] = ["ac-1"]
+    flight_state.transition(["ac-1"], "TAKEOFF", "settle-emergency-mission")
+
+    for _ in range(2000):
+        swarm.update(0.05)
+        if swarm.center_uav.current_idx >= swarm.center_uav.total_points:
+            break
+    assert swarm.center_uav.current_idx >= swarm.center_uav.total_points, "route never completed"
+
+    simulation._settle_flight_states()
+
+    assert flight_state.current_state("ac-1") == flight_state.GROUNDED
 
 
 def test_settle_flight_states_resolves_taxiing_to_grounded_on_route_completion(tmp_path):

@@ -16,13 +16,18 @@ vi.mock("@proxy/backendMissionClient.js", () => ({
 describe("useRouteTool mission constraints", () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    backend.planMission.mockResolvedValue({ missionId: "preplan-1" });
-    backend.waitForMissionReady.mockResolvedValue();
-    backend.fetchMissionRoute.mockResolvedValue([[40.9, 28.8], [41.0, 29.0]]);
     backend.prefetchRouteCorridor.mockResolvedValue();
   });
 
-  it("propagates constraints through both preliminary planning and final route dispatch", async () => {
+  it("forwards mission constraints straight through to the final route dispatch — a single call, no separate backend pre-planning round trip", async () => {
+    // Regression test: sendToSelection/onFinish used to run a SEPARATE, full
+    // backend /plan round trip (planRouteWithBackend/planSafeRoute, removed)
+    // purely to pre-plan a "safe" polyline before handing it to THIS SAME
+    // final dispatch — two full backend mission plans for one "send route"
+    // action ("it sends the route, then sends another package"). The real
+    // dispatch's own /plan call (inside engine.sendRoute, mocked here) already
+    // receives the raw waypoints and restricted_areas and does its own
+    // avoidance, so the pre-planning pass was pure duplication.
     const sendRoute = vi.fn().mockResolvedValue({ ok: true });
     const selection = {
       selectedRef: { current: new Set([1, 2]) },
@@ -60,12 +65,7 @@ describe("useRouteTool mission constraints", () => {
       );
     });
 
-    expect(backend.planMission).toHaveBeenCalledWith(expect.objectContaining({
-      client_aircraft_ids: [1, 2],
-      checkpoint_mode: "PASS_THROUGH",
-      checkpoint_capture_radius_m: 375,
-      mission_ceiling_msl: 1400,
-    }));
+    expect(backend.planMission).not.toHaveBeenCalled();
     expect(sendRoute).toHaveBeenCalledWith(
       [[40.9, 28.8], [41.0, 29.0]],
       selection.selectedRef.current,
@@ -76,53 +76,6 @@ describe("useRouteTool mission constraints", () => {
         missionCeilingMsl: 1400,
       },
     );
-  });
-
-  it("deduplicates Fleet and MAVLink aliases before preliminary planning", async () => {
-    const sendRoute = vi.fn().mockResolvedValue({ ok: true });
-    const selection = {
-      selectedRef: { current: new Set(["aircraft-1", 1, 2]) },
-      clearSelection: vi.fn(),
-    };
-    const drawingStore = {
-      drawings: [],
-      add: vi.fn(),
-      update: vi.fn(),
-      remove: vi.fn(),
-    };
-    const configuredAircraft = [
-      { id: "aircraft-1", properties: { systemId: 1 } },
-      { id: "aircraft-2", properties: { systemId: 2 } },
-    ];
-    const { result } = renderHook(() => useRouteTool({
-      drawingStore,
-      interactionMode: "NORMAL",
-      toggle: vi.fn(),
-      setInteractionMode: vi.fn(),
-      engine: {
-        sendRoute,
-        fleetStore: { getByType: () => configuredAircraft },
-      },
-      selection,
-      formationRef: { current: "V" },
-      notify: vi.fn(),
-      geometryMode: "GEODESIC",
-      enforceBoundaryRules: false,
-      missionConstraints: {
-        checkpointMode: "PASS_THROUGH",
-        checkpointCaptureRadiusM: 250,
-        missionCeilingMsl: null,
-      },
-    }));
-
-    await act(async () => {
-      await result.current.sendToSelection([[40.9, 28.8], [41.0, 29.0]]);
-    });
-
-    expect(backend.planMission).toHaveBeenCalledWith(expect.objectContaining({
-      N: 2,
-      client_aircraft_ids: ["aircraft-1", "aircraft-2"],
-    }));
   });
 });
 
@@ -161,7 +114,7 @@ describe("useRouteTool commandType (Taxi/Takeoff/Climb sharing Route's mechanism
     );
   });
 
-  it("Taxi dispatches directly via engine.sendTaxi, skipping the backend pre-planning Route uses", async () => {
+  it("Taxi dispatches directly via engine.sendTaxi, skipping the client-side zone-avoidance pre-check Route uses", async () => {
     const drawingStore = { drawings: [], add: vi.fn(), update: vi.fn(), remove: vi.fn() };
     const sendTaxi = vi.fn().mockResolvedValue({ ok: true });
     const selection = makeSelection();

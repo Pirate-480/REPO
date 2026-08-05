@@ -9,18 +9,13 @@ import { HEIGHT_DATUM } from "../config/geodesy.js";
 import {
   DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
   DEFAULT_CHECKPOINT_MODE,
-  missionConstraintsPayload,
   normalizeMissionConstraints,
 } from "../config/missionConstraints.js";
 import { useStableFilteredList } from "./useStableFilteredList.js";
-import { canonicalizeAircraftSelection } from "../engine/aircraftIdentity.js";
-import { buildAvoidingRoute, zonesNearRoute } from "../engine/geometry.js";
+import { buildAvoidingRoute } from "../engine/geometry.js";
 import { drawingSegmentIntersectsPolygon } from "../engine/drawingGeometry.js";
 import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
-import { planMission, waitForMissionReady, fetchMissionRoute, prefetchRouteCorridor } from "@proxy/backendMissionClient.js";
-import { toBackendFormationName } from "@proxy/backendFormationMap.js";
-import { createConsoleLogger } from "@proxy/consoleLogger.js";
-import { ROUTE_PLANNING_CONFIG } from "../config/index.js";
+import { prefetchRouteCorridor } from "@proxy/backendMissionClient.js";
 
 // commandType tag distinguishes a plain Route (null) from a Taxi/Takeoff/
 // Climb drawing sharing the SAME drawingStore "route" type (see this file's
@@ -29,115 +24,6 @@ import { ROUTE_PLANNING_CONFIG } from "../config/index.js";
 const isRouteOfCommandType = (commandType) => (d) => (
   d.type === "route" && (d.properties?.commandType ?? null) === commandType
 );
-const logger = createConsoleLogger("frontend", "route_planning");
-
-// A route-send that can't reach the backend planner (not running, network
-// error, planning failure) shouldn't hang the UI indefinitely — this bounds
-// how long planSafeRoute waits before giving up and falling back to the
-// client-side avoidance below.
-//
-// Was 15_000 — far too short for REAL multi-waypoint/restricted-zone routes:
-// confirmed live, the backend's own /debug/missions log showed routes
-// routinely taking 139-647 SECONDS to plan (root cause: the routing engine's
-// tile-graph assembly was redone from scratch on every leg — now cached, see
-// uav/tileprovider.py's SQLiteTileProvider._graph_for_coords). Re-measured
-// after that fix on the exact same reported route: 139s -> 62s. Every one of
-// those calls previously hit this 15s timeout and silently fell back to
-// client-side avoidance while the backend kept planning in the background —
-// the real driver behind "the backend received 4 missions for one route
-// send" (see routeSendInFlightRef below for the other half of that fix: even
-// with a longer timeout, nothing previously stopped a second send from firing
-// while the first was still in flight). 90s comfortably covers routes like
-// the one that was re-measured at 62s; a route with many restricted zones
-// can still exceed it (corridor-widening retries aren't fixed by the tile-
-// graph cache) and will fall back to client-side avoidance as before — a
-// real trade-off, not a bug, until that mechanism is addressed separately.
-const BACKEND_PLAN_TIMEOUT_MS = ROUTE_PLANNING_CONFIG.backendTimeoutMs;
-
-// planRouteWithBackend's result gets fed back into a SECOND, full mission
-// dispatch as "waypoints" (see dispatchToBackend in useBackendTelemetryEngine.js)
-// — the backend plans one leg PER CONSECUTIVE PAIR of those points. The
-// backend's own route polyline is now densely resampled every ~20m (see
-// kinematik/uav_adapter.py#_route_to_polyline — a deliberate fix for the
-// flight simulator's line-following, not meant for re-planning), so a 20km
-// route comes back as ~600 points. Feeding all of them back in here would
-// force ~600 individual leg-plans, and with via-points that close together
-// there isn't room for even a minimum turn-radius fillet between them —
-// confirmed live: this makes the second /plan call fail outright with
-// "checkpoint N fiziksel donuse uygun degil: ... yaklasma mesafesi yok".
-// Downsample back down to a small via-point count before returning — same
-// stride-decimation pattern already used backend-side for the same reason
-// (see mavlink_codec.py#make_display_route_rows), always keeping the first
-// and last point so start/goal never shift.
-const MAX_BACKEND_ROUTE_WAYPOINTS = ROUTE_PLANNING_CONFIG.maxWaypointsResend;
-
-function decimateRoutePoints(points, maxPoints = MAX_BACKEND_ROUTE_WAYPOINTS) {
-  if (points.length <= maxPoints) return points;
-  const stride = Math.ceil((points.length - 1) / (maxPoints - 1));
-  const decimated = points.filter((_, i) => i % stride === 0);
-  if (decimated[decimated.length - 1] !== points[points.length - 1]) decimated.push(points[points.length - 1]);
-  return decimated;
-}
-
-// Converts a drawn zone ([[lat,lng],...], see drawingStore.js's header
-// comment) into the GeoJSON Feature the backend expects — GeoJSON uses
-// [lng,lat] order (the REVERSE of this app's [lat,lng] convention) and
-// wants a closed ring (first point === last point).
-function zoneToRestrictedFeature(zone) {
-  const ring = zone.coordinates.map(([lat, lng]) => [lng, lat]);
-  const [firstLat, firstLng] = zone.coordinates[0];
-  const [lastLat, lastLng] = zone.coordinates[zone.coordinates.length - 1];
-  if (firstLat !== lastLat || firstLng !== lastLng) ring.push([firstLng, firstLat]);
-  return {
-    type: "Feature",
-    properties: { name: zone.properties?.name || "" },
-    geometry: { type: "Polygon", coordinates: [ring] },
-  };
-}
-
-// Asks the backend path planner for a route from waypoints[0] through the
-// remaining points, avoiding any No-Fly Zone near it. Only zones within the
-// route's own bounding box are sent (zonesNearRoute) — most drawn zones
-// aren't anywhere near a given route, and the backend shouldn't have to
-// consider all of them. Altitude is deliberately sent as 0 for every point
-// (not the route's own drawn altitudes) so the backend's own terrain-based
-// safe-altitude clamping always applies rather than trusting a frontend
-// value it can raise but not lower.
-// Returns [[lat,lng,alt],...] on success; throws on any failure (network,
-// rejection, timeout) — the caller falls back to client-side avoidance.
-async function planRouteWithBackend(waypoints, drawings, planningContext) {
-  const restrictedZones = drawings.filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
-  const nearbyZones = zonesNearRoute(waypoints, restrictedZones);
-  const restrictedAreas = nearbyZones.length > 0 ? nearbyZones.map(zoneToRestrictedFeature) : null;
-
-  const start = waypoints[0];
-  const goal = waypoints[waypoints.length - 1];
-  const viaPoints = waypoints.slice(1, -1);
-  const aircraftIds = canonicalizeAircraftSelection(
-    planningContext.aircraftIds,
-    planningContext.configuredAircraft,
-  );
-
-  const abortController = new AbortController();
-  const timeout = setTimeout(() => abortController.abort(), BACKEND_PLAN_TIMEOUT_MS);
-  try {
-    const { missionId } = await planMission({
-      start: { lat: start[0], lon: start[1], alt: 0 },
-      goal: { lat: goal[0], lon: goal[1], alt: 0 },
-      waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, alt: 0 })) : null,
-      formation: toBackendFormationName(planningContext.formationMode),
-      N: Math.max(1, aircraftIds.length),
-      client_aircraft_ids: aircraftIds,
-      restricted_areas: restrictedAreas,
-      ...missionConstraintsPayload(planningContext.missionConstraints),
-    });
-    await waitForMissionReady(missionId, undefined, { signal: abortController.signal });
-    const planned = await fetchMissionRoute(missionId);
-    return decimateRoutePoints(planned.map(([lat, lon]) => [lat, lon]));
-  } finally {
-    clearTimeout(timeout);
-  }
-}
 
 // Expands a route's own waypoints with detour points around any No-Fly Zone
 // a leg would otherwise cut through — the safe-area avoidance algorithm
@@ -148,6 +34,25 @@ async function planRouteWithBackend(waypoints, drawings, planningContext) {
 // drew. Returns `{ waypoints: null, blocked: true }` if no valid detour fits
 // within budget — the caller must not silently send a route that cuts
 // through a zone.
+//
+// Client-side, no network round trip — the REAL dispatch below (a single
+// /plan call, see dispatchToBackend in useBackendTelemetryEngine.js) already
+// runs its own terrain-aware corridor search against the SAME restricted
+// zones and would avoid them on its own; this is a cheap, same-tick pre-
+// check that catches an obviously-blocked route before spending a dispatch
+// on it, not a substitute for the backend's own avoidance.
+//
+// This used to be preceded by planRouteWithBackend/planSafeRoute (removed):
+// a SEPARATE, full backend /plan round trip run purely to get a pre-avoided
+// polyline, whose result was then fed BACK IN as the waypoints for the REAL
+// dispatch's OWN /plan call — two full backend mission plans (two terrain-
+// aware A* searches, two SwarmEngine allocations, one of them immediately
+// discarded) for one "send route" action ("it sends the route, then sends
+// another package with all the route's points plus the zones in the
+// bounding box"). The real dispatch call already receives the raw drawn
+// waypoints AND restricted_areas and plans avoidance itself in that ONE
+// call — the separate pre-planning pass was redundant work, not extra
+// safety, and is gone.
 function avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundaryRules) {
   if (!Array.isArray(waypoints) || waypoints.length < 2) return { waypoints, blocked: false };
   const restrictedZones = drawings.filter(d => d.type === "zone" && zoneKindOf(d) === ZONE_KIND.RESTRICTED);
@@ -159,40 +64,6 @@ function avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundary
   const avoided = buildAvoidingRoute(waypoints[0], waypoints.slice(1), restrictedZones, intersects);
   if (!avoided) return { waypoints: null, blocked: true };
   return { waypoints: [waypoints[0], ...avoided], blocked: false };
-}
-
-// Tries the backend path planner first (real terrain/energy-aware A*,
-// covers ANY zone near the route, not just RESTRICTED-kind ones the
-// client-side algorithm targets) and falls back to the client-side
-// avoidance above on any failure — the backend isn't guaranteed to be
-// running, so route sending must keep working without it.
-async function planSafeRoute(
-  waypoints,
-  drawings,
-  geometryMode,
-  enforceBoundaryRules,
-  planningContext,
-) {
-  if (!Array.isArray(waypoints) || waypoints.length < 2) return { waypoints, blocked: false };
-  try {
-    const backendWaypoints = await planRouteWithBackend(waypoints, drawings, planningContext);
-    if (Array.isArray(backendWaypoints) && backendWaypoints.length >= 2) {
-      return { waypoints: backendWaypoints, blocked: false };
-    }
-  } catch (error) {
-    logger.warning(
-      "backend_plan.fallback",
-      "Backend route planning is unavailable; local restricted-zone avoidance will be used.",
-      {
-        waypointCount: waypoints.length,
-        drawingCount: drawings.length,
-        geometryMode,
-        enforceBoundaryRules,
-        error,
-      },
-    );
-  }
-  return avoidRestrictedZones(waypoints, drawings, geometryMode, enforceBoundaryRules);
 }
 
 // commandType: null (default) = a plain Follow Route mission, exactly the
@@ -316,24 +187,16 @@ export function useRouteTool({
       routeSendInFlightRef.current = true;
       try {
         const effectiveMissionConstraints = normalizeMissionConstraints(missionConstraints);
-        // Route alone pre-plans a SAFE path (backend corridor planner with a
-        // client-side No-Fly-Zone-avoidance fallback) before sending — Taxi
-        // (and Takeoff/Climb, though they never reach this branch — see
+        // Route alone runs the client-side No-Fly-Zone pre-check (see
+        // avoidRestrictedZones's own comment) before sending — Taxi (and
+        // Takeoff/Climb, though they never reach this branch — see
         // onPathReady above) skip it: sendTaxi's own dispatchToBackend
         // already computes zone-awareness itself, and running a ground leg
         // through the FLIGHT-envelope corridor planner would fight its
         // ground_hugging semantics rather than help them.
         let sendWaypoints = waypoints;
         if (commandType === null) {
-          const safe = await planSafeRoute(
-            waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
-            {
-              aircraftIds: [...selection.selectedRef.current],
-              configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
-              formationMode: formationRef.current,
-              missionConstraints: effectiveMissionConstraints,
-            },
-          );
+          const safe = avoidRestrictedZones(waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules);
           if (safe.blocked) {
             notify("Route saved but not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
             return;
@@ -387,15 +250,7 @@ export function useRouteTool({
       });
       let sendWaypoints = waypoints;
       if (commandType === null) {
-        const safe = await planSafeRoute(
-          waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules,
-          {
-            aircraftIds: [...selection.selectedRef.current],
-            configuredAircraft: engine.fleetStore?.getByType("aircraft") ?? [],
-            formationMode: formationRef.current,
-            missionConstraints: effectiveMissionConstraints,
-          },
-        );
+        const safe = avoidRestrictedZones(waypoints, drawingStore.drawings, geometryMode, enforceBoundaryRules);
         if (safe.blocked) {
           notify("Route not sent: no clear path around a No-Fly Zone could be planned within the detour budget.");
           return;

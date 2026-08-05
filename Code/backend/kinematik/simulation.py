@@ -113,8 +113,9 @@ def _settle_flight_states() -> None:
     leader_settled: lider (center_uav) rotanın bitişinden SONRA hangi nihai
     faza geçti — hold_active (Leave Swarm/Takeoff-loiter) > _post_takeoff_
     climbing (Takeoff'un Climb-then-loiter seçeneği, bkz. physics.py) >
-    rota bitti (AIRBORNE) sırasıyla kontrol edilir; hiçbiri değilse hâlâ
-    yolda demektir (None, HENÜZ settle edilecek bir şey yok)."""
+    rota bitti (takeoff_ends_grounded ise GROUNDED, aksi halde AIRBORNE)
+    sırasıyla kontrol edilir; hiçbiri değilse hâlâ yolda demektir (None,
+    HENÜZ settle edilecek bir şey yok)."""
     for mission_id, swarm in list(state.active_missions.items()):
         roster = state.mission_client_aircraft_ids.get(mission_id, [])
         leader = swarm.center_uav
@@ -124,7 +125,10 @@ def _settle_flight_states() -> None:
         elif getattr(leader, "_post_takeoff_climbing", False):
             leader_settled = flight_state.CLIMBING
         elif leader_route_done:
-            leader_settled = flight_state.AIRBORNE
+            # Acil inis (bkz. models.py#takeoff_emergency_landing) — rota
+            # bir SEYIR irtifasinda degil YERDE bitmisse ucak GROUNDED'a
+            # gecer, normal Takeoff/Climb gibi AIRBORNE'a degil.
+            leader_settled = flight_state.GROUNDED if getattr(leader, "takeoff_ends_grounded", False) else flight_state.AIRBORNE
         else:
             leader_settled = None
         for idx, client_id in enumerate(roster):

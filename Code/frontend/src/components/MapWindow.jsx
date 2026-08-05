@@ -1090,7 +1090,8 @@ export default function MapWindow() {
       result = await engine.sendTakeoff(
         command.params.waypoints, aircraftIds, formationRef.current,
         command.params.postTakeoffBehavior ?? null, command.params.postTakeoffCruiseAltitudeM ?? null,
-        commandMissionConstraints,
+        commandMissionConstraints, command.params.waypointStages ?? null,
+        command.params.emergencyLanding ?? false, command.params.formationTransitionAltitudeM ?? null,
       );
     } else if (command.commandType === "CLIMB") {
       result = await engine.sendClimb(
@@ -1232,7 +1233,17 @@ export default function MapWindow() {
 
   // Takeoff — ikinci asama: TakeoffBehaviorModal'in onayindan sonra cagrilir
   // (bkz. takeoffTool'un onPathReady'si, ustteki takeoffPendingPoints).
-  const handleConfirmTakeoff = async (postTakeoffBehavior, postTakeoffCruiseAltitudeM) => {
+  // batchSize/batchIntervalS (bkz. TakeoffBehaviorModal.jsx'in Runway batch
+  // size alani): runway-config batching — a real runway can usually only
+  // release a few UAVs at once. Rather than a backend/physics change (one
+  // SwarmEngine staggering internally), this splits the selection into
+  // ceil(N/batchSize) groups and dispatches each as its OWN, independent
+  // Takeoff mission — reuses every existing dispatch/tracking path as-is,
+  // only the loop below is new.
+  const handleConfirmTakeoff = async (
+    postTakeoffBehavior, postTakeoffCruiseAltitudeM, waypointStages, emergencyLanding, formationTransitionAltitudeM,
+    batchSize, batchIntervalS,
+  ) => {
     if (!takeoffPendingPoints || selection.selectedRef.current.size === 0) {
       setTakeoffPendingPoints(null);
       return;
@@ -1240,23 +1251,60 @@ export default function MapWindow() {
     const points = takeoffPendingPoints;
     setTakeoffPendingPoints(null);
     if (scheduledDrawRequest?.commandType === "TAKEOFF") {
+      // Runway batching is an IMMEDIATE-dispatch-only feature (below) — a
+      // scheduled Timeline task is one claim = one dispatch outcome (the
+      // task ledger has no concept of "this one task actually became
+      // several missions"), so batchSize/batchIntervalS are deliberately
+      // NOT threaded through here; a scheduled Takeoff always launches its
+      // whole selection together, same as before batching existed.
       const request = scheduledDrawRequest;
       setScheduledDrawRequest(null);
-      const result = await queueScheduledCommand(request, { waypoints: points, postTakeoffBehavior, postTakeoffCruiseAltitudeM });
+      const result = await queueScheduledCommand(request, {
+        waypoints: points, postTakeoffBehavior, postTakeoffCruiseAltitudeM, waypointStages, emergencyLanding,
+        formationTransitionAltitudeM,
+      });
       if (result?.ok === false) mapNotice.show(result.error);
       selection.clearSelection();
       return;
     }
-    const result = await engine.sendTakeoff(
-      points, selection.selectedRef.current, formationRef.current,
-      postTakeoffBehavior, postTakeoffCruiseAltitudeM, missionConstraints,
+
+    const allAircraftIds = [...selection.selectedRef.current];
+    const batches = batchSize && batchSize < allAircraftIds.length
+      ? Array.from(
+        { length: Math.ceil(allAircraftIds.length / batchSize) },
+        (_, i) => allAircraftIds.slice(i * batchSize, (i + 1) * batchSize),
+      )
+      : [allAircraftIds];
+
+    const dispatchBatch = (aircraftIds) => engine.sendTakeoff(
+      points, new Set(aircraftIds), formationRef.current,
+      postTakeoffBehavior, postTakeoffCruiseAltitudeM, missionConstraints, waypointStages, emergencyLanding,
+      formationTransitionAltitudeM,
     );
-    if (result?.ok === false) {
-      mapNotice.show(result.error);
+    const behaviorLabel = emergencyLanding ? "emergency landing" : postTakeoffBehavior.replaceAll("_", " ").toLowerCase();
+
+    const firstResult = await dispatchBatch(batches[0]);
+    if (firstResult?.ok === false) {
+      mapNotice.show(firstResult.error);
       return;
     }
     selection.clearSelection();
-    mapNotice.show(`Takeoff issued · ${postTakeoffBehavior.replaceAll("_", " ").toLowerCase()}`);
+    // Remaining batches are scheduled independently (not awaited in this
+    // same call) — with a real interval (e.g. 30s+) between them, blocking
+    // this handler until every batch fires would leave the operator staring
+    // at an unresponsive confirm action for minutes. Each later batch
+    // surfaces its own success/failure exactly when it actually dispatches.
+    batches.slice(1).forEach((aircraftIds, i) => {
+      setTimeout(async () => {
+        const result = await dispatchBatch(aircraftIds);
+        mapNotice.show(result?.ok === false
+          ? `Takeoff batch ${i + 2}/${batches.length} failed: ${result.error}`
+          : `Takeoff batch ${i + 2}/${batches.length} issued · ${behaviorLabel}`);
+      }, (i + 1) * batchIntervalS * 1000);
+    });
+    mapNotice.show(batches.length > 1
+      ? `Takeoff batch 1/${batches.length} issued · ${behaviorLabel} — ${batches.length - 1} more batch${batches.length > 2 ? "es" : ""} queued`
+      : `Takeoff issued · ${behaviorLabel}`);
   };
 
   // Leave Swarm — a real flight command (SwarmHoldLayer visualizes the
@@ -1379,11 +1427,17 @@ export default function MapWindow() {
   // label, reused here instead of inventing a second anchor calculation.
   const hoveredShapeGeometry = useMemo(() => {
     if (!hoveredShape) return null;
-    if (hoveredShape.kind === "route") {
-      const route = renderedRoutes.find(r => r.id === hoveredShape.rawId);
-      if (!route?.coordinates?.length) return null;
-      return { coordinates: route.coordinates, anchor: route.coordinates[0], label: route.properties?.name || "Route" };
-    }
+    // Routes deliberately do NOT get a hover GoToPointButton (unlike zones/
+    // measurements below) — a saved route's PRIMARY interaction is clicking
+    // it to open RouteDetailsPanel (which already has its own explicit "Send
+    // N selected UAVs to this route" action, a strictly clearer version of
+    // this button's selected-aircraft shortcut). The button is a real,
+    // absolutely-positioned DOM element sitting on top of the Cesium canvas
+    // — while shown, ANY click landing in its small hit area is swallowed
+    // before it ever reaches the canvas, so classifyEntityId/routeTool.edit
+    // never runs and the panel never opens ("clicking a route just shows Go
+    // to Point for one point instead of its popup").
+    if (hoveredShape.kind === "route") return null;
     if (hoveredShape.kind === "zone") {
       const zone = zonesById.get(hoveredShape.rawId);
       if (!zone?.coordinates?.length) return null;
@@ -1403,7 +1457,7 @@ export default function MapWindow() {
       return { coordinates: measurement.coordinates, anchor, label: "Measurement" };
     }
     return null;
-  }, [hoveredShape, renderedRoutes, zonesById, renderedMeasurements, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules]);
+  }, [hoveredShape, zonesById, renderedMeasurements, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules]);
 
   // "Takip Et" toggle — aynı id'ye tekrar basmak takibi kapatır.
   const handleToggleFollow = (aircraftId) => {
@@ -1537,6 +1591,7 @@ export default function MapWindow() {
         onOpenReport={blackbox.open}
         onSelectMany={selection.selectMany}
         alertLogRef={engine.alertLogRef}
+        groundOpsLogRef={engine.groundOpsLogRef}
         wsStatus={engine.wsStatus}
         telemetryUrl={engine.telemetryUrl}
         mavlinkSupport={engine.mavlinkSupport}

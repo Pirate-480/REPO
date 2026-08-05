@@ -203,6 +203,7 @@ class CoordinatedUAVEngine:
         shared_route: tuple[np.ndarray, np.ndarray] | None = None,
         post_takeoff_behavior: str | None = None,
         post_takeoff_cruise_altitude_m: float | None = None,
+        takeoff_ends_grounded: bool = False,
     ):
         self.route_xyz, self.remaining_xy_m = shared_route or _load_shared_route(utm_csv_path)
         self.total_points = len(self.route_xyz)
@@ -285,6 +286,13 @@ class CoordinatedUAVEngine:
         self.post_takeoff_behavior = post_takeoff_behavior
         self.post_takeoff_cruise_altitude_m = post_takeoff_cruise_altitude_m
         self._post_takeoff_climbing = False
+        # takeoff_emergency_landing (models.py) — True ise bu Takeoff rotasi
+        # bir SEYIR irtifasinda degil YERDE biter (goal = acil inisle
+        # donulen nokta). Rota tamamlaninca (update()'in varsayilan donma
+        # dali zaten dogru davranir — ucak orada durur) simulation.py#
+        # _settle_flight_states'in ucagi AIRBORNE degil GROUNDED'a
+        # gecirmesi icin okunur.
+        self.takeoff_ends_grounded = takeoff_ends_grounded
 
         self.fault_motor = False
         # fault_gps: telemetriye SON SAĞLIKLI konum gönderilmeye devam eder
@@ -804,6 +812,9 @@ class SwarmEngine:
         ground_speed_cap_mps: float | None = None,
         post_takeoff_behavior: str | None = None,
         post_takeoff_cruise_altitude_m: float | None = None,
+        takeoff_ends_grounded: bool = False,
+        formation_transition_altitude_m: float | None = None,
+        taxi_locked_to_line_formation: bool = False,
     ):
         self.N = N
         self.d = d
@@ -855,6 +866,7 @@ class SwarmEngine:
             shared_route=shared_route,
             post_takeoff_behavior=post_takeoff_behavior,
             post_takeoff_cruise_altitude_m=post_takeoff_cruise_altitude_m,
+            takeoff_ends_grounded=takeoff_ends_grounded,
         )
         self.uavs = [
             CoordinatedUAVEngine(utm_csv_path, shared_route=shared_route)
@@ -923,6 +935,22 @@ class SwarmEngine:
         self.terminal_formation_switch_m = self._validated_switch_distance(
             terminal_line_switch_m, max(3_000.0, default_span_switch), "terminal"
         )
+        # Ground-phase formation (bkz. models.py#formation_transition_altitude_m,
+        # TakeoffBehaviorModal.jsx) — SADECE command_type=="TAKEOFF" icin
+        # doldurulur (mission_tasks.py). Verilirse, asagidaki
+        # _update_formation_phase'in LINE'dan cikis kosuluna EK bir kapi
+        # olarak eklenir: grup sadece yeterince mesafe katetmekle KALMAZ,
+        # operatorun sectigi irtifaya da GERCEKTEN ulasmis olmalidir —
+        # cunku Takeoff'un mesafesi cogunlukla hala ALCAKTA (ground-hugging/
+        # tirmanma) kat edilir, salt-mesafe kosulu (diger komut turlerinde
+        # zaten YETERLI) burada "hala alcaktayken erken formasyon degisimi"
+        # riski tasir.
+        self.formation_transition_altitude_m = formation_transition_altitude_m
+        # Taksi HICBIR ZAMAN tirmanmaz — yerde guvenli/ongorulebilir bir
+        # yanal araligin (LINE) TUM gorev boyunca korunmasi gerekir, "yeterli
+        # mesafe katedildi" tek basina asla yeterli bir gerekce degildir
+        # (bkz. _update_formation_phase'in bu bayragi nasil kullandigi).
+        self.taxi_locked_to_line_formation = taxi_locked_to_line_formation
         initial_formation = "LINE" if self.takeoff_line_active else formation_name
         self.set_formation(initial_formation)
 
@@ -1151,7 +1179,28 @@ class SwarmEngine:
         start_idx` verilmiş) rota sonsuza dek döner — ASLA True dönmez,
         get_derived_metrics'teki "orbit mission asla DONE olmaz" kuralıyla
         AYNI, kasıtlı tutarlılık.
+
+        BUG FIX: post_takeoff_behavior ("LOITER"/"CONTINUE"/"CLIMB_THEN_LOITER")
+        ayarlıysa BURADAKİ current_idx>=total_points kontrolü, update()'in
+        rotayı bu davranışlardan birine (sonsuza dek bekleme/düz uçuş/
+        tırmanıp-bekleme) GEÇİRDİĞİ TAM O ANDIR — routes.py'nin websocket_
+        telemetry'si bunu HER tick is_finished ile kontrol edip True görünce
+        WS'i ANINDA kapatıyordu, davranış başlamadan ÖNCE (aynı tick).
+        Sonuç: hold/continue/climb'in TEK BİR frame'i bile hiç gönderilmeden
+        bağlantı kesiliyordu — operatör acısından "after takeoff" seçenekleri
+        eski varsayılan donma davranışından AYIRT EDİLEMEZ görünüyordu
+        ("after take off plans doesn't work"). post_takeoff_behavior SADECE
+        command_type=="TAKEOFF" için doldurulur (bkz. mission_tasks.py) —
+        bu yüzden bu erken-çıkış diğer HİÇBİR komut türünü etkilemez. Bir kez
+        set edildiğinde HER ZAMAN sonsuza dek süren bir davranışa geçer
+        (asla yeniden "boşta" donmaz) — bu mission'ın is_finished'i bir daha
+        hiç True dönmeyecek, ama bu sorun değil: bu ucak yeni bir komutla
+        yönlendirildiğinde zaten YENİ bir mission_id/SwarmEngine yaratılır,
+        bu eskisinin WS'i is_finished'e değil (bkz. frontend'in redirect
+        akışı) başka bir yola (öksüz/orphan temizliği) bağlıdır.
         """
+        if self.center_uav.post_takeoff_behavior is not None:
+            return False
         return (
             self.center_uav.orbit_loop_start_idx is None
             and self.center_uav.current_idx >= self.center_uav.total_points
@@ -1161,11 +1210,17 @@ class SwarmEngine:
         remaining_m = self.center_uav.route_remaining_m
         total_m = float(self.center_uav.remaining_xy_m[0])
         distance_flown_m = max(0.0, total_m - remaining_m)
+        altitude_cleared = (
+            self.formation_transition_altitude_m is None
+            or self.center_uav.z >= self.formation_transition_altitude_m
+        )
         if (
             self.takeoff_line_active
+            and not self.taxi_locked_to_line_formation
             and not self.terminal_formation_engaged
             and remaining_m > self.terminal_formation_switch_m
             and distance_flown_m >= self.takeoff_line_switch_m
+            and altitude_cleared
         ):
             self.set_formation(self.cruise_formation_name, reposition=False)
             self.takeoff_line_active = False

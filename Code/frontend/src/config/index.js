@@ -381,14 +381,6 @@ export const ROUTE_PREFLIGHT_CONFIG = Object.freeze({
   minClearanceMeters: 60, // min terrain clearance before a "danger" warning (safety-adjacent)
 });
 
-export const ROUTE_PLANNING_CONFIG = Object.freeze({
-  // Was 15_000 — real multi-waypoint/restricted-zone routes were observed
-  // taking 139-647s to plan; see hooks/useRouteTool.js's own extensive
-  // comment on this history before changing it again.
-  backendTimeoutMs: 90_000,
-  maxWaypointsResend: 24, // downsample cap before re-dispatching a backend-planned route as waypoints
-});
-
 export const FORMATION_CONFIG = Object.freeze({
   defaultSpacingDeg: 0.0009, // default formation spacing (services/TelemetryData.js#getFormationOffsets) — affects all formation flying if changed
 });

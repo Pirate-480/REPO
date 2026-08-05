@@ -263,6 +263,21 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             post_takeoff_cruise_altitude_m=(
                 payload.post_takeoff_cruise_altitude_m if payload.command_type == "TAKEOFF" else None
             ),
+            # Acil inis (bkz. models.py#takeoff_emergency_landing) — SADECE
+            # command_type=="TAKEOFF" icin doldurulur; diger her komut icin
+            # False (davranis degismez).
+            takeoff_ends_grounded=bool(payload.takeoff_emergency_landing) if payload.command_type == "TAKEOFF" else False,
+            # Formasyon-asama irtifa kapisi (bkz. models.py#
+            # formation_transition_altitude_m) — SADECE command_type==
+            # "TAKEOFF" icin doldurulur. Taksi ise HICBIR ZAMAN tirmanmadigi
+            # icin (bkz. physics.py#SwarmEngine.taxi_locked_to_line_formation
+            # yorumu) TUM gorev boyunca LINE formasyonunda kilitlenir — bu bir
+            # payload alani DEGIL, command_type=="TAXI" oldugunda dogrudan
+            # dogru davranistir.
+            formation_transition_altitude_m=(
+                payload.formation_transition_altitude_m if payload.command_type == "TAKEOFF" else None
+            ),
+            taxi_locked_to_line_formation=payload.command_type == "TAXI",
         )
         state.mission_statuses[mission_id] = "READY"
         state.mission_completed_at[mission_id] = time.time()
