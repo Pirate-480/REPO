@@ -127,6 +127,69 @@ def test_waiting_task_is_editable_and_cancellable_like_a_queued_one(store_path):
     assert cancelled["status"] == "CANCELLED"
 
 
+def test_create_task_with_repeated_client_command_id_is_idempotent(store_path):
+    first = timeline_store.create_task(
+        _payload(client_command_id="retry-1"), now=1_000.0, path=store_path,
+    )
+    second = timeline_store.create_task(
+        _payload(client_command_id="retry-1", scheduled_at=9_999.0), now=1_050.0, path=store_path,
+    )
+
+    assert second["id"] == first["id"]
+    # The replayed create must return the ORIGINAL task, not re-apply the
+    # retried request's (different) fields.
+    assert second["scheduled_at"] == first["scheduled_at"] == 2_000.0
+    assert len(timeline_store.list_tasks(now=1_050.0, path=store_path)) == 1
+
+
+def test_create_task_without_client_command_id_is_not_deduplicated(store_path):
+    timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    timeline_store.create_task(_payload(aircraft_ids=[99]), now=1_000.0, path=store_path)
+
+    assert len(timeline_store.list_tasks(now=1_000.0, path=store_path)) == 2
+
+
+def test_update_task_rejects_a_stale_expected_state_version(store_path):
+    task = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    assert task["state_version"] == 1
+
+    timeline_store.update_task(
+        task["id"], {"scheduled_at": 2_100.0}, now=1_001.0, path=store_path,
+    )
+
+    with pytest.raises(timeline_store.TimelineTaskVersionConflict):
+        timeline_store.update_task(
+            task["id"],
+            {"scheduled_at": 2_200.0, "expected_state_version": 1},
+            now=1_002.0,
+            path=store_path,
+        )
+
+
+def test_update_task_succeeds_with_the_current_expected_state_version(store_path):
+    task = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+
+    updated = timeline_store.update_task(
+        task["id"],
+        {"scheduled_at": 2_100.0, "expected_state_version": task["state_version"]},
+        now=1_001.0,
+        path=store_path,
+    )
+
+    assert updated["scheduled_at"] == 2_100.0
+    assert updated["state_version"] == task["state_version"] + 1
+
+
+def test_cancel_task_rejects_a_stale_expected_state_version(store_path):
+    task = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    timeline_store.update_task(task["id"], {"scheduled_at": 2_100.0}, now=1_001.0, path=store_path)
+
+    with pytest.raises(timeline_store.TimelineTaskVersionConflict):
+        timeline_store.cancel_task(
+            task["id"], expected_state_version=task["state_version"], now=1_002.0, path=store_path,
+        )
+
+
 def test_waiting_task_cannot_be_claimed(store_path):
     timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
     waiting = timeline_store.create_task(

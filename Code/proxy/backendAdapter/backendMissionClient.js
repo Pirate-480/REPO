@@ -589,8 +589,11 @@ export function updateTimelineTask(taskId, patch, apiBaseUrl = DEFAULT_API_BASE_
   }, apiBaseUrl);
 }
 
-export function cancelTimelineTask(taskId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  return timelineRequest(`/timeline/tasks/${encodeURIComponent(taskId)}`, {
+export function cancelTimelineTask(taskId, { expectedStateVersion } = {}, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const query = expectedStateVersion != null
+    ? `?expected_state_version=${encodeURIComponent(expectedStateVersion)}`
+    : "";
+  return timelineRequest(`/timeline/tasks/${encodeURIComponent(taskId)}${query}`, {
     method: "DELETE",
   }, apiBaseUrl);
 }

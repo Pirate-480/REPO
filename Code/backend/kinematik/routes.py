@@ -102,9 +102,9 @@ async def api_timeline_task_update(task_id: str, payload: dict):
 
 
 @router.delete("/timeline/tasks/{task_id}")
-async def api_timeline_task_cancel(task_id: str):
+async def api_timeline_task_cancel(task_id: str, expected_state_version: int | None = None):
     try:
-        return timeline_store.cancel_task(task_id)
+        return timeline_store.cancel_task(task_id, expected_state_version=expected_state_version)
     except (timeline_store.TimelineTaskError, KeyError) as error:
         raise _timeline_http_error(error)
 

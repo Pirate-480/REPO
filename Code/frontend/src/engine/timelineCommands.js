@@ -116,6 +116,7 @@ export function normalizeTimelineTasks(tasks = []) {
       error: task.error ?? "",
       result: task.result ?? null,
       waitReason: task.wait_reason ?? "",
+      stateVersion: task.state_version ?? null,
     };
   }).sort((left, right) => left.issuedAt - right.issuedAt);
 }

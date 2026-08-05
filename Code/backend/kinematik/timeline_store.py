@@ -53,6 +53,23 @@ class TimelineTaskConflict(TimelineTaskError):
     pass
 
 
+class TimelineTaskVersionConflict(TimelineTaskConflict):
+    """Raised when expected_state_version doesn't match the task's current
+    state_version - the same optimistic-concurrency guard the old
+    command_service.py had via CommandStateVersionConflict/
+    expected_state_version, now restored here so two operators (or a
+    stale UI tab) editing the same task can't silently clobber each
+    other's change."""
+
+    def __init__(self, task_id: str, expected: int, actual: int):
+        super().__init__(
+            f"Task {task_id} is at state_version {actual}, not the expected {expected}."
+        )
+        self.task_id = task_id
+        self.expected = expected
+        self.actual = actual
+
+
 _lock = threading.RLock()
 _loaded_path: Path | None = None
 _tasks: dict[str, dict[str, Any]] = {}
@@ -231,11 +248,11 @@ def _refresh_due(now: float) -> bool:
             task["started_at"] = None
             task["claim_expires_at"] = None
             task["error"] = "Previous dispatcher lease expired; task is ready to retry."
-            task["updated_at"] = now
+            _bump(task, now)
             changed = True
         if task["status"] == "QUEUED" and task["scheduled_at"] <= now:
             task["status"] = "READY"
-            task["updated_at"] = now
+            _bump(task, now)
             changed = True
         if task["status"] == "WAITING":
             if _resolve_waiting(task, now):
@@ -258,12 +275,12 @@ def _resolve_waiting(task: dict[str, Any], now: float) -> bool:
     if blocker_id is None:
         task["status"] = "READY" if task["scheduled_at"] <= now else "QUEUED"
         task["wait_reason"] = ""
-        task["updated_at"] = now
+        _bump(task, now)
         return True
     reason = _wait_reason_for(blocker_id)
     if task.get("wait_reason") != reason:
         task["wait_reason"] = reason
-        task["updated_at"] = now
+        _bump(task, now)
         return True
     return False
 
@@ -280,6 +297,23 @@ def _wait_reason_for(blocker_id: str) -> str:
 
 def _copy(task: dict[str, Any]) -> dict[str, Any]:
     return json.loads(json.dumps(task))
+
+
+def _bump(task: dict[str, Any], now: float) -> None:
+    task["updated_at"] = now
+    task["state_version"] = int(task.get("state_version") or 1) + 1
+
+
+def _check_expected_version(task: dict[str, Any], expected: Any) -> None:
+    if expected is None:
+        return
+    try:
+        expected_int = int(expected)
+    except (TypeError, ValueError) as exc:
+        raise TimelineTaskError("expected_state_version must be an integer.") from exc
+    actual = int(task.get("state_version") or 1)
+    if expected_int != actual:
+        raise TimelineTaskVersionConflict(task["id"], expected_int, actual)
 
 
 def _overlaps(left: dict[str, Any], right_start: float, right_duration: float, aircraft_ids: list[Any]) -> bool:
@@ -327,6 +361,17 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
     with _lock:
         resolved = _ensure_loaded(path)
         current = time.time() if now is None else now
+        # Idempotency: a client retrying a submit after a dropped response
+        # (network blip, double-click) must not create a second task. Same
+        # fingerprint-dedupe idea as the old command_service.py's
+        # client_command_id, just re-homed here since this is now where
+        # tasks are actually created.
+        client_command_id = payload.get("client_command_id")
+        if client_command_id:
+            client_command_id = str(client_command_id)
+            for existing in _tasks.values():
+                if existing.get("client_command_id") == client_command_id:
+                    return _copy(existing)
         command_type = str(payload.get("command_type", "")).upper()
         if command_type not in VALID_COMMAND_TYPES:
             raise TimelineTaskError(f"Unsupported timeline command_type: {command_type or '(blank)'}.")
@@ -366,6 +411,8 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
             "error": "",
             "result": None,
             "claim_expires_at": None,
+            "client_command_id": client_command_id or None,
+            "state_version": 1,
         }
         _tasks[task_id] = task
         try:
@@ -386,6 +433,7 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
             raise KeyError(task_id)
         if task["status"] not in EDITABLE_STATUSES:
             raise TimelineTaskError(f"Task {task_id} cannot be edited while {task['status']}.")
+        _check_expected_version(task, patch.get("expected_state_version"))
         scheduled_at = _finite_number(patch.get("scheduled_at", task["scheduled_at"]), "scheduled_at")
         duration_seconds = _finite_number(
             patch.get("duration_seconds", task["duration_seconds"]),
@@ -408,10 +456,10 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
             "params": params,
             "status": "WAITING" if blocker_id else ("READY" if scheduled_at <= current else "QUEUED"),
             "wait_reason": _wait_reason_for(blocker_id) if blocker_id else "",
-            "updated_at": current,
             "error": "",
             "claim_expires_at": None,
         })
+        _bump(task, current)
         try:
             _persist(resolved)
         except Exception:
@@ -420,7 +468,9 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
         return _copy(task)
 
 
-def cancel_task(task_id: str, *, now: float | None = None, path: Path | None = None) -> dict[str, Any]:
+def cancel_task(
+    task_id: str, *, expected_state_version: Any = None, now: float | None = None, path: Path | None = None,
+) -> dict[str, Any]:
     with _lock:
         resolved = _ensure_loaded(path)
         current = time.time() if now is None else now
@@ -429,10 +479,12 @@ def cancel_task(task_id: str, *, now: float | None = None, path: Path | None = N
             raise KeyError(task_id)
         if task["status"] not in EDITABLE_STATUSES:
             raise TimelineTaskError(f"Task {task_id} cannot be cancelled while {task['status']}.")
+        _check_expected_version(task, expected_state_version)
         task.update(
-            status="CANCELLED", completed_at=current, updated_at=current,
+            status="CANCELLED", completed_at=current,
             claim_expires_at=None,
         )
+        _bump(task, current)
         _persist(resolved)
         return _copy(task)
 
@@ -450,9 +502,9 @@ def claim_task(task_id: str, *, now: float | None = None, path: Path | None = No
         task.update(
             status="DISPATCHING",
             started_at=current,
-            updated_at=current,
             claim_expires_at=current + CLAIM_LEASE_SECONDS,
         )
+        _bump(task, current)
         _persist(resolved)
         return _copy(task)
 
@@ -489,13 +541,13 @@ def complete_task(
             "mission_id": mission_id or task["mission_id"],
             "error": str(error or "")[:MAX_ERROR_CHARS],
             "result": result,
-            "updated_at": current,
             "claim_expires_at": None,
         })
         if normalized_status == "EXECUTING" and task["started_at"] is None:
             task["started_at"] = current
         if normalized_status in {"COMPLETED", "FAILED", "REJECTED"}:
             task["completed_at"] = current
+        _bump(task, current)
         try:
             _persist(resolved)
         except Exception:

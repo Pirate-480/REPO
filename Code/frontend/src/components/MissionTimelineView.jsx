@@ -38,6 +38,11 @@ const STATUS_FILTERS = [
   "EXECUTING", "COMPLETED", "FAILED", "REJECTED", "CANCELLED",
 ];
 
+function createClientCommandId() {
+  return globalThis.crypto?.randomUUID?.()
+    ?? `timeline-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
+
 function selectedAircraft(aircraft, selectedIds) {
   const selected = new Set([...selectedIds].map(String));
   return aircraft.filter(member => selected.has(String(member.id)));
@@ -490,6 +495,11 @@ export default function MissionTimelineView({
         },
         scheduled_at: input.dispatchAt / 1000,
         duration_seconds: (input.durationMs ?? DEFAULT_COMMAND_DURATION_MS) / 1000,
+        // Idempotency key: a dropped response to this exact submit (network
+        // blip, double-click before the button disables) replays the same
+        // task instead of creating a duplicate - see timeline_store.py#
+        // create_task's client_command_id dedupe.
+        client_command_id: input.clientCommandId ?? createClientCommandId(),
       });
       const command = normalizeTimelineTasks([task])[0];
       setTaskCommands(current => [...current, command]);
@@ -515,18 +525,23 @@ export default function MissionTimelineView({
   const deleteCommand = useCallback(async command => {
     if (command.origin !== "task" || !command.taskId) return;
     try {
-      await cancelTimelineTask(command.taskId);
+      // expected_state_version: refuse the cancel (409) if the task moved
+      // under us (e.g. it was already claimed/dispatched by the READY
+      // poll loop between this button render and the click) rather than
+      // silently cancelling whatever the task has become.
+      await cancelTimelineTask(command.taskId, { expectedStateVersion: command.stateVersion });
       setSelectedCommandId(current => current === command.timelineId ? null : current);
       await refreshTasks({ quiet: true });
     } catch (error) {
       setTimelineError(error instanceof Error ? error.message : "Could not cancel Timeline task.");
+      await refreshTasks({ quiet: true });
     }
   }, [refreshTasks]);
 
   const updateTaskCommand = useCallback(async (command, patch) => {
     if (command.origin !== "task" || !command.taskId) return;
     try {
-      await updateTimelineTask(command.taskId, patch);
+      await updateTimelineTask(command.taskId, { ...patch, expected_state_version: command.stateVersion });
       await refreshTasks({ quiet: true });
     } catch (error) {
       setTimelineError(error instanceof Error ? error.message : "Could not update Timeline task.");
