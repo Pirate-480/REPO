@@ -43,18 +43,45 @@ def _restore_debug_state():
 
 def test_simulation_time_endpoint_changes_speed_pause_and_resume():
     with TestClient(app) as client:
-        assert client.get("/sim/time").json() == {"scale": 1.0, "paused": False}
+        initial = client.get("/sim/time").json()
+        assert initial["scale"] == 1.0
+        assert initial["paused"] is False
+        assert isinstance(initial["time"], float)
 
         accelerated = client.post("/sim/time", json={"scale": 20, "paused": False})
         assert accelerated.status_code == 200
-        assert accelerated.json() == {"scale": 20.0, "paused": False}
-        assert state.sim_clock == {"scale": 20.0, "paused": False}
+        assert accelerated.json()["scale"] == 20.0
+        assert accelerated.json()["paused"] is False
+        assert state.sim_clock["scale"] == 20.0
+        assert state.sim_clock["paused"] is False
 
         paused = client.post("/sim/time", json={"paused": True})
-        assert paused.json() == {"scale": 20.0, "paused": True}
+        assert paused.json()["scale"] == 20.0
+        assert paused.json()["paused"] is True
 
         resumed = client.post("/sim/time", json={"paused": False})
-        assert resumed.json() == {"scale": 20.0, "paused": False}
+        assert resumed.json()["scale"] == 20.0
+        assert resumed.json()["paused"] is False
+
+
+def test_simulation_time_advances_with_the_tick_loop_and_freezes_while_paused():
+    # sim_clock["time"] is the real, ever-advancing sim clock backing the
+    # Timeline's "now" line — it must move forward on its own (driven by
+    # simulation_loop, not by the HTTP layer) and must stop moving while
+    # paused, distinct from scale/paused which only change on request.
+    import time as time_module
+
+    with TestClient(app) as client:
+        before = client.get("/sim/time").json()["time"]
+        time_module.sleep(0.15)
+        after = client.get("/sim/time").json()["time"]
+        assert after > before
+
+        client.post("/sim/time", json={"paused": True})
+        frozen_at = client.get("/sim/time").json()["time"]
+        time_module.sleep(0.15)
+        still_frozen = client.get("/sim/time").json()["time"]
+        assert still_frozen == frozen_at
 
 
 @pytest.mark.parametrize("invalid_scale", [0, -1, "not-a-number", "Infinity"])

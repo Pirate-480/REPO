@@ -193,6 +193,7 @@ async def simulation_loop():
                         uav.last_ok_update_ts = now_mono
             continue
         dt_sim = elapsed * state.sim_clock["scale"]
+        state.sim_clock["time"] += dt_sim
         steps = max(1, math.ceil(dt_sim / SIM_MAX_SUBSTEP_S))
         h = dt_sim / steps
         # Aktif olan tüm sürüler için zamanı akıt. SwarmEngine.update() artık

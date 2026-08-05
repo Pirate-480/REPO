@@ -174,7 +174,10 @@ DEBUG_PACKET_CAPTURE_ENABLED = CONFIG.simulation.debug_packet_capture_enabled
 # havada asılı görünür) — bağlantı kopmuş gibi olmaz.
 SIM_TIME_SCALE_MIN = CONFIG.simulation.time_scale_min
 SIM_TIME_SCALE_MAX = CONFIG.simulation.time_scale_max
-sim_clock: dict = {"scale": 1.0, "paused": False}
+# time: gerçekten ilerleyen sim saati (epoch saniye) — simulation_loop() her
+# tick'te dt_sim kadar ilerletir (paused iken donar). Frontend'in Timeline
+# "now" çizgisi Date.now() yerine bunu okumalı (bkz. GET /sim/time).
+sim_clock: dict = {"scale": 1.0, "paused": False, "time": time.time()}
 
 # ── Mission komut geçmişi (Timeline swim-lane görünümü için) ────────────────
 # /plan (yeni mission) ve /plan/reform/{id} (mevcut mission'ı yeniden
