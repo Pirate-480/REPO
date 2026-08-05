@@ -18,27 +18,12 @@ from fastapi import (
     APIRouter, BackgroundTasks, HTTPException, Request, Response,
     WebSocket, WebSocketDisconnect,
 )
-from pydantic import BaseModel
 
+import flight_state
 import state
 import timeline_store
-from command_service import (
-    CommandConflictError,
-    CommandCreateRequest,
-    CommandNotFoundError,
-    CommandRescheduleRequest,
-    CommandService,
-    CommandStateVersionConflict,
-)
 from console_logging import log_event
 from debug_dashboard import DEBUG_ARCHITECTURE_HTML, DEBUG_DASHBOARD_HTML, DEBUG_MISSION_DETAIL_HTML
-from ground_operations import (
-    GroundEngageCommandRequest,
-    GroundOperationError,
-    GroundOperationsService,
-    StageAircraftRequest,
-    StagingZoneUpdateRequest,
-)
 from mavlink_codec import capture_swarm_packet_snapshot, encode_swarm_mavlink_batch
 from mission_tasks import (
     background_queue_stats,
@@ -49,45 +34,10 @@ from mission_tasks import (
 )
 from models import DivePayload, JoinSwarmPayload, LeaveSwarmPayload, MissionPayload, ReformPayload
 from physics import propulsion_power_w
-from simulation_twin import SimulationTwin
-from swarm_registry import (
-    CreateSwarmRequest,
-    ReplaceSwarmMembersRequest,
-    SwarmConflictError,
-    SwarmNotFoundError,
-    SwarmRecord,
-    SwarmRegistry,
-    SwarmStateVersionConflict,
-    TransferSwarmMemberRequest,
-    UpdateSwarmRequest,
-)
-import skypath_adapter as uav_adapter
+import uav_adapter
 from validation import validate_mission_payload
 
 router = APIRouter()
-
-# ── Ground/simulation/command/swarm services (bkz. dosya sonundaki
-# ground/simulation/commands/swarms endpoint'leri) — UI/UX-timeline+sidebar'da
-# main.py modül seviyesinde tek örnek (singleton) olarak yaratılıyordu; bu
-# davranış burada korunuyor. Sıra ÖNEMLİ: command_service, swarm_registry'ye
-# (üye çözümleme için) referans veriyor, o yüzden swarm_registry önce
-# yaratılmalı. `sim_time` BİLEREK verilmiyor (varsayılan: time.time) — bu
-# proto dalında UI/UX'in canlı ilerleyen, ölçeklenebilir sim saati (bkz.
-# state.py'deki DECIDED (merge) notu) bilinçli olarak eklenmedi; komutlar
-# duvar saatine göre zamanlanır, /sim/time'daki scale/pause bunu etkilemez
-# (bilinen sınırlama, gerçek ihtiyaç çıkarsa ayrı bir iş olarak yapılacak).
-swarm_registry = SwarmRegistry()
-ground_operations = GroundOperationsService(
-    pending_command_lookup=timeline_store.has_ready_task_for_aircraft,
-)
-simulation_twin = SimulationTwin()
-command_service = CommandService(
-    swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids,
-)
-# /simulation/state ve /simulation/purge icin — UI/UX'teki AYNI "purge nesli"
-# sayaci: istemciler bunu, kendi yerel state'lerinin hangi purge'den SONRA
-# gecerli oldugunu anlamak icin karsilastirir.
-simulation_purge_generation = 0
 
 
 def _timeline_http_error(error: Exception) -> HTTPException:
@@ -238,6 +188,18 @@ def _infer_command_type(payload: MissionPayload) -> str:
     return "GOTO_POINT"
 
 
+def _resolve_client_ids(mission_id: str, sysids: list[int]) -> list:
+    """Mission-ici 1-tabanli sysid'leri (ReformPayload/DivePayload/
+    LeaveSwarmPayload'in tasidigi TEK format) flight_state.py'nin bekledigi
+    kararli client_aircraft_id'lere cevirir (bkz. state.py#
+    mission_client_aircraft_ids). Roster kisa/eksikse (client_aircraft_ids
+    hic gonderilmemis eski bir /plan) o sysid'i OLDUGU GIBI kullanir — ayni
+    api_plan'in kendi fallback'i (range(1, N+1)) gibi, flight-state izlemesi
+    o ucak icin sadece daha az kararli (sysid-bazli) olur, kirilmaz."""
+    roster = state.mission_client_aircraft_ids.get(mission_id, [])
+    return [roster[sysid - 1] if 0 <= sysid - 1 < len(roster) else sysid for sysid in sysids]
+
+
 @router.post("/plan")
 async def api_plan(payload: MissionPayload, request: Request, bg_tasks: BackgroundTasks):
     raw_body = await request.body()
@@ -248,17 +210,23 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
     except ValueError as e:
         state.mission_statuses[mission_id] = f"REJECTED: {e}"
         raise HTTPException(status_code=400, detail=str(e))
+    command_type = _infer_command_type(payload)
+    client_ids = list(payload.client_aircraft_ids or range(1, payload.N + 1))
+    try:
+        flight_state.check_command_legal(client_ids, command_type)
+    except flight_state.IllegalFlightStateTransition as e:
+        state.mission_statuses[mission_id] = f"REJECTED: {e}"
+        raise HTTPException(status_code=409, detail=str(e))
     state.mission_statuses[mission_id] = "ACCEPTED"
-    state.mission_client_aircraft_ids[mission_id] = list(
-        payload.client_aircraft_ids or range(1, payload.N + 1)
-    )
+    state.mission_client_aircraft_ids[mission_id] = client_ids
+    flight_state.transition(client_ids, command_type, mission_id)
     # Timeline swim-lane komut kaydi — bkz. state.py#record_command notu.
     # aircraft_ids: bu YENI mission'in kendi 1-tabanli sysid'leri (1..N); bu
     # /plan cagrisinin GERCEK frontend UAV id'leriyle bir eslemesi yok, tipki
     # SwarmEngine'in kendisinin de bilmedigi gibi (bkz. ReformPayload'in AYNI
     # 1-tabanli konvansiyonu).
     state.record_command(
-        mission_id, list(range(1, payload.N + 1)), _infer_command_type(payload),
+        mission_id, list(range(1, payload.N + 1)), command_type,
         {
             "goal": payload.goal.model_dump(), "formation": payload.formation,
             "orbit_radius_m": payload.orbit_radius_m,
@@ -429,6 +397,15 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
     swarm = state.active_missions.get(mission_id)
     if swarm is None:
         raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    client_ids = _resolve_client_ids(mission_id, payload.aircraft_ids)
+    try:
+        flight_state.check_command_legal(client_ids, "REFORM")
+    except flight_state.IllegalFlightStateTransition as e:
+        state.record_command(
+            mission_id, payload.aircraft_ids, "REFORM",
+            {"formation": payload.formation}, status="FAILED",
+        )
+        raise HTTPException(status_code=409, detail=str(e))
     try:
         swarm.reform_remaining(payload.aircraft_ids, payload.formation)
     except ValueError as e:
@@ -440,6 +417,7 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
             {"formation": payload.formation}, status="FAILED",
         )
         raise HTTPException(status_code=400, detail=str(e))
+    flight_state.transition(client_ids, "REFORM", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "REFORM",
         {"formation": payload.formation}, status="COMPLETED",
@@ -462,6 +440,16 @@ async def api_immediate_dive(mission_id: str, payload: DivePayload):
     swarm = state.active_missions.get(mission_id)
     if swarm is None:
         raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    client_ids = _resolve_client_ids(mission_id, payload.aircraft_ids)
+    try:
+        flight_state.check_command_legal(client_ids, "IMMEDIATE_DIVE")
+    except flight_state.IllegalFlightStateTransition as e:
+        state.record_command(
+            mission_id, payload.aircraft_ids, "IMMEDIATE_DIVE",
+            {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m": payload.terminal_altitude_m},
+            status="FAILED",
+        )
+        raise HTTPException(status_code=409, detail=str(e))
     try:
         result = swarm.begin_immediate_dive(
             payload.aircraft_ids, payload.dive_angle_deg, payload.terminal_altitude_m,
@@ -473,6 +461,7 @@ async def api_immediate_dive(mission_id: str, payload: DivePayload):
             status="FAILED",
         )
         raise HTTPException(status_code=400, detail=str(e))
+    flight_state.transition(client_ids, "IMMEDIATE_DIVE", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "IMMEDIATE_DIVE",
         {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m_by_aircraft": result["terminal_altitude_m"]},
@@ -500,6 +489,14 @@ async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
     swarm = state.active_missions.get(mission_id)
     if swarm is None:
         raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    client_ids = _resolve_client_ids(mission_id, payload.aircraft_ids)
+    try:
+        flight_state.check_command_legal(client_ids, "LEAVE_SWARM")
+    except flight_state.IllegalFlightStateTransition as e:
+        state.record_command(
+            mission_id, payload.aircraft_ids, "LEAVE_SWARM", {}, status="FAILED",
+        )
+        raise HTTPException(status_code=409, detail=str(e))
     try:
         result = swarm.leave_swarm(payload.aircraft_ids)
     except ValueError as e:
@@ -507,6 +504,7 @@ async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
             mission_id, payload.aircraft_ids, "LEAVE_SWARM", {}, status="FAILED",
         )
         raise HTTPException(status_code=400, detail=str(e))
+    flight_state.transition(client_ids, "LEAVE_SWARM", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "LEAVE_SWARM",
         {"hold_centers": result["hold_centers"]}, status="COMPLETED",
@@ -555,6 +553,24 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
         )
         raise HTTPException(status_code=400, detail=f"aircraft {not_flying} katilmak icin ucuyor olmali.")
 
+    # moved_client_ids BURADA (absorb_aircraft'tan ONCE) hesaplanir — hem
+    # flight-state kontrolu hem asagidaki roster-genisletme AYNI listeyi
+    # kullanir, ve reddedilen bir join target_swarm'a HICBIR sekilde
+    # dokunmamis olur (bkz. check_command_legal'in asagidaki cagrisi).
+    source_roster = state.mission_client_aircraft_ids.get(payload.source_mission_id, [])
+    moved_client_ids = [
+        source_roster[idx] if 0 <= idx < len(source_roster) else aircraft_id
+        for aircraft_id, idx in zip(payload.aircraft_ids, indices)
+    ]
+    try:
+        flight_state.check_command_legal(moved_client_ids, "JOIN_SWARM")
+    except flight_state.IllegalFlightStateTransition as e:
+        state.record_command(
+            payload.source_mission_id, payload.aircraft_ids, "JOIN_SWARM",
+            {"target_mission_id": mission_id}, status="FAILED",
+        )
+        raise HTTPException(status_code=409, detail=str(e))
+
     incoming = []
     for idx in indices:
         uav = source_swarm.uavs[idx]
@@ -573,6 +589,17 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
             {"target_mission_id": mission_id}, status="FAILED",
         )
         raise HTTPException(status_code=400, detail=str(e))
+
+    # BUG FIX: absorb_aircraft target_swarm.N'i buyutur ama target mission'in
+    # client_aircraft_ids listesi guncellenmezse N ile uzunlugu uyusmaz hale
+    # gelir (operational_runtime.py#_client_ids bunu senkron-degil sayip
+    # TUM mission icin sentetik id'lere duser — sadece katilan degil, halihazirda
+    # ordaki ucaklarin da kararli id'si bozulur). moved_client_ids (yukarida,
+    # absorb_aircraft'tan ONCE hesaplandi) hedefin rosterine, yeni sysid'lerle
+    # AYNI sirada eklenir — roster her zaman /plan aninda N uzunlugunda
+    # baslatilir, bu yuzden append-only tekrarli join'lerde de dogru kalir.
+    state.mission_client_aircraft_ids.setdefault(mission_id, []).extend(moved_client_ids)
+    flight_state.transition(moved_client_ids, "JOIN_SWARM", mission_id)
 
     # Kaynak taraftaki kopyalar artik bu mission'in parcasi degil.
     # status="MERGED" (FLYING/READY/ERROR disinda yeni, terminal bir
@@ -1085,364 +1112,3 @@ async def websocket_telemetry_json(websocket: WebSocket, mission_id: str):
         )
     finally:
         _ws_client_detached(mission_id)
-
-
-# ── Ground operations (bkz. ground_operations.py) ───────────────────────────
-@router.get("/ground/infrastructure")
-async def api_ground_infrastructure():
-    """Static staging aprons, taxi graph and runway definitions."""
-    return {"sites": ground_operations.infrastructure()}
-
-
-@router.get("/ground/aircraft")
-async def api_ground_aircraft():
-    return {
-        "aircraft": ground_operations.aircraft_states(),
-        "runways": ground_operations.runway_statuses(),
-        "staging_zones": ground_operations.staging_zone_statuses(),
-        "history": ground_operations.audit_history(),
-    }
-
-
-@router.get("/ground/taxi-options")
-async def api_ground_taxi_options(aircraft_id: list[str] | None = None):
-    """Backend-defined taxi graph choices and each aircraft's valid hold-shorts."""
-    return ground_operations.taxi_options(aircraft_id)
-
-
-@router.get("/ground/status")
-async def api_ground_status():
-    return {
-        "aircraft": ground_operations.aircraft_states(),
-        "runways": ground_operations.runway_statuses(),
-        "staging_zones": ground_operations.staging_zone_statuses(),
-        "history": ground_operations.audit_history(),
-    }
-
-
-@router.patch("/ground/staging-zones/{staging_zone_id}")
-async def api_update_ground_staging_zone(staging_zone_id: str, payload: StagingZoneUpdateRequest):
-    """Update the simulated staging-zone design only; no aircraft is moved."""
-    try:
-        return ground_operations.update_staging_zone(staging_zone_id, payload)
-    except GroundOperationError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/ground/aircraft/stage")
-async def api_stage_ground_aircraft(payload: StageAircraftRequest):
-    try:
-        return ground_operations.stage_aircraft(payload)
-    except GroundOperationError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/ground/aircraft/engage-command")
-async def api_engage_ground_command(payload: GroundEngageCommandRequest):
-    """UI/simulation lifecycle bridge. It does not send anything to a vehicle."""
-    try:
-        return {"aircraft": ground_operations.engage_command(payload)}
-    except GroundOperationError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-# ── Simulation twin (bkz. simulation_twin.py) ───────────────────────────────
-class SimulationFleetPayload(BaseModel):
-    aircraft: list[dict] = []
-
-
-@router.put("/simulation/fleet")
-async def api_simulation_fleet(payload: SimulationFleetPayload):
-    """Register map/fleet entities with the digital twin; no physical transport."""
-    try:
-        return {"aircraft": simulation_twin.register(payload.aircraft)}
-    except (KeyError, TypeError, ValueError) as exc:
-        raise HTTPException(status_code=400, detail=f"Invalid simulation fleet: {exc}") from exc
-
-
-@router.get("/simulation/state")
-async def api_simulation_state():
-    """Authoritative command-route/state projection consumed by map and fleet UI."""
-    return {**simulation_twin.snapshot(), "purge_generation": simulation_purge_generation}
-
-
-@router.post("/simulation/fault/{aircraft_id}")
-async def api_simulation_fault(aircraft_id: str, payload: dict):
-    try:
-        simulation_twin.set_fault(aircraft_id, payload.get("fault"))
-        return {**simulation_twin.snapshot(), "purge_generation": simulation_purge_generation}
-    except ValueError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/simulation/reset")
-async def api_simulation_reset(payload: dict):
-    """Clear only volatile simulation state. Airport/runway/staging geometry survives.
-
-    NOT: bu proto dalinda mission_terminal_states/mission_ws_connections gibi
-    UI/UX'in daha genis retention sistemi (bkz. state.py'deki DECIDED (merge)
-    notu — bilincli olarak eklenmedi) yok, o
-    yuzden burada UI/UX'in reset'inin temizledigi o alanlar zaten mevcut
-    degil — sadece bu dalda GERCEKTEN var olan mission/aircraft/swarm/command
-    durumu temizlenir.
-    """
-    if payload.get("confirm") is not True:
-        raise HTTPException(status_code=400, detail="RESET_CONFIRMATION_REQUIRED")
-    global swarm_registry, ground_operations, command_service
-    state.active_missions.clear()
-    state.mission_statuses.clear()
-    state.mission_route_packets.clear()
-    state.mission_followed_route_packets.clear()
-    state.mission_requests.clear()
-    state.mission_failure_geometry.clear()
-    simulation_twin.reset()
-    swarm_registry = SwarmRegistry()
-    ground_operations = GroundOperationsService(
-        pending_command_lookup=timeline_store.has_ready_task_for_aircraft,
-    )
-    command_service = CommandService(swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids)
-    return {"reset": True, "aircraft": 0, "swarms": 0, "commands": 0}
-
-
-@router.post("/simulation/purge")
-async def api_simulation_purge(payload: dict):
-    """Irreversibly remove every loaded digital-twin and ground-system record."""
-    if payload.get("confirm") is not True:
-        raise HTTPException(status_code=400, detail="PURGE_CONFIRMATION_REQUIRED")
-    global swarm_registry, ground_operations, command_service, simulation_purge_generation
-    state.active_missions.clear()
-    state.mission_statuses.clear()
-    state.mission_route_packets.clear()
-    state.mission_followed_route_packets.clear()
-    state.mission_requests.clear()
-    state.mission_failure_geometry.clear()
-    simulation_twin.reset()
-    simulation_purge_generation += 1
-    swarm_registry = SwarmRegistry()
-    ground_operations = GroundOperationsService(
-        sites=[],
-        pending_command_lookup=timeline_store.has_ready_task_for_aircraft,
-    )
-    command_service = CommandService(swarm_member_resolver=lambda swarm_id: swarm_registry.get(swarm_id).member_ids)
-    return {"purged": True, "aircraft": 0, "swarms": 0, "commands": 0, "ground_sites": 0}
-
-
-# ── Backend-authoritative command queue (bkz. command_service.py) ──────────
-@router.post("/commands", status_code=202)
-async def api_submit_command(payload: CommandCreateRequest):
-    """Create a backend-authoritative command envelope."""
-    try:
-        return command_service.submit(payload)
-    except SwarmNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except CommandStateVersionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-    except CommandConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/commands/timeline")
-async def api_command_timeline(after_event_id: int = 0):
-    """Global replay, including commands that do not yet own a mission."""
-    return {
-        "events": command_service.events(after_event_id=after_event_id),
-        "state_version": command_service.state_version(),
-        "sim_time": time.time(),
-    }
-
-
-@router.patch("/commands/{command_id}")
-async def api_reschedule_command(command_id: str, payload: CommandRescheduleRequest):
-    try:
-        return command_service.reschedule(command_id, payload)
-    except CommandNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"Command {exc} was not found.") from exc
-    except CommandConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/commands/{command_id}")
-async def api_get_command(command_id: str):
-    try:
-        return command_service.get(command_id)
-    except CommandNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"Command {exc} was not found.") from exc
-
-
-@router.post("/commands/{command_id}/cancel")
-async def api_cancel_command(command_id: str):
-    try:
-        # Timeline route cancellation must stop both backend layers. The
-        # operation service returns the aircraft to a fixed loiter; the twin
-        # clears its geometry so polling cannot redraw a cancelled route.
-        twin_aircraft_ids = simulation_twin.cancel_command(command_id)
-        if twin_aircraft_ids:
-            ground_operations.abort_airborne_command(
-                command_id, twin_aircraft_ids, time.time(), "COMMAND_CANCELLED",
-            )
-        ground_events = ground_operations.cancel_command(command_id)
-        for ground_event in ground_events:
-            command_service.phase(
-                ground_event.command_id, ground_event.phase.value,
-                aircraft_id=ground_event.aircraft_id,
-                runway_id=ground_event.runway_id,
-                reason="COMMAND_CANCELLED",
-            )
-        return command_service.cancel(command_id)
-    except CommandNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=f"Command {exc} was not found.") from exc
-    except (CommandConflictError, GroundOperationError) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/missions/{mission_id}/timeline")
-async def api_mission_timeline(mission_id: str, after_event_id: int = 0):
-    return {"mission_id": mission_id, "events": command_service.events(mission_id, after_event_id)}
-
-
-# TODO(merge): UI/UX-timeline+sidebar (kinematik/main.py, `validate_swarm_plan_binding`)
-# validated a /plan payload's `swarm_id` against this registry before
-# planning began; not ported here because proto's MissionPayload (models.py)
-# has no `swarm_id` field at all yet, and adding one is a larger, separate
-# design decision than porting these already-existing service endpoints (see
-# validation.py's own TODO(merge), which has the exact function body to add
-# once MissionPayload grows that field).
-
-
-@router.post("/plan/{mission_id}/cancel")
-async def api_cancel_plan(mission_id: str):
-    """Cancel an active or queued mission and reclaim its live simulation state.
-
-    Simplified port of UI/UX's `_cancel_mission` (see state.py's DECIDED (merge) note):
-    this proto branch does not have UI/UX's terminal-state retention system
-    (mission_terminal_states/mission_ws_connections/_evict_mission), only the
-    simpler orphan-grace mechanism (mission_ws_clients/mission_orphaned_at,
-    consumed by simulation.py#cleanup_orphaned_missions). A queued/planning
-    mission cannot be interrupted mid-flight in a worker process either way
-    (plan_mission_task will simply overwrite this CANCELLED status once its
-    worker returns) — same limitation UI/UX had. A mission is only evicted
-    from active_missions immediately if no telemetry WebSocket is currently
-    streaming it, so a live client never has its SwarmEngine pulled out from
-    under it; otherwise cleanup_orphaned_missions reclaims it once the last
-    client disconnects, same as any other mission end-of-life.
-    """
-    known = mission_id in state.mission_statuses or mission_id in state.active_missions
-    if not known:
-        raise HTTPException(status_code=404, detail="Mission bulunamadi.")
-    current_status = state.mission_statuses.get(mission_id, "")
-    if isinstance(current_status, str) and (
-        current_status == "CANCELLED" or current_status.startswith(("FAILED", "REJECTED", "ARRIVED"))
-    ):
-        raise HTTPException(status_code=409, detail="MISSION_ALREADY_TERMINAL")
-    state.mission_statuses[mission_id] = "CANCELLED"
-    evicted = False
-    if mission_id in state.active_missions and state.mission_ws_clients.get(mission_id, 0) == 0:
-        state.active_missions.pop(mission_id, None)
-        state.mission_route_packets.pop(mission_id, None)
-        state.mission_followed_route_packets.pop(mission_id, None)
-        state.mission_orphaned_at.pop(mission_id, None)
-        evicted = True
-    return {"mission_id": mission_id, "status": "CANCELLED", "evicted": evicted}
-
-
-# ── Swarm registry (bkz. swarm_registry.py) ─────────────────────────────────
-@router.post("/swarms/membership-transfer")
-async def api_transfer_swarm_member(payload: TransferSwarmMemberRequest):
-    """Move an aircraft between two idle swarms as one backend transaction."""
-    try:
-        source, target = swarm_registry.transfer_member(payload)
-        return {"source": source, "target": target}
-    except SwarmNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (SwarmConflictError, SwarmStateVersionConflict) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.post("/swarms", response_model=SwarmRecord, status_code=201)
-async def api_create_swarm(payload: CreateSwarmRequest):
-    """Manuel sürü oluşturma. Üyelik backend registry'sinde atomik tutulur."""
-    try:
-        return swarm_registry.create_manual(payload)
-    except SwarmConflictError as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/swarms", response_model=list[SwarmRecord])
-async def api_list_swarms():
-    return swarm_registry.list()
-
-
-@router.get("/swarms/{swarm_id}", response_model=SwarmRecord)
-async def api_get_swarm(swarm_id: str):
-    try:
-        return swarm_registry.get(swarm_id)
-    except SwarmNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-
-
-@router.put("/swarms/{swarm_id}/members", response_model=SwarmRecord)
-async def api_replace_swarm_members(swarm_id: str, payload: ReplaceSwarmMembersRequest):
-    """Atomically replace an idle swarm's complete membership."""
-    try:
-        return swarm_registry.replace_members(swarm_id, payload)
-    except SwarmNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (SwarmConflictError, SwarmStateVersionConflict) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.get("/swarms/{swarm_id}/telemetry")
-async def api_swarm_telemetry(swarm_id: str):
-    """Authoritative swarm identity plus the latest simulated telemetry snapshot."""
-    try:
-        record = swarm_registry.get(swarm_id)
-    except SwarmNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    mission_id = record.active_mission_id
-    mission = state.active_missions.get(mission_id) if mission_id else None
-    rows = mission.telemetry_rows() if mission is not None else []
-    telemetry = [
-        {"aircraft_id": aircraft_id, "sample": row}
-        for aircraft_id, row in zip(record.member_ids, rows)
-    ]
-    return {
-        "swarm_id": record.swarm_id,
-        "mission_id": mission_id,
-        "lifecycle_state": record.lifecycle_state,
-        "leader_id": record.leader_id,
-        "telemetry": telemetry,
-    }
-
-
-@router.patch("/swarms/{swarm_id}", response_model=SwarmRecord)
-async def api_update_swarm(swarm_id: str, payload: UpdateSwarmRequest):
-    try:
-        return swarm_registry.update(swarm_id, payload)
-    except SwarmNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except (SwarmConflictError, SwarmStateVersionConflict) as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-@router.delete("/swarms/{swarm_id}", response_model=SwarmRecord)
-async def api_disband_swarm(swarm_id: str, expected_state_version: int | None = None):
-    try:
-        return swarm_registry.disband(swarm_id, expected_state_version)
-    except SwarmNotFoundError as exc:
-        raise HTTPException(status_code=404, detail=str(exc)) from exc
-    except SwarmStateVersionConflict as exc:
-        raise HTTPException(status_code=409, detail=str(exc)) from exc
-
-
-# DECIDED (merge): UI/UX-timeline+sidebar (kinematik/main.py) also exposed
-# GET /debug/performance, backed by a performance_metrics/performance_counters
-# system (performance_snapshot()) that was bundled with the terminal-state
-# retention system this proto branch intentionally did NOT adopt (see
-# state.py — no reader anywhere in the current codebase for either system).
-# Not ported: it has no dependency on
-# ground_operations/simulation_twin/command_service/swarm_registry (this
-# block's actual subject), and porting it alone would mean reintroducing half
-# of the retention system's bookkeeping (performance_counters
-# ["telemetry_ws_connections"] is updated by _open_mission_stream/
-# _close_mission_stream, which do not exist here) for one unused debug
-# endpoint. Revisit only if a real need for it shows up.

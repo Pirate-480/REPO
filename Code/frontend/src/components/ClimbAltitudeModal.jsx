@@ -1,17 +1,26 @@
 // components/ClimbAltitudeModal.jsx
-// Second stage of the Climb draw flow (bkz. useGroundPhaseTool.js'in
+// Second stage of the Climb draw flow (bkz. useRouteTool.js'in
 // onPathReady deseni) — path cizildikten SONRA, gonderilmeden ONCE hedef
 // irtifayi toplar. SwarmCreateModal.jsx/ImmediateDiveConfirmModal.jsx ile
 // AYNI modal-overlay/modal-box iskeleti. Backend'in gercek fizibilite
 // kontrolu (kinematik/validation.py#CLIMB_MAX_GAMMA_DEG) ile AYNI 15°
 // tavanini burada da tekrarlar — round-trip'e gitmeden ERKEN, okunakli bir
 // hata vermek icin, nihai dogrulama HER ZAMAN backend'de.
+//
+// currentAltitudeM (bkz. MapWindow.jsx'in bu modali render ederken gectigi
+// prop): SADECE goruntulenir, DUZENLENEMEZ — Climb SADECE zaten ucan bir
+// ucaga verilebilir (kinematik/flight_state.py'nin AIRBORNE/LOITERING/
+// CLIMBING sarti), bu yuzden "mevcut irtifa" operatorun tahmini DEGIL,
+// telemetriden okunan GERCEK deger olmalidir. Operator SADECE bir "tirmanis
+// miktari" girer, bu miktar mevcut irtifaya EKLENIR (mutlak MSL degeri
+// DEGIL) — bkz. handleConfirmClimb/sendClimb'in bunu nasil kullandigi.
 import { useEffect, useState } from "react";
 import { useEscapeToClose } from "../hooks/useEscapeToClose.js";
 import Icon from "./icons/Icon.jsx";
 
 const CLIMB_MAX_GAMMA_DEG = 15;
 const M_PER_DEG_LAT = 111_320;
+const DEFAULT_CLIMB_AMOUNT_M = 300;
 
 function horizontalDistanceM(points) {
   let total = 0;
@@ -26,13 +35,11 @@ function horizontalDistanceM(points) {
   return total;
 }
 
-export default function ClimbAltitudeModal({ points, selectedAircraft, onConfirm, onClose }) {
-  const [startAltitudeM, setStartAltitudeM] = useState("300");
-  const [targetAltitudeM, setTargetAltitudeM] = useState("400");
+export default function ClimbAltitudeModal({ points, selectedAircraft, currentAltitudeM, onConfirm, onClose }) {
+  const [climbAmountM, setClimbAmountM] = useState(String(DEFAULT_CLIMB_AMOUNT_M));
 
   useEffect(() => {
-    setStartAltitudeM("300");
-    setTargetAltitudeM("400");
+    setClimbAmountM(String(DEFAULT_CLIMB_AMOUNT_M));
   }, [points]);
 
   useEscapeToClose(onClose);
@@ -40,9 +47,11 @@ export default function ClimbAltitudeModal({ points, selectedAircraft, onConfirm
   if (!points || points.length < 2) return null;
 
   const horizontalM = horizontalDistanceM(points);
-  const start = Number(startAltitudeM);
-  const target = Number(targetAltitudeM);
-  const validNumbers = Number.isFinite(start) && Number.isFinite(target);
+  const hasKnownCurrentAltitude = Number.isFinite(currentAltitudeM);
+  const start = hasKnownCurrentAltitude ? currentAltitudeM : 0;
+  const climbAmount = Number(climbAmountM);
+  const validNumbers = hasKnownCurrentAltitude && Number.isFinite(climbAmount);
+  const target = start + (Number.isFinite(climbAmount) ? climbAmount : 0);
   const requiredGammaDeg = validNumbers && horizontalM > 0
     ? (Math.atan2(target - start, horizontalM) * 180) / Math.PI
     : null;
@@ -70,30 +79,33 @@ export default function ClimbAltitudeModal({ points, selectedAircraft, onConfirm
             <span className="report-row__label">Affected UAVs</span>
             <span className="report-row__val">{selectedAircraft?.length ?? 0}</span>
           </div>
+          <div className="report-row">
+            <span className="report-row__label">Current Altitude</span>
+            <span className="report-row__val">
+              {hasKnownCurrentAltitude ? `${Math.round(currentAltitudeM).toLocaleString()} m MSL` : "Unknown"}
+            </span>
+          </div>
 
           <div style={{ marginTop: 12 }}>
-            <div className="report-section__title">Start Altitude (m MSL)</div>
+            <div className="report-section__title">Climb Amount (m, added to current altitude)</div>
             <input
               className="context-menu__input"
               type="number"
-              value={startAltitudeM}
-              onChange={e => setStartAltitudeM(e.target.value)}
-            />
-          </div>
-          <div style={{ marginTop: 10 }}>
-            <div className="report-section__title">Target Altitude (m MSL)</div>
-            <input
-              className="context-menu__input"
-              type="number"
-              value={targetAltitudeM}
-              onChange={e => setTargetAltitudeM(e.target.value)}
+              value={climbAmountM}
+              onChange={e => setClimbAmountM(e.target.value)}
               autoFocus
             />
           </div>
 
+          {!hasKnownCurrentAltitude && (
+            <div className="timeline-context-menu__error" style={{ marginTop: 10 }}>
+              Current altitude is unknown for this selection — cannot compute a climb target.
+            </div>
+          )}
+
           {requiredGammaDeg != null && (
             <div className={infeasible ? "timeline-context-menu__error" : "swarm-create__member-battery"} style={{ marginTop: 10 }}>
-              Required climb angle: {requiredGammaDeg.toFixed(1)}°
+              Target altitude: {Math.round(target).toLocaleString()} m MSL · Required climb angle: {requiredGammaDeg.toFixed(1)}°
               {infeasible ? ` — exceeds the ${CLIMB_MAX_GAMMA_DEG}° feasibility limit` : ""}
             </div>
           )}

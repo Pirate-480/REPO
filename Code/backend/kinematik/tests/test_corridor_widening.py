@@ -15,12 +15,12 @@ import types
 import numpy as np
 import pytest
 
-import skypath.service as service_mod
-from skypath.config import PlannerConfig
-from skypath.errors import NoPathError
-from skypath.postprocess import LineSeg
-from skypath.service import PlannerService
-from skypath.zonemask import ZoneMaskManager
+import uav.service as service_mod
+from uav.config import PlannerConfig
+from uav.errors import NoPathError
+from uav.postprocess import LineSeg
+from uav.service import PlannerService
+from uav.zonemask import ZoneMaskManager
 
 
 def _fake_graph():

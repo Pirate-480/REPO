@@ -3,8 +3,8 @@ from collections import OrderedDict
 
 import numpy as np
 
-from skypath.alt_disk import DiskALT
-from skypath.resident import ResidentTileProvider
+from uav.alt_disk import DiskALT
+from uav.resident import ResidentTileProvider
 
 
 def _provider_with_budget(byte_budget: int) -> ResidentTileProvider:

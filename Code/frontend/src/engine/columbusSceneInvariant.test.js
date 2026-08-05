@@ -28,16 +28,10 @@ const viewerConstructionSites = sourceFiles.filter(file =>
   readFileSync(file, "utf8").includes("new Cesium.Viewer("));
 
 describe("Columbus-only scene contract", () => {
-  // TODO(merge): origin/proto-1.0.0 expected TWO viewer construction sites
-  // (this file plus components/MissionHistoryPanel.jsx, the replay viewer).
-  // HEAD (UI/UX-timeline+sidebar, commit 5498d9db "finalize Columbus 2.5D
-  // operations") deliberately removed the Mission History/Replay feature and
-  // its Cesium.Viewer entirely, converging on a single application-owned
-  // viewer. Updated the assertion to match the now-single-viewer reality;
-  // if History/Replay is ever restored, this list needs the panel added back.
-  it("has exactly the one known application-owned Viewer constructor", () => {
+  it("has exactly the two known application-owned Viewer constructors", () => {
     const relative = viewerConstructionSites.map(file => file.slice(SRC_ROOT.length).replaceAll("\\", "/"));
     expect(relative.sort()).toEqual([
+      "/components/MissionHistoryPanel.jsx",
       "/hooks/useCesiumViewer.js",
     ]);
   });

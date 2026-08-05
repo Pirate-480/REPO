@@ -23,42 +23,26 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
-import { getSwarmColor } from "../engine/swarmColors.js";
 
 const PLANNED_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
 const FOLLOWED_COLOR = Cesium.Color.fromCssColorString("#ffb020");
-const GROUND_LOITER_COLOR = Cesium.Color.fromCssColorString("#a855f7");
-const GROUND_PROFILE_COLOR = Cesium.Color.fromCssColorString("#25d9ff");
-// Taxi/Takeoff routes are planned only GROUND_HUGGING_CLEARANCE_M (2m, see
-// kinematik/uav_adapter.py) above the BACKEND's own terrain sample — Cesium's
-// rendered terrain tileset is a different dataset/resolution, so at that
-// tiny a margin the line routinely sits at or just under the visible ground
-// and gets depth-occluded by it (looks exactly like "the drawn path
-// disappeared" / "got covered by the map"). Flight-altitude routes keep
-// normal depth testing (100m+ clearance is enough that terrain occlusion is
-// both rare and a meaningful depth cue when it does happen, e.g. behind a
-// ridge) — only these two command types need the same
-// disableDepthTestDistance escape hatch already used for point markers below.
-const GROUND_HUGGING_COMMAND_TYPES = new Set(["TAXI", "TAKEOFF"]);
+// Depth testing is disabled UNCONDITIONALLY for every mission route line —
+// same disableDepthTestDistance escape hatch already used for the entrance-
+// point marker below. Taxi/Takeoff routes are planned only
+// GROUND_HUGGING_CLEARANCE_M (2m, see kinematik/uav_adapter.py) above the
+// BACKEND's own terrain sample; Cesium's rendered terrain tileset is a
+// different dataset/resolution, so at that tiny a margin the line routinely
+// sat at or just under the visible ground and got depth-occluded by it
+// (reported as "the drawn path disappeared" / "got covered by the map").
+// Flight-altitude routes have enough real clearance that this never
+// mattered functionally, but disabling it for them too costs nothing
+// (their nominal clearance already keeps them visually above terrain) and
+// removes any remaining ambiguity — every drawn route must always be
+// visible, matching zones/saved routes.
 // Distinct from both route colors and from the ordinary aircraft palette —
 // the one thing on the map that always means "this is where the loiter
 // circle is entered", nothing else uses this color.
 const ENTRANCE_COLOR = Cesium.Color.fromCssColorString("#ff2fd6");
-const SWARM_ROUTE_COLOR_CACHE_MAX = 500;
-const swarmRouteColorCache = new Map();
-
-function routeColor(swarmId, fallback) {
-  if (swarmId == null) return fallback;
-  let color = swarmRouteColorCache.get(swarmId);
-  if (!color) {
-    color = Cesium.Color.fromCssColorString(getSwarmColor(swarmId));
-    if (swarmRouteColorCache.size >= SWARM_ROUTE_COLOR_CACHE_MAX) {
-      swarmRouteColorCache.delete(swarmRouteColorCache.keys().next().value);
-    }
-    swarmRouteColorCache.set(swarmId, color);
-  }
-  return color;
-}
 
 // The entrance point itself carries no altitude (it's a pure lat/lon
 // computed client-side before the backend resolves a safe height) — use
@@ -116,23 +100,11 @@ function toPositions(waypoints) {
   return simplifyRoute(waypoints).map(p => latLngToCartesian(p, p[2], HEIGHT_DATUM.EGM96_MSL));
 }
 
-export default function MissionRouteLayer({ viewer, engine, visible = true, synchronizedRoutes = null }) {
+export default function MissionRouteLayer({ viewer, engine, visible = true, routes = null }) {
   const entitiesByKeyRef = useRef(new Map()); // localKey -> { planned: Entity[], followed: Entity[] }
-  // synchronizedRoutes: the operational-sync channel's OTHER-operator mission
-  // routes (see components/MapWindow.jsx's projectSynchronizedMissionRoutes)
-  // — an ADDITIONAL source merged with this client's own engine.missionRoutesRef,
-  // never a replacement for it. A mission this client itself just dispatched
-  // lives in engine.missionRoutesRef (including its freshly-fetched full
-  // waypoint set) possibly before this client has any live telemetry of its
-  // own yet (e.g. right after dispatch, before the first WS frame arrives) —
-  // overriding with synchronizedRoutes in that window used to hide/truncate
-  // the just-dispatched route entirely, since the operational-sync channel
-  // may not have caught up with this exact mission yet. See own entries
-  // winning on key collision below — same principle as
-  // hooks/useFleetAwareEngine.js's aircraft merge.
-  const synchronizedRoutesRef = useRef(synchronizedRoutes);
+  const routeOverrideRef = useRef(routes);
   const applyFrameRef = useRef(() => {});
-  synchronizedRoutesRef.current = synchronizedRoutes;
+  routeOverrideRef.current = routes;
 
   useEffect(() => {
     if (!viewer) return undefined;
@@ -140,7 +112,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, sync
     const removeFor = (key) => {
       const group = entitiesByKeyRef.current.get(key);
       if (!group) return;
-      removeCesiumEntities(viewer, [...group.planned, ...group.followed, ...group.entrance, ...group.active]);
+      removeCesiumEntities(viewer, [...group.planned, ...group.followed, ...group.entrance]);
       entitiesByKeyRef.current.delete(key);
     };
 
@@ -150,25 +122,16 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, sync
     }
 
     const applyFrame = () => {
-      const ownRoutes = engine.missionRoutesRef?.current ?? [];
-      const extraSynchronized = synchronizedRoutesRef.current ?? [];
-      const activeRoutes = extraSynchronized.length === 0
-        ? ownRoutes
-        : (() => {
-            const ownKeys = new Set(ownRoutes.map(route => route.key));
-            const extras = extraSynchronized.filter(route => !ownKeys.has(route.key));
-            return extras.length === 0 ? ownRoutes : [...ownRoutes, ...extras];
-          })();
+      const activeRoutes = routeOverrideRef.current ?? engine.missionRoutesRef?.current ?? [];
       const seenKeys = new Set();
 
       for (const route of activeRoutes) {
         seenKeys.add(route.key);
-        const groundHugging = GROUND_HUGGING_COMMAND_TYPES.has(route.commandType);
         let group = entitiesByKeyRef.current.get(route.key);
         if (!group) {
           group = {
-            planned: [], followed: [], entrance: [], active: [],
-            plannedSignature: null, followedSignature: null, entranceSignature: null, activeSignature: null,
+            planned: [], followed: [], entrance: [],
+            plannedSignature: null, followedSignature: null, entranceSignature: null,
           };
           entitiesByKeyRef.current.set(route.key, group);
         }
@@ -176,72 +139,38 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, sync
         // Waypoint count is a cheap-enough signature to avoid rebuilding a
         // (possibly hundreds-of-points) polyline every tick when nothing
         // about this mission's route has actually changed.
-        const plannedWaypointCount = route.waypoints?.length ?? 0;
-        // Prefer the backend/engine-supplied signature (shared route geometry
-        // — see MissionRouteLayer.test.jsx) when present; otherwise fall back
-        // to a composite that also invalidates on swarm-color/ground-profile
-        // changes, neither of which routeSignature is guaranteed to track.
-        const plannedSignature = route.routeSignature
-          ?? `${plannedWaypointCount}:${route.swarmId ?? ""}:${route.groundProfile ? "ground" : "flight"}`;
+        const plannedCount = route.waypoints?.length ?? 0;
+        const plannedSignature = route.routeSignature ?? plannedCount;
         if (plannedSignature !== group.plannedSignature) {
           removeCesiumEntities(viewer, group.planned);
           group.planned = [];
           group.plannedSignature = plannedSignature;
-          if (plannedWaypointCount > 1) {
+          if (plannedCount > 1) {
             const positions = toPositions(route.waypoints);
             group.planned.push(viewer.entities.add({
               id: `missionroute-${route.key}-planned`,
               polyline: {
-                positions, width: route.groundProfile ? 4 : route.groundLoiter ? 3 : 2,
-                material: route.groundProfile
-                  ? new Cesium.PolylineDashMaterialProperty({ color: routeColor(route.swarmId, GROUND_PROFILE_COLOR).withAlpha(0.95), dashLength: 14 })
-                  : routeColor(route.swarmId, route.groundLoiter ? GROUND_LOITER_COLOR : PLANNED_COLOR).withAlpha(0.9),
-                ...(groundHugging ? { disableDepthTestDistance: Number.POSITIVE_INFINITY } : {}),
-              },
-            }));
-          }
-        }
-
-        // Active waypoint comes from the backend ground/twin snapshot. It is
-        // a display marker only: Cesium never advances it or invents a route.
-        const activeIndex = Number.isInteger(route.activeWaypointIndex) ? route.activeWaypointIndex : null;
-        const activeWaypoint = activeIndex !== null ? route.waypoints?.[activeIndex] : null;
-        const activeSignature = Array.isArray(activeWaypoint) ? `${route.swarmId ?? ""}:${activeIndex}:${activeWaypoint.join(",")}` : null;
-        if (activeSignature !== group.activeSignature) {
-          removeCesiumEntities(viewer, group.active);
-          group.active = [];
-          group.activeSignature = activeSignature;
-          if (activeWaypoint) {
-            group.active.push(viewer.entities.add({
-              id: `missionroute-${route.key}-active-waypoint`,
-              position: latLngToCartesian(activeWaypoint, activeWaypoint[2] ?? 0, HEIGHT_DATUM.EGM96_MSL),
-              point: {
-                pixelSize: 9, color: routeColor(route.swarmId, Cesium.Color.YELLOW), outlineColor: Cesium.Color.BLACK, outlineWidth: 2,
+                positions, width: 2, material: PLANNED_COLOR.withAlpha(0.85),
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
-              label: {
-                text: "ACTIVE WP", font: "600 10px sans-serif", fillColor: routeColor(route.swarmId, Cesium.Color.YELLOW),
-                pixelOffset: new Cesium.Cartesian2(0, -14), disableDepthTestDistance: Number.POSITIVE_INFINITY,
-              },
             }));
           }
         }
 
-        const followedWaypointCount = route.followedWaypoints?.length ?? 0;
-        const followedSignature = route.followedRouteSignature
-          ?? `${followedWaypointCount}:${route.swarmId ?? ""}`;
+        const followedCount = route.followedWaypoints?.length ?? 0;
+        const followedSignature = route.followedRouteSignature ?? followedCount;
         if (followedSignature !== group.followedSignature) {
           removeCesiumEntities(viewer, group.followed);
           group.followed = [];
           group.followedSignature = followedSignature;
-          if (followedWaypointCount > 1) {
+          if (followedCount > 1) {
             const positions = toPositions(route.followedWaypoints);
             group.followed.push(viewer.entities.add({
               id: `missionroute-${route.key}-followed`,
               polyline: {
                 positions, width: 2,
-                material: new Cesium.PolylineDashMaterialProperty({ color: routeColor(route.swarmId, FOLLOWED_COLOR).withAlpha(0.85), dashLength: 12 }),
-                ...(groundHugging ? { disableDepthTestDistance: Number.POSITIVE_INFINITY } : {}),
+                material: new Cesium.PolylineDashMaterialProperty({ color: FOLLOWED_COLOR.withAlpha(0.85), dashLength: 12 }),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
             }));
           }
@@ -291,7 +220,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, sync
 
   useEffect(() => {
     applyFrameRef.current();
-  }, [synchronizedRoutes]);
+  }, [routes]);
 
   return null;
 }

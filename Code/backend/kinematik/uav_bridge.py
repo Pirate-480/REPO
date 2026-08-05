@@ -5,7 +5,7 @@
 # kendisi bu repoya OZGU degil (vendor edilmis, upstream ile birebir), bu
 # yuzden repoya ozgu adaptasyon burada tutulur — route_core_bridge.py'nin
 # (eski_yol/, artik kullanilmiyor) BIREBIR ayni desenidir.
-from skypath_adapter import plan_uav_mission_auto, route_cache_stats, UAVError, NoPathError  # noqa: F401
+from uav_adapter import plan_uav_mission_auto, route_cache_stats, UAVError, NoPathError  # noqa: F401
 from mavlink_codec import encode_route_packet, make_display_route_rows
 from models import MissionPayload
 
@@ -38,6 +38,11 @@ def plan(mission_id: str, payload: MissionPayload, csv_path: str, formation_enve
         # buraya SADECE bu ayrimi yapabilmek icin tasinir, baska hicbir
         # planlama karari onu okumaz.
         "command_type": payload.command_type,
+        # SADECE command_type=="TAKEOFF" icin anlamli (bkz. models.py'nin
+        # yorumu) — None ise plan_uav_mission tum waypoint'leri "GROUND"
+        # sayar (eski tek-waypoint davranisiyla AYNI).
+        "takeoff_waypoint_stages": payload.takeoff_waypoint_stages,
+        "takeoff_emergency_landing": payload.takeoff_emergency_landing,
         **{k: v for k, v in extra.items() if v is not None},
     }
     meta = plan_uav_mission_auto(mission_id, request, csv_path)

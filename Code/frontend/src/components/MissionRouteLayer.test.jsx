@@ -42,7 +42,12 @@ describe("MissionRouteLayer synchronized route projection", () => {
     };
     const viewer = { entities };
     const engine = {
-      missionRoutesRef: { current: [] },
+      missionRoutesRef: {
+        current: [{
+          key: "local-only",
+          waypoints: [[40, 29, 100], [41, 30, 100]],
+        }],
+      },
       subscribe: vi.fn(() => () => {}),
     };
     const sharedRoute = {
@@ -52,7 +57,7 @@ describe("MissionRouteLayer synchronized route projection", () => {
     };
 
     const rendered = render(
-      <MissionRouteLayer viewer={viewer} engine={engine} synchronizedRoutes={[sharedRoute]} />,
+      <MissionRouteLayer viewer={viewer} engine={engine} routes={[sharedRoute]} />,
     );
 
     expect(entities.add).toHaveBeenCalledTimes(1);
@@ -62,7 +67,7 @@ describe("MissionRouteLayer synchronized route projection", () => {
       <MissionRouteLayer
         viewer={viewer}
         engine={engine}
-        synchronizedRoutes={[{
+        routes={[{
           ...sharedRoute,
           routeSignature: "31:updated",
           waypoints: [[40, 29, 100], [42, 31, 120]],
@@ -75,42 +80,13 @@ describe("MissionRouteLayer synchronized route projection", () => {
     expect(entities.add.mock.calls[1][0].polyline.positions.at(-1)).toEqual([42, 31, 120]);
 
     rendered.rerender(
-      <MissionRouteLayer viewer={viewer} engine={engine} synchronizedRoutes={[]} />,
+      <MissionRouteLayer viewer={viewer} engine={engine} routes={[]} />,
     );
 
     expect(entities.remove).toHaveBeenCalledTimes(2);
   });
 
-  it("merges this client's own engine routes with synchronized routes, own entries winning on key collision", () => {
-    const entities = { add: vi.fn(specification => ({ specification })), remove: vi.fn() };
-    const viewer = { entities };
-    const engine = {
-      missionRoutesRef: {
-        current: [{
-          key: "own-mission",
-          // A non-collinear bend at the middle point so simplifyRoute's
-          // perpendicular-distance filter keeps all three points — a
-          // straight-line run would collapse to just the two endpoints.
-          waypoints: [[40, 29, 100], [41, 32, 100], [42, 31, 100]],
-        }],
-      },
-      subscribe: vi.fn(() => () => {}),
-    };
-    const synchronizedRoutes = [
-      { key: "own-mission", waypoints: [[0, 0, 0], [1, 1, 0]] }, // should be ignored — own engine route wins
-      { key: "other-operator-mission", waypoints: [[50, 10, 200], [51, 11, 200]] },
-    ];
-
-    render(<MissionRouteLayer viewer={viewer} engine={engine} synchronizedRoutes={synchronizedRoutes} />);
-
-    expect(entities.add).toHaveBeenCalledTimes(2);
-    const ownCall = entities.add.mock.calls.find(call => call[0].id === "missionroute-own-mission-planned");
-    const otherCall = entities.add.mock.calls.find(call => call[0].id === "missionroute-other-operator-mission-planned");
-    expect(ownCall[0].polyline.positions).toEqual([[40, 29, 100], [41, 32, 100], [42, 31, 100]]);
-    expect(otherCall).toBeTruthy();
-  });
-
-  it("disables depth testing for ground-hugging (Taxi/Takeoff) routes but not flight routes", () => {
+  it("disables depth testing for every mission route, ground-hugging or not, so none can be hidden under the terrain", () => {
     const entities = { add: vi.fn(specification => ({ specification })), remove: vi.fn() };
     const viewer = { entities };
     const engine = { missionRoutesRef: { current: [] }, subscribe: vi.fn(() => () => {}) };
@@ -119,11 +95,11 @@ describe("MissionRouteLayer synchronized route projection", () => {
       { key: "flight-mission", commandType: "GOTO_POINT", waypoints: [[40, 29, 300], [41, 30, 300]] },
     ];
 
-    render(<MissionRouteLayer viewer={viewer} engine={engine} synchronizedRoutes={routes} />);
+    render(<MissionRouteLayer viewer={viewer} engine={engine} routes={routes} />);
 
     const taxiCall = entities.add.mock.calls.find(call => call[0].id === "missionroute-taxi-mission-planned");
     const flightCall = entities.add.mock.calls.find(call => call[0].id === "missionroute-flight-mission-planned");
     expect(taxiCall[0].polyline.disableDepthTestDistance).toBe(Number.POSITIVE_INFINITY);
-    expect(flightCall[0].polyline.disableDepthTestDistance).toBeUndefined();
+    expect(flightCall[0].polyline.disableDepthTestDistance).toBe(Number.POSITIVE_INFINITY);
   });
 });

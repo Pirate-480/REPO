@@ -1,6 +1,6 @@
 // hooks/useThrottledSnapshot.js
 // Motorun 33ms'de bir mutasyona uğrayan acRef'ini (ve missionsRef'ini),
-// SidePanel ve FormationBar gibi 30fps'e ihtiyacı olmayan tüketiciler
+// SidePanel/FormationBar/CameraFeed gibi 30fps'e ihtiyacı olmayan tüketiciler
 // için ~5Hz'lik bir React state'e köprüler. Seçim burada anlık olarak
 // birleştirilir (ac.selected) — böylece bu snapshot'ı tüketen tüm alt
 // bileşenler (SidePanel, UnitDetailsPanel) hiçbir değişiklik yapmadan eskisi

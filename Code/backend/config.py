@@ -55,7 +55,7 @@ from typing import Mapping, Optional
 # __init__.py). main.py and conftest.py both already add these two
 # directories before importing anything that needs them; this file does the
 # same defensively so `import config` works no matter what imports it first
-# (main.py's own bootstrap, a test, or skypath_adapter.py).
+# (main.py's own bootstrap, a test, or uav_adapter.py).
 _BACKEND_ROOT = Path(__file__).resolve().parent
 _KINEMATIK_ROOT = _BACKEND_ROOT / "kinematik"
 for _path in (_BACKEND_ROOT, _KINEMATIK_ROOT):
@@ -63,10 +63,10 @@ for _path in (_BACKEND_ROOT, _KINEMATIK_ROOT):
     if _path_str not in sys.path:
         sys.path.insert(0, _path_str)
 
-from skypath.config import PlannerConfig  # noqa: E402 - already-centralized; composed in below, not duplicated
+from uav.config import PlannerConfig  # noqa: E402 - already-centralized; composed in below, not duplicated
 import alarms  # noqa: E402 - already-centralized; composed in below, not duplicated
 
-PROJECT_ROOT = _BACKEND_ROOT  # Code/backend — matches main.py's/skypath_adapter.py's own parents[1]/parents[1]
+PROJECT_ROOT = _BACKEND_ROOT  # Code/backend — matches main.py's/uav_adapter.py's own parents[1]/parents[1]
 
 
 # --- parsing helpers ---------------------------------------------------------
@@ -418,7 +418,7 @@ def _load_simulation_config(env: Mapping[str, str]) -> SimulationConfig:
 
 
 # --- UavPathsConfig -------------------------------------------------------------
-# kinematik/skypath_adapter.py's module-level env-var reads (see that file's own
+# kinematik/uav_adapter.py's module-level env-var reads (see that file's own
 # header docstring for the original "Ortam degiskenleri" list) plus its
 # hardcoded internal caches/budgets that had no env override at all before
 # this file existed.
@@ -447,7 +447,7 @@ class UavPathsConfig:
     warm_bbox: str                   # startup cache-warm region ("latmin,lonmin,latmax,lonmax")
     route_cache_max_bytes: int       # LRU cache for repeated /plan results (bytes)
     route_cache_max_items: int       # LRU cache for repeated /plan results (item count)
-    # Shared by skypath_adapter.py's `_ZONE_PREFETCH_MAX_AREA_M2` AND
+    # Shared by uav_adapter.py's `_ZONE_PREFETCH_MAX_AREA_M2` AND
     # `_ROUTE_PREFETCH_MAX_AREA_M2` — both were the same literal
     # (2,500,000,000 m^2, "arka plan icin ust butce"/background work upper
     # budget) in the same file; consolidated to one field per the "same
@@ -463,23 +463,23 @@ def _load_uav_paths_config(env: Mapping[str, str]) -> UavPathsConfig:
     # fallback for the SAME env var:
     #   - kinematik/main.py:64   os.environ.setdefault("UAV_STORE",
     #                            str(PROJECT_ROOT / "database" / "graph_db.db"))
-    #   - kinematik/skypath_adapter.py:68  os.environ.get("UAV_STORE",
+    #   - kinematik/uav_adapter.py:68  os.environ.get("UAV_STORE",
     #                            UAV_ROOT / "uav_turkey_lazy.db")
     # Only ONE of these ever actually wins at runtime, because main.py's
     # setdefault() executes (as part of `from routes import router`'s import
     # chain being preceded by it — see main.py's own header comment) BEFORE
-    # skypath_adapter.py's module-level `os.environ.get(...)` line ever runs.
+    # uav_adapter.py's module-level `os.environ.get(...)` line ever runs.
     # setdefault() means: if UAV_STORE is already set (by main.py, or by a
     # real env var/.env value), leave it; otherwise set it to main.py's
-    # default. Either way, by the time skypath_adapter.py reads UAV_STORE, it is
-    # ALWAYS already set — so skypath_adapter.py's own
+    # default. Either way, by the time uav_adapter.py reads UAV_STORE, it is
+    # ALWAYS already set — so uav_adapter.py's own
     # `UAV_ROOT / "uav_turkey_lazy.db"` fallback has never actually been
     # reachable in a normal app boot. main.py's default (the real,
     # precomputed, validated store at database/graph_db.db) is the one that
     # won before the regional-dataset rollout. It remains the explicit
     # UAV_PROFILE=turkey rollback store, but is no longer the normal routing
     # source: global mode selects store_v2.db from each regional bundle.
-    # skypath_adapter.py's dormant `uav_turkey_lazy.db` fallback is DEAD/
+    # uav_adapter.py's dormant `uav_turkey_lazy.db` fallback is DEAD/
     # SUPERSEDED, not a second valid option — it is deliberately NOT used
     # here.
     uav_root = env.get("UAV_ROOT") or str(PROJECT_ROOT)
@@ -490,7 +490,7 @@ def _load_uav_paths_config(env: Mapping[str, str]) -> UavPathsConfig:
         uav_root=uav_root,
         store_path=env.get("UAV_STORE") or str(store_path_default),
         dem_dir=env.get("UAV_DEM_DIR") or str(uav_root_path / "COP90_hh_subset_34N_43N_24E_45E"),
-        profile=env.get("UAV_PROFILE", "turkey").strip().lower(),
+        profile=env.get("UAV_PROFILE", "global").strip().lower(),
         region_bbox=env.get("UAV_REGION_BBOX", "").strip(),
         artifact_dir=env.get("UAV_ARTIFACT_DIR") or str(artifact_dir_default),
         region_pool_max_open=_parse_int(env, "UAV_REGION_POOL_MAX_OPEN", 1, min_value=1),
@@ -564,7 +564,7 @@ class ValidationLimitsConfig:
     max_restricted_areas_per_request: int  # MissionPayload.restricted_areas Field(max_length=...)
     max_waypoints_per_request: int         # MissionPayload.waypoints Field(max_length=...)
     max_client_aircraft_ids: int           # MissionPayload.client_aircraft_ids Field(max_length=...)
-    # Consolidated: skypath_adapter.py:1199 and routes.py:218 both hardcoded
+    # Consolidated: uav_adapter.py:1199 and routes.py:218 both hardcoded
     # 250.0 for "checkpoint_capture_radius_m default when the client omits
     # it" — same concept, same value, two files; now one field referenced
     # from both.
@@ -604,7 +604,7 @@ def _load_validation_limits_config(env: Mapping[str, str]) -> ValidationLimitsCo
 # and this dataclass exists purely so a human reviewing BackendConfig sees
 # the current value side-by-side with everything else. Each field's comment
 # says which file actually owns the read. A few fields (marked "wired via
-# skypath_adapter.py") ARE the live value, because skypath_adapter.py — an in-scope
+# uav_adapter.py") ARE the live value, because uav_adapter.py — an in-scope
 # kinematik-level file — is the one that constructs the object and already
 # passes the value in explicitly (same pattern as the existing
 # UAV_REGION_POOL_MAX_OPEN wiring).
@@ -640,7 +640,7 @@ class UavEngineConfig:
     terrain_dem_source_cache_max: int
     # Mirror only, FLAGGED DEAD/LEGACY — uav/tileprovider.py's
     # SQLiteTileProvider constructor defaults are never actually reached in
-    # the wired path: skypath_adapter.py's LazyDEMTileProvider always passes
+    # the wired path: uav_adapter.py's LazyDEMTileProvider always passes
     # PlannerConfig.tile_cache_budget_bytes/graph_cache_budget_bytes (512/256
     # MiB) explicitly. Mirrored here so the discrepancy (2GiB/1GiB class
     # defaults vs 512/256MiB actual runtime values) is visible to a reviewer.

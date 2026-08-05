@@ -196,37 +196,41 @@ COMMAND_LOG_MAX_PER_MISSION = CONFIG.simulation.command_log_max_per_mission
 mission_command_log: dict = {}
 
 
-# DECIDED (merge): UI/UX-timeline+sidebar (kinematik/main.py) built a second,
-# more elaborate mission-lifecycle memory-management system alongside (not
-# replacing) this proto branch's orphan-grace mechanism above
-# (mission_ws_clients/mission_orphaned_at/MISSION_ORPHAN_GRACE_S, consumed by
-# simulation.py#cleanup_orphaned_missions). After comparing both designs
-# (readers, triggers, and current usage), it was decided NOT to port it:
+# ── Uçak uçuş fazı (flight state) — mission_id SINIRLARINI AŞAN tek dict ───
+# (bkz. flight_state.py). Diğer her şey mission_id'ye göre anahtarlanır ve
+# mission bittiğinde anlamını yitirir; bu dict TAM TERSİNE bir ucağın
+# GROUNDED/TAXIING/TAKING_OFF/AIRBORNE/CLIMBING/DIVING/LOITERING fazını
+# birden fazla /plan çağrısı (= birden fazla mission_id) boyunca taşımak
+# için var — flight_state.check_command_legal'in "bu ucak şu an havada mı"
+# sorusuna cevap verebilmesi bunu gerektirir. Anahtar: client_aircraft_id
+# (str) — mission-içi 1-tabanlı sysid DEĞİL (bkz. mission_client_aircraft_ids
+# ile flight_state.py'nin bu ikisini nasıl eşlediğini açıklayan yorumu).
 #
-#   - The terminal-state retention/eviction system (mission_state_lock,
-#     mission_terminal_states, mission_expired_tombstones,
-#     mission_eviction_stats, MISSION_RETENTION_S,
-#     MISSION_TERMINAL_MEMORY_BUDGET_BYTES, etc.) and the performance-metrics
-#     system (performance_metrics/performance_counters, GET /debug/performance)
-#     have no reader anywhere in the current codebase (grepped
-#     Code/frontend/src and Code/backend for both — zero matches). Adding them
-#     would be unused complexity; revisit only if a real need for bounded
-#     terminal-mission memory or a /debug/performance endpoint shows up.
-#   - The one safety-relevant piece of that system, mission cancellation, was
-#     NOT skipped — see routes.py's POST /plan/{mission_id}/cancel, a
-#     simplified port of UI/UX's _cancel_mission that doesn't depend on the
-#     rest of the retention system.
-#   - sim_clock here only has "scale"/"paused"; UI/UX's version additionally
-#     advanced a live "time" field (current_sim_time()/set_sim_clock()) for
-#     command_service.py's optional `sim_time` callback. Today no call site
-#     passes that callback (CommandService(...) always defaults to
-#     time.time), so pause/scale not affecting command timestamps is not
-#     currently a live bug. Deferred: port current_sim_time()/set_sim_clock()
-#     and wire it into CommandService only if/when sim pause+scale together
-#     with time-scheduled commands becomes an actual feature.
-#
-# See git show UI/UX-timeline+sidebar:Code/backend/kinematik/main.py lines
-# ~262-767 and ~3345-3389 for the original implementations, if revisiting.
+# Ucaklar mission'lar gibi doğal olarak "bitmez" (READY/FAILED gibi terminal
+# bir durumları yok) — bu yüzden mission_requests/MISSION_REQUEST_LOG_MAX ile
+# AYNI en-eski-önce (insertion order) kırpma deseni burada da uygulanır (bkz.
+# record_flight_state); bu depoya özel, genel bir "bounded dict" yardımcı
+# fonksiyonu bu kod tabanında yok.
+FLIGHT_STATE_MAX_AIRCRAFT = 5000
+flight_state_by_aircraft_id: dict = {}
+
+
+def record_flight_state(aircraft_id, new_state: str, previous_state: str, mission_id: str | None) -> dict:
+    """flight_state.py#transition/settle/revert_on_failure'in TEK yazma
+    noktası — doğrudan flight_state_by_aircraft_id'ye yazılmaz, bu fonksiyon
+    üzerinden geçilir (record_command'ın record_flight_state ile aynı ruhu:
+    tek yerden yazma + kırpma)."""
+    entry = {
+        "state": new_state,
+        "previous_state": previous_state,
+        "mission_id": mission_id,
+        "updated_at": time.time(),
+    }
+    flight_state_by_aircraft_id[str(aircraft_id)] = entry
+    if len(flight_state_by_aircraft_id) > FLIGHT_STATE_MAX_AIRCRAFT:
+        oldest_id = next(iter(flight_state_by_aircraft_id))
+        flight_state_by_aircraft_id.pop(oldest_id, None)
+    return entry
 
 
 def record_command(mission_id: str, aircraft_ids: list, command_type: str,

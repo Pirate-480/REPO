@@ -42,6 +42,37 @@ def _path_points(payload: MissionPayload) -> list:
     return [payload.start, *(payload.waypoints or []), payload.goal]
 
 
+def _resolve_takeoff_stages(payload: MissionPayload) -> list[str]:
+    """payload.takeoff_waypoint_stages'i dogrular ve (gerekirse tumu "GROUND"
+    varsayilarak doldurulmus) nihai listeyi dondurur — ValueError yukseltirse
+    validate_mission_payload'in TAKEOFF dalindan aynen yukselir. start VE goal
+    bu listede YER ALMAZ: ikisi de her zaman kendi sabit anlamini tasir
+    (start=yerde, goal=seyir irtifasina ulasilan nokta) — bkz. models.py'nin
+    takeoff_waypoint_stages yorumu."""
+    stages = payload.takeoff_waypoint_stages
+    if stages is None:
+        return ["GROUND"] * len(payload.waypoints)
+    if len(stages) != len(payload.waypoints):
+        raise ValueError(
+            "takeoff_waypoint_stages, waypoints ile ayni uzunlukta olmali "
+            f"({len(stages)} != {len(payload.waypoints)})."
+        )
+    for i in range(1, len(stages)):
+        if stages[i] == "GROUND" and stages[i - 1] == "CLIMB":
+            raise ValueError(
+                "takeoff_waypoint_stages once 'CLIMB' basladiktan sonra tekrar "
+                "'GROUND'a donemez — ucak havalandiktan sonra yeniden yer "
+                "manevrasi yapamaz."
+            )
+    if "GROUND" not in stages:
+        raise ValueError(
+            "Takeoff en az bir 'GROUND' (yer/kalkis kosusu) asamasi icermeli — "
+            "asgari pist uzunlugu (MIN_TAKEOFF_DISTANCE_M) ancak yerde kat "
+            "edilen bir mesafeyle dogrulanabilir."
+        )
+    return stages
+
+
 def _count_coordinate_vertices(value) -> int:
     count = 0
     pending = [value]
@@ -93,6 +124,12 @@ def validate_mission_payload(payload: MissionPayload):
     if payload.command_type is not None and payload.command_type not in COMMAND_TYPES:
         allowed = ", ".join(COMMAND_TYPES)
         raise ValueError(f"Gecersiz command_type: {payload.command_type}. Izin verilenler: {allowed}")
+    if payload.post_takeoff_behavior is not None and payload.command_type != "TAKEOFF":
+        raise ValueError("post_takeoff_behavior sadece command_type=='TAKEOFF' ile birlikte gonderilebilir.")
+    if payload.takeoff_emergency_landing and payload.command_type != "TAKEOFF":
+        raise ValueError("takeoff_emergency_landing sadece command_type=='TAKEOFF' ile birlikte gonderilebilir.")
+    if payload.formation_transition_altitude_m is not None and payload.command_type != "TAKEOFF":
+        raise ValueError("formation_transition_altitude_m sadece command_type=='TAKEOFF' ile birlikte gonderilebilir.")
     if payload.command_type == "TAXI":
         altitudes = [point.alt for point in _path_points(payload)]
         spread = max(altitudes) - min(altitudes)
@@ -102,16 +139,60 @@ def validate_mission_payload(payload: MissionPayload):
                 f"{TAXI_MAX_ALTITUDE_SPREAD_M:.0f}m'yi asamaz — taksi sabit irtifada bir yer manevrasidir."
             )
     elif payload.command_type == "TAKEOFF":
-        if payload.waypoints:
+        # start = ucagin GERCEK o anki konumu (frontend artik bunu drawn bir
+        # noktayla EZMEZ, bkz. useBackendTelemetryEngine.js#sendTakeoff),
+        # waypoints = operatorun cizdigi dinamik sayida ara nokta (1 veya
+        # daha fazla), her biri takeoff_waypoint_stages'e gore "GROUND" (hala
+        # yerde/kalkis kosusu) ya da "CLIMB" (havada, bir sonraki noktaya
+        # tirmanan) olarak isaretli, goal = seyir irtifasina ulasilan nokta —
+        # bkz. models.py'nin takeoff_waypoint_stages yorumu ve
+        # uav_adapter.py#plan_uav_mission'in bunu nasil kullandigi.
+        if not payload.waypoints:
             raise ValueError(
-                "Takeoff ara nokta desteklemez — start pist esigi, goal kalkis (liftoff) noktasidir."
+                "Takeoff en az bir ara nokta gerektirir — start ucagin mevcut konumu, "
+                "ara nokta(lar) yer/tirmanis asamalarini, goal seyir irtifasina ulasilan noktadir."
             )
-        distance_m = _haversine_distance_m(payload.start, payload.goal)
-        if distance_m < MIN_TAKEOFF_DISTANCE_M:
+        stages = _resolve_takeoff_stages(payload)
+        # Asgari pist uzunlugu, TUM "GROUND" bacaklarinin (start'tan son
+        # "GROUND" isaretli noktaya kadar, ardisik) TOPLAM yatay mesafesiyle
+        # dogrulanir — kalkis kosusu tek bir duz bacak yerine birden fazla
+        # (donuslu) parcaya bolunmus olsa bile, ucagin kalkis hizina ulasmak
+        # icin kat etmesi gereken GERCEK zemin mesafesi budur.
+        ground_roll_points = [payload.start]
+        for point, stage in zip(payload.waypoints, stages):
+            if stage != "GROUND":
+                break
+            ground_roll_points.append(point)
+        ground_roll_m = sum(
+            _haversine_distance_m(ground_roll_points[i], ground_roll_points[i + 1])
+            for i in range(len(ground_roll_points) - 1)
+        )
+        if ground_roll_m < MIN_TAKEOFF_DISTANCE_M:
             raise ValueError(
-                f"Kalkis mesafesi ({distance_m:.0f}m) asgari pist uzunlugundan "
+                f"Kalkis kosu mesafesi ({ground_roll_m:.0f}m) asgari pist uzunlugundan "
                 f"({MIN_TAKEOFF_DISTANCE_M:.0f}m) kisa."
             )
+        if payload.post_takeoff_behavior == "CLIMB_THEN_LOITER":
+            if payload.post_takeoff_cruise_altitude_m is None:
+                raise ValueError(
+                    "post_takeoff_behavior=='CLIMB_THEN_LOITER' icin post_takeoff_cruise_altitude_m zorunlu."
+                )
+            if payload.post_takeoff_cruise_altitude_m <= payload.goal.alt:
+                raise ValueError(
+                    f"post_takeoff_cruise_altitude_m ({payload.post_takeoff_cruise_altitude_m:.0f}m) "
+                    f"kalkisin ulastigi irtifadan ({payload.goal.alt:.0f}m) yuksek olmali."
+                )
+        if payload.takeoff_emergency_landing:
+            if "CLIMB" not in stages:
+                raise ValueError(
+                    "takeoff_emergency_landing icin en az bir 'CLIMB' asamasi gerekir — "
+                    "hic havalanmamis bir ucak acil inis yapamaz."
+                )
+            if payload.post_takeoff_behavior is not None:
+                raise ValueError(
+                    "takeoff_emergency_landing, post_takeoff_behavior ile birlikte gonderilemez "
+                    "— inis sonrasi ucak zaten HER komut gibi oldugu yerde durur."
+                )
     elif payload.command_type == "CLIMB":
         points = _path_points(payload)
         horizontal_m = sum(
@@ -140,31 +221,3 @@ def validate_mission_payload(payload: MissionPayload):
         raise ValueError(
             f"Yasak bolge geometrisi en fazla {MAX_RESTRICTED_AREA_VERTICES} nokta icerebilir."
         )
-
-
-# TODO(merge): UI/UX-timeline+sidebar (kinematik/main.py, function
-# `validate_swarm_plan_binding`) added a check that a /plan request naming a
-# `swarm_id` cannot contradict backend-authoritative swarm state (disbanded
-# swarm, member-count mismatch, formation mismatch) via a `SwarmRegistry`
-# instance (see swarm_registry.py, already present in this directory and
-# merged cleanly, but not yet instantiated/wired into routes.py — see the
-# TODO(merge) block in routes.py). This proto MissionPayload/validate_
-# mission_payload above has no swarm_id concept at all yet. Once routes.py
-# gains a module-level `swarm_registry = SwarmRegistry()` and MissionPayload
-# (models.py) gains an optional `swarm_id` field, port this function here,
-# e.g.:
-#
-#   def validate_swarm_plan_binding(payload: MissionPayload, swarm_registry) -> None:
-#       if payload.swarm_id is None:
-#           return
-#       record = swarm_registry.get(payload.swarm_id)  # raises SwarmNotFoundError -> 404
-#       if record.lifecycle_state.value == "DISBANDED":
-#           raise HTTPException(status_code=409, detail="Disbanded swarm cannot receive a mission.")
-#       if len(record.member_ids) != payload.N:
-#           raise HTTPException(status_code=409, detail=f"Swarm {record.swarm_id} has {len(record.member_ids)} members but plan requests N={payload.N}.")
-#       if record.formation_type != "FREE" and record.formation_type != payload.formation:
-#           raise HTTPException(status_code=409, detail=f"Swarm formation is {record.formation_type}; plan formation must match.")
-#
-# (see git show UI/UX-timeline+sidebar:Code/backend/kinematik/main.py lines
-# ~216-229 for the original, which raised HTTPException directly — kept here
-# for reference, not left active since it references undefined state.)

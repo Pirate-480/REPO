@@ -1,9 +1,9 @@
-"""Alarm kurallarının girdi sözleşmesi — hangi telemetri KAYNAĞINDAN geldiği
-(gerçek İHA donanımı, bu projenin `CoordinatedUAVEngine` simülasyonu, ileride
-başka bir simülatör) önemli değil; `rules.py`/`manager.py` SADECE bu şekle
-bakar. Yeni bir kaynağı entegre etmek, bu şekli dolduran küçük bir adapter
-fonksiyonu yazmaktan ibarettir (bkz. `main.py#SwarmEngine._build_telemetry_snapshot`).
-"""
+# alarms/telemetry.py
+# Alarm kurallarinin girdi sozlesmesi — hangi telemetri KAYNAGINDAN geldigi
+# (gercek İHA donanimi, bu projenin CoordinatedUAVEngine simulasyonu, ileride
+# baska bir simulator) onemli degil; rules.py/manager.py SADECE bu sekle
+# bakar. Yeni bir kaynagi entegre etmek, bu sekli dolduran kucuk bir adapter
+# fonksiyonu yazmaktan ibarettir (bkz. main.py#build_uav_telemetry_snapshot).
 
 from __future__ import annotations
 
@@ -12,8 +12,6 @@ from dataclasses import dataclass
 
 @dataclass
 class TelemetrySnapshot:
-    """Bir tick'te tek bir İHA'nın alarm değerlendirmesi için gereken TÜM
-    anlık durumu — `AlarmRule.check()`'in tek girdisi."""
     battery_pct: float
     gps_fix: bool
     speed_mps: float
@@ -26,7 +24,7 @@ class TelemetrySnapshot:
     is_flying: bool
     seconds_since_last_update: float
     inside_geofence: bool
-    # En yakin diger İHA'ya 3B mesafe (m) — bilinmiyorsa/tek ucaksa None
-    # birakilir, SeparationBreachRule bu durumda kosulu ATLAR (motor_rpm'in
-    # None sozlesmesiyle ayni "veri yok != veri 0" disiplini).
+    # En yakın DİĞER uçağa 3B mesafe (metre) — SwarmEngine._update_separation
+    # doldurur. Tek uçak/veri yoksa None (SeparationBreachRule bu durumda
+    # atlar — "veri yok" ile "mesafe çok yakın" birbirine karıştırılmaz).
     separation_min_m: float | None = None

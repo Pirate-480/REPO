@@ -1,7 +1,7 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { CAMERA_CONFIG } from "../config/index.js";
-import { setColumbusTilt } from "../engine/columbusCamera.js";
+import { tiltAnchoredAtCenter } from "../engine/cesiumCamera.js";
 
 const TILT_RATE_DEG_PER_SEC = CAMERA_CONFIG.tiltRateDegPerSec;
 const MIN_PITCH = Cesium.Math.toRadians(-90);
@@ -52,7 +52,7 @@ export function useCameraTiltControl(viewer) {
       );
 
       if (Math.abs(nextPitch - camera.pitch) < Cesium.Math.EPSILON11) return;
-      setColumbusTilt(viewer, nextPitch);
+      tiltAnchoredAtCenter(viewer, nextPitch);
     };
 
     window.addEventListener("keydown", handleKeyDown);

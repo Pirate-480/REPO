@@ -8,28 +8,6 @@
 # "main.py modülerleştirme" girdisi. Bu dosya sadece: sys.path bootstrap
 # (aşağıdaki tüm local import'lardan ÖNCE çalışmalı), FastAPI app'i kurmak,
 # CORS'u eklemek, router'ı bağlamak ve sim döngüsünü başlatmaktan ibaret.
-#
-# UI/UX-timeline+sidebar -> origin/proto-1.0.0 merge note: that branch had
-# merged state.py/models.py/validation.py/mavlink_codec.py/physics.py/
-# mission_tasks.py/simulation.py/routes.py/debug_dashboard.py/uav_bridge.py
-# back into one monolithic main.py and then built several NEW subsystems on
-# top of it that this modular proto codebase did not have yet. Those new
-# standalone modules (command_service.py, ground_operations.py,
-# swarm_registry.py, simulation_twin.py, flight_profile.py, route_map.py)
-# were kept and now exist in this directory.
-#   - routes.py now instantiates ground_operations/simulation_twin/
-#     command_service/swarm_registry as module-level singletons and exposes
-#     their REST surface (GET/PATCH/POST under /ground/*, /simulation/*,
-#     /commands/*, /swarms/*, /missions/{id}/timeline, and
-#     POST /plan/{mission_id}/cancel — a simplified port, see its own
-#     docstring for what was intentionally left out).
-#   - Still NOT ported (see the TODO(merge) comments left in place, each
-#     explains why): state.py's terminal-state retention/eviction + sim-time/
-#     performance-metrics system (a human design decision, not a mechanical
-#     port), validation.py's validate_swarm_plan_binding (blocked on
-#     MissionPayload gaining a swarm_id field), and mission_tasks.py/
-#     physics.py's flight-profile-on-arrival export via
-#     flight_profile.render_flight_profile_async.
 import asyncio
 import os
 import sys
@@ -102,8 +80,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
 import state
-import skypath_adapter as uav_adapter
-from ground_command_bridge import ground_command_bridge_loop
+import uav_adapter
 from mission_tasks import _worker_noop, cancel_background_futures
 from operational_hub import OperationalHub
 from operational_routes import router as operational_router
@@ -230,7 +207,6 @@ async def start_simulation():
         operational_database_watch_loop(app.state.operational_store, app.state.operational_hub),
         "operational-database-watch",
     )
-    _start_runtime_task(ground_command_bridge_loop(), "ground-command-bridge")
 
 
 @app.on_event("shutdown")

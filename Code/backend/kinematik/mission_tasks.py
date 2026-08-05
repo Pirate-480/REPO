@@ -21,14 +21,15 @@ import time
 from pyproj import Transformer
 
 from console_logging import log_event
+import flight_state
 import uav_bridge
-import skypath_adapter as uav_adapter
+import uav_adapter
 import state
 from formation import formation_envelope
 from mavlink_codec import encode_route_packet, make_display_route_rows
 from models import MissionPayload
 from physics import TAXI_MAX_SPEED_MPS, CoordinatedUAVEngine, SwarmEngine
-from skypath_adapter import UAVError
+from uav_adapter import UAVError
 from validation import validate_mission_payload
 
 atexit.register(uav_adapter.close_service)
@@ -254,6 +255,29 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             # icin filonun ucus hizi/donus siniri yer-tasima degerlerine
             # cekilir; diger her komut icin None (davranis degismez).
             ground_speed_cap_mps=TAXI_MAX_SPEED_MPS if payload.command_type == "TAXI" else None,
+            # Takeoff-sonrasi davranis (bkz. physics.py#TAKEOFF_LOITER_HOLD_
+            # RADIUS_M'in dosya basi yorumu) — SADECE command_type=="TAKEOFF"
+            # icin doldurulur; diger her komut icin None (davranis degismez,
+            # rota tamamlaninca eskisi gibi durur).
+            post_takeoff_behavior=payload.post_takeoff_behavior if payload.command_type == "TAKEOFF" else None,
+            post_takeoff_cruise_altitude_m=(
+                payload.post_takeoff_cruise_altitude_m if payload.command_type == "TAKEOFF" else None
+            ),
+            # Acil inis (bkz. models.py#takeoff_emergency_landing) — SADECE
+            # command_type=="TAKEOFF" icin doldurulur; diger her komut icin
+            # False (davranis degismez).
+            takeoff_ends_grounded=bool(payload.takeoff_emergency_landing) if payload.command_type == "TAKEOFF" else False,
+            # Formasyon-asama irtifa kapisi (bkz. models.py#
+            # formation_transition_altitude_m) — SADECE command_type==
+            # "TAKEOFF" icin doldurulur. Taksi ise HICBIR ZAMAN tirmanmadigi
+            # icin (bkz. physics.py#SwarmEngine.taxi_locked_to_line_formation
+            # yorumu) TUM gorev boyunca LINE formasyonunda kilitlenir — bu bir
+            # payload alani DEGIL, command_type=="TAXI" oldugunda dogrudan
+            # dogru davranistir.
+            formation_transition_altitude_m=(
+                payload.formation_transition_altitude_m if payload.command_type == "TAKEOFF" else None
+            ),
+            taxi_locked_to_line_formation=payload.command_type == "TAXI",
         )
         state.mission_statuses[mission_id] = "READY"
         state.mission_completed_at[mission_id] = time.time()
@@ -296,6 +320,12 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
         # gorsellestirmesi bu akista bos kalir, bilinen/kabul edilen kayip.
         state.mission_statuses[mission_id] = f"FAILED: {error}"
         state.mission_completed_at[mission_id] = time.time()
+        # api_plan flight_state.transition'i OPTIMISTIK olarak (bg_tasks'a
+        # gecmeden ONCE) uygulamisti — planlama burada patladigi icin o
+        # yazi geri alinmazsa ucak sonsuza dek "TAKING_OFF" gibi mesgul bir
+        # fazda takili kalir (bkz. flight_state.py#revert_on_failure'in
+        # mission_id-eslesme koruma yorumu).
+        flight_state.revert_on_failure(state.mission_client_aircraft_ids.get(mission_id, []), mission_id)
         log_event(
             "ERROR",
             "mission",
@@ -307,6 +337,7 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
     except Exception as error:
         state.mission_statuses[mission_id] = f"FAILED: {str(error)}"
         state.mission_completed_at[mission_id] = time.time()
+        flight_state.revert_on_failure(state.mission_client_aircraft_ids.get(mission_id, []), mission_id)
         log_event(
             "ERROR",
             "mission",

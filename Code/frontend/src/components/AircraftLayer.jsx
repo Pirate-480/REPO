@@ -94,13 +94,13 @@ const OWN_UNIT_COLOR = Cesium.Color.fromCssColorString("#64b5ff");
 // bu durum Alarm sekmesi/istatistik kartından takip edilir.
 function colorForState(ac) {
   if (ac.rtb) return RTB_COLOR;
-  return swarmColorObj(ac.backendSwarmId ?? ac.swarmId);
+  return swarmColorObj(ac.swarmId);
 }
 
 function colorForStateSelected(ac, isSelected) {
   if (ac.rtb) return RTB_COLOR;
   if (isSelected) return SELECTED_COLOR;
-  return swarmColorObj(ac.backendSwarmId ?? ac.swarmId);
+  return swarmColorObj(ac.swarmId);
 }
 
 // ── Tahsis azaltma — Cesium scratch nesneleri ───────────────────────────────
@@ -418,17 +418,7 @@ export default function AircraftLayer({
       clusterStickyKeyRef.current.delete(id);
     };
 
-    // forceCluster: kamera moveEnd'ten tetiklendiğinde true — bkz. applyFrame
-    // altındaki çağrı sitesi ve viewer.camera.moveEnd.addEventListener bloğu.
-    // Kümeleme, worldToWindowPx ile EKRAN-UZAYI piksel konumlarına dayanır;
-    // bu konumlar sadece uçağın telemetri konumu değişince değil, KAMERA
-    // (zoom/pan/tilt) değişince de değişir. applyFrame eskiden SADECE
-    // engine.subscribe (yeni telemetri karesi) ile tetikleniyordu — WS akışı
-    // olmayan statik/"CONFIGURED" uçaklar (ör. Fleet Management'tan toplu
-    // JSON import) için kamera hareket ettikçe hiçbir yeniden hesaplama
-    // olmuyordu, küme rozeti/ikonu son hesaplandığı ekran konumunda donuk
-    // kalıyordu (bkz. "101 uçaklık küme zoom'da bölünmüyor" şikayeti).
-    const applyFrame = (forceCluster = false) => {
+    const applyFrame = () => {
       frame++;
 
       // ── Artımlı uzlaştırma — bu tick'te GERÇEKTEN yeni görülen uçaklar
@@ -446,7 +436,7 @@ export default function AircraftLayer({
         if (!currentIds.has(id)) removeAircraftEntity(id);
       }
 
-      const doCluster = forceCluster || frame % CLUSTER_UPDATE_EVERY_N_TICKS === 0;
+      const doCluster = frame % CLUSTER_UPDATE_EVERY_N_TICKS === 0;
       const selected = selection.selectedRef.current;
 
       // ── Ekran-uzayı kümeleme — throttled, O(n) grid bucketing. Metin etiketi
@@ -542,10 +532,10 @@ export default function AircraftLayer({
           billboard.setImage(`aircraft-${key}`, AIRCRAFT_ICON_CANVASES[key]);
           stateKeyByIdRef.current.set(ac.id, key);
         }
-        // A swarm is one operational object: its symbols, trails and route
-        // use the same deterministic colour. Selection/RTB remain higher
-        // priority visual states so urgent operator feedback is not hidden.
-        billboard.color = colorForStateSelected(ac, isSel);
+        // Own-air symbols use one stable light-blue identity. Swarm membership
+        // remains visible through trails and summaries without turning a dense
+        // formation into a field of competing marker colors.
+        billboard.color = key === "idle" ? OWN_UNIT_COLOR : Cesium.Color.WHITE;
         // Sürü-değiştirme önizlemesi (SwarmSwapModal.jsx) EN YÜKSEK öncelikle
         // yukarıdaki idle/selected/rtb tint'ini ezer — geçici, en fazla 2 uçak.
         if (swapPreviewIdsRef.current?.has(ac.id)) billboard.color = SWAP_PREVIEW_COLOR;
@@ -587,27 +577,7 @@ export default function AircraftLayer({
 
     const unsub = engine.subscribe(applyFrame);
     applyFrame();
-
-    // Kamera zoom/pan/tilt bitince (moveEnd — AirspaceLayer.jsx:56-57'deki
-    // AYNI desen) kümelemeyi ZORLA yeniden hesapla. moveEnd, bir sürükleme/
-    // zoom hareketi SETTLE olunca tek sefer ateşlenir (camera.changed'in
-    // sürekli-tetiklenen yüzde-eşik varyantı DEĞİL) — bu yüzden throttle'a
-    // gerek yok, forceCluster=true ile CLUSTER_UPDATE_EVERY_N_TICKS
-    // modülosunu (frame sayacı hizasız kalabileceğinden statik filolarda hiç
-    // tutmayabilir) bu ÇAĞRIYA özel atlıyoruz. Billboard konum güncelleme
-    // döngüsü (applyFrame'in alt kısmı) buna ihtiyaç duymaz — billboard'lar
-    // zaten dünya-uzayı Cartesian3 konumunda tutulur, Cesium'un kendi render
-    // döngüsü kamera değiştiğinde bunları otomatik yeniden projekte eder;
-    // SADECE kümeleme bloğu kendi ekran-uzayı piksel hesaplamasını
-    // (worldToWindowPx) kendi başına yapıyor, dolayısıyla SADECE o bloğun
-    // kamera event'ine ihtiyacı var.
-    const onCameraSettle = () => applyFrame(true);
-    viewer.camera.moveEnd.addEventListener(onCameraSettle);
-
-    return () => {
-      safeViewerCleanup(viewer, () => viewer.camera.moveEnd.removeEventListener(onCameraSettle));
-      unsub();
-    };
+    return unsub;
   }, [viewer, engine, selection]);
 
   return null;

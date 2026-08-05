@@ -5,11 +5,7 @@ import { createFleetStore } from "../store/fleetStore.js";
 
 export function useFleetStore() {
   const storeRef = useRef(null);
-  if (!storeRef.current) {
-    storeRef.current = createFleetStore();
-    // Digital-twin authority is backend-only: discard any browser-persisted fleet.
-    storeRef.current.clear();
-  }
+  if (!storeRef.current) storeRef.current = createFleetStore();
   const store = storeRef.current;
 
   const entitiesRef = useRef(store.getAll());

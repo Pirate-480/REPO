@@ -13,8 +13,8 @@
 import numpy as np
 import pytest
 
-import skypath_adapter as uav_adapter
-from skypath.zones import NoFlyZone
+import uav_adapter
+from uav.zones import NoFlyZone
 
 
 def _double_bowtie_feature():

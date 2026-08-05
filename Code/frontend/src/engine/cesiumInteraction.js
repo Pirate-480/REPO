@@ -5,6 +5,27 @@
 // (MapLasso) aynı pick/proje işlemlerini paylaşır. Not: bu uygulamadaki
 // koordinat kuralı [lat, lng] iken Cesium lng-first çalışır — dönüşüm
 // SADECE bu dosyadaki fonksiyonlarda yapılır.
+//
+// Columbus View (2.5D): every picking/projection primitive below is
+// scene-mode-aware or scene-mode-independent in installed Cesium 1.143.0,
+// verified directly against Build/CesiumUnminified/Cesium.js rather than
+// assumed from the "3D-sounding" API names — none of it needed to change
+// for the Columbus-only transition (docs/COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md
+// Phase 5):
+//   - Globe.prototype.pick unprojects through scene.mapProjection whenever
+//     scene.mode !== SCENE3D, so it returns the correct ECEF point in
+//     Columbus View despite the name suggesting a 3D-only ray/globe test.
+//   - Camera.prototype.pickEllipsoid explicitly branches on scene.mode
+//     (pickEllipsoid3D / pickMap2D / pickMapColumbusView) — the Columbus
+//     branch intersects the projected map plane, not the literal WGS84
+//     ellipsoid, despite the function name.
+//   - Globe.prototype.getHeight operates purely on cartographic
+//     (lat/lng) coordinates over loaded terrain tiles and never touches the
+//     camera or scene mode at all.
+//   - SceneTransforms.worldToWindowCoordinates projects through the
+//     camera's current view/projection matrices, which Cesium's own scene
+//     update keeps correct for whatever mode is active — no mode branch
+//     needed on this module's side.
 
 import * as Cesium from "cesium";
 import { feetToMeters } from "./units.js";
@@ -151,16 +172,17 @@ export function groundRenderHeightMeters(viewer, [lat, lng]) {
   return Number.isFinite(height) ? height : null;
 }
 
-// [lat,lng] noktasını, o an yüklü arazi karosunun GERÇEK render yüksekliğinde
-// bir Cartesian3'e çevirir — Zone/Route/Measure/DrawingEditHandles'ın nokta
-// entity'leri artık bunu kullanıyor, heightReference: CLAMP_TO_GROUND YERİNE
-// (bkz. drawingColumbusStyle.test.js'in "keeps every live drawing and
-// edit-handle owner off ground-clamped points" testi — Columbus View'da
-// clamp-to-ground noktaları güvenilmez şekilde titriyordu). Arazi karosu
-// henüz yüklenmediyse (groundRenderHeightMeters null) 0'a düşer — aynı `?? 0`
-// yedeği pixelDistance'ın zaten kullandığıyla tutarlı.
-export function groundPointPosition(viewer, [lat, lng]) {
-  return latLngToCartesian([lat, lng], groundRenderHeightMeters(viewer, [lat, lng]) ?? 0);
+// Interactive ground markers (draft vertices, saved drawing vertices, and
+// edit handles) must use an explicit world position in Columbus View.
+// PointGraphics with CLAMP_TO_GROUND is internally converted into a billboard
+// and continuously re-clamped by Cesium. That globe-era path can lag terrain
+// LOD changes in Columbus View and, more importantly, made the point's pick
+// target disappear with the visual. The click/hover that produced a drawing
+// coordinate normally guarantees the terrain tile is already loaded, so use
+// its synchronous height immediately. The ellipsoid fallback remains visible
+// and pickable because drawing points disable depth testing.
+export function groundPointPosition(viewer, latlng) {
+  return latLngToCartesian(latlng, groundRenderHeightMeters(viewer, latlng) ?? 0);
 }
 
 // [lat,lng] noktasının ekran pikseli — kamera arkasında/görünmezse undefined.
@@ -252,11 +274,5 @@ export function classifyEntityId(id) {
   // already carries a "gcs-" prefix (e.g. "gcs-5") — stripping exactly one
   // "gcs-" occurrence here correctly yields that same fleetStore id back.
   if (base.startsWith("gcs-"))         return { kind: "gcs",          rawId: base.slice("gcs-".length) };
-  // GroundNodePickLayer.jsx's Timeline map-pick tools (taxi-graph node /
-  // runway picking) — distinct prefixes from GroundInfrastructureLayer's own
-  // static "ground-taxi-"/"ground-runway-" entity ids, so the two layers'
-  // entities never misclassify each other.
-  if (base.startsWith("pick-taxi-node-")) return { kind: "taxiNode", rawId: base.slice("pick-taxi-node-".length) };
-  if (base.startsWith("pick-runway-"))    return { kind: "runway",   rawId: base.slice("pick-runway-".length) };
   return null;
 }

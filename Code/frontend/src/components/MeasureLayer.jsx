@@ -241,17 +241,10 @@ function MeasureLayer({
 
   const onFinishRef = useRef(onFinish);
   onFinishRef.current = onFinish;
-  const lastPrimaryClickRef = useRef(null);
-  const finishInFlightRef = useRef(false);
 
   // Mod her açıldığında/değiştiğinde temiz başla
   useEffect(() => {
-    if (active) {
-      pointsRef.current = [];
-      setPoints([]);
-      lastPrimaryClickRef.current = null;
-      finishInFlightRef.current = false;
-    }
+    if (active) { pointsRef.current = []; setPoints([]); }
     setHoverPoint(null);
     setFillHoverPoint(null);
     setHoverElevation(null);
@@ -367,6 +360,7 @@ function MeasureLayer({
       onFinishRef.current("LINEAR", finalPoints, {});
     }
   };
+
   useScreenSpaceClickHandler(viewer, active, {
     onClick: (e) => {
       const picked = pickGroundLatLng(viewer, e.position);
@@ -386,31 +380,22 @@ function MeasureLayer({
         return;
       }
 
-      // Cesium's LEFT_DOUBLE_CLICK may race with the two LEFT_CLICK events.
-      // Detect the double gesture here, in the one event stream that owns
-      // vertex placement, so finalization cannot lose a just-placed point.
-      const now = performance.now();
-      const lastClick = lastPrimaryClickRef.current;
-      const isDoubleClick = lastClick
-        && now - lastClick.time < 350
-        && Math.hypot(e.position.x - lastClick.x, e.position.y - lastClick.y) < 12;
-      if (isDoubleClick) {
-        lastPrimaryClickRef.current = null;
-        const finalPoints = [...pointsRef.current];
-        const lastIndex = finalPoints.length - 1;
-        if (lastIndex >= 0 && pixelDistance(viewer, finalPoints[lastIndex], e.position) < 8) {
-          finalPoints[lastIndex] = ll;
-        } else {
-          finalPoints.push(ll);
-        }
-        finish(finalPoints);
-        return;
-      }
-      lastPrimaryClickRef.current = { x: e.position.x, y: e.position.y, time: now };
       const next = [...pointsRef.current, ll];
       pointsRef.current = next; setPoints(next);
     },
-    onCancel,  });
+    onDoubleClick: (e) => {
+      if (mode === "CIRCLE") return;
+      const picked = pickGroundLatLng(viewer, e.position);
+      const finalPoint = resolveSnapPointFromScreen(viewer, picked, e.position, snapCandidates, snapEnabled);
+      const finalPoints = [...pointsRef.current];
+      while (finalPoints.length && pixelDistance(viewer, finalPoints[finalPoints.length - 1], e.position) < 8) {
+        finalPoints.pop();
+      }
+      if (finalPoint) finalPoints.push(finalPoint);
+      if (finalPoints.length >= 2) finish(finalPoints);
+    },
+    onCancel,
+  });
 
   const undoLastPoint = () => {
     const next = pointsRef.current.slice(0, -1);
@@ -572,25 +557,42 @@ function MeasureLayer({
   // with point count on a large area/long line.
   useEffect(() => {
     if (!viewer || !active || mode === "CIRCLE" || points.length === 0) return;
-    const entities = points.map((p, i) => viewer.entities.add({
-      position: groundPointPosition(viewer, p),
-      point: drawingPointStyle({
-        color: MEASURE_COLOR,
-        fillColor: i === 0 && nearClose
-          ? Cesium.Color.WHITE.withAlpha(0.92)
-          : i === points.length - 1
-            ? Cesium.Color.WHITE.withAlpha(0.9)
-            : MEASURE_COLOR.withAlpha(0.84),
-        // Matches ZoneDrawLayer.jsx's identical "about to close" cue —
-        // same close-indicator color on the first point's outline, not
-        // just a plain fill-color change.
-        outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : MEASURE_COLOR,
-        outlineWidth: i === 0 && nearClose ? 3 : 2,
-        size: i === 0 ? (nearClose ? "close" : "endpoint") : i === points.length - 1 ? "active" : "vertex",
-        geometryMode,
-      }),
-    }));
-    return () => removeCesiumEntities(viewer, entities);
+    const cancelledRef = { current: false };
+    // Same height-lock treatment as the saved-measurement markers below
+    // (see terrainSampling.js#lockPointToSampledHeight) — a point placed
+    // mid-draw is just as static as a saved one until the NEXT point is
+    // added, so without this it stays at groundPointPosition's immediate
+    // current-render-LOD height, which can measurably disagree with the
+    // clamped line at extreme zoom on sloped terrain.
+    const heightLocks = createHeightLockGroup(viewer);
+    const entities = points.map((p, i) => {
+      const entity = viewer.entities.add({
+        position: groundPointPosition(viewer, p),
+        point: drawingPointStyle({
+          color: MEASURE_COLOR,
+          fillColor: i === 0 && nearClose
+            ? Cesium.Color.WHITE.withAlpha(0.92)
+            : i === points.length - 1
+              ? Cesium.Color.WHITE.withAlpha(0.9)
+              : MEASURE_COLOR.withAlpha(0.84),
+          // Matches ZoneDrawLayer.jsx's identical "about to close" cue —
+          // same close-indicator color on the first point's outline, not
+          // just a plain fill-color change.
+          outlineColor: i === 0 && nearClose ? CLOSE_INDICATOR_COLOR : MEASURE_COLOR,
+          outlineWidth: i === 0 && nearClose ? 3 : 2,
+          size: i === 0 ? (nearClose ? "close" : "endpoint") : i === points.length - 1 ? "active" : "vertex",
+          geometryMode,
+        }),
+      });
+      lockPointToSampledHeight(viewer, entity, p, cancelledRef);
+      heightLocks.track(entity, p);
+      return entity;
+    });
+    return () => {
+      cancelledRef.current = true;
+      heightLocks.dispose();
+      removeCesiumEntities(viewer, entities);
+    };
   }, [viewer, active, mode, points, nearClose, geometryMode]);
 
   // AREA's translucent fill preview — split out from the outline/points

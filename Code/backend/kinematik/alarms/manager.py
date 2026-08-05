@@ -1,12 +1,12 @@
-"""`AlarmManager`: TEK bir telemetri kaynağının (örneğin tek bir İHA) alarm
-durumunu izler. Kural listesi dışarıdan enjekte edilebilir (Dependency
-Inversion) — varsayılan olarak `rules.py#DEFAULT_RULES` kullanılır.
-
-Birçok İHA'lı bir sürüde, HER İHA için AYRI bir `AlarmManager` örneği
-kullanılır (bkz. `main.py#SwarmEngine.__init__`'teki `alarm_managers`
-listesi) — bu sınıf kasıtlı olarak "hangi uçağa ait olduğunu" bilmez, o bağlam
-(aircraft id) `SwarmEngine` gibi entegrasyon katmanının sorumluluğundadır.
-"""
+# alarms/manager.py
+# AlarmManager: TEK bir telemetri kaynaginin (ornegin tek bir İHA) alarm
+# durumunu izler. Kural listesi disaridan enjekte edilebilir (Dependency
+# Inversion) — varsayilan olarak rules.py#DEFAULT_RULES kullanilir.
+#
+# Bircok İHA'li bir surude, HER İHA icin AYRI bir AlarmManager ornegi
+# kullanilir (bkz. main.py#SwarmEngine.__init__'teki alarm_managers listesi) —
+# bu sinif kasitli olarak "hangi ucaga ait oldugunu" bilmez, o baglam
+# (aircraft id) SwarmEngine gibi entegrasyon katmaninin sorumlulugundadir.
 
 from __future__ import annotations
 
@@ -24,10 +24,6 @@ def _default_now() -> datetime:
 
 
 class AlarmManager:
-    """Bir telemetri kaynağının (tek bir İHA) alarm durumunu izleyen durum
-    makinesi — `evaluate()` her çağrıldığında tüm kuralları kontrol eder,
-    aktif/pasif geçişleri yönetir ve güncel aktif alarm listesini döner."""
-
     def __init__(
         self,
         rules: Iterable[AlarmRule] | None = None,

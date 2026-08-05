@@ -5,14 +5,14 @@ import pytest
 from pydantic import ValidationError
 
 from models import GeoPoint, MissionPayload
-from skypath_adapter import _soften_waypoint_junctions
-from skypath.config import PlannerConfig
-from skypath.errors import NoPathError
-from skypath.gridgraph import build_grid
-from skypath.postprocess import shortcut_multipass
-from skypath.service import PlannerService
-from skypath.terrain import TerrainGrid
-from skypath.validate import Validator
+from uav_adapter import _soften_waypoint_junctions
+from uav.config import PlannerConfig
+from uav.errors import NoPathError
+from uav.gridgraph import build_grid
+from uav.postprocess import shortcut_multipass
+from uav.service import PlannerService
+from uav.terrain import TerrainGrid
+from uav.validate import Validator
 
 
 class _StaticGraphProvider:

@@ -5,20 +5,6 @@ then transformed into the first region's metric CRS, joined inside manifest
 overlap areas, and validated against the terrain that actually owns each
 sample. Cross-region NFZ, orbit, checkpoints, AGL endpoints, and live
 altitude-hold remain explicitly unsupported in the adapter.
-
-# TODO(merge): This was an add/add conflict during the UI/UX-timeline+sidebar
-# <- origin/proto-1.0.0 merge. UI/UX-timeline+sidebar independently added its
-# own Code/backend/kinematik/global_route.py (GlobalRegionCoordinator, ~653
-# lines) implementing the SAME multi-region routing concept but built on top
-# of skypath_adapter.py / RegionCatalog usage from that branch's own
-# (skypath-based) planning stack, not on uav_adapter.py / uav.region_catalog /
-# uav.region_pool as this proto version is. Since skypath_adapter.py itself is
-# being reconciled separately (per merge instructions) and this file is wired
-# to whichever adapter wins, this proto implementation was kept as-is and the
-# UI/UX version was NOT merged in. Whoever resolves skypath_adapter.py should
-# check UI/UX-timeline+sidebar:Code/backend/kinematik/global_route.py for any
-# behavior (e.g. its portal-selection/backtracking notes, formation-envelope
-# terrain-clearance handling) that should be reconciled into this file.
 """
 from __future__ import annotations
 
@@ -29,11 +15,11 @@ from types import SimpleNamespace
 import numpy as np
 
 from console_logging import log_event
-from skypath.errors import SkyPathError as UAVError, NoPathError
-from skypath.region_catalog import RegionCatalog
-from skypath.region_manifest import RegionManifest
-from skypath.region_pool import RegionRuntime, RegionServicePool
-from skypath_adapter import (
+from uav.errors import NoPathError, UAVError
+from uav.region_catalog import RegionCatalog
+from uav.region_manifest import RegionManifest
+from uav.region_pool import RegionRuntime, RegionServicePool
+from uav_adapter import (
     TAKEOFF_LINE_SWITCH_M,
     TERMINAL_LINE_SWITCH_M,
     _formation_phase_offsets,

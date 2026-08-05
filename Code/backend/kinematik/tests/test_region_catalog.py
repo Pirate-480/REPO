@@ -2,7 +2,7 @@ import json
 
 import pytest
 
-from skypath.region_catalog import RegionCatalog, RegionDataUnavailableError
+from uav.region_catalog import RegionCatalog, RegionDataUnavailableError
 
 
 def _write_manifest(root, region_id, bbox):

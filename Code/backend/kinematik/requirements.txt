@@ -16,4 +16,3 @@ scipy
 rasterio
 zstandard
 psutil
-matplotlib

@@ -10,8 +10,8 @@
 import numpy as np
 import pytest
 
-from skypath.gridgraph import GridGraph
-from skypath.tileprovider import SQLiteTileProvider
+from uav.gridgraph import GridGraph
+from uav.tileprovider import SQLiteTileProvider
 
 
 class _FakeTileBlob:
@@ -130,7 +130,7 @@ def test_graph_cache_evicts_oldest_entry_once_budget_is_exceeded():
     provider = _make_provider()
     per_graph = 0
     provider._graph_for_coords([(1, 1)], bbox=(0, 0, 1, 1))
-    from skypath.tileprovider import _graph_nbytes
+    from uav.tileprovider import _graph_nbytes
     per_graph = _graph_nbytes(next(iter(provider._graph_cache.values())))
     provider.graph_cache_budget_bytes = int(per_graph * 2.5)
     provider._graph_for_coords([(2, 2)], bbox=(0, 0, 1, 1))

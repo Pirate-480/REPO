@@ -106,6 +106,60 @@ class MissionPayload(BaseModel):
     client_aircraft_ids: Optional[List[int | str]] = Field(
         default=None, max_length=_VALIDATION_LIMITS.max_client_aircraft_ids
     )
+    # command_type=="TAKEOFF" ICIN SECMELI: rota (start=pist esigi, goal=
+    # kalkis/liftoff noktasi) tamamlaninca ucagin varsayilan olarak DONMASI
+    # (physics.py#CoordinatedUAVEngine.update'in her komut icin ortak
+    # davranisi: self.speed = 0.0) YERINE ne yapacagi — operator bunu cizim
+    # sirasinda secer (bkz. TakeoffBehaviorModal.jsx). None (varsayilan,
+    # geriye-donuk uyumlu) diger HER komut gibi eski donma davranisini korur.
+    # Diger command_type'larda set edilmesi validation.py tarafindan reddedilir.
+    post_takeoff_behavior: Optional[Literal["LOITER", "CONTINUE", "CLIMB_THEN_LOITER"]] = None
+    # SADECE post_takeoff_behavior=="CLIMB_THEN_LOITER" icin zorunlu — ucagin
+    # tirmanip sonra beklemeye (loiter) girecegi MSL irtifasi (bkz.
+    # physics.py#CoordinatedUAVEngine._apply_post_takeoff_climb).
+    post_takeoff_cruise_altitude_m: Optional[float] = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
+    # command_type=="TAKEOFF" ICIN SECMELI, `waypoints` ile AYNI uzunlukta
+    # paralel dizi — operatorun her CIZILEN noktayi (start ve goal HARIC,
+    # ikisi de her zaman kendi sabit anlamini tasir: start=yerde/GROUND,
+    # goal=seyir irtifasina ulasilan/CLIMB) "GROUND" (hala yer-tasima/kalkis
+    # kosusu) mu yoksa "CLIMB" (havada, bir sonraki noktaya tirmanan) mi
+    # olarak isaretledigi dinamik "alt-asama" sayisi (bkz. TakeoffBehaviorModal.jsx'in
+    # per-point secici UI'i, uav_adapter.py#plan_uav_mission'in bunu nasil
+    # kullandigi). None (varsayilan, geriye-donuk uyumlu) validation.py
+    # tarafindan HER waypoint'in "GROUND" oldugu varsayilarak doldurulur —
+    # eski tek-waypoint (start->liftoff->goal) davranisini AYNEN korur.
+    takeoff_waypoint_stages: Optional[List[Literal["GROUND", "CLIMB"]]] = Field(
+        default=None, max_length=_VALIDATION_LIMITS.max_waypoints_per_request
+    )
+    # command_type=="TAKEOFF" ICIN SECMELI — True ise `goal` ARTIK "seyir
+    # irtifasina ulasilan nokta" DEGIL, "ucagin acil inis yaparak yere
+    # indigi nokta"dir: kalkis IPTAL edilir, son bacak bir TIRMANIS degil bir
+    # ALCALIStir (uav_adapter.py#plan_uav_mission bunu simetrik bir gamma-
+    # kirpma ile dogrudan kurar, tıpkı tirmanis bacaklari gibi). En az bir
+    # "CLIMB" asamasi gerektirir (hic havalanmamis bir ucak "acil inis"
+    # yapamaz — validation.py) ve post_takeoff_behavior ile BIRLIKTE
+    # gonderilemez (inis sonrasi ucak zaten HER komut gibi oldugu yerde
+    # durur — bkz. physics.py#CoordinatedUAVEngine.update'in varsayilan
+    # donma dali). simulation.py#_settle_flight_states rota tamamlaninca
+    # ucagi AIRBORNE degil GROUNDED'a gecirir. Varsayilan False — geriye-
+    # donuk uyumlu, davranis degismez.
+    takeoff_emergency_landing: bool = False
+    # command_type=="TAKEOFF" ICIN SECMELI — N>1 (birden fazla ucak) icin
+    # SwarmEngine zaten "LINE formasyonunda kalkis, sonra istenen formasyona
+    # gec" mekanizmasina (takeoff_line_active/takeoff_line_switch_m) sahip,
+    # ama o gecis SADECE yatay mesafeye bakar — Takeoff'ta bu mesafe cogunlukla
+    # HALA ALCAKTA (yer/tirmanma) kat edilir, salt-mesafe kosulu "hala
+    # alcaktayken erken formasyon degisimi" riski tasir. Verilirse, gecis icin
+    # EK bir kosul olur: grup HEM yeterli mesafe katetmis HEM DE bu irtifaya
+    # (MSL) gercekten ulasmis olmalidir (bkz. physics.py#SwarmEngine.
+    # _update_formation_phase). None (varsayilan) = sadece mevcut mesafe
+    # kosulu (davranis degismez). TakeoffBehaviorModal.jsx'te N>1 ucak
+    # secildiginde gosterilir.
+    formation_transition_altitude_m: Optional[float] = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
 
 
 class ReformPayload(BaseModel):

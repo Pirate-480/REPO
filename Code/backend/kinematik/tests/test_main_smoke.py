@@ -11,7 +11,7 @@ import pytest
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
 
-import skypath_adapter as uav_adapter
+import uav_adapter
 import state
 from main import app
 

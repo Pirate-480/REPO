@@ -357,9 +357,24 @@ export function createHeightLockGroup(viewer) {
     clearInterval(intervalId);
     intervalId = null;
   };
+  // moveEnd is a CAMERA signal, not a TERRAIN signal — at close zoom the
+  // finer tile a tracked point actually needs can still be mid-download well
+  // after the camera itself has already stopped (moveEnd's relock then hits
+  // relockPointToRenderedHeight's "tile isn't loaded yet, keep the last
+  // known-good height" early-out), and nothing else was ever going to retry
+  // it: the interval above only runs DURING camera motion, so it had already
+  // stopped too (reported: point still off "if I changed zoom level mid
+  // drawing", i.e. exactly this camera-settled-before-terrain gap). Reacting
+  // to tileLoadProgressEvent draining back to 0 catches that case with one
+  // more relock attempt timed to when the terrain — not the camera — actually
+  // finished changing.
+  const onTileLoadProgress = (queuedTileCount) => {
+    if (queuedTileCount === 0) relockAll();
+  };
   viewer.camera.moveStart.addEventListener(startInterval);
   viewer.camera.moveEnd.addEventListener(relockAll);
   viewer.camera.moveEnd.addEventListener(stopInterval);
+  viewer.scene.globe.tileLoadProgressEvent.addEventListener(onTileLoadProgress);
   return {
     track(entity, coordinate) {
       points.push({ entity, coordinate });
@@ -368,6 +383,7 @@ export function createHeightLockGroup(viewer) {
       viewer.camera.moveStart.removeEventListener(startInterval);
       viewer.camera.moveEnd.removeEventListener(relockAll);
       viewer.camera.moveEnd.removeEventListener(stopInterval);
+      viewer.scene.globe.tileLoadProgressEvent.removeEventListener(onTileLoadProgress);
       stopInterval();
     },
   };

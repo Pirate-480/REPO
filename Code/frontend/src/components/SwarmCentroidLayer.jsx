@@ -11,18 +11,8 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { computeSwarmCentroid } from "../engine/swarmMath.js";
 import { latLngToCartesian, safeViewerCleanup } from "../engine/cesiumInteraction.js";
-import { getSwarmColor } from "../engine/swarmColors.js";
 
-const swarmCentroidColorCache = new Map();
-function centroidColor(swarmId) {
-  let color = swarmCentroidColorCache.get(swarmId);
-  if (!color) {
-    color = Cesium.Color.fromCssColorString(getSwarmColor(swarmId));
-    if (swarmCentroidColorCache.size >= 500) swarmCentroidColorCache.delete(swarmCentroidColorCache.keys().next().value);
-    swarmCentroidColorCache.set(swarmId, color);
-  }
-  return color;
-}
+const CENTROID_COLOR = Cesium.Color.fromCssColorString("#ffd23f");
 
 export default function SwarmCentroidLayer({ viewer, engine, selection, visible = true }) {
   const entitiesBySwarmRef = useRef(new Map()); // swarmId -> Cesium.Entity
@@ -56,7 +46,6 @@ export default function SwarmCentroidLayer({ viewer, engine, selection, visible 
         const centroid = computeSwarmCentroid(engine.acRef.current, swarmId);
         if (!centroid) { removeEntity(swarmId); return; }
         const pos = latLngToCartesian(centroid);
-        const color = centroidColor(swarmId);
 
         let entity = entitiesBySwarmRef.current.get(swarmId);
         if (!entity) {
@@ -66,14 +55,14 @@ export default function SwarmCentroidLayer({ viewer, engine, selection, visible 
             point: {
               pixelSize: 16,
               color: Cesium.Color.TRANSPARENT,
-              outlineColor: color,
+              outlineColor: CENTROID_COLOR,
               outlineWidth: 2,
               disableDepthTestDistance: Number.POSITIVE_INFINITY,
             },
             label: {
               text: `+ SWARM-${swarmId} Center of Mass`,
               font: "600 11px sans-serif",
-              fillColor: color,
+              fillColor: CENTROID_COLOR,
               pixelOffset: new Cesium.Cartesian2(0, -16),
               disableDepthTestDistance: Number.POSITIVE_INFINITY,
             },

@@ -8,13 +8,12 @@ export default function SwarmRosterPanel({
   selectedIds,
   inspectedAircraftId,
   swarmNames = {},
-  authoritativeGroups = null,
   onInspectAircraft,
   onToggleGroupSelection,
 }) {
   const groups = useMemo(
-    () => authoritativeGroups ?? buildSwarmGroups(aircraft, selectedIds, swarmNames),
-    [authoritativeGroups, aircraft, selectedIds, swarmNames],
+    () => buildSwarmGroups(aircraft, selectedIds, swarmNames),
+    [aircraft, selectedIds, swarmNames],
   );
 
   return (

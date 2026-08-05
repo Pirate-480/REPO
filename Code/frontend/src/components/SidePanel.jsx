@@ -3,10 +3,10 @@ import { useState, useEffect, useRef } from "react";
 import { createPortal } from "react-dom";
 import SidebarPopup from "./SidebarPopup.jsx";
 import SidebarCollapseButton from "./SidebarCollapseButton.jsx";
-// MissionHistoryPanel/the HISTORY sidebar category (Mission History/Replay)
-// was intentionally removed entirely — see components/MissionHistoryPanel.jsx's
-// deletion in commit 5498d9db "finalize Columbus 2.5D operations" and this
-// file's own "HISTORY" case below.
+// MissionHistoryPanel import intentionally removed while the HISTORY sidebar
+// category is disabled (see SYSTEM_CATEGORIES and the "HISTORY" case below) —
+// re-add `import MissionHistoryPanel from "./MissionHistoryPanel.jsx";` here
+// when restoring it. The component file itself is untouched.
 import { measurementLabel } from "./MeasureLayer.jsx";
 import { TARGET_IMPORTANCE_LEVELS } from "../services/TelemetryData.js";
 import { BAROMETER_MODE, normalizeQnhHpa } from "../engine/barometer.js";
@@ -17,7 +17,7 @@ import {
   DEFAULT_ZOOM_CEILING, MIN_ZOOM_CEILING_LEVEL, MAX_ZOOM_CEILING_LEVEL, clampZoomCeilingLevel,
 } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
-import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
+import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import { UI_CONFIG } from "../config/index.js";
 import { zoomLevelScaleLabel } from "../engine/imageryPrefetch.js";
 import DisclosureSection from "./DisclosureSection.jsx";
@@ -68,9 +68,13 @@ const ASSET_CATEGORIES = [
 const SYSTEM_CATEGORIES = [
   { id:"LAYERS",  label:"Layers",  icon:"layers" },
   { id:"LOITER",  label:"Loiter",  icon:"orbit" },
-  // HISTORY (Mission History / Replay) was removed entirely, not just
-  // disabled — see components/MissionHistoryPanel.jsx's deletion. Do not
-  // confuse this with the UNRELATED "History" tab inside the Fleet
+  // HISTORY (Mission History / Replay) temporarily disabled — see the
+  // matching `case "HISTORY"` below, still intact for restoration. Removing
+  // this array entry removes the icon, its tooltip, and its count badge as
+  // one unit (categoryRow renders straight off this list) and is also the
+  // ONLY path that ever adds "HISTORY" to openPopups (useState([]), not
+  // persisted), so the panel cannot open or mount through any other route.
+  // Do not confuse this with the UNRELATED "History" tab inside the Fleet
   // Management hub (its own "Recent Activity" audit log, driven by
   // `history`/`fleetHistory` further down this file) — that one stays active.
   { id:"ALERTS",  label:"Alerts",  icon:"warning" },
@@ -78,13 +82,7 @@ const SYSTEM_CATEGORIES = [
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
 ];
 
-// The primary navigation is now a compact floating rail in both display
-// states. Keeping one shared width also makes every portal popup consistently
-// dock immediately beside the rail.
-// The rail remains icon-only when collapsed; expanding it reveals the text
-// labels without creating a second side-by-side toolbar.
-export const SIDEBAR_WIDTH = { expanded: 224, collapsed: 64 };
-const FLOATING_RAIL_SUBTOOLS = true;
+export const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
 // Shared with AircraftConfigPanel.jsx/GcsDetailsPanel.jsx/ZoneDetailsPanel.jsx's
 // own `wide` prop — when one of those opens FROM Fleet Management (see
 // MapWindow.jsx's pinFleetHub/gcsEditFromFleet/zoneEditFromFleet), it's sized
@@ -154,8 +152,14 @@ const LAYER_PRESETS = [
 
 export default function SidePanel({
   acs, missions = [],
+  // Unused while HISTORY is disabled (see SYSTEM_CATEGORIES/getPopupContent
+  // above) — MapWindow.jsx still passes this prop, so it's ready to use again
+  // the moment the HISTORY case is restored; renamed with the linter's own
+  // `_`-prefix convention for an intentionally-unused parameter.
+  timeline: _timeline = null,
   selCount, movingCount, alertCount,
   onOpenReport, alertLogRef,
+  groundOpsLogRef = null,
   onSelectMany = () => {},
   wsStatus = "IDLE",
   telemetryUrl = "",
@@ -197,6 +201,7 @@ export default function SidePanel({
   onStopLoiter = () => {},
   fleetStore = null,
   fleetValidation = { conflicts: [], conflictsBySubjectId: {}, severityBySubjectId: {}, counts: { critical: 0, warning: 0, info: 0 } },
+  fleetHistory = [],
   onCreateAircraft = () => {},
   onEditAircraft = () => {},
   onEditGcs = () => {},
@@ -240,14 +245,26 @@ export default function SidePanel({
     active: measureActive = false, toggleDraw: onToggleMeasure = () => {},
   } = measureTool;
   const { items: markers = [], remove: onRemoveMarker = () => {} } = markerTool;
-  // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
-  // useGroundPhaseTool.js), "Draw" flyoutunun bir parcasi olarak Route/Zone
-  // ile AYNI subtool desenini kullanir; drawingStore'da kalici bir "items"
-  // listeleri OLMADIGI icin (bkz. o hook'un dosya basi yorumu) buradan
-  // SADECE active/toggleDraw okunur.
-  const { active: taxiDrawActive = false, toggleDraw: onToggleTaxiDraw = () => {} } = taxiTool;
-  const { active: takeoffDrawActive = false, toggleDraw: onToggleTakeoffDraw = () => {} } = takeoffTool;
-  const { active: climbDrawActive = false, toggleDraw: onToggleClimbDraw = () => {} } = climbTool;
+  // Taxi/Takeoff/Climb — draw+dispatch commands reusing useRouteTool.js
+  // (bkz. o dosyanin commandType yorumu), "Draw" flyoutunun bir parcasi
+  // olarak Route/Zone ile AYNI subtool desenini kullanir; items/remove/edit/
+  // sendToSelection routeTool ile AYNI sekilde okunur — Routes popup'i
+  // (bkz. ROUTES case) hepsini tek listede, tipe gore bolumlenmis gosterir.
+  const {
+    items: taxiRoutes = [], remove: onRemoveTaxi = () => {}, edit: onEditTaxi = () => {},
+    active: taxiDrawActive = false, toggleDraw: onToggleTaxiDraw = () => {},
+    sendToSelection: onSendTaxiToSelection = () => {},
+  } = taxiTool;
+  const {
+    items: takeoffRoutes = [], remove: onRemoveTakeoff = () => {}, edit: onEditTakeoff = () => {},
+    active: takeoffDrawActive = false, toggleDraw: onToggleTakeoffDraw = () => {},
+    sendToSelection: onSendTakeoffToSelection = () => {},
+  } = takeoffTool;
+  const {
+    items: climbRoutes = [], remove: onRemoveClimb = () => {}, edit: onEditClimb = () => {},
+    active: climbDrawActive = false, toggleDraw: onToggleClimbDraw = () => {},
+    sendToSelection: onSendClimbToSelection = () => {},
+  } = climbTool;
 
   // Zone/Route/Target/Measurement Details panels are a separate popup system
   // from this component's own openPopups (they're opened by clicking a
@@ -264,8 +281,6 @@ export default function SidePanel({
 
   // Inline sub-mode row for the Ruler/Draw tools: null | "RULER" | "DRAW".
   const [openFlyout, setOpenFlyout] = useState(null);
-  // Assets is a toolbar group; its children still open their own panels.
-  const [assetsOpen, setAssetsOpen] = useState(false);
   // Several category popups can coexist when pinned. Unpinned popups stay
   // transient so the sidebar does not turn into accidental window clutter.
   const [openPopups, setOpenPopups] = useState([]);
@@ -284,6 +299,15 @@ export default function SidePanel({
   // editor opened via a Fleet row click specifically — see pinFleetHub prop)
   // is still open on top of it.
   const [fleetAutoPinned, setFleetAutoPinned] = useState(false);
+  // Which groupedAssetList group headers (Routes popup: Route/Taxi/Takeoff/
+  // Climb) the operator has collapsed — keyed by label, empty by default
+  // (every group starts expanded).
+  const [collapsedGroups, setCollapsedGroups] = useState(() => new Set());
+  const toggleGroupCollapsed = (label) => setCollapsedGroups(prev => {
+    const next = new Set(prev);
+    if (next.has(label)) next.delete(label); else next.add(label);
+    return next;
+  });
   const zCounterRef = useRef(0);
   const rulerButtonRef = useRef(null);
   const drawButtonRef = useRef(null);
@@ -354,12 +378,6 @@ export default function SidePanel({
     setHudCfgOpen(false);
   };
 
-  const handleAssetsClick = () => {
-    closeTransientOverlays();
-    setOpenFlyout(null);
-    setAssetsOpen(open => !open);
-  };
-
   const updateCollapsedFlyoutAnchor = (anchorRef) => {
     if (!collapsed || !anchorRef.current || typeof window === "undefined") return;
     const rect = anchorRef.current.getBoundingClientRect();
@@ -388,17 +406,14 @@ export default function SidePanel({
 
   // Opening a popup keeps any PINNED popups around and drops the rest — pin
   // is the escape hatch for "let me compare two of these side by side".
-  // Each category popup originates from the button that opened it, rather
-  // than from the screen center. Pinned popups retain their own position.
-  const openPopup = (id, trigger = null) => {
+  const openPopup = (id) => {
     setHudCfgOpen(false);
     setOpenFlyout(null);
-    const anchorTop = trigger?.getBoundingClientRect?.().top ?? 58;
     zCounterRef.current += 1;
     const z = zCounterRef.current;
     setOpenPopups(prev => {
       if (prev.some(p => p.id === id)) return prev.filter(p => p.id !== id);
-      return [...prev.filter(p => p.pinned), { id, pinned: false, z, topOffset: anchorTop }];
+      return [...prev.filter(p => p.pinned), { id, pinned: false, z }];
     });
   };
   const closePopup = (id) => setOpenPopups(prev => prev.filter(p => p.id !== id));
@@ -506,8 +521,11 @@ export default function SidePanel({
 
   const effectiveLayerVisibility = { ...DEFAULT_LAYER_VISIBILITY, ...layerVisibility };
   const enabledLayerCount = Object.values(effectiveLayerVisibility).filter(Boolean).length;
+  // ROUTES badge/count covers all 4 draw kinds sharing the "route"
+  // drawingStore type (bkz. ROUTES popup case'inin ayni gruplamasi).
+  const allRoutesCount = routes.length + taxiRoutes.length + takeoffRoutes.length + climbRoutes.length;
   const categoryCount = (id) => ({
-    ZONES: zones.length, GCS: stations.length, ROUTES: routes.length, TARGETS: targets.length,
+    ZONES: zones.length, GCS: stations.length, ROUTES: allRoutesCount, TARGETS: targets.length,
     MEASUREMENTS: measurements.length, MARKERS: markers.length,
     MISSIONS: activeMissions.length, LAYERS: enabledLayerCount, LOITER: selCount, ALERTS: alertCount, FLEET: acs.length,
   }[id] ?? null);
@@ -531,7 +549,7 @@ export default function SidePanel({
         <button
           key={c.id}
           className={`category-btn ${openPopups.some(p => p.id === c.id) ? "active" : ""}`}
-          onClick={event => openPopup(c.id, event.currentTarget)}
+          onClick={() => openPopup(c.id)}
           title={c.label}
         >
           <Icon name={c.icon} size={12}/>
@@ -544,14 +562,7 @@ export default function SidePanel({
 
   const toolIconRail = (
     <>
-      <div className="tool-icon-row">        <button
-          className={btnCls("tool-rail-toggle")}
-          onClick={onToggleCollapse}
-          title={collapsed ? "Expand toolbar" : "Collapse toolbar"}
-          aria-label={collapsed ? "Expand toolbar" : "Collapse toolbar"}
-        >
-          <Icon name={collapsed ? "chevron-right" : "chevron-left"} size={13}/><Label>{collapsed ? "Expand" : "Collapse"}</Label>
-        </button>
+      <div className="tool-icon-row">
         <button className={btnCls(selectToolActive ? "active" : "")} data-tool="select" onClick={handleSelectToolClick} title="Select">
           <Icon name="select" size={13}/><Label>Select</Label>
         </button>
@@ -626,7 +637,7 @@ export default function SidePanel({
               className={subBtnCls(takeoffDrawActive)}
               data-tool="takeoff"
               onClick={handleTakeoffSubClick}
-              title={selCount === 0 ? "Draw takeoff run: runway threshold, then liftoff point (select aircraft first to dispatch)" : "Draw Takeoff Run"}
+              title={selCount === 0 ? "Draw takeoff run: liftoff point, then where cruise altitude is reached (select aircraft first to dispatch)" : "Draw Takeoff Run"}
             >
               <Icon name="route" size={12}/><SubLabel>Takeoff</SubLabel>
             </button>
@@ -654,12 +665,57 @@ export default function SidePanel({
       : <div className="flyout-list">{items.map(render)}</div>
   );
 
+  // Same as assetList, but for a popup covering SEVERAL distinct kinds at
+  // once sharing one underlying store type (Routes: plain Route/Taxi/
+  // Takeoff/Climb all persist as drawingStore "route" entries, see
+  // useRouteTool.js's commandType comment) — one clickable, collapsible
+  // header per non-empty group (icon + label + count on the left, a
+  // chevron on the right — bkz. collapsedGroups/toggleGroupCollapsed),
+  // each followed by its own rows unless collapsed. Falls back to emptyMsg
+  // only when EVERY group is empty. Unlike assetList, `items` here are
+  // ALREADY-RENDERED rows (each group needs its own onEdit/onRemove/
+  // onSendToSelection, so the caller renders per group before handing the
+  // JSX in — there's no single shared render function).
+  const groupedAssetList = (groups, emptyMsg) => {
+    const nonEmpty = groups.filter(g => g.items.length > 0);
+    if (nonEmpty.length === 0) return <div className="flyout-empty">{emptyMsg}</div>;
+    return (
+      <div className="flyout-list">
+        {nonEmpty.map(group => {
+          const isCollapsed = collapsedGroups.has(group.label);
+          return (
+            <div key={group.label}>
+              <button
+                type="button"
+                className="flyout-group-title flyout-group-title--collapsible"
+                onClick={() => toggleGroupCollapsed(group.label)}
+                aria-expanded={!isCollapsed}
+                title={isCollapsed ? `Show ${group.label}` : `Hide ${group.label}`}
+              >
+                <span className="flyout-group-title__lead">
+                  {group.icon && (
+                    <span style={group.color ? { color: group.color } : undefined}>
+                      <Icon name={group.icon} size={11}/>
+                    </span>
+                  )}
+                  <span>{group.label} ({group.items.length})</span>
+                </span>
+                <Icon name={isCollapsed ? "chevron-down" : "chevron-up"} size={11}/>
+              </button>
+              {!isCollapsed && group.items}
+            </div>
+          );
+        })}
+      </div>
+    );
+  };
+
   // Live per-layer counts/breakdowns for the Layers row detail popups — only
   // populated for layers whose source data already lives in this component's
   // scope (airports/airspaces/grid load their own data deep inside their map
   // layer components, so they're left as description-only).
   const layerCounts = {
-    zones: zones.length, routes: routes.length, targets: targets.length,
+    zones: zones.length, routes: allRoutesCount, targets: targets.length,
     measurements: measurements.length, markers: markers.length,
     gcs: stations.length, gcsCoverage: stations.length,
     fleetConflicts: fleetValidation.conflicts.length,
@@ -722,51 +778,157 @@ export default function SidePanel({
   // Returns { title, body } for the active popup id.
   const getPopupContent = (id) => {
     switch (id) {
-      case "ZONES":
-        return { title: "Zones", body: assetList(zones, z => (
+      case "ZONES": {
+        // Grouped by zoneKind (bkz. config/zoneKinds.js) the same way the
+        // Routes popup groups by commandType — each kind's own icon/color
+        // already exists there (ZONE_KIND_DEFAULTS), so the group header
+        // matches the kind's map color for free. The per-row " · Staging
+        // Zone" suffix the old flat list needed is gone: the group heading
+        // already says which kind these are.
+        const renderZoneRow = (z) => (
           <AssetRow key={z.id}
             swatch={z.properties.color}
             title={z.properties.name || z.id.replace("zone-", "ZONE-")}
-            meta={`${z.coordinates.length} pts${zoneKindOf(z) === ZONE_KIND.GROUND_START ? " · Staging Zone" : ""}`}
+            meta={`${z.coordinates.length} pts`}
             onClick={() => onEditZone(z.id)}
             onDelete={() => onRemoveZone(z.id)}
             actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(z.coordinates) }]}
           />
-        ), "No zones drawn yet.") };
-      case "GCS":
-        return { title: "Ground Control Stations", body: assetList(stations, g => (
-          <AssetRow key={g.id}
-            title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
-            meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}`}
-            onClick={() => onEditGcs(g.id)}
-            onDelete={() => onRemoveGcs(g.id)}
-            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
-          />
-        ), "No GCS locations placed yet.") };
-      case "ROUTES":
-        return { title: "Routes", body: assetList(routes, r => (
-          (() => {
-            const preflight = routePreflightById[r.id];
-            const warningCount = preflight?.warnings?.length ?? 0;
-            const meta = `${r.coordinates.length} pts${warningCount ? ` · ${warningCount} warning${warningCount > 1 ? "s" : ""}` : ""}`;
-            return (
-          <AssetRow key={r.id}
-            title={r.properties.name || r.id.replace("route-", "ROUTE-")}
-            meta={meta}
-            onClick={() => onEditRoute(r.id)}
-            onDelete={() => onRemoveRoute(r.id)}
-            actions={[
-              { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(r.coordinates) },
-              selCount > 0 && {
-                icon: "plane-send",
-                title: `Send ${selCount} selected UAV${selCount > 1 ? "s" : ""} to this route`,
-                onClick: () => onSendRouteToSelection(r.coordinates),
-              },
-            ].filter(Boolean)}
-          />
-            );
-          })()
-        ), "No routes drawn yet.") };
+        );
+        return { title: "Zones", body: groupedAssetList(
+          Object.values(ZONE_KIND).map(kind => ({
+            label: ZONE_KIND_LABELS[kind],
+            icon: ZONE_KIND_DEFAULTS[kind].icon,
+            color: ZONE_KIND_DEFAULTS[kind].color,
+            items: zones.filter(z => zoneKindOf(z) === kind).map(renderZoneRow),
+          })),
+        "No zones drawn yet.") };
+      }
+      case "GCS": {
+        // Ground ops summary — "GCS should hold the information of takeoffs/
+        // landings... how many aircraft parked at staging vs in the sky".
+        // fleetStatus (engine/fleetReconciliation.js#mergeFleetAircraft)
+        // already distinguishes a live/dispatched aircraft ("CONNECTED",
+        // receiving real telemetry from an active mission — "UNCONFIGURED"
+        // is the same live-telemetry case for an aircraft with no fleet
+        // match) from an idle one ("CONFIGURED"/"AWAITING_TELEMETRY") — no
+        // new position/zone-membership computation needed, this is exactly
+        // "airborne" for this purpose. assignedStartZoneId is the SAME
+        // field the Zones popup's own capacity check already uses.
+        const isAirborne = (a) => a.fleetStatus === "CONNECTED" || a.fleetStatus === "UNCONFIGURED";
+        const airborneCount = acs.filter(isAirborne).length;
+        const startZones = zones.filter(z => zoneKindOf(z) === ZONE_KIND.GROUND_START);
+        const stagingByZone = startZones.map(z => ({
+          id: z.id,
+          name: z.properties?.name || z.id.replace("zone-", "ZONE-"),
+          count: acs.filter(a => !isAirborne(a) && a.assignedStartZoneId === z.id).length,
+          capacity: z.properties?.maxAircraftCapacity ?? null,
+        }));
+        const unassignedParkedCount = acs.filter(a => !isAirborne(a) && !a.assignedStartZoneId && a.fleetStatus !== "DISABLED").length;
+        // Session-local (bkz. useBackendTelemetryEngine.js#groundOpsLogRef'in
+        // yorumu) — sayfa yenilenince sifirlanir, kalici bir gecmis DEGILDIR.
+        const recentLog = [...(groundOpsLogRef?.current ?? [])].reverse().slice(0, 15);
+        const GROUND_OPS_EVENT_LABEL = { TAKEOFF_ISSUED: "Takeoff", LANDED: "Landed" };
+
+        return { title: "Ground Control Stations", body: (
+          <>
+            <div className="flyout-section-header">Ground Ops</div>
+            <div style={{ padding: "0 8px" }}>
+              <div className="report-row">
+                <span className="report-row__label">Airborne</span>
+                <span className="report-row__val">{airborneCount}</span>
+              </div>
+              {stagingByZone.map(z => (
+                <div className="report-row" key={z.id}>
+                  <span className="report-row__label">{z.name}</span>
+                  <span className="report-row__val">{z.count}{z.capacity != null ? ` / ${z.capacity}` : ""}</span>
+                </div>
+              ))}
+              {unassignedParkedCount > 0 && (
+                <div className="report-row">
+                  <span className="report-row__label">Parked (no staging zone)</span>
+                  <span className="report-row__val">{unassignedParkedCount}</span>
+                </div>
+              )}
+            </div>
+            {recentLog.length > 0 && (
+              <>
+                <div className="flyout-section-header">Recent Takeoffs / Landings</div>
+                <div style={{ padding: "0 8px" }}>
+                  {recentLog.map((entry, i) => (
+                    <div className="report-row" key={i}>
+                      <span className="report-row__label">
+                        <time>{new Date(entry.at).toLocaleTimeString("en-GB", { hour12: false })}</time> {GROUND_OPS_EVENT_LABEL[entry.type] ?? entry.type}
+                      </span>
+                      <span className="report-row__val">{entry.aircraftIds.length} UAV{entry.aircraftIds.length > 1 ? "s" : ""}</span>
+                    </div>
+                  ))}
+                </div>
+              </>
+            )}
+            <div className="flyout-section-header">Stations</div>
+            {assetList(stations, g => (
+              <AssetRow key={g.id}
+                title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
+                meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}`}
+                onClick={() => onEditGcs(g.id)}
+                onDelete={() => onRemoveGcs(g.id)}
+                actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
+              />
+            ), "No GCS locations placed yet.")}
+          </>
+        ) };
+      }
+      case "ROUTES": {
+        // Route/Taxi/Takeoff/Climb all persist as drawingStore "route"
+        // entries (bkz. useRouteTool.js'in commandType yorumu) — each drawn
+        // via its own tool instance, so each needs its OWN onEdit/onRemove/
+        // onSendToSelection here, grouped under its own heading rather than
+        // mixed into one undifferentiated list.
+        const renderRouteRow = (r, { onEdit, onRemove, onSendToSelection, idPrefix }) => {
+          const preflight = routePreflightById[r.id];
+          const warningCount = preflight?.warnings?.length ?? 0;
+          const meta = `${r.coordinates.length} pts${warningCount ? ` · ${warningCount} warning${warningCount > 1 ? "s" : ""}` : ""}`;
+          return (
+            <AssetRow key={r.id}
+              title={r.properties.name || r.id.replace("route-", `${idPrefix}-`)}
+              meta={meta}
+              onClick={() => onEdit(r.id)}
+              onDelete={() => onRemove(r.id)}
+              actions={[
+                { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(r.coordinates) },
+                selCount > 0 && {
+                  icon: "plane-send",
+                  title: `Send ${selCount} selected UAV${selCount > 1 ? "s" : ""} to this route`,
+                  onClick: () => onSendToSelection(r.coordinates),
+                },
+              ].filter(Boolean)}
+            />
+          );
+        };
+        // Same colors as the map lines themselves (bkz.
+        // engine/routeDrawStyle.js's COMMAND_TYPE_STYLE) — kept as plain CSS
+        // hex here rather than importing that module, which pulls in Cesium
+        // for no other reason than these 4 strings.
+        return { title: "Routes", body: groupedAssetList([
+          {
+            label: "Route", icon: "route", color: "#00c2ff", items: routes,
+            render: r => renderRouteRow(r, { onEdit: onEditRoute, onRemove: onRemoveRoute, onSendToSelection: onSendRouteToSelection, idPrefix: "ROUTE" }),
+          },
+          {
+            label: "Taxi", icon: "route", color: "#f5a623", items: taxiRoutes,
+            render: r => renderRouteRow(r, { onEdit: onEditTaxi, onRemove: onRemoveTaxi, onSendToSelection: onSendTaxiToSelection, idPrefix: "TAXI" }),
+          },
+          {
+            label: "Takeoff", icon: "route", color: "#8bc34a", items: takeoffRoutes,
+            render: r => renderRouteRow(r, { onEdit: onEditTakeoff, onRemove: onRemoveTakeoff, onSendToSelection: onSendTakeoffToSelection, idPrefix: "TAKEOFF" }),
+          },
+          {
+            label: "Climb", icon: "route", color: "#b388ff", items: climbRoutes,
+            render: r => renderRouteRow(r, { onEdit: onEditClimb, onRemove: onRemoveClimb, onSendToSelection: onSendClimbToSelection, idPrefix: "CLIMB" }),
+          },
+        ].map(g => ({ ...g, items: g.items.map(g.render) })), "No routes drawn yet.") };
+      }
       case "LAYERS":
         return { title: "Layers", width: LAYERS_POPUP_WIDTH, body: (
           <LayerManager
@@ -813,8 +975,14 @@ export default function SidePanel({
             />
           );
         }, "No targets marked yet.") };
-      case "MEASUREMENTS":
-        return { title: "Measurements", body: assetList(measurements, m => (
+      case "MEASUREMENTS": {
+        // Grouped by properties.kind (LINEAR/AREA/CIRCLE — bkz. MEASURE_MODES
+        // above) the same way the Routes popup groups by commandType. Unlike
+        // Route/Taxi/Takeoff/Climb, MeasureLayer.jsx doesn't color-differentiate
+        // by kind on the map (one MEASURE_COLOR for all three), so every group
+        // here shares that same color — kept as plain CSS hex rather than
+        // importing MeasureLayer.jsx's Cesium.Color version.
+        const renderMeasurementRow = (m) => (
           <AssetRow key={m.id}
             title={m.id.replace("measurement-", "MEASURE-")}
             meta={measurementLabel(m, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules)}
@@ -822,7 +990,19 @@ export default function SidePanel({
             onDelete={() => onRemoveMeasurement(m.id)}
             actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(m.coordinates) }]}
           />
-        ), "No measurements yet.") };
+        );
+        const knownKinds = new Set(MEASURE_MODES.map(mm => mm.id));
+        return { title: "Measurements", body: groupedAssetList([
+          ...MEASURE_MODES.map(mm => ({
+            label: mm.label, icon: mm.icon, color: "#ff9d00",
+            items: measurements.filter(m => m.properties?.kind === mm.id).map(renderMeasurementRow),
+          })),
+          {
+            label: "Other", icon: "ruler", color: "#ff9d00",
+            items: measurements.filter(m => !knownKinds.has(m.properties?.kind)).map(renderMeasurementRow),
+          },
+        ], "No measurements yet.") };
+      }
       case "MARKERS":
         return { title: "Markers", body: assetList(markers, mk => (
           <AssetRow key={mk.id}
@@ -851,6 +1031,13 @@ export default function SidePanel({
         ), "No active missions.") };
       case "ALERTS":
         return { title: "Alerts", body: <AlertStrip logRef={alertLogRef} full max={50} filter={hudConfig.alertFilter}/> };
+      case "HISTORY":
+        // Unreachable while the SYSTEM_CATEGORIES entry above stays removed —
+        // kept intact (not deleted) so the feature can be restored by
+        // un-commenting that one array entry, with no other change needed.
+        // Callers destructure {title, body, width} directly (no null-check),
+        // so this returns an empty object rather than null/undefined.
+        return {};
       case "ACTIONS":
         return { title: "Actions", body: (
           <div className="flyout-list" style={{ padding: 4 }}>
@@ -912,6 +1099,7 @@ export default function SidePanel({
               zones={zones}
               fleetStore={fleetStore}
               validation={fleetValidation}
+              history={fleetHistory}
               onSaveFleet={onSaveFleet}
               onLoadFleet={onLoadFleet}
               onImportAircraftJSON={onImportAircraftJSON}
@@ -1030,7 +1218,7 @@ export default function SidePanel({
     : null;
 
   return (
-    <aside className={`side-panel side-panel--rail ${collapsed ? "side-panel--collapsed" : ""}`}>
+    <aside className={`side-panel ${collapsed ? "side-panel--collapsed" : ""}`}>
       <div className="side-panel__header">
         {!collapsed && (
           <div>
@@ -1050,26 +1238,13 @@ export default function SidePanel({
           {toolIconRail}
         </div>
 
-        <div className={`sidebar-section sidebar-section--assets ${assetsOpen ? "is-open" : ""}`}>
-          <button
-            className={`category-btn asset-toggle ${assetsOpen ? "active" : ""}`}
-            onClick={handleAssetsClick}
-            title="Assets"
-            aria-expanded={assetsOpen}
-            aria-controls="asset-categories"
-          >
-            <Icon name="blackbox" size={13}/>
-            <span className="category-btn__label">Assets</span>
-            <Icon name={assetsOpen ? "chevron-up" : "chevron-down"} size={11} className="asset-toggle__chevron"/>
-          </button>
-          {assetsOpen && (
-            <div id="asset-categories" className="asset-children">
-              {categoryRow(ASSET_CATEGORIES)}
-            </div>
-          )}
+        <div className="sidebar-section">
+          {!collapsed && <div className="sidebar-section__title">Assets</div>}
+          {categoryRow(ASSET_CATEGORIES)}
         </div>
 
-        <div className="sidebar-section sidebar-section--system">
+        <div className="sidebar-section">
+          {!collapsed && <div className="sidebar-section__title">System</div>}
           {categoryRow(SYSTEM_CATEGORIES)}
         </div>
       </div>
@@ -1090,7 +1265,6 @@ export default function SidePanel({
         return (
           <SidebarPopup
             key={p.id}
-            topOffset={p.topOffset}
             sidebarWidth={hudCfgOpen ? HUD_CFG_WIDTH : collapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
             stackIndex={i}
             title={title}
@@ -2136,7 +2310,7 @@ function FleetHubSection({
   onToggleGcsDraw, onOpenSwarmCreate, onInspectSwarm, onSelectAircraft, onGoToLocation, selCount,
   onToggleStartZoneDraw = () => {}, onEditZone = () => {},
   validation = { conflicts: [], conflictsBySubjectId: {}, severityBySubjectId: {}, counts: {} },
-  onSaveFleet = () => {}, onLoadFleet = () => {},
+  history = [], onSaveFleet = () => {}, onLoadFleet = () => {},
   onImportAircraftJSON = () => {}, onDownloadAircraftTemplate = () => {},
   selectedIds = new Set(), onToggleAircraftSelection = () => {},
   onBulkUpdateFleet = () => {}, onBulkDeleteFleet = () => {}, onAllocateAircraftSystemIds = () => {},
@@ -2243,6 +2417,7 @@ function FleetHubSection({
             ["START_ZONES", `Staging Zones ${filteredStartZones.length}`],
             ["SAFETY", "Safety"],
             ["CONFLICTS", `Conflicts ${conflictCount}`],
+            ["HISTORY", "History"],
           ].map(([id, label]) => (
             <button key={id} type="button" role="tab" aria-selected={activeTab === id} className={activeTab === id ? "active" : ""} onClick={() => setActiveTab(id)}>{label}</button>
           ))}
@@ -2434,6 +2609,18 @@ function FleetHubSection({
                 onClick={() => conflict.coordinates && onGoToLocation(conflict.coordinates)}>
                 <Icon name="warning" size={11}/><span>{conflict.message}</span>
               </button>
+            ))}
+          </div>
+        </>
+      )}
+      {showPage("HISTORY") && (
+        <>
+          <div className="sidebar-popup__divider"/>
+          <div className="flyout-section-header"><span>Recent Activity</span></div>
+          <div className="fleet-history-list">
+            {history.length === 0 && <div className="flyout-empty">No activity recorded yet.</div>}
+            {[...history].reverse().slice(0, 8).map(event => (
+              <div key={event.id}><time>{new Date(event.timestamp).toLocaleTimeString("en-GB", { hour12: false })}</time><span>{event.action} {event.entityId}</span></div>
             ))}
           </div>
         </>

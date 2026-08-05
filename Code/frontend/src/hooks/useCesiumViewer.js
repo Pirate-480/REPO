@@ -19,7 +19,6 @@ import {
   prewarmImageryTilesForCamera,
 } from "../engine/imageryPrefetch.js";
 import { clearTerrainSampler } from "../engine/terrainSampling.js";
-import { setInitialColumbusView } from "../engine/columbusCamera.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
 import { MAP_CONFIG } from "../config/index.js";
@@ -27,6 +26,7 @@ import {
   COLUMBUS_SCENE_MODE, columbusMapProjection,
   applyColumbusTranslateController, logColumbusDiagnostics,
 } from "../engine/cesiumViewerOptions.js";
+import { initialColumbusView } from "../engine/cesiumCamera.js";
 
 export const GLOBE_TILE_CACHE_SIZE = FRONTEND_MEMORY_LIMITS.globeTileCache;
 
@@ -74,7 +74,9 @@ export function useCesiumViewer(
       // docs/COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md. sceneMode/mapProjection
       // are a fixed construction-time contract, not a runtime-selectable
       // option; there is no scene picker, morph action, or SCENE3D branch
-      // anywhere in this application.
+      // anywhere in this application. mapProjection is shared with the
+      // replay viewer (components/MissionHistoryPanel.jsx) via
+      // engine/cesiumViewerOptions.js so the two can never diverge.
       sceneMode: COLUMBUS_SCENE_MODE,
       mapProjection: columbusMapProjection(),
       requestRenderMode: false, // uçaklar sürekli hareket ediyor, sahne asla idle değil
@@ -84,16 +86,20 @@ export function useCesiumViewer(
     });
 
     v.scene.globe.baseColor = Cesium.Color.fromCssColorString("#080b10");
-    // A decoded 256px imagery tile plus mipmaps is roughly 300-400KB. Keep
-    // the globe near 240-320MB instead of the former 6000-tile, 2GB+ target
-    // that could force WebGL context loss on a 4GB adapter. The validated
-    // config helper (config/memoryLimits.js) prevents a build override from
-    // restoring that former multi-GB envelope.
+    // At the measured 300-400KB decoded/GPU footprint per tile, the default
+    // 800-tile capacity targets roughly 240-320MB. The validated config helper
+    // prevents a build override from restoring the former multi-GB envelope.
     v.scene.globe.tileCacheSize = GLOBE_TILE_CACHE_SIZE;
     v.scene.globe.preloadAncestors = true;
     v.scene.globe.preloadSiblings = true;
     v.scene.skyAtmosphere.show = false;
     v.scene.fog.enabled = false;
+    // Gerçek DEM yüksekliği çoğu yerde göreceli olarak küçük (onlarca/yüzlerce
+    // metre) — kamera birkaç km yükseklikteyken bu fark hemen hemen fark
+    // edilmez. Dikey abartma (verticalExaggeration), arazi geometrisini olduğu
+    // gibi tutup sadece GÖRSEL yüksekliği ölçeklendirir, böylece yatay/alçak
+    // açıyla bakıldığında dağlar ufukta belirgin şekilde yükselir.
+    v.scene.verticalExaggeration = 1;
     // Keep the operational 2.5D map uniformly readable across time zones.
     // Terrain geometry remains active; only the simulated day/night shading
     // is disabled so half the globe never becomes operationally unreadable.
@@ -130,29 +136,39 @@ export function useCesiumViewer(
     // sıfırlamak her tekerlek olayının kendi zoom adımını ANINDA ve TAM
     // uygulamasını sağlar, çakışan animasyon kalmaz.
     ctrl.inertiaZoom = 0;
-    // Sets minimumZoomDistance/maximumZoomDistance from CAMERA_CONFIG, keeps
-    // the camera from entering real terrain, and hides geometry occluded by
-    // it — see engine/cesiumProviders.js#applyTerrainAwareCameraSettings.
+
+    // Kamera zeminin/arazinin altına giremesin, zoom odak noktası gerçek
+    // arazi yüzeyine sabitlensin — bkz. engine/cesiumProviders.js. Düz
+    // zeminde (EllipsoidTerrainProvider) varsayılan zoom her zaman irtifa=0
+    // hedefliyordu; gerçek arazi yüklendiğinde Cesium'un kendi zoom mantığı
+    // otomatik olarak arazi yüksekliğine göre hesaplar, burada sadece
+    // "zeminin altına/içine giremesin" garantisi eklenir.
     applyTerrainAwareCameraSettings(v);
 
     // Çizim araçlarının kendi çift-tık-ile-bitir mantığıyla çakışmasın diye
     // Cesium'un varsayılan "çift tıkla → entity'ye zoom" davranışı kapatılır.
     v.screenSpaceEventHandler.removeInputAction(Cesium.ScreenSpaceEventType.LEFT_DOUBLE_CLICK);
 
-    // TODO(merge): proto-1.0.0 framed the initial view with
-    // camera.lookAt(...)+lookAtTransform(IDENTITY) (engine/cesiumCamera.js#
-    // initialColumbusView), reasoning that lookAt derives the eye position
-    // FROM the target so it stays framed even at a steep pitch. HEAD's later
-    // "finalize Columbus 2.5D operations" commit (5498d9db) deliberately
-    // replaced every remaining lookAt/HeadingPitchRange camera path
-    // (a globe-orbit primitive) with rectangle-based Columbus camera
-    // operations (engine/columbusCamera.js#setInitialColumbusView) as part of
-    // removing the last 3D-only camera math. Keeping HEAD's rectangle-based
-    // call as the architecturally current choice; if the framing regresses
-    // for a steep initial pitch, initialColumbusView above is still exported
-    // and tested (engine/cesiumCamera.test.js) as a fallback reference.
+    // camera.setView({destination, orientation}) places the EYE at that exact
+    // lng/lat/height and THEN tilts — with a -45° pitch that puts the ground
+    // point directly below the eye (where ATATURK_COORDS/the aircraft are)
+    // far outside the frustum's vertical FOV, off the bottom of the screen.
+    // lookAt is the correct primitive for "keep this point centered while
+    // orbiting at a given heading/pitch/range" — it derives the eye position
+    // FROM the target instead, so ATATURK_COORDS stays framed in view. See
+    // engine/cesiumCamera.js#initialColumbusView for the shared
+    // lookAt+lookAtTransform(IDENTITY) pattern (KRİTİK: lookAt alone leaves
+    // the camera permanently in a target-relative transform — every
+    // world-frame consumer downstream, from Cesium's own wheel-zoom to any
+    // manual camera.position math, assumes IDENTITY).
     const initialView = GEODESY_CONFIG.initialView;
-    setInitialColumbusView(v, initialView);
+    initialColumbusView(v, {
+      latitude: initialView.latitude,
+      longitude: initialView.longitude,
+      rangeMeters: initialView.rangeMeters,
+      pitch: Cesium.Math.toRadians(-70),
+    });
+
     setViewer(v);
 
     return () => {

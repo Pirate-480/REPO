@@ -8,29 +8,22 @@
 // yönetimi kendi modüllerinde (engine/, AircraftLayer, MapLasso) yaşıyor.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import "cesium/Build/Cesium/Widgets/widgets.css";
-import { focusColumbusPoint, fitColumbusGeometry } from "../engine/columbusCamera.js";
 import Icon from "./icons/Icon.jsx";
 
+import { useTelemetrySocket } from "../hooks/useTelemetrySocket.js";
 import { useBackendTelemetryEngine } from "../hooks/useBackendTelemetryEngine.js";
 import { useFleetAwareEngine, parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { useSelection } from "../hooks/useSelection.js";
-import { fetchGroundAircraft, fetchGroundInfrastructure, fetchSimulationState, resetSimulation, prefetchPoint, stageGroundAircraft, updateGroundStagingZone } from "@proxy/backendMissionClient.js";
+import { createTimelineTask, prefetchPoint } from "@proxy/backendMissionClient.js";
 import { useThrottledSnapshot } from "../hooks/useThrottledSnapshot.js";
 import { useDrawingStore } from "../hooks/useDrawingStore.js";
 import { useFleetStore } from "../hooks/useFleetStore.js";
-import { useBackendSwarmRegistry } from "../hooks/useBackendSwarmRegistry.js";
 import { useMapInteractions } from "../hooks/useMapInteractions.js";
 import { useCesiumViewer } from "../hooks/useCesiumViewer.js";
-import { useCesiumFramePerformance } from "../hooks/useCesiumFramePerformance.js";
-import { useRuntimeMemoryDiagnostics } from "../hooks/useRuntimeMemoryDiagnostics.js";
 import { useInteractionMode } from "../hooks/useInteractionMode.js";
 import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
 import { useRouteTool } from "../hooks/useRouteTool.js";
-import { useGroundPhaseTool } from "../hooks/useGroundPhaseTool.js";
-import { useTaxiNodePickTool } from "../hooks/useTaxiNodePickTool.js";
-import { useRunwayPickTool } from "../hooks/useRunwayPickTool.js";
-import { useMapPointPickTool } from "../hooks/useMapPointPickTool.js";
 import { useTargetTool } from "../hooks/useTargetTool.js";
 import { useGcsTool } from "../hooks/useGcsTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
@@ -41,10 +34,7 @@ import { usePinpointCapture } from "../hooks/usePinpointCapture.js";
 import { useDraftEditSession } from "../hooks/useDraftEditSession.js";
 import { useStableFilteredList } from "../hooks/useStableFilteredList.js";
 import { useVerticalDatum } from "../hooks/useVerticalDatum.js";
-// useMissionTimeline.js was intentionally removed with the Mission
-// History/Replay feature (see components/MissionHistoryPanel.jsx's deletion);
-// the "full timeline" view below is now backend-authoritative command state,
-// not client-side retained history.
+import { useMissionTimeline } from "../hooks/useMissionTimeline.js";
 import { useOperationalSync } from "../hooks/useOperationalSync.js";
 import { collectSnapCandidates } from "../engine/snapGeometry.js";
 import { drawingAreaAnchor, drawingAreaIsValid, drawingVisiblePath } from "../engine/drawingGeometry.js";
@@ -55,10 +45,16 @@ import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../confi
 import {
   DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M,
   DEFAULT_CHECKPOINT_MODE,
+  missionConstraintsFromRecord,
+  missionConstraintsRecord,
 } from "../config/missionConstraints.js";
 import { UI_CONFIG } from "../config/index.js";
+import {
+  focusCameraOnPoint as cesiumFocusCameraOnPoint,
+  focusCameraOnGeometry as cesiumFocusCameraOnGeometry,
+} from "../engine/cesiumCamera.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
-import { summarizeSwarm } from "../engine/swarmGroups.js";
+import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { validateFleetConfiguration } from "../engine/fleetValidation.js";
 import { planStartZonePlacement } from "../engine/startZonePlacement.js";
@@ -78,17 +74,16 @@ import SidebarCollapseButton from "./SidebarCollapseButton.jsx";
 import SwarmRosterPanel from "./SwarmRosterPanel.jsx";
 import SwarmDetailsPanel from "./SwarmDetailsPanel.jsx";
 import UnitDetailsPanel from "./UnitDetailsPanel.jsx";
+import CameraFeed     from "./CameraFeed.jsx";
 import BlackboxReport from "./BlackboxReport.jsx";
 import AircraftLayer  from "./AircraftLayer.jsx";
 import MapLasso       from "./MapLasso.jsx";
 import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
+import { COMMAND_TYPE_STYLE } from "../engine/routeDrawStyle.js";
 import MissionRouteLayer from "./MissionRouteLayer.jsx";
-import GroundOperationRouteLayer from "./GroundOperationRouteLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
-import GroundInfrastructureLayer from "./GroundInfrastructureLayer.jsx";
-import GroundNodePickLayer from "./GroundNodePickLayer.jsx";
 import FleetConflictLayer from "./FleetConflictLayer.jsx";
 import GcsDetailsPanel from "./GcsDetailsPanel.jsx";
 import AircraftConfigPanel from "./AircraftConfigPanel.jsx";
@@ -104,17 +99,15 @@ import MapCommandPanel from "./MapCommandPanel.jsx";
 import SwarmSummary   from "./SwarmSummary.jsx";
 import MapOrientationHud from "./MapOrientationHud.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
+import MissionTimelineView from "./MissionTimelineView.jsx";
 import TargetGoToButton from "./TargetGoToButton.jsx";
 import GoToPointButton from "./GoToPointButton.jsx";
 import DivePredictionLayer from "./DivePredictionLayer.jsx";
 import DiveTrajectoryLayer from "./DiveTrajectoryLayer.jsx";
 import ImmediateDiveConfirmModal from "./ImmediateDiveConfirmModal.jsx";
 import JoinSwarmModal from "./JoinSwarmModal.jsx";
-import GroundPhaseDrawLayer from "./GroundPhaseDrawLayer.jsx";
 import ClimbAltitudeModal from "./ClimbAltitudeModal.jsx";
-import RouteConfirmModal from "./RouteConfirmModal.jsx";
-import TaxiRoutePickConfirmModal from "./TaxiRoutePickConfirmModal.jsx";
-import RunwayPickConfirmModal from "./RunwayPickConfirmModal.jsx";
+import TakeoffBehaviorModal from "./TakeoffBehaviorModal.jsx";
 import SwarmHoldLayer from "./SwarmHoldLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import FleetTrailLayer from "./FleetTrailLayer.jsx";
@@ -132,24 +125,15 @@ const isMarker = (d) => d.type === "marker";
 // prop change for consumers memoized against snapCandidates' identity.
 const EMPTY_SNAP_CANDIDATES = [];
 
-// Projects the operational-sync channel's "runtime.aircraft" domain (see
-// services/operationalSyncClient.js) into the SAME plain live-aircraft shape
-// hooks/useBackendTelemetryEngine.js's own acRef entries have (id,
-// currentCoords, trail, altitude, heading, speed, moving...), deliberately
-// WITHOUT any Fleet-configured overlay (name/tailNumber/swarmId/
-// assignedGcsId/selected) — that overlay is engine/fleetReconciliation.js's
-// job (applyFleetOverlay/tagUnconfigured), applied uniformly to every live
-// aircraft regardless of which live source it came from. This output feeds
-// useFleetAwareEngine as an ADDITIONAL live-aircraft input (merged with this
-// client's own `rawEngine.acRef.current`, own entries winning on id
-// collision) rather than driving a separate, competing `acs` — see that
-// hook's own header comment for why a separate pipeline used to silently
-// clobber freshly-imported/configured Fleet aircraft.
-function projectSynchronizedAircraft(sharedAircraft, sharedTrails) {
+function projectSynchronizedAircraft(sharedAircraft, sharedTrails, fleetEntities, selectedIds) {
+  const configuredById = new Map((fleetEntities ?? []).map(entity => [String(entity.id), entity]));
   return (sharedAircraft ?? []).map(aircraft => {
+    const configured = configuredById.get(String(aircraft.id));
     const altitudeFt = Number(aircraft.altitudeMslM) * 3.28084;
     return {
       id: aircraft.id,
+      name: configured?.properties?.name ?? configured?.properties?.callsign ?? `UAV-${aircraft.id}`,
+      tailNumber: configured?.properties?.tailNumber ?? null,
       currentCoords: aircraft.currentCoords,
       trail: (sharedTrails?.[String(aircraft.id)] ?? []).map(
         ([lat, lon, altitudeMslM]) => [lat, lon, Number(altitudeMslM) * 3.28084],
@@ -160,7 +144,11 @@ function projectSynchronizedAircraft(sharedAircraft, sharedTrails) {
       speed: Number(aircraft.speedMps) * 3.6,
       moving: Number(aircraft.speedMps) > 0.1,
       rtb: false,
+      selected: selectedIds.has(aircraft.id) || selectedIds.has(String(aircraft.id)),
+      swarmId: configured?.properties?.swarmId ?? null,
+      assignedGcsId: configured?.properties?.assignedGcsId ?? null,
       missionId: aircraft.missionId,
+      synchronizedProjection: true,
     };
   });
 }
@@ -234,6 +222,8 @@ function toggleInspectionPin(popups, subjectId) {
 // satisfying React's Rules of Hooks regardless of which implementation it
 // resolves to. See hooks/useBackendTelemetryEngine.js's header comment for
 // what backend mode does/doesn't support relative to the mock engine.
+const BACKEND_ENGINE_ACTIVE = import.meta.env.VITE_TELEMETRY_ENGINE === "backend";
+const useActiveTelemetryEngine = BACKEND_ENGINE_ACTIVE ? useBackendTelemetryEngine : useTelemetrySocket;
 
 export default function MapWindow() {
   const drawingStore = useDrawingStore();
@@ -254,34 +244,18 @@ export default function MapWindow() {
     () => [...fleetStore.history, ...drawingStore.history].sort((a, b) => a.timestamp - b.timestamp),
     [fleetStore.history, drawingStore.history],
   );
-  // TODO(merge): proto's own file toggled between useBackendTelemetryEngine
-  // and useTelemetrySocket via an env var (BACKEND_ENGINE_ACTIVE); the mock
-  // engine (hooks/useTelemetrySocket.js) was deleted along with Mission
-  // History/Replay (see components/MissionHistoryPanel.jsx), so this always
-  // uses the backend engine now — there is no other engine left to toggle to.
-  const rawEngine = useBackendTelemetryEngine(
+  const rawEngine = useActiveTelemetryEngine(
     true,
     fleetStore,
     drawingStore.drawingsRef,
     missionConstraints,
   );
-  // The operational-sync channel's own live-aircraft domain (see
-  // projectSynchronizedAircraft's header comment) — computed here, BEFORE
-  // useFleetAwareEngine, so it can be fed into that hook's own reconciliation
-  // as an additional live-aircraft input instead of driving a separate
-  // `acs` pipeline that could race with/overwrite it.
-  const synchronizedAircraft = useMemo(
-    () => projectSynchronizedAircraft(operationalSync.state?.aircraft, operationalSync.state?.trails),
-    [operationalSync.state?.aircraft, operationalSync.state?.trails],
-  );
   // Wraps the raw telemetry engine with the Fleet-configured-aircraft merge
   // (see hooks/useFleetAwareEngine.js) and real local swarm operations —
   // every existing consumer below keeps reading `engine.acRef`/`engine.subscribe`
   // exactly as before; only the aircraft array's CONTENTS change (configured
-  // aircraft appear alongside live telemetry — this client's own AND the
-  // operational-sync channel's — reconciled by system id).
-  const engine = useFleetAwareEngine(rawEngine, fleetStore, synchronizedAircraft);
-  const backendSwarmRegistry = useBackendSwarmRegistry(fleetStore);
+  // aircraft appear alongside live telemetry, reconciled by system id).
+  const engine = useFleetAwareEngine(rawEngine, fleetStore);
   const selection = useSelection(engine.acRef);
 
   // UI-intent prefetch: warms the backend's tile/terrain cache around a
@@ -289,7 +263,9 @@ export default function MapWindow() {
   // fire-and-forget, purely a latency win for the /plan call that may follow
   // (see kinematik/uav_adapter.py#prefetch_point's own header comment).
   // Backend-only; the mock engine has no planner to warm.
-  useEffect(() => {    const firstId = [...selection.selectedIds][0];
+  useEffect(() => {
+    if (!BACKEND_ENGINE_ACTIVE) return;
+    const firstId = [...selection.selectedIds][0];
     if (firstId == null) return;
     const live = engine.acRef.current.find(ac => String(ac.id) === String(firstId));
     const position = live?.currentCoords
@@ -301,6 +277,21 @@ export default function MapWindow() {
   }, [selection.selectedIds, engine, fleetStore]);
 
   const localSnapshot = useThrottledSnapshot(engine, selection, 200);
+  const hasLocalTelemetry = localSnapshot.acs.some(aircraft => !aircraft.synchronizedProjection);
+  const synchronizedAircraft = useMemo(
+    () => projectSynchronizedAircraft(
+      operationalSync.state?.aircraft,
+      operationalSync.state?.trails,
+      fleetStore.entities,
+      selection.selectedIds,
+    ),
+    [
+      operationalSync.state?.aircraft,
+      operationalSync.state?.trails,
+      fleetStore.entities,
+      selection.selectedIds,
+    ],
+  );
   const synchronizedMissions = useMemo(
     () => projectSynchronizedMissions(
       operationalSync.state?.missions,
@@ -312,14 +303,20 @@ export default function MapWindow() {
     () => projectSynchronizedMissionRoutes(operationalSync.state?.missions),
     [operationalSync.state?.missions],
   );
-  // `acs` always derives from the one reconciled engine pipeline (fleetStore
-  // configured aircraft + this client's own live telemetry + the
-  // operational-sync channel's live aircraft, all merged by
-  // useFleetAwareEngine/mergeFleetAircraft) — never a separate projection
-  // that could race with/overwrite it. See useFleetAwareEngine.js's header
-  // comment for the bug this replaced.
-  const acs = localSnapshot.acs;
+  const acs = hasLocalTelemetry ? localSnapshot.acs : synchronizedAircraft;
   const missions = localSnapshot.missions.length > 0 ? localSnapshot.missions : synchronizedMissions;
+
+  useEffect(() => {
+    if (hasLocalTelemetry) return;
+    engine.acRef.current = synchronizedAircraft;
+  }, [engine, hasLocalTelemetry, synchronizedAircraft]);
+  const timeline = useMissionTimeline({
+    aircraft: acs,
+    missions,
+    alertLogRef: engine.alertLogRef,
+    operationalEventsRef: engine.operationalEventsRef,
+    source: "MAVLINK",
+  });
   // See useStableFilteredList.js — stable across unrelated store mutations
   // (a different drawing type/record changing, including every ~30Hz commit
   // from a route/zone/measurement being drag-edited elsewhere), not just
@@ -327,8 +324,6 @@ export default function MapWindow() {
   const markers = useStableFilteredList(drawingStore.drawings, isMarker);
 
   const [targetCoord, setTargetCoord] = useState(null);
-  const [groundSites, setGroundSites] = useState([]);
-  const [groundOperationStatus, setGroundOperationStatus] = useState({ aircraft: [], runways: [], staging_zones: [], history: [] });
   const [clock,       setClock]       = useState(new Date());
   // "NONE" — hiçbir formasyon butonu seçili değilken getFormationOffsets
   // sessizce ızgara dağılımına düşer (bkz. TelemetryData.js'in default case'i).
@@ -375,9 +370,12 @@ export default function MapWindow() {
   // display-only side-channel. buildSwarmGroups/SwarmRosterPanel/SwarmSummary
   // keep the exact same {swarmId: name} shape, only the source changed.
   const swarmNames = useMemo(() => Object.fromEntries(
-    backendSwarmRegistry.swarms.map(record => [record.swarm_id, record.name]),
-  ), [backendSwarmRegistry.swarms]);
-  const [sidebarCollapsed, setSidebarCollapsed] = useState(true);
+    fleetStore.entities
+      .filter(e => e.type === "swarm")
+      .map(e => [parseFleetNumericId(e.id), e.properties?.name])
+      .filter(([, name]) => name),
+  ), [fleetStore.entities]);
+  const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [rightSidebarCollapsed, setRightSidebarCollapsed] = useState(false);
   // HUD CFG (SidePanel footer) — display density/accent theme + optional-
   // panel visibility + alert severity filter. Density/accent apply as
@@ -385,10 +383,15 @@ export default function MapWindow() {
   // directly where they're consumed below.
   const [hudConfig, setHudConfig] = useState(loadHudConfig);
   useEffect(() => saveHudConfig(hudConfig), [hudConfig]);
-  // MAP | CAMERA toggle and the camera-feed panel were removed along with
-  // components/CameraFeed.jsx (see its deletion in commit 5498d9db
-  // "finalize Columbus 2.5D operations").
+  // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
+  const [mainView, setMainView] = useState("MAP");
+  // Lifted out of CameraFeed.jsx so the right sidebar's "UAV Camera" footer
+  // button (side-panel-right, mirrors SidePanel.jsx's HUD CFG button) can
+  // open/close it — default true matches CameraFeed's own previous internal
+  // default (shown automatically once any aircraft has a position).
+  const [cameraFeedVisible, setCameraFeedVisible] = useState(true);
   const [expanderOpen, setExpanderOpen] = useState(false);
+  const [missionTimelineOpen, setMissionTimelineOpen] = useState(false);
   // "Takip Et" (auto-follow) — açıkken kamera bu id'deki uçağı her karede
   // DEĞİL, throttle'lı olarak (bkz. aşağıdaki engine.subscribe efekti) yeniden
   // ortalar; null ise takip kapalı. UnitDetailsPanel'deki "Ortala" butonunun
@@ -421,73 +424,7 @@ export default function MapWindow() {
   const { interactionMode, setInteractionMode, measureMode, setMeasureMode, toggle } = useInteractionMode();
 
   const mapNotice = useNotice();
-  const appliedPurgeGenerationRef = useRef(0);
-  useEffect(() => {
-    let disposed = false;
-    fetchGroundInfrastructure()
-      .then(result => { if (!disposed) setGroundSites(result.sites ?? []); })
-      .catch(() => { if (!disposed) setGroundSites([]); });
-    return () => { disposed = true; };
-  }, []);
-  useEffect(() => {
-    let disposed = false;
-    let timer = null;
-    const refresh = async () => {
-      try {
-        const result = await fetchGroundAircraft();
-        if (!disposed) {
-          engine.syncGroundAircraftStates(result.aircraft ?? []);
-          setGroundOperationStatus({
-            aircraft: result.aircraft ?? [],
-            runways: result.runways ?? [],
-            staging_zones: result.staging_zones ?? [],
-            history: result.history ?? [],
-          });
-        }
-      } catch {
-        // Keep the last valid ground frame during a short backend interruption.
-      }
-      if (!disposed) timer = window.setTimeout(refresh, 250);
-    };
-    refresh();
-    return () => { disposed = true; if (timer) window.clearTimeout(timer); };
-  }, [engine.syncGroundAircraftStates]);
 
-  useEffect(() => {
-    let disposed = false;
-    let timer = null;
-    const refresh = async () => {
-      try {
-        const state = await fetchSimulationState();
-        if (!disposed) {
-          if (Number(state.purge_generation) > appliedPurgeGenerationRef.current) {
-            appliedPurgeGenerationRef.current = Number(state.purge_generation);
-            fleetStore.clear(); drawingStore.clear(); selection.clearSelection();
-            window.localStorage.removeItem("uav-gcs.timeline-height");
-          }
-          engine.syncSimulationState?.(state);
-        }
-      } catch { /* Preserve the last authoritative twin frame while reconnecting. */ }
-      if (!disposed) timer = window.setTimeout(refresh, 350);
-    };
-    refresh();
-    return () => { disposed = true; if (timer) window.clearTimeout(timer); };
-  }, [engine.syncSimulationState, fleetStore, drawingStore, selection]);
-
-  const handleResetSimulation = async () => {
-    if (!window.confirm("Reset Simulation will remove all simulated UAVs, swarms, routes, commands and local fleet data. Static airport/runway infrastructure is kept. Continue?")) return;
-    try {
-      await resetSimulation();
-      fleetStore.clear();
-      drawingStore.clear();
-      selection.clearSelection();
-      window.localStorage.removeItem("uav-gcs.timeline-height");
-      mapNotice.show("Simulation reset complete. Static airport infrastructure retained.");
-      window.setTimeout(() => window.location.reload(), 250);
-    } catch (error) {
-      mapNotice.show(`Simulation reset failed: ${error.message}`);
-    }
-  };
   const zoneTool    = useZoneTool({
     drawingStore, interactionMode, toggle, setInteractionMode, notify: mapNotice.show,
     geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
@@ -501,74 +438,104 @@ export default function MapWindow() {
     geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
     missionConstraints,
   });
-  // Taxi/Takeoff/Climb — one-shot draw+dispatch commands (bkz.
-  // useGroundPhaseTool.js/GroundPhaseDrawLayer.jsx'in dosya basi yorumu).
-  // Climb tek basina dispatch etmez — onPathReady, cizilen path'i
-  // climbPendingPoints'e koyup ClimbAltitudeModal'i acar; asil sendClimb
-  // cagrisi o modalin onaylanmasinda olur (bkz. handleConfirmClimb).
+  // Taxi/Takeoff/Climb — draw+dispatch commands reusing useRouteTool.js
+  // (bkz. o dosyanin commandType yorumu) instead of a separate, non-
+  // persisted mechanism. Climb/Takeoff tek basina dispatch etmez — onPathReady, cizilen path'i
+  // climbPendingPoints/takeoffPendingPoints'e koyup ilgili modali acar; asil
+  // sendClimb/sendTakeoff cagrisi o modalin onaylanmasinda olur (bkz.
+  // handleConfirmClimb/handleConfirmTakeoff).
   const [climbPendingPoints, setClimbPendingPoints] = useState(null);
-  const taxiTool = useGroundPhaseTool({
-    phase: "TAXI", interactionMode, toggle, setInteractionMode,
-    selection, formationRef, notify: mapNotice.show,
-    dispatch: (points, selectedIds, formationMode) => engine.sendTaxi(points, selectedIds, formationMode, missionConstraints),
-    confirmRequired: true,
+  const [takeoffPendingPoints, setTakeoffPendingPoints] = useState(null);
+  // TimelineContextMenu.jsx'in "Draw path on map…" secenegi (bkz.
+  // handleRequestPathDraw) — TAXI/TAKEOFF/CLIMB icin, cizim BITTIGINDE
+  // gercek dispatch YERINE bir Timeline task'i olarak kuyruklanmasi
+  // gerektigini isaretler. MissionTimelineView.jsx'in KENDI queueCommand'i
+  // buradan erisilemez (o bilesenin kendi ic state'i) — bu yuzden AYNI
+  // createTimelineTask cagrisini (proxy/backendMissionClient.js) burada
+  // dogrudan tekrarlariz; sonuc, MissionTimelineView'in zaten calisan
+  // periyodik /timeline/tasks anketiyle (poll) kisa surede goruntude belirir.
+  const [scheduledDrawRequest, setScheduledDrawRequest] = useState(null);
+  const queueScheduledCommand = async (request, params) => {
+    try {
+      await createTimelineTask({
+        task_type_id: request.taskTypeId,
+        command_type: request.commandType,
+        aircraft_ids: request.lane.aircraftIds,
+        swarm_id: null,
+        params: { ...missionConstraintsRecord(missionConstraints), ...params },
+        scheduled_at: request.dispatchAt / 1000,
+        duration_seconds: request.durationMs / 1000,
+      });
+      mapNotice.show(`${request.commandType.replaceAll("_", " ")} scheduled on the Timeline`);
+      return { ok: true, acknowledged: true };
+    } catch (error) {
+      return {
+        ok: false, acknowledged: false,
+        error: error instanceof Error ? error.message : "Could not schedule the Timeline task.",
+      };
+    }
+  };
+  const handleRequestPathDraw = (request) => {
+    selection.selectMany(request.lane.aircraftIds);
+    setScheduledDrawRequest(request);
+    if (request.commandType === "TAXI") taxiTool.toggleDraw();
+    else if (request.commandType === "TAKEOFF") takeoffTool.toggleDraw();
+    else if (request.commandType === "CLIMB") climbTool.toggleDraw();
+  };
+  // Every exit from a ground-phase draw (cancel, or the confirm modal's own
+  // Cancel/close) must clear a pending scheduledDrawRequest — otherwise it
+  // silently applies to the NEXT, unrelated immediate-dispatch draw of the
+  // same phase.
+  const clearScheduledDrawRequest = () => setScheduledDrawRequest(null);
+  // Taxi/Takeoff/Climb reuse useRouteTool.js — the SAME drawingStore-backed
+  // persistence/rendering/editing Route already has, only recolored (bkz.
+  // RouteDrawLayer.jsx'in COMMAND_TYPE_STYLE'i) — instead of the old
+  // GroundPhaseDrawLayer/useGroundPhaseTool mechanism, whose drawn path only
+  // existed for as long as the backend mission's WebSocket stayed open.
+  const taxiTool = useRouteTool({
+    drawingStore, interactionMode, toggle, setInteractionMode,
+    engine, selection, formationRef, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
+    commandType: "TAXI",
+    interactionModeKey: "DRAW_TAXI",
+    dispatchOverride: scheduledDrawRequest?.commandType === "TAXI"
+      ? (points) => {
+        const request = scheduledDrawRequest;
+        setScheduledDrawRequest(null);
+        return queueScheduledCommand(request, { waypoints: points });
+      }
+      : null,
   });
-  const takeoffTool = useGroundPhaseTool({
-    phase: "TAKEOFF", maxPoints: 2, interactionMode, toggle, setInteractionMode,
-    selection, formationRef, notify: mapNotice.show,
-    dispatch: (points, selectedIds, formationMode) => engine.sendTakeoff(points, selectedIds, formationMode, missionConstraints),
-    confirmRequired: true,
+  const takeoffTool = useRouteTool({
+    drawingStore, interactionMode, toggle, setInteractionMode,
+    engine, selection, formationRef, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
+    commandType: "TAKEOFF",
+    interactionModeKey: "DRAW_TAKEOFF",
+    onPathReady: setTakeoffPendingPoints,
   });
-  const climbTool = useGroundPhaseTool({
-    phase: "CLIMB", interactionMode, toggle, setInteractionMode,
-    selection, formationRef, notify: mapNotice.show,
+  const climbTool = useRouteTool({
+    drawingStore, interactionMode, toggle, setInteractionMode,
+    engine, selection, formationRef, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
+    commandType: "CLIMB",
+    interactionModeKey: "DRAW_CLIMB",
     onPathReady: setClimbPendingPoints,
   });
-  // Timeline-scheduled TAXI/TAKEOFF map pickers (ExpanderPanel.jsx's
-  // CommandEditor "Pick on Map" buttons) — target the modern /commands
-  // GroundOperationsService graph, NOT taxiTool/takeoffTool above (those
-  // are free-hand /plan draws with no scheduling). See
-  // GroundNodePickLayer.jsx/useTaxiNodePickTool.js/useRunwayPickTool.js.
-  const taxiNodePickTool = useTaxiNodePickTool({ interactionMode, setInteractionMode });
-  const runwayPickTool = useRunwayPickTool({ interactionMode, setInteractionMode });
-  // Timeline-scheduled GO_TO_POINT "Pick on Map" and CLIMB "Pick Heading on
-  // Map" — both just need ONE map click, so both reuse the shared `pinpoint`
-  // capture instance (see usePinpointCapture.js) instead of a dedicated
-  // Cesium layer; CommandEditor derives the climb heading itself from the
-  // picked point and the target aircraft's live position.
-  const pointPickTool = useMapPointPickTool(pinpoint, "the Go To Point target");
-  const climbHeadingPickTool = useMapPointPickTool(pinpoint, "the climb heading");
-  // Timeline FOLLOW_ROUTE "Draw new route" — reuses the same routeTool/
-  // RouteDrawLayer/RouteConfirmModal draw-then-confirm flow as the Draw
-  // menu's own Route button (no second Cesium layer), and just watches
-  // routeTool.items for the new route confirmPendingRoute() persists, then
-  // hands its id back to CommandEditor (which already knows how to turn a
-  // route id into waypoints for its FOLLOW_ROUTE dropdown). Note: exactly
-  // like the ordinary Draw-menu Route flow, confirmPendingRoute() will also
-  // send it to any currently-selected aircraft via the legacy engine —
-  // clear the map selection first if only the Timeline command should move.
-  const timelineRouteDraftRef = useRef(false);
-  const timelineRouteKnownIdsRef = useRef(new Set());
-  const [timelineRouteResult, setTimelineRouteResult] = useState(null);
-  const startTimelineRouteDraw = useCallback(() => {
-    timelineRouteDraftRef.current = true;
-    timelineRouteKnownIdsRef.current = new Set(routeTool.items.map(item => item.id));
-    routeTool.toggleDraw();
-  }, [routeTool]);
-  useEffect(() => {
-    if (!timelineRouteDraftRef.current) return;
-    const newRoute = routeTool.items.find(item => !timelineRouteKnownIdsRef.current.has(item.id));
-    if (newRoute) {
-      timelineRouteDraftRef.current = false;
-      setTimelineRouteResult({ route_id: String(newRoute.id) });
-    }
-  }, [routeTool.items]);
-  const consumeTimelineRouteResult = useCallback(() => setTimelineRouteResult(null), []);
-  const timelineRouteTool = {
-    active: routeTool.active || Boolean(routeTool.pendingRoute),
-    start: startTimelineRouteDraw,
-    result: timelineRouteResult,
-    consumeResult: consumeTimelineRouteResult,
+  // Route/Taxi/Takeoff/Climb all share the drawingStore "route" type (bkz.
+  // useRouteTool.js'in commandType yorumu) — a clicked entity's OWN
+  // commandType (not which tool happens to be "active") decides which
+  // tool's .edit(id) actually finds it in its (commandType-filtered) items.
+  const selectRouteForEdit = (id) => {
+    const drawing = drawingStore.drawings.find(d => d.id === id);
+    const clickedCommandType = drawing?.properties?.commandType ?? null;
+    if (clickedCommandType === "TAXI") taxiTool.edit(id);
+    else if (clickedCommandType === "TAKEOFF") takeoffTool.edit(id);
+    else if (clickedCommandType === "CLIMB") climbTool.edit(id);
+    else routeTool.edit(id);
   };
 
   // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
@@ -678,43 +645,6 @@ export default function MapWindow() {
   // popup's own auto-pin-while-a-detail-popup-is-open behavior.
   const pinFleetHub = Boolean(editingAircraftConfig) || gcsEditFromFleet || zoneEditFromFleet;
 
-  const stagingCapacityFor = (zoneId) => {
-    const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
-    if (!zone) return null;
-    const configuredCapacity = Number(zone.properties?.maxAircraftCapacity);
-    const staticStatus = (groundOperationStatus.staging_zones ?? []).find(item => item.staging_zone_id === zone.properties?.staticGroundStagingZoneId);
-    const backendCapacity = Number(staticStatus?.capacity);
-    const candidates = [configuredCapacity, backendCapacity].filter(value => Number.isFinite(value) && value > 0);
-    return candidates.length ? Math.min(...candidates) : null;
-  };
-
-  const assignAircraftToStagingZone = (aircraftId, zoneId) => {
-    if (zoneId) {
-      const capacity = stagingCapacityFor(zoneId);
-      const assignedElsewhere = acs.filter(aircraft => aircraft.assignedStartZoneId === zoneId && aircraft.id !== aircraftId).length;
-      if (capacity != null && assignedElsewhere >= capacity) {
-        mapNotice.show(`Staging assignment blocked: capacity ${capacity} is already occupied.`);
-        return { ok: false, error: "STAGING_CAPACITY_EXCEEDED" };
-      }
-    }
-    return engine.assignAircraftToStartZone(aircraftId, zoneId);
-  };
-
-  const assignSwarmToStagingZone = (swarmId, zoneId) => {
-    const swarm = fleetStore.getById(swarmId);
-    const memberIds = new Set((swarm?.properties?.memberIds ?? []).map(String));
-    const members = acs.filter(aircraft => memberIds.has(String(aircraft.fleetEntityId ?? aircraft.id)) || memberIds.has(String(aircraft.id)));
-    if (zoneId) {
-      const capacity = stagingCapacityFor(zoneId);
-      const existing = acs.filter(aircraft => aircraft.assignedStartZoneId === zoneId && !members.includes(aircraft)).length;
-      if (capacity != null && existing + members.length > capacity) {
-        mapNotice.show(`Swarm staging blocked: ${members.length} aircraft need parking, but only ${Math.max(0, capacity - existing)} slots remain.`);
-        return { ok: false, error: "STAGING_CAPACITY_EXCEEDED" };
-      }
-    }
-    return engine.assignSwarmToStartZone(swarmId, zoneId);
-  };
-
   const autoPlaceStartZone = async (zoneId, requestedPattern) => {
     const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
     if (!zone || zoneKindOf(zone) !== ZONE_KIND.GROUND_START) return { ok: false, reason: "START_ZONE_NOT_FOUND" };
@@ -776,46 +706,8 @@ export default function MapWindow() {
       };
     });
     fleetStore.updateMany(updates);
-    mapNotice.show("Placed " + assignedAircraft.length + " aircraft in a " + placementPlan.pattern.toLowerCase() + " pattern inside " + (zone.properties?.name || zone.id) + " with " + separationMeters + " m separation. Use Apply Staging to Simulation to park them in the digital twin.");
+    mapNotice.show(`Placed ${assignedAircraft.length} aircraft in a ${placementPlan.pattern.toLowerCase()} pattern inside ${zone.properties?.name || zone.id} with ${separationMeters} m separation.`);
     return { ...placementPlan, terrainSamples };
-  };
-
-  const applyStagingZoneToSimulation = async (zoneId, settings) => {
-    const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
-    const staticGroundStagingZoneId = settings.staticGroundStagingZoneId || zone?.properties?.staticGroundStagingZoneId;
-    if (!zone || !staticGroundStagingZoneId) {
-      mapNotice.show("Simulation apply blocked: select a static ground staging link first.");
-      return { ok: false, error: "NO_STATIC_STAGING_LINK" };
-    }
-    const assignedAircraft = acs.filter(aircraft => aircraft.assignedStartZoneId === zoneId);
-    if (assignedAircraft.length === 0) {
-      mapNotice.show("Simulation apply blocked: no aircraft are assigned to this Staging Zone.");
-      return { ok: false, error: "NO_ASSIGNED_AIRCRAFT" };
-    }
-    try {
-      await updateGroundStagingZone(staticGroundStagingZoneId, {
-        linked_runway_ids: settings.linkedRunwayIds,
-        default_loiter_pattern: settings.defaultLoiterPattern,
-      });
-      const results = await Promise.allSettled(assignedAircraft.map(aircraft => stageGroundAircraft({
-        aircraft_id: String(aircraft.fleetEntityId ?? aircraft.id),
-        staging_zone_id: staticGroundStagingZoneId,
-      })));
-      const failures = results
-        .map((result, index) => result.status === "rejected" ? `${assignedAircraft[index].name || assignedAircraft[index].id}: ${result.reason?.message || "rejected"}` : null)
-        .filter(Boolean);
-      const status = await fetchGroundInfrastructure();
-      setGroundSites(status.sites ?? []);
-      if (failures.length > 0) {
-        mapNotice.show(`Simulation apply partial: ${assignedAircraft.length - failures.length}/${assignedAircraft.length} parked. ${failures.join("; ")}`);
-        return { ok: false, failures };
-      }
-      mapNotice.show(`Simulation applied: ${assignedAircraft.length} aircraft parked; no destination selected — default loiter follows takeoff.`);
-      return { ok: true, staged: assignedAircraft.length };
-    } catch (error) {
-      mapNotice.show(`Simulation apply rejected: ${error.message}`);
-      return { ok: false, error: error.message };
-    }
   };
 
   const bulkUpdateFleet = async ({ entityType, ids, properties }) => {
@@ -900,6 +792,12 @@ export default function MapWindow() {
   // off (default) each `.applyPatch` is a transparent passthrough to
   // xxxTool.save, i.e. today's immediate-commit behavior, byte-for-byte.
   const routeReview = useDraftEditSession(routeTool.editing, hudConfig.editReviewMode, routeTool.save);
+  // Taxi/Takeoff/Climb reuse the SAME review-session mechanism Route uses —
+  // one instance each, mirroring routeTool/routeReview exactly (bkz.
+  // useRouteTool.js'in commandType yorumu).
+  const taxiReview = useDraftEditSession(taxiTool.editing, hudConfig.editReviewMode, taxiTool.save);
+  const takeoffReview = useDraftEditSession(takeoffTool.editing, hudConfig.editReviewMode, takeoffTool.save);
+  const climbReview = useDraftEditSession(climbTool.editing, hudConfig.editReviewMode, climbTool.save);
   const zoneReview = useDraftEditSession(zoneTool.editing, hudConfig.editReviewMode, zoneTool.save);
   const measureReview = useDraftEditSession(measureTool.editing, hudConfig.editReviewMode, measureTool.save);
   // Set when a reviewed editor closes with pending draft changes — renders
@@ -951,6 +849,25 @@ export default function MapWindow() {
       ? routeTool.items.map(route => route.id === routeReview.current.id ? routeReview.current : route)
       : routeTool.items,
     [routeTool.items, routeReview.current],
+  );
+  // Same live-draft-preview swap as renderedRoutes, for Taxi/Takeoff/Climb.
+  const renderedTaxiRoutes = useMemo(
+    () => taxiReview.current
+      ? taxiTool.items.map(route => route.id === taxiReview.current.id ? taxiReview.current : route)
+      : taxiTool.items,
+    [taxiTool.items, taxiReview.current],
+  );
+  const renderedTakeoffRoutes = useMemo(
+    () => takeoffReview.current
+      ? takeoffTool.items.map(route => route.id === takeoffReview.current.id ? takeoffReview.current : route)
+      : takeoffTool.items,
+    [takeoffTool.items, takeoffReview.current],
+  );
+  const renderedClimbRoutes = useMemo(
+    () => climbReview.current
+      ? climbTool.items.map(route => route.id === climbReview.current.id ? climbReview.current : route)
+      : climbTool.items,
+    [climbTool.items, climbReview.current],
   );
   const renderedZones = useMemo(
     () => zoneReview.current
@@ -1044,8 +961,6 @@ export default function MapWindow() {
     mapDivRef, hudConfig.mapMode, hudConfig.terrainRegionFilter, zonesById,
     hudConfig.zoomCeiling, hudConfig.preferRegionalTerrain,
   );
-  useCesiumFramePerformance(viewer);
-  useRuntimeMemoryDiagnostics(viewer, engine);
   const verticalDatum = useVerticalDatum();
   const [routePreflightById, setRoutePreflightById] = useState({});
   useEffect(() => {
@@ -1083,7 +998,10 @@ export default function MapWindow() {
     setInteractionMode,
     setEditingTargetId: targetTool.edit,
     setEditingZoneId: zoneTool.edit,
-    setEditingRouteId: routeTool.edit,
+    // A clicked "route-" entity may belong to any of the 4 tool instances
+    // sharing that drawingStore type (bkz. useRouteTool.js'in commandType
+    // yorumu) — route the click to whichever one's `items` actually holds it.
+    setEditingRouteId: selectRouteForEdit,
     setEditingMeasurementId: measureTool.edit,
     setEditingGcsId: gcsTool.edit,
     setSelectedAirportId,
@@ -1129,6 +1047,65 @@ export default function MapWindow() {
     mapNotice.show("Target command acknowledged");
     return result;
   };
+
+  const handleTimelineDispatch = useCallback(async command => {
+    const aircraftIds = new Set(command.aircraftIds);
+    const commandMissionConstraints = missionConstraintsFromRecord(
+      command.params,
+      missionConstraints,
+    );
+    let result;
+    if (command.commandType === "GOTO_POINT" || command.commandType === "GOTO_TARGET") {
+      result = await engine.sendToTarget(
+        command.params.coordinate,
+        aircraftIds,
+        formationRef.current,
+        command.commandType,
+        commandMissionConstraints,
+      );
+    } else if (command.commandType === "FOLLOW_ROUTE") {
+      result = await engine.sendRoute(
+        command.params.waypoints,
+        aircraftIds,
+        formationRef.current,
+        commandMissionConstraints,
+      );
+    } else if (command.commandType === "LOITER") {
+      result = await engine.sendLoiter({
+        mode: "CIRCULAR",
+        radiusMeters: command.params.radiusMeters,
+        center: command.params.center,
+      }, aircraftIds, formationRef.current, commandMissionConstraints);
+    } else if (command.commandType === "RTB") {
+      result = await engine.sendRTB(aircraftIds, commandMissionConstraints);
+    } else if (command.commandType === "IMMEDIATE_DIVE") {
+      result = await engine.sendImmediateDive(aircraftIds, command.params.diveAngleDeg, command.params.terminalAltitudeM ?? null);
+    } else if (command.commandType === "LEAVE_SWARM") {
+      result = await engine.sendLeaveSwarm(aircraftIds);
+    } else if (command.commandType === "JOIN_SWARM") {
+      result = await engine.sendJoinSwarm(aircraftIds, command.params.targetAircraftId);
+    } else if (command.commandType === "TAXI") {
+      result = await engine.sendTaxi(command.params.waypoints, aircraftIds, formationRef.current, commandMissionConstraints);
+    } else if (command.commandType === "TAKEOFF") {
+      result = await engine.sendTakeoff(
+        command.params.waypoints, aircraftIds, formationRef.current,
+        command.params.postTakeoffBehavior ?? null, command.params.postTakeoffCruiseAltitudeM ?? null,
+        commandMissionConstraints, command.params.waypointStages ?? null,
+        command.params.emergencyLanding ?? false, command.params.formationTransitionAltitudeM ?? null,
+      );
+    } else if (command.commandType === "CLIMB") {
+      result = await engine.sendClimb(
+        command.params.waypoints, aircraftIds, formationRef.current,
+        command.params.targetAltitudeM, commandMissionConstraints,
+      );
+    } else {
+      result = { ok: false, acknowledged: false, error: `Unsupported timeline command: ${command.commandType}` };
+    }
+
+    if (result?.ok === false) mapNotice.show(result.error);
+    else mapNotice.show(`${command.label} dispatched from Timeline`);
+    return result;
+  }, [engine, mapNotice, missionConstraints]);
 
   const handleRTB = async () => {
     if (selection.selectedRef.current.size === 0) return;
@@ -1184,9 +1161,9 @@ export default function MapWindow() {
     mapNotice.show("Holding at current position");
   };
 
-  const handleDisbandSwarm = async () => {
+  const handleDisbandSwarm = () => {
     if (selection.selectedRef.current.size === 0) return;
-    const result = await engine.disbandSwarm(selection.selectedRef.current);
+    const result = engine.disbandSwarm(selection.selectedRef.current);
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return;
@@ -1194,9 +1171,9 @@ export default function MapWindow() {
     selection.clearSelection();
   };
 
-  const handleConfirmSwarmCreate = async (name) => {
+  const handleConfirmSwarmCreate = (name) => {
     if (selection.selectedRef.current.size < 2) return;
-    const result = await engine.formSwarm(selection.selectedRef.current, name);
+    const result = engine.formSwarm(selection.selectedRef.current, name);
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return;
@@ -1237,6 +1214,14 @@ export default function MapWindow() {
     }
     const points = climbPendingPoints;
     setClimbPendingPoints(null);
+    if (scheduledDrawRequest?.commandType === "CLIMB") {
+      const request = scheduledDrawRequest;
+      setScheduledDrawRequest(null);
+      const result = await queueScheduledCommand(request, { waypoints: points, targetAltitudeM });
+      if (result?.ok === false) mapNotice.show(result.error);
+      selection.clearSelection();
+      return;
+    }
     const result = await engine.sendClimb(points, selection.selectedRef.current, formationRef.current, targetAltitudeM, missionConstraints);
     if (result?.ok === false) {
       mapNotice.show(result.error);
@@ -1244,6 +1229,82 @@ export default function MapWindow() {
     }
     selection.clearSelection();
     mapNotice.show(`Climb issued · ${startAltitudeM}m → ${targetAltitudeM}m`);
+  };
+
+  // Takeoff — ikinci asama: TakeoffBehaviorModal'in onayindan sonra cagrilir
+  // (bkz. takeoffTool'un onPathReady'si, ustteki takeoffPendingPoints).
+  // batchSize/batchIntervalS (bkz. TakeoffBehaviorModal.jsx'in Runway batch
+  // size alani): runway-config batching — a real runway can usually only
+  // release a few UAVs at once. Rather than a backend/physics change (one
+  // SwarmEngine staggering internally), this splits the selection into
+  // ceil(N/batchSize) groups and dispatches each as its OWN, independent
+  // Takeoff mission — reuses every existing dispatch/tracking path as-is,
+  // only the loop below is new.
+  const handleConfirmTakeoff = async (
+    postTakeoffBehavior, postTakeoffCruiseAltitudeM, waypointStages, emergencyLanding, formationTransitionAltitudeM,
+    batchSize, batchIntervalS,
+  ) => {
+    if (!takeoffPendingPoints || selection.selectedRef.current.size === 0) {
+      setTakeoffPendingPoints(null);
+      return;
+    }
+    const points = takeoffPendingPoints;
+    setTakeoffPendingPoints(null);
+    if (scheduledDrawRequest?.commandType === "TAKEOFF") {
+      // Runway batching is an IMMEDIATE-dispatch-only feature (below) — a
+      // scheduled Timeline task is one claim = one dispatch outcome (the
+      // task ledger has no concept of "this one task actually became
+      // several missions"), so batchSize/batchIntervalS are deliberately
+      // NOT threaded through here; a scheduled Takeoff always launches its
+      // whole selection together, same as before batching existed.
+      const request = scheduledDrawRequest;
+      setScheduledDrawRequest(null);
+      const result = await queueScheduledCommand(request, {
+        waypoints: points, postTakeoffBehavior, postTakeoffCruiseAltitudeM, waypointStages, emergencyLanding,
+        formationTransitionAltitudeM,
+      });
+      if (result?.ok === false) mapNotice.show(result.error);
+      selection.clearSelection();
+      return;
+    }
+
+    const allAircraftIds = [...selection.selectedRef.current];
+    const batches = batchSize && batchSize < allAircraftIds.length
+      ? Array.from(
+        { length: Math.ceil(allAircraftIds.length / batchSize) },
+        (_, i) => allAircraftIds.slice(i * batchSize, (i + 1) * batchSize),
+      )
+      : [allAircraftIds];
+
+    const dispatchBatch = (aircraftIds) => engine.sendTakeoff(
+      points, new Set(aircraftIds), formationRef.current,
+      postTakeoffBehavior, postTakeoffCruiseAltitudeM, missionConstraints, waypointStages, emergencyLanding,
+      formationTransitionAltitudeM,
+    );
+    const behaviorLabel = emergencyLanding ? "emergency landing" : postTakeoffBehavior.replaceAll("_", " ").toLowerCase();
+
+    const firstResult = await dispatchBatch(batches[0]);
+    if (firstResult?.ok === false) {
+      mapNotice.show(firstResult.error);
+      return;
+    }
+    selection.clearSelection();
+    // Remaining batches are scheduled independently (not awaited in this
+    // same call) — with a real interval (e.g. 30s+) between them, blocking
+    // this handler until every batch fires would leave the operator staring
+    // at an unresponsive confirm action for minutes. Each later batch
+    // surfaces its own success/failure exactly when it actually dispatches.
+    batches.slice(1).forEach((aircraftIds, i) => {
+      setTimeout(async () => {
+        const result = await dispatchBatch(aircraftIds);
+        mapNotice.show(result?.ok === false
+          ? `Takeoff batch ${i + 2}/${batches.length} failed: ${result.error}`
+          : `Takeoff batch ${i + 2}/${batches.length} issued · ${behaviorLabel}`);
+      }, (i + 1) * batchIntervalS * 1000);
+    });
+    mapNotice.show(batches.length > 1
+      ? `Takeoff batch 1/${batches.length} issued · ${behaviorLabel} — ${batches.length - 1} more batch${batches.length > 2 ? "es" : ""} queued`
+      : `Takeoff issued · ${behaviorLabel}`);
   };
 
   // Leave Swarm — a real flight command (SwarmHoldLayer visualizes the
@@ -1335,28 +1396,27 @@ export default function MapWindow() {
     mapNotice.show("Loiter stopped at current position");
   };
 
-  // TODO(merge): proto's version (cesiumFocusCameraOnPoint/OnGeometry, engine/
-  // cesiumCamera.js) used lookAt + a real-terrain-height lookup specifically
-  // to work around screenSpaceCameraController.enableCollisionDetection
-  // "correcting" a 0-altitude lookAt target into the wrong spot in mountainous
-  // terrain. HEAD's later Columbus-only camera work (columbusCamera.js,
-  // commit 5498d9db) replaced ALL lookAt/HeadingPitchRange camera paths with
-  // rectangle-based `camera.setView` operations, which target a projected
-  // extent rather than a 3D eye-relative point — sidestepping that whole bug
-  // class by construction rather than working around it. No call site here
-  // passes cesiumFocusCameraOnPoint's options (pitch/range/heading), so
-  // nothing observable is lost by dropping that param; keeping HEAD's
-  // simpler, collision-immune version.
-  const focusCameraOnPoint = (coords) => {
-    if (!viewer) return;
-    focusColumbusPoint(viewer, coords);
-  };
-
-  const focusCameraOnGeometry = (coordinates) => {
-    if (!viewer) return;
-    fitColumbusGeometry(viewer, coordinates);
-  };
-
+  // Kamerayı bir [lat,lng] noktasına kilitler — "HA Ortala" ve hedef "Haritada
+  // Göster" butonlarının paylaştığı TEK yer. Actual camera math lives in
+  // engine/cesiumCamera.js (shared with useCesiumViewer.js's initial framing
+  // and useCameraTiltControl.js's anchored tilt) — see that module's header
+  // comment for why lookAt+lookAtTransform(IDENTITY) is used instead of
+  // setView, and why range is derived from the camera's CURRENT height
+  // (zoom-adaptive Center/Follow) instead of a hardcoded constant.
+  //
+  // ÖNEMLİ: hedef nokta irtifası HER ZAMAN 0 (deniz seviyesi) VARSAYILIYORDU —
+  // Türkiye geneli gerçek arazi verisi eklenmeden önce (düz EllipsoidTerrain)
+  // bu zaten doğruydu. Artık dağlık bölgelerde 0 irtifa genelde arazinin
+  // ALTINDA kalıyor; useCesiumViewer.js'te açık olan
+  // screenSpaceCameraController.enableCollisionDetection bunu tespit edip
+  // kamerayı lookAt'ın hesapladığı konumdan farklı bir yere "düzeltiyor" —
+  // dışarıdan "Ortala bazen yanlış koordinata odaklanıyor/kaçırıyor" gibi
+  // görünen budur. O noktadaki GERÇEK arazi yüksekliğini hedef alarak collision-
+  // detection'ın lookAt sonucunu ezmesi önlenir (henüz o karonun arazi verisi
+  // yüklenmemişse groundElevationMeters null döner, o durumda eski davranışa —
+  // 0 — düşülür).
+  const focusCameraOnPoint = (coords, options = {}) => cesiumFocusCameraOnPoint(viewer, coords, options);
+  const focusCameraOnGeometry = (coordinates, options = {}) => cesiumFocusCameraOnGeometry(viewer, coordinates, options);
   const handleCenterAircraft = (coords) => focusCameraOnPoint(coords);
 
   // Resolves usePointerActions' hoveredShape ({kind, rawId}, tracked whether
@@ -1367,11 +1427,17 @@ export default function MapWindow() {
   // label, reused here instead of inventing a second anchor calculation.
   const hoveredShapeGeometry = useMemo(() => {
     if (!hoveredShape) return null;
-    if (hoveredShape.kind === "route") {
-      const route = renderedRoutes.find(r => r.id === hoveredShape.rawId);
-      if (!route?.coordinates?.length) return null;
-      return { coordinates: route.coordinates, anchor: route.coordinates[0], label: route.properties?.name || "Route" };
-    }
+    // Routes deliberately do NOT get a hover GoToPointButton (unlike zones/
+    // measurements below) — a saved route's PRIMARY interaction is clicking
+    // it to open RouteDetailsPanel (which already has its own explicit "Send
+    // N selected UAVs to this route" action, a strictly clearer version of
+    // this button's selected-aircraft shortcut). The button is a real,
+    // absolutely-positioned DOM element sitting on top of the Cesium canvas
+    // — while shown, ANY click landing in its small hit area is swallowed
+    // before it ever reaches the canvas, so classifyEntityId/routeTool.edit
+    // never runs and the panel never opens ("clicking a route just shows Go
+    // to Point for one point instead of its popup").
+    if (hoveredShape.kind === "route") return null;
     if (hoveredShape.kind === "zone") {
       const zone = zonesById.get(hoveredShape.rawId);
       if (!zone?.coordinates?.length) return null;
@@ -1391,7 +1457,7 @@ export default function MapWindow() {
       return { coordinates: measurement.coordinates, anchor, label: "Measurement" };
     }
     return null;
-  }, [hoveredShape, renderedRoutes, zonesById, renderedMeasurements, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules]);
+  }, [hoveredShape, zonesById, renderedMeasurements, hudConfig.drawingGeometryMode, hudConfig.enforceDrawingBoundaryRules]);
 
   // "Takip Et" toggle — aynı id'ye tekrar basmak takibi kapatır.
   const handleToggleFollow = (aircraftId) => {
@@ -1417,23 +1483,11 @@ export default function MapWindow() {
   // jumps.
   useEffect(() => {
     if (!followAircraftId || !viewer) return;
-    const recenter = () => {
+    return engine.subscribe(() => {
       const ac = engine.acRef.current.find(a => a?.id === followAircraftId);
       if (!ac || !ac.currentCoords) { setFollowAircraftId(null); return; }
       focusCameraOnPoint(ac.currentCoords);
-    };
-    // BUG FIX: this used to rely SOLELY on engine.subscribe firing (a
-    // telemetry/fleet-change notification) to do the first recenter. An
-    // aircraft with no live telemetry yet (e.g. a freshly-imported
-    // AWAITING_TELEMETRY/CONFIGURED aircraft — see
-    // engine/fleetReconciliation.js) may never fire that notification at
-    // all, so "Follow" would flip to its active state but the camera would
-    // never actually move. Recenter once immediately on toggle-on, THEN
-    // keep recentering on every engine tick for the live-motion case (the
-    // comment above this effect explains why that's tick-rate, not
-    // throttled).
-    recenter();
-    return engine.subscribe(recenter);
+    });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followAircraftId, viewer, engine]);
 
@@ -1465,21 +1519,14 @@ export default function MapWindow() {
   const alertCount  = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
   const singleAc    = selCount === 1 ? acs.find(a => a.selected) : null;
   const singleAcId  = singleAc?.id ?? null;
-  const activeSwarmGroups = useMemo(() => {
-    const aircraftByFleetId = new Map(acs.map(aircraft => [String(aircraft.fleetEntityId ?? aircraft.id), aircraft]));
-    return backendSwarmRegistry.swarms.map(record => ({
-      id: record.swarm_id,
-      swarmId: record.swarm_id,
-      label: record.name,
-      record,
-      members: record.member_ids.map(memberId => aircraftByFleetId.get(String(memberId))).filter(Boolean),
-    }));
-  }, [acs, backendSwarmRegistry.swarms]);
+  const activeSwarmGroups = useMemo(
+    () => buildSwarmGroups(acs, new Set(), swarmNames),
+    [acs, swarmNames],
+  );
   const activeSwarmIds = new Set(activeSwarmGroups.map(group => group.swarmId));
-  const selectedFleetMemberIds = new Set(acs.filter(aircraft => selection.selectedIds.has(aircraft.id)).map(aircraft => String(aircraft.fleetEntityId ?? aircraft.id)));
-  const selectedSwarmIds = new Set(backendSwarmRegistry.swarms
-    .filter(record => record.member_ids.some(memberId => selectedFleetMemberIds.has(String(memberId))))
-    .map(record => record.swarm_id));
+  const selectedSwarmIds = new Set(acs.flatMap(aircraft => (
+    aircraft.swarmId != null && selection.selectedIds.has(aircraft.id) ? [aircraft.swarmId] : []
+  )));
   const showSwarmMonitor = activeSwarmIds.size > 0 || selCount > 0;
   const rightSidebarWidth = rightSidebarCollapsed ? 38 : 282;
   const inspectedAircraftId = unitPopups[unitPopups.length - 1]?.subjectId ?? null;
@@ -1488,7 +1535,7 @@ export default function MapWindow() {
 
   const activeSwarmSignature = activeSwarmGroups.map(group => group.swarmId).join(",");
   useEffect(() => {
-    const currentSwarmIds = new Set(activeSwarmSignature.split(",").filter(Boolean));
+    const currentSwarmIds = new Set(activeSwarmSignature.split(",").filter(Boolean).map(Number));
     setSwarmPopups(current => {
       const next = current.filter(popup => currentSwarmIds.has(popup.subjectId));
       return next.length === current.length ? current : next;
@@ -1537,12 +1584,14 @@ export default function MapWindow() {
       <SidePanel
         acs={acs}
         missions={missions}
+        timeline={timeline}
         selCount={selCount}
         movingCount={movingCount}
         alertCount={alertCount}
         onOpenReport={blackbox.open}
         onSelectMany={selection.selectMany}
         alertLogRef={engine.alertLogRef}
+        groundOpsLogRef={engine.groundOpsLogRef}
         wsStatus={engine.wsStatus}
         telemetryUrl={engine.telemetryUrl}
         mavlinkSupport={engine.mavlinkSupport}
@@ -1567,6 +1616,7 @@ export default function MapWindow() {
         markerTool={{ items: markers, remove: drawingStore.remove }}
         fleetStore={fleetStore}
         fleetValidation={fleetValidation}
+        fleetHistory={combinedHistory}
         onCreateAircraft={openNewAircraftConfig}
         onEditAircraft={openEditAircraftConfig}
         onEditGcs={editGcsFromFleet}
@@ -1585,7 +1635,10 @@ export default function MapWindow() {
         safetyRules={fleetStore.safetyRules}
         onSafetyRulesChange={fleetStore.updateSafetyRules}
         expanderOpen={expanderOpen}
-        onToggleExpander={() => setExpanderOpen(open => !open)}
+        onToggleExpander={() => {
+          setMissionTimelineOpen(false);
+          setExpanderOpen(open => !open);
+        }}
         centerOfMassRef={engine.centerOfMassRef}
         hudConfig={hudConfig}
         onHudConfigChange={setHudConfig}
@@ -1635,7 +1688,6 @@ export default function MapWindow() {
                 selectedIds={selection.selectedIds}
                 inspectedAircraftId={inspectedAircraftId}
                 swarmNames={swarmNames}
-                authoritativeGroups={activeSwarmGroups}
                 onInspectAircraft={inspectAircraft}
                 onToggleGroupSelection={selection.toggleMany}
               />
@@ -1663,6 +1715,25 @@ export default function MapWindow() {
               })}
             </div>
           )}
+          {/* Same footer pattern as SidePanel.jsx's HUD CFG button (identical
+              side-panel__footer/category-btn classes, so styling/dimensions
+              match exactly) — pinned below the scrollable body, always
+              reachable regardless of scroll position, mirroring the left
+              sidebar's footer. Rendered in BOTH expanded and collapsed states
+              (icon-only when collapsed, same as HUD CFG's own collapsed
+              treatment — see .side-panel-right--collapsed .side-panel__footer
+              in index.css) — the camera toggle shouldn't disappear just
+              because the Swarm Monitor panel is collapsed. */}
+          <div className="side-panel__footer">
+            <button
+              className={`category-btn ${cameraFeedVisible ? "active" : ""}`}
+              onClick={() => setCameraFeedVisible(v => !v)}
+              title="UAV Camera"
+            >
+              <Icon name="camera" size={12}/>
+              {!rightSidebarCollapsed && <span className="category-btn__label">UAV CAMERA</span>}
+            </button>
+          </div>
         </aside>
       )}
 
@@ -1670,7 +1741,7 @@ export default function MapWindow() {
         const group = activeSwarmGroups.find(candidate => candidate.swarmId === popup.subjectId);
         if (!group) return null;
         const swarmEntity = fleetStore.entities.find(
-          entity => entity.type === "swarm" && entity.properties?.backendSwarmId === group.swarmId,
+          entity => entity.type === "swarm" && parseFleetNumericId(entity.id) === group.swarmId,
         ) ?? null;
         return (
           <SidebarPopup
@@ -1695,29 +1766,20 @@ export default function MapWindow() {
               onInspectAircraft={inspectAircraft}
               onToggleSelection={() => selection.toggleMany(group.members.map(unit => unit.id))}
               swarmEntity={swarmEntity}
-              onRename={async (name) => {
-                if (!swarmEntity) return;
-                const result = await engine.updateSwarmRecord(swarmEntity.id, { name });
-                if (result?.ok === false) mapNotice.show(result.error);
+              onRename={(name) => {
+                if (swarmEntity) fleetStore.update(swarmEntity.id, { properties: { name } });
               }}
-              onSetLeader={async (aircraftId, backup) => {
-                if (!swarmEntity) return;
-                const result = await engine.setSwarmLeader(swarmEntity.id, aircraftId, backup);
-                if (result?.ok === false) mapNotice.show(result.error);
+              onSetLeader={(aircraftId, backup) => {
+                if (swarmEntity) engine.setSwarmLeader(swarmEntity.id, aircraftId, backup);
               }}
-              onSave={async (properties) => {
-                if (!swarmEntity) return;
-                const result = await engine.updateSwarmRecord(swarmEntity.id, properties);
-                if (result?.ok === false) { mapNotice.show(result.error); return; }
-                // GCS/staging are currently UI configuration metadata; all operational
-                // swarm identity, membership, name and formation remain backend-owned.
-                fleetStore.update(swarmEntity.id, { properties });
+              onSave={(properties) => {
+                if (swarmEntity) fleetStore.update(swarmEntity.id, { properties });
               }}
               gcsStations={gcsTool.items}
               startZones={renderedZones.filter(zone => zoneKindOf(zone) === ZONE_KIND.GROUND_START)}
               conflicts={swarmEntity ? (fleetValidation.conflictsBySubjectId[swarmEntity.id] ?? []) : []}
-              onRemoveMember={async (aircraftId) => { const result = await engine.removeSwarmMember(aircraftId); if (result?.ok === false) mapNotice.show(result.error); }}
-              onDisbandAll={async (aircraftIds) => { const result = await engine.disbandSwarm(aircraftIds); if (result?.ok === false) mapNotice.show(result.error); }}
+              onRemoveMember={(aircraftId) => engine.disbandSwarm([aircraftId])}
+              onDisbandAll={(aircraftIds) => engine.disbandSwarm(aircraftIds)}
             />
           </SidebarPopup>
         );
@@ -1760,7 +1822,7 @@ export default function MapWindow() {
         );
       })}
 
-      <div className="map-container">
+      <div className={`map-container ${mainView === "CAMERA" ? "map-container--mini" : ""}`}>
         <div ref={mapDivRef} className="cesium-mount"/>
 
         {viewer && (
@@ -1819,26 +1881,6 @@ export default function MapWindow() {
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
             />
-            <GroundInfrastructureLayer
-              viewer={viewer}
-              sites={groundSites}
-              visible={taxiNodePickTool.active || runwayPickTool.active}
-              showLabels={layerVisibility.labels}
-            />
-            <GroundNodePickLayer
-              viewer={viewer}
-              sites={groundSites}
-              mode={taxiNodePickTool.active ? "TAXI_NODE" : runwayPickTool.active ? "RUNWAY" : null}
-              airportId={taxiNodePickTool.context?.airportId}
-              pickedNodeIds={taxiNodePickTool.pickedNodeIds}
-              destinationCandidateIds={taxiNodePickTool.context?.destinationCandidateIds}
-              selectableRunwayIds={runwayPickTool.context?.selectableRunwayIds}
-              onTaxiNodeClick={taxiNodePickTool.onNodeClick}
-              onRunwayClick={runwayPickTool.onRunwayClick}
-              onUndo={taxiNodePickTool.undoLast}
-              onFinishPicking={taxiNodePickTool.finishPicking}
-              onCancel={taxiNodePickTool.active ? taxiNodePickTool.cancel : runwayPickTool.cancel}
-            />
             <RouteDrawLayer
               viewer={viewer}
               routes={renderedRoutes}
@@ -1851,48 +1893,57 @@ export default function MapWindow() {
               snapCandidates={snapCandidates}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
-              initialPoints={routeTool.resumePoints}
             />
             <MissionRouteLayer
               viewer={viewer}
               engine={engine}
               visible={layerVisibility.routes}
-              synchronizedRoutes={synchronizedMissionRoutes}
+              routes={hasLocalTelemetry ? null : synchronizedMissionRoutes}
             />
-            <GroundOperationRouteLayer
+            <RouteDrawLayer
               viewer={viewer}
-              aircraft={groundOperationStatus.aircraft}
-              visible={layerVisibility.routes}
-            />
-            <GroundPhaseDrawLayer
-              viewer={viewer}
-              phase="TAXI"
+              routes={renderedTaxiRoutes}
               active={taxiTool.active}
               onFinish={taxiTool.onFinish}
-              onCancel={taxiTool.onCancel}
+              onCancel={() => { clearScheduledDrawRequest(); taxiTool.onCancel(); }}
+              visible={layerVisibility.routes}
+              showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
-              initialPoints={taxiTool.resumePoints}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
+              color={COMMAND_TYPE_STYLE.TAXI.color}
+              label={COMMAND_TYPE_STYLE.TAXI.label}
             />
-            <GroundPhaseDrawLayer
+            <RouteDrawLayer
               viewer={viewer}
-              phase="TAKEOFF"
-              maxPoints={takeoffTool.maxPoints}
+              routes={renderedTakeoffRoutes}
               active={takeoffTool.active}
               onFinish={takeoffTool.onFinish}
-              onCancel={takeoffTool.onCancel}
+              onCancel={() => { clearScheduledDrawRequest(); takeoffTool.onCancel(); }}
+              visible={layerVisibility.routes}
+              showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
-              initialPoints={takeoffTool.resumePoints}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
+              color={COMMAND_TYPE_STYLE.TAKEOFF.color}
+              label={COMMAND_TYPE_STYLE.TAKEOFF.label}
             />
-            <GroundPhaseDrawLayer
+            <RouteDrawLayer
               viewer={viewer}
-              phase="CLIMB"
+              routes={renderedClimbRoutes}
               active={climbTool.active}
               onFinish={climbTool.onFinish}
-              onCancel={climbTool.onCancel}
+              onCancel={() => { clearScheduledDrawRequest(); climbTool.onCancel(); }}
+              visible={layerVisibility.routes}
+              showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
+              color={COMMAND_TYPE_STYLE.CLIMB.color}
+              label={COMMAND_TYPE_STYLE.CLIMB.label}
             />
             <TargetLayer
               viewer={viewer}
@@ -1929,17 +1980,7 @@ export default function MapWindow() {
               measurements={renderedMeasurements}
               active={measureTool.active}
               mode={measureTool.mode}
-              onFinish={(kind, coordinates, properties) => {
-                // The live ruler preview remains visible while drawing even
-                // when the Measurements layer is hidden. Make the completed
-                // measurement visible before committing it so it cannot look
-                // like it disappeared after the final double-click.
-                setHudConfig(prev => ({
-                  ...prev,
-                  layerVisibility: { ...DEFAULT_LAYER_VISIBILITY, ...prev.layerVisibility, measurements: true },
-                }));
-                measureTool.onFinish(kind, coordinates, properties);
-              }}
+              onFinish={measureTool.onFinish}
               onCancel={measureTool.onCancel}
               visible={layerVisibility.measurements}
               showLabels={layerVisibility.labels}
@@ -2079,63 +2120,32 @@ export default function MapWindow() {
         />
       )}
 
-      {climbPendingPoints && (
-        <ClimbAltitudeModal
-          points={climbPendingPoints}
+      {climbPendingPoints && (() => {
+        const climbAffectedAircraft = acs.filter(a => selection.selectedIds.has(a.id));
+        // Bkz. ClimbAltitudeModal.jsx'in dosya basi yorumu — SADECE goruntulenir/
+        // hesaplanir, operator DUZENLEYEMEZ. Lider (dispatchToBackend'in
+        // selected[0]'i ile AYNI konvansiyon) altitudeMslFt'si (feet) MSL
+        // metreye cevrilir; bilinmiyorsa (henuz hic telemetri gelmemis) null
+        // kalir, modal bunu "Unknown" gosterip onayi devre disi birakir.
+        const leaderAltitudeMslFt = climbAffectedAircraft[0]?.altitudeMslFt;
+        const currentAltitudeM = Number.isFinite(leaderAltitudeMslFt) ? leaderAltitudeMslFt / 3.280839895 : null;
+        return (
+          <ClimbAltitudeModal
+            points={climbPendingPoints}
+            selectedAircraft={climbAffectedAircraft}
+            currentAltitudeM={currentAltitudeM}
+            onConfirm={handleConfirmClimb}
+            onClose={() => { clearScheduledDrawRequest(); setClimbPendingPoints(null); }}
+          />
+        );
+      })()}
+
+      {takeoffPendingPoints && (
+        <TakeoffBehaviorModal
+          points={takeoffPendingPoints}
           selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
-          onConfirm={handleConfirmClimb}
-          onClose={() => setClimbPendingPoints(null)}
-        />
-      )}
-
-      {routeTool.pendingRoute && (
-        <RouteConfirmModal
-          title="CONFIRM ROUTE"
-          waypoints={routeTool.pendingRoute}
-          selectedAircraft={[...selection.selectedRef.current]}
-          onConfirm={routeTool.confirmPendingRoute}
-          onContinueEditing={routeTool.continueEditingPendingRoute}
-        />
-      )}
-
-      {taxiTool.pendingPath && (
-        <RouteConfirmModal
-          title="CONFIRM TAXI ROUTE"
-          waypoints={taxiTool.pendingPath}
-          selectedAircraft={[...selection.selectedRef.current]}
-          onConfirm={taxiTool.confirmPendingPath}
-          onContinueEditing={taxiTool.continueEditingPendingPath}
-        />
-      )}
-
-      {takeoffTool.pendingPath && (
-        <RouteConfirmModal
-          title="CONFIRM TAKEOFF"
-          waypoints={takeoffTool.pendingPath}
-          selectedAircraft={[...selection.selectedRef.current]}
-          onConfirm={takeoffTool.confirmPendingPath}
-          onContinueEditing={takeoffTool.continueEditingPendingPath}
-        />
-      )}
-
-      {taxiNodePickTool.pendingSelection && (
-        <TaxiRoutePickConfirmModal
-          destinationNodeId={taxiNodePickTool.pendingSelection.destination_node_id}
-          waypointNodeIds={taxiNodePickTool.pendingSelection.waypoint_node_ids}
-          isValidDestination={
-            !taxiNodePickTool.context?.destinationCandidateIds
-            || taxiNodePickTool.context.destinationCandidateIds.has(taxiNodePickTool.pendingSelection.destination_node_id)
-          }
-          onConfirm={taxiNodePickTool.confirmPendingSelection}
-          onContinueEditing={taxiNodePickTool.continueEditingPendingSelection}
-        />
-      )}
-
-      {runwayPickTool.pendingSelection && (
-        <RunwayPickConfirmModal
-          runway={(groundOperationStatus.runways ?? []).find(item => item.runway_id === runwayPickTool.pendingSelection.runway_id)}
-          onConfirm={runwayPickTool.confirmPendingSelection}
-          onContinueEditing={runwayPickTool.continueEditingPendingSelection}
+          onConfirm={handleConfirmTakeoff}
+          onClose={() => { clearScheduledDrawRequest(); setTakeoffPendingPoints(null); }}
         />
       )}
 
@@ -2253,8 +2263,28 @@ export default function MapWindow() {
       </div>
 
       {expanderOpen && (
-        <ExpanderPanel acs={acs} swarms={backendSwarmRegistry.swarms} routes={renderedRoutes} targets={targetTool.items} markers={markers} groundOperationStatus={groundOperationStatus} mapPick={{ taxi: taxiNodePickTool, takeoff: runwayPickTool, point: pointPickTool, climb: climbHeadingPickTool, route: timelineRouteTool }} onReset={handleResetSimulation} onClose={() => setExpanderOpen(false)}/>
+        <ExpanderPanel
+          acs={acs}
+          timeline={timeline}
+          onOpenFullTimeline={() => {
+            setExpanderOpen(false);
+            setMissionTimelineOpen(true);
+          }}
+          onClose={() => setExpanderOpen(false)}
+        />
       )}
+
+      <MissionTimelineView
+        open={missionTimelineOpen}
+        aircraft={acs}
+        timeline={timeline}
+        selectedIds={selection.selectedIds}
+        commandCapabilities={engine.commandCapabilities}
+        missionConstraints={missionConstraints}
+        onDispatchCommand={handleTimelineDispatch}
+        onRequestPathDraw={handleRequestPathDraw}
+        onClose={() => setMissionTimelineOpen(false)}
+      />
 
       {targetTool.editing && (
         <TargetDetailsPanel
@@ -2311,33 +2341,48 @@ export default function MapWindow() {
         />
       )}
 
-      {routeTool.editing && (
-        <RouteDetailsPanel
-          route={routeReview.current}
-          onSave={routeReview.applyPatch}
-          onDelete={(id) => deleteReviewed("route", routeTool.remove, routeTool.closeEditing, id)}
-          onClose={() => closeReviewedEditor("route", routeReview, routeTool.closeEditing)}
-          selCount={selCount}
-          onSendToSelection={routeTool.sendToSelection}
-          onRequestPinpoint={pinpoint.request}
-          pinpointActiveRef={pinpoint.activeRef}
-          onCenterPoint={focusCameraOnPoint}
-          onCenterGeometry={focusCameraOnGeometry}
-          commandEnabled={engine.commandCapabilities.target}
-          onCommandPoint={handleSendSelectedToTarget}
-          preflight={routePreflightById[routeReview.current.id] ?? null}
-          reviewMode={hudConfig.editReviewMode}
-          canUndo={routeReview.canUndo}
-          canRedo={routeReview.canRedo}
-          onUndo={routeReview.undo}
-          onRedo={routeReview.redo}
-          sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
-          datumMode={hudConfig.datumMode}
-          pinpointCameraMode={hudConfig.pinpointCameraMode}
-          viewer={viewer}
-          showElevation={hudConfig.showPointElevation}
-        />
-      )}
+      {(() => {
+        // Whichever of the 4 (Route/Taxi/Takeoff/Climb) tool instances
+        // currently has an editingId resolves the details panel — see
+        // selectRouteForEdit above. Only one is ever non-null at a time.
+        const active = routeTool.editing
+          ? { kind: "route", tool: routeTool, review: routeReview }
+          : taxiTool.editing
+          ? { kind: "taxi", tool: taxiTool, review: taxiReview }
+          : takeoffTool.editing
+          ? { kind: "takeoff", tool: takeoffTool, review: takeoffReview }
+          : climbTool.editing
+          ? { kind: "climb", tool: climbTool, review: climbReview }
+          : null;
+        if (!active) return null;
+        return (
+          <RouteDetailsPanel
+            route={active.review.current}
+            onSave={active.review.applyPatch}
+            onDelete={(id) => deleteReviewed(active.kind, active.tool.remove, active.tool.closeEditing, id)}
+            onClose={() => closeReviewedEditor(active.kind, active.review, active.tool.closeEditing)}
+            selCount={selCount}
+            onSendToSelection={active.tool.sendToSelection}
+            onRequestPinpoint={pinpoint.request}
+            pinpointActiveRef={pinpoint.activeRef}
+            onCenterPoint={focusCameraOnPoint}
+            onCenterGeometry={focusCameraOnGeometry}
+            commandEnabled={engine.commandCapabilities.target}
+            onCommandPoint={handleSendSelectedToTarget}
+            preflight={active.kind === "route" ? (routePreflightById[active.review.current.id] ?? null) : null}
+            reviewMode={hudConfig.editReviewMode}
+            canUndo={active.review.canUndo}
+            canRedo={active.review.canRedo}
+            onUndo={active.review.undo}
+            onRedo={active.review.redo}
+            sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
+            datumMode={hudConfig.datumMode}
+            pinpointCameraMode={hudConfig.pinpointCameraMode}
+            viewer={viewer}
+            showElevation={hudConfig.showPointElevation}
+          />
+        );
+      })()}
 
       {editingMissionRoute && (
         <MissionRouteEditPanel
@@ -2370,12 +2415,9 @@ export default function MapWindow() {
           acs={acs}
           swarmEntities={fleetStore.entities.filter(entity => entity.type === "swarm")}
           conflicts={fleetValidation.conflictsBySubjectId[zoneReview.current.id] ?? []}
-          onAssignAircraft={assignAircraftToStagingZone}
-          onAssignSwarm={assignSwarmToStagingZone}
+          onAssignAircraft={(aircraftId, zoneId) => engine.assignAircraftToStartZone(aircraftId, zoneId)}
+          onAssignSwarm={(swarmId, zoneId) => engine.assignSwarmToStartZone(swarmId, zoneId)}
           onAutoPlace={(pattern) => autoPlaceStartZone(zoneReview.current.id, pattern)}
-          onApplySimulation={(settings) => applyStagingZoneToSimulation(zoneReview.current.id, settings)}
-          groundSites={groundSites}
-          groundOperationStatus={groundOperationStatus}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}
           wide={zoneEditFromFleet}
@@ -2457,6 +2499,14 @@ export default function MapWindow() {
         );
       })()}
 
+      <CameraFeed
+        displayData={acs}
+        big={mainView === "CAMERA"}
+        onSwap={() => setMainView(v => v === "CAMERA" ? "MAP" : "CAMERA")}
+        visible={cameraFeedVisible}
+        onVisibleChange={setCameraFeedVisible}
+      />
+
       <input
         type="file" accept=".json,application/json" ref={fileIO.fileInputRef}
         style={{ display:"none" }} onChange={fileIO.handleFileChange}
@@ -2518,8 +2568,3 @@ export default function MapWindow() {
     </div>
   );
 }
-
-
-
-
-

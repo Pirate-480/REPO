@@ -4,10 +4,10 @@ from pathlib import Path
 import pytest
 
 from config import PROJECT_ROOT, load_backend_config
-from skypath_adapter import print_routing_database_report
-from skypath.region_catalog import RegionCatalog
-from skypath.region_pool import missing_bundle_artifacts
-from skypath.store import CSRStore
+from uav_adapter import print_routing_database_report
+from uav.region_catalog import RegionCatalog
+from uav.region_pool import missing_bundle_artifacts
+from uav.store import CSRStore
 
 
 EXPECTED_REGION_IDS = {
@@ -22,26 +22,15 @@ EXPECTED_REGION_IDS = {
 DEPLOYMENT_DATASET_ROOT = PROJECT_ROOT / "database" / "skypath_data"
 
 
-# NOT: bu dagitimda Avrupa/global bolgesel demet verisi (skypath_data) henuz
-# yok, o yuzden varsayilan profil "turkey" (tek-bolge legacy store) olarak
-# ayarlandi — UAV_PROFILE=global acikca secilmedikce ucaklar Turkiye disina
-# rota alamaz. Global veri seti kurulunca varsayilan tekrar "global"a
-# cevrilebilir (bkz. config.py#_load_uav_paths_config).
-def test_stabil_merge_defaults_to_the_legacy_turkey_profile_absent_regional_data():
+def test_stabil_merge_uses_regional_dataset_by_default():
     config = load_backend_config({})
-
-    assert config.uav_paths.profile == "turkey"
-
-
-def test_explicit_global_profile_still_points_at_the_regional_dataset():
-    config = load_backend_config({"UAV_PROFILE": "global"})
 
     assert config.uav_paths.profile == "global"
     assert Path(config.uav_paths.artifact_dir) == DEPLOYMENT_DATASET_ROOT
     assert config.uav_paths.region_pool_max_open == 1
 
 
-def test_legacy_turkey_store_honors_an_explicit_custom_path():
+def test_legacy_turkey_store_requires_explicit_profile_selection():
     config = load_backend_config(
         {
             "UAV_PROFILE": "turkey",

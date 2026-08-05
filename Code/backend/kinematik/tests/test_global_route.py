@@ -5,12 +5,12 @@ import numpy as np
 from pyproj import Transformer
 
 from global_route import GlobalRegionCoordinator
-from skypath.config import PlannerConfig
-from skypath.gridgraph import build_grid
-from skypath.region_catalog import RegionCatalog
-from skypath.region_pool import RegionRuntime
-from skypath.service import PlannerService
-from skypath.terrain import TerrainGrid
+from uav.config import PlannerConfig
+from uav.gridgraph import build_grid
+from uav.region_catalog import RegionCatalog
+from uav.region_pool import RegionRuntime
+from uav.service import PlannerService
+from uav.terrain import TerrainGrid
 
 
 class _StaticGraphProvider:

@@ -246,12 +246,3 @@ export function clearImageryPrewarmCache() {
   }
   pendingImages.clear();
 }
-
-export function getImageryPrewarmStats() {
-  return {
-    rememberedUrls: prewarmedUrls.size,
-    pendingImages: pendingImages.size,
-    rememberedUrlBytesEstimate: prewarmedUrls.size * 160,
-    pendingImageBytesUpperBound: pendingImages.size * TILE_SIZE_PX * TILE_SIZE_PX * 4,
-  };
-}

@@ -1,14 +1,6 @@
-"""Alarm sistemi paketi — dokuz alarm kuralını (batarya, GPS, bağlantı,
-irtifa, hız, motor, geofence, ayrım mesafesi) değerlendiren, telemetri
-kaynağından tamamen bağımsız bir modül (gerçek İHA ya da bu projenin
-`CoordinatedUAVEngine` simülasyonu — fark etmez, bkz. `telemetry.py`).
-
-`main.py#SwarmEngine`, her uçak için ayrı bir `AlarmManager` tutar ve her
-tick'te `_build_telemetry_snapshot` ile kendi simülasyon durumunu bu paketin
-anladığı `TelemetrySnapshot` şekline çevirip `evaluate()`'i çağırır. Bu dosya
-paket dışına açılan tek yüzeydir — dışarıdan sadece burada listelenenler
-import edilmelidir.
-"""
+# alarms/__init__.py
+# Paket disina acilan yuzey — telemetri kaynagindan tamamen bagimsiz
+# (gercek İHA veya bu projenin CoordinatedUAVEngine simulasyonu farketmez).
 
 from .config import (
     LOW_BATTERY_THRESHOLD_PCT,
@@ -20,7 +12,7 @@ from .config import (
 )
 from .manager import AlarmManager
 from .models import Alarm, AlarmCode, AlarmSeverity
-from .rules import AlarmRule, AltitudeLimitRule, DEFAULT_RULES
+from .rules import AlarmRule, AltitudeLimitRule, DEFAULT_RULES, SeparationBreachRule
 from .telemetry import TelemetrySnapshot
 
 __all__ = [
@@ -30,6 +22,7 @@ __all__ = [
     "AlarmManager",
     "AlarmRule",
     "AltitudeLimitRule",
+    "SeparationBreachRule",
     "DEFAULT_RULES",
     "TelemetrySnapshot",
     "LOW_BATTERY_THRESHOLD_PCT",
