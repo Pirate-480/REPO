@@ -83,7 +83,7 @@ const SYSTEM_CATEGORIES = [
 // dock immediately beside the rail.
 // The rail remains icon-only when collapsed; expanding it reveals the text
 // labels without creating a second side-by-side toolbar.
-export const SIDEBAR_WIDTH = { expanded: 224, collapsed: 48 };
+export const SIDEBAR_WIDTH = { expanded: 224, collapsed: 64 };
 const FLOATING_RAIL_SUBTOOLS = true;
 // Shared with AircraftConfigPanel.jsx/GcsDetailsPanel.jsx/ZoneDetailsPanel.jsx's
 // own `wide` prop — when one of those opens FROM Fleet Management (see

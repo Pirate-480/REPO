@@ -163,7 +163,7 @@ function replayCommands(events) {
   return [...records.values()];
 }
 
-export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targets = [], markers = [], groundOperationStatus = { aircraft: [], runways: [] }, onReset, onClose }) {
+export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targets = [], markers = [], groundOperationStatus = { aircraft: [], runways: [] }, mapPick = { taxi: null, takeoff: null }, onReset, onClose }) {
   const [events, setEvents] = useState([]);
   const [simTime, setSimTime] = useState(null);
   const [taxiOptions, setTaxiOptions] = useState({ airports: [], aircraft: [] });
@@ -415,7 +415,7 @@ export default function ExpanderPanel({ acs = [], swarms = [], routes = [], targ
       </main>
     </div>
     {menu && createPortal(<CommandMenu menu={menu} onChoose={definition => { setEditor({ ...menu, definition }); setMenu(null); }}/>, document.body)}
-    {editor && <CommandEditor editor={editor} taxiOptions={taxiOptions} groundOperationStatus={groundOperationStatus} routes={routes} targets={targets} markers={markers} swarms={swarms} onCancel={() => setEditor(null)} onConfirm={parameters => dispatch(editor.definition, editor.target, editor.executeAt, parameters)}/>}
+    {editor && <CommandEditor editor={editor} taxiOptions={taxiOptions} groundOperationStatus={groundOperationStatus} routes={routes} targets={targets} markers={markers} swarms={swarms} mapPick={mapPick} onCancel={() => setEditor(null)} onConfirm={parameters => dispatch(editor.definition, editor.target, editor.executeAt, parameters)}/>}
 
   </section>;
 }
@@ -476,7 +476,7 @@ function routeWaypoints(route) {
     .filter(Boolean);
 }
 
-function CommandEditor({ editor, taxiOptions = { airports: [] }, groundOperationStatus = { runways: [] }, routes = [], targets = [], markers = [], swarms = [], onCancel, onConfirm }) {
+function CommandEditor({ editor, taxiOptions = { airports: [] }, groundOperationStatus = { runways: [] }, routes = [], targets = [], markers = [], swarms = [], mapPick = { taxi: null, takeoff: null }, onCancel, onConfirm }) {
   const [value, setValue] = useState(() => JSON.stringify(DEFAULT_PARAMETERS[editor.definition.type], null, 2));
   const [error, setError] = useState("");
   const parameters = (() => { try { return JSON.parse(value); } catch { return {}; } })();
@@ -488,6 +488,29 @@ function CommandEditor({ editor, taxiOptions = { airports: [] }, groundOperation
       setError("Fix the JSON before selecting a map resource.");
     }
   };
+
+  // Picks made via GroundNodePickLayer.jsx (Timeline "Pick on Map" flow)
+  // land here as a one-shot `result` — fold it into our own parameters JSON
+  // the same way a dropdown selection would, then consume it so it can't
+  // re-apply on a later unrelated render.
+  useEffect(() => {
+    if (mapPick.taxi?.result) {
+      updateParameters({ ...mapPick.taxi.result, airport_id: mapPick.taxi.context?.airportId ?? parameters.airport_id, start_node_id: null, hold_short: true });
+      mapPick.taxi.consumeResult();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapPick.taxi?.result]);
+  useEffect(() => {
+    if (mapPick.takeoff?.result) {
+      updateParameters(mapPick.takeoff.result);
+      mapPick.takeoff.consumeResult();
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapPick.takeoff?.result]);
+  // While a map pick is in progress, let clicks reach the map underneath
+  // this backdrop instead of unmounting the form (which would discard any
+  // manual JSON edits already made) — see index.css's --picking modifier.
+  const picking = Boolean(mapPick.taxi?.active || mapPick.takeoff?.active);
   const submit = event => {
     event.preventDefault();
     try { onConfirm(JSON.parse(value)); } catch { setError("Parameters must be valid JSON and match the selected command contract."); }
@@ -511,15 +534,24 @@ function CommandEditor({ editor, taxiOptions = { airports: [] }, groundOperation
     ? stagedTargetRows.map(row => new Set((groundOperationStatus.staging_zones ?? []).find(zone => zone.staging_zone_id === row.staging_zone_id)?.linked_runways?.map(runway => runway.runway_id) ?? [])).reduce((common, runways) => new Set([...common].filter(runway => runways.has(runway))))
     : new Set(backendRunways.map(runway => runway.runway_id));
   const selectableRunways = backendRunways.filter(runway => selectableRunwayIds.has(runway.runway_id));
-  return <div className="timeline-editor-backdrop"><form className="timeline-editor" onSubmit={submit}>
+  return <div className={`timeline-editor-backdrop${picking ? " timeline-editor-backdrop--picking" : ""}`}><form className="timeline-editor" onSubmit={submit}>
     <header><span><Icon name="target" size={14}/>{editor.definition.label}</span><button type="button" onClick={onCancel}><Icon name="close" size={12}/></button></header>
     <p>Target: <b>{editor.target.label}</b> - execution: <b>{labelTime(editor.executeAt)}</b>. The backend validates the command and remains the sole owner of state, origin and route progress.</p>
+    {picking && <p className="timeline-editor__picking-hint"><Icon name="target" size={11}/> Picking on the map — click nodes/runway, or Esc to cancel.</p>}
     {editor.definition.type === "TAXI" && <>
+      {mapPick.taxi && <button type="button" onClick={() => mapPick.taxi.start({ airportId: taxiAirport?.airport_id, destinationCandidateIds: taxiDestinations })} disabled={mapPick.taxi.active}>
+        <Icon name="route" size={12}/> Pick on Map
+      </button>}
       <label>BACKEND HOLD-SHORT NODE<select aria-label="Backend hold-short node" value={parameters.destination_node_id ?? ""} onChange={event => updateParameters({ airport_id: taxiAirport?.airport_id ?? parameters.airport_id, destination_node_id: event.target.value, start_node_id: null, hold_short: true })}><option value="">Select a backend hold-short node</option>{[...taxiDestinations].map(nodeId => <option key={nodeId} value={nodeId}>{nodeId}</option>)}</select></label>
       <label>OPTIONAL TAXI WAYPOINT CHAIN<select aria-label="Backend taxi waypoint chain" multiple value={parameters.waypoint_node_ids ?? []} onChange={event => updateParameters({ waypoint_node_ids: Array.from(event.target.selectedOptions, option => option.value).filter(nodeId => nodeId !== parameters.destination_node_id) })}>{taxiNodes.filter(node => node.node_id !== parameters.destination_node_id).map(node => <option key={node.node_id} value={node.node_id}>{node.node_id}</option>)}</select></label>
       <p>Staging origin is read from the backend snapshot; the selected chain is connected and validated on the static taxi graph by the backend.</p>
     </>}
-    {editor.definition.type === "TAKEOFF" && <label>BACKEND RUNWAY<select aria-label="Backend runway" value={parameters.runway_id ?? ""} onChange={event => updateParameters({ runway_id: event.target.value })}>{selectableRunways.map(runway => <option key={runway.runway_id} value={runway.runway_id}>{runway.runway_id} - {runway.available ? "available" : runway.reason ?? "unavailable"} ({runway.queue_length}/{runway.capacity})</option>)}</select></label>}
+    {editor.definition.type === "TAKEOFF" && <>
+      {mapPick.takeoff && <button type="button" onClick={() => mapPick.takeoff.start({ selectableRunwayIds })} disabled={mapPick.takeoff.active}>
+        <Icon name="route" size={12}/> Pick Runway on Map
+      </button>}
+      <label>BACKEND RUNWAY<select aria-label="Backend runway" value={parameters.runway_id ?? ""} onChange={event => updateParameters({ runway_id: event.target.value })}>{selectableRunways.map(runway => <option key={runway.runway_id} value={runway.runway_id}>{runway.runway_id} - {runway.available ? "available" : runway.reason ?? "unavailable"} ({runway.queue_length}/{runway.capacity})</option>)}</select></label>
+    </>}
     {editor.definition.type === "FOLLOW_ROUTE" && <label>MAP ROUTE<select aria-label="Map route" value={parameters.route_id ?? ""} onChange={event => { const route = routes.find(item => String(item.id) === event.target.value); if (route) updateParameters({ route_id: String(route.id), waypoints: routeWaypoints(route) }); }}><option value="">Select a saved route</option>{routes.map(route => <option key={route.id} value={route.id}>{drawingLabel(route, "Route")}</option>)}</select></label>}
     {editor.definition.type === "GO_TO_TARGET" && <label>MAP TARGET<select aria-label="Map target" value={parameters.target_id ?? ""} onChange={event => { const target = targets.find(item => String(item.id) === event.target.value); const point = drawingPoint(target); if (target && point) updateParameters({ target_id: String(target.id), target: point }); }}><option value="">Select a map target</option>{targets.map(target => <option key={target.id} value={target.id}>{drawingLabel(target, "Target")}</option>)}</select></label>}
     {editor.definition.type === "GO_TO_MARKER" && <label>MAP MARKER<select aria-label="Map marker" value={parameters.marker_id ?? ""} onChange={event => { const marker = markers.find(item => String(item.id) === event.target.value); const point = drawingPoint(marker); if (marker && point) updateParameters({ marker_id: String(marker.id), marker: point }); }}><option value="">Select a map marker</option>{markers.map(marker => <option key={marker.id} value={marker.id}>{drawingLabel(marker, "Marker")}</option>)}</select></label>}

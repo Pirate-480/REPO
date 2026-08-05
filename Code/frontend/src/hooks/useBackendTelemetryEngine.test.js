@@ -1132,6 +1132,22 @@ describe("useBackendTelemetryEngine", () => {
     expect(plannedPayloads[0].waypoints).toBeNull();
   });
 
+  it("sendTakeoff appends a default hold-loiter at the goal so the swarm loiters when no follow-up command is given", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendTakeoff([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
+    });
+
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].orbit_center).toEqual({ lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].orbit_radius_m).toBeGreaterThan(0);
+  });
+
   it("sendClimb dispatches with command_type CLIMB, the drawn start as mission start, and an absolute MSL goal altitude override", async () => {
     const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
     const { fetchMock, plannedPayloads } = makeFetchMock();

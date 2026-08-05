@@ -28,6 +28,8 @@ import { useNotice } from "../hooks/useNotice.js";
 import { useZoneTool } from "../hooks/useZoneTool.js";
 import { useRouteTool } from "../hooks/useRouteTool.js";
 import { useGroundPhaseTool } from "../hooks/useGroundPhaseTool.js";
+import { useTaxiNodePickTool } from "../hooks/useTaxiNodePickTool.js";
+import { useRunwayPickTool } from "../hooks/useRunwayPickTool.js";
 import { useTargetTool } from "../hooks/useTargetTool.js";
 import { useGcsTool } from "../hooks/useGcsTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
@@ -84,6 +86,7 @@ import MissionRouteLayer from "./MissionRouteLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
 import GroundInfrastructureLayer from "./GroundInfrastructureLayer.jsx";
+import GroundNodePickLayer from "./GroundNodePickLayer.jsx";
 import FleetConflictLayer from "./FleetConflictLayer.jsx";
 import GcsDetailsPanel from "./GcsDetailsPanel.jsx";
 import AircraftConfigPanel from "./AircraftConfigPanel.jsx";
@@ -108,6 +111,8 @@ import JoinSwarmModal from "./JoinSwarmModal.jsx";
 import GroundPhaseDrawLayer from "./GroundPhaseDrawLayer.jsx";
 import ClimbAltitudeModal from "./ClimbAltitudeModal.jsx";
 import RouteConfirmModal from "./RouteConfirmModal.jsx";
+import TaxiRoutePickConfirmModal from "./TaxiRoutePickConfirmModal.jsx";
+import RunwayPickConfirmModal from "./RunwayPickConfirmModal.jsx";
 import SwarmHoldLayer from "./SwarmHoldLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import FleetTrailLayer from "./FleetTrailLayer.jsx";
@@ -510,12 +515,20 @@ export default function MapWindow() {
     phase: "TAKEOFF", maxPoints: 2, interactionMode, toggle, setInteractionMode,
     selection, formationRef, notify: mapNotice.show,
     dispatch: (points, selectedIds, formationMode) => engine.sendTakeoff(points, selectedIds, formationMode, missionConstraints),
+    confirmRequired: true,
   });
   const climbTool = useGroundPhaseTool({
     phase: "CLIMB", interactionMode, toggle, setInteractionMode,
     selection, formationRef, notify: mapNotice.show,
     onPathReady: setClimbPendingPoints,
   });
+  // Timeline-scheduled TAXI/TAKEOFF map pickers (ExpanderPanel.jsx's
+  // CommandEditor "Pick on Map" buttons) — target the modern /commands
+  // GroundOperationsService graph, NOT taxiTool/takeoffTool above (those
+  // are free-hand /plan draws with no scheduling). See
+  // GroundNodePickLayer.jsx/useTaxiNodePickTool.js/useRunwayPickTool.js.
+  const taxiNodePickTool = useTaxiNodePickTool({ interactionMode, setInteractionMode });
+  const runwayPickTool = useRunwayPickTool({ interactionMode, setInteractionMode });
 
   // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
   // parallel to zoneTool/targetTool/gcsTool's editingId pattern, but not a
@@ -1768,8 +1781,22 @@ export default function MapWindow() {
             <GroundInfrastructureLayer
               viewer={viewer}
               sites={groundSites}
-              visible={false}
+              visible={taxiNodePickTool.active || runwayPickTool.active}
               showLabels={layerVisibility.labels}
+            />
+            <GroundNodePickLayer
+              viewer={viewer}
+              sites={groundSites}
+              mode={taxiNodePickTool.active ? "TAXI_NODE" : runwayPickTool.active ? "RUNWAY" : null}
+              airportId={taxiNodePickTool.context?.airportId}
+              pickedNodeIds={taxiNodePickTool.pickedNodeIds}
+              destinationCandidateIds={taxiNodePickTool.context?.destinationCandidateIds}
+              selectableRunwayIds={runwayPickTool.context?.selectableRunwayIds}
+              onTaxiNodeClick={taxiNodePickTool.onNodeClick}
+              onRunwayClick={runwayPickTool.onRunwayClick}
+              onUndo={taxiNodePickTool.undoLast}
+              onFinishPicking={taxiNodePickTool.finishPicking}
+              onCancel={taxiNodePickTool.active ? taxiNodePickTool.cancel : runwayPickTool.cancel}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -1810,6 +1837,7 @@ export default function MapWindow() {
               onCancel={takeoffTool.onCancel}
               snapEnabled={snapToGeometry}
               snapCandidates={snapCandidates}
+              initialPoints={takeoffTool.resumePoints}
             />
             <GroundPhaseDrawLayer
               viewer={viewer}
@@ -2034,6 +2062,37 @@ export default function MapWindow() {
         />
       )}
 
+      {takeoffTool.pendingPath && (
+        <RouteConfirmModal
+          title="CONFIRM TAKEOFF"
+          waypoints={takeoffTool.pendingPath}
+          selectedAircraft={[...selection.selectedRef.current]}
+          onConfirm={takeoffTool.confirmPendingPath}
+          onContinueEditing={takeoffTool.continueEditingPendingPath}
+        />
+      )}
+
+      {taxiNodePickTool.pendingSelection && (
+        <TaxiRoutePickConfirmModal
+          destinationNodeId={taxiNodePickTool.pendingSelection.destination_node_id}
+          waypointNodeIds={taxiNodePickTool.pendingSelection.waypoint_node_ids}
+          isValidDestination={
+            !taxiNodePickTool.context?.destinationCandidateIds
+            || taxiNodePickTool.context.destinationCandidateIds.has(taxiNodePickTool.pendingSelection.destination_node_id)
+          }
+          onConfirm={taxiNodePickTool.confirmPendingSelection}
+          onContinueEditing={taxiNodePickTool.continueEditingPendingSelection}
+        />
+      )}
+
+      {runwayPickTool.pendingSelection && (
+        <RunwayPickConfirmModal
+          runway={(groundOperationStatus.runways ?? []).find(item => item.runway_id === runwayPickTool.pendingSelection.runway_id)}
+          onConfirm={runwayPickTool.confirmPendingSelection}
+          onContinueEditing={runwayPickTool.continueEditingPendingSelection}
+        />
+      )}
+
       {joinSwarmOpen && (() => {
         const joiningAircraft = acs.filter(a => selection.selectedIds.has(a.id));
         const joiningSwarmIds = new Set(joiningAircraft.map(a => a.swarmId).filter(id => id != null));
@@ -2148,7 +2207,7 @@ export default function MapWindow() {
       </div>
 
       {expanderOpen && (
-        <ExpanderPanel acs={acs} swarms={backendSwarmRegistry.swarms} routes={renderedRoutes} targets={targetTool.items} markers={markers} groundOperationStatus={groundOperationStatus} onReset={handleResetSimulation} onClose={() => setExpanderOpen(false)}/>
+        <ExpanderPanel acs={acs} swarms={backendSwarmRegistry.swarms} routes={renderedRoutes} targets={targetTool.items} markers={markers} groundOperationStatus={groundOperationStatus} mapPick={{ taxi: taxiNodePickTool, takeoff: runwayPickTool }} onReset={handleResetSimulation} onClose={() => setExpanderOpen(false)}/>
       )}
 
       {targetTool.editing && (

@@ -252,5 +252,11 @@ export function classifyEntityId(id) {
   // already carries a "gcs-" prefix (e.g. "gcs-5") — stripping exactly one
   // "gcs-" occurrence here correctly yields that same fleetStore id back.
   if (base.startsWith("gcs-"))         return { kind: "gcs",          rawId: base.slice("gcs-".length) };
+  // GroundNodePickLayer.jsx's Timeline map-pick tools (taxi-graph node /
+  // runway picking) — distinct prefixes from GroundInfrastructureLayer's own
+  // static "ground-taxi-"/"ground-runway-" entity ids, so the two layers'
+  // entities never misclassify each other.
+  if (base.startsWith("pick-taxi-node-")) return { kind: "taxiNode", rawId: base.slice("pick-taxi-node-".length) };
+  if (base.startsWith("pick-runway-"))    return { kind: "runway",   rawId: base.slice("pick-runway-".length) };
   return null;
 }

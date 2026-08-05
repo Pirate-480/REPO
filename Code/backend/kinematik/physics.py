@@ -1443,7 +1443,16 @@ class SwarmEngine:
 
         speed = min(uav.V_max, desired_speed)
 
-        # Smooth follower acceleration/deceleration (max_accel = 6.0 m/s^2)
+        # Smooth follower acceleration/deceleration (max_accel = 6.0 m/s^2).
+        # TRIED raising this to 11.0 to close the "falls behind, then
+        # catches up" gap faster after every turn — made it WORSE, not
+        # better: this loop is P-only on position error (k_pos, no damping
+        # term), so a higher accel ceiling let the follower's speed track
+        # desired_speed closely enough that it overshot the target slot and
+        # bounced ("jumps ahead") instead of settling. Reverted. A real fix
+        # needs damping (a term against the RATE of position-error change,
+        # not just a higher accel cap) — raising this constant alone is not
+        # a safe knob in either direction without re-verifying visually.
         max_accel = 6.0
         dv = speed - uav.speed
         accel_step = max_accel * dt

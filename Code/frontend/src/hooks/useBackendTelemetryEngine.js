@@ -770,6 +770,13 @@ export function useBackendTelemetryEngine(
     // `points[0]` becomes the mission `start` and is EXCLUDED from the
     // goal/viaPoints computation below (see sendTaxi/sendTakeoff/sendClimb).
     startPositionOverride = null,
+    // Takeoff: "kalkış bitince komut yoksa loiter'a girsin" — this dispatch
+    // model has no command QUEUE (unlike ground_operations.py's
+    // GroundCommandBridge), so there is never an "already-chained next
+    // command" case here; every takeoff dispatched through this tool always
+    // gets a default hold-loiter appended at the goal. { radiusMeters } —
+    // null for every command that isn't Takeoff (unchanged default).
+    loiterAfterArrival = null,
   }) => {
     let effectiveMissionConstraints;
     try {
@@ -937,7 +944,7 @@ export function useBackendTelemetryEngine(
     const pathPoints = startPositionOverride ? points.slice(1) : points;
 
     let goal, viaPoints, orbitCenter = null, entrancePoint = null, orbitAltSpec = defaultAltSpec;
-    const radiusMeters = orbitOptions?.radiusMeters ?? null;
+    let radiusMeters = orbitOptions?.radiusMeters ?? null;
     if (radiusMeters != null) {
       orbitCenter = orbitOptions.center ?? effectiveStartPosition;
       if (orbitOptions?.altitude != null) {
@@ -967,6 +974,17 @@ export function useBackendTelemetryEngine(
       viaPoints = pathPoints.slice(0, -1);
       if (goalAltitudeOverrideM != null) {
         orbitAltSpec = { alt: goalAltitudeOverrideM, alt_reference: "MSL" };
+      }
+      if (loiterAfterArrival?.radiusMeters != null) {
+        // The backend's own orbit-append logic (skypath_adapter.py's "Cember
+        // At" block) connects smoothly from wherever the planned route
+        // actually ends to this circle — it does not require the goal to
+        // already sit ON the circle (that's only true for the pure-loiter
+        // branch above, where goal IS the entrance point). Centering the
+        // circle exactly on the real arrival point is the correct, already-
+        // supported usage.
+        orbitCenter = goal;
+        radiusMeters = loiterAfterArrival.radiusMeters;
       }
     }
 
@@ -1224,6 +1242,9 @@ export function useBackendTelemetryEngine(
     return dispatchToBackend({
       points: twoPoints, selectedIds, formationMode, commandType: "TAKEOFF", missionConstraints,
       startPositionOverride: twoPoints[0],
+      // Spec: kalkış bitince sırada komut yoksa sürü loiter'a girsin. This
+      // dispatch has no follow-up-command queue, so it's unconditional here.
+      loiterAfterArrival: { radiusMeters: HOLD_RADIUS_M },
     });
   }, [dispatchToBackend]);
 
@@ -1367,16 +1388,21 @@ export function useBackendTelemetryEngine(
 
   // Used by the "Edit Route" panel to seed itself: the mission's current
   // sparse waypoints (not the dense rendered polyline) plus who it belongs
-  // to. Orbit/loiter missions are out of scope here (see meta.orbitCenter —
-  // their shape is a circle entrance point, not a linear waypoint list);
-  // operators can already redirect or stopLoiter those via existing commands.
+  // to. PURE orbit/loiter missions are out of scope here (see meta.entrancePoint
+  // — their goal is a circle entrance point, not a real destination, so
+  // there's no linear waypoint list to edit); operators can already redirect
+  // or stopLoiter those via existing commands. Deliberately checking
+  // entrancePoint, not orbitCenter: a Takeoff mission now also carries a
+  // (real) goal PLUS a trailing hold-loiter (see sendTakeoff's
+  // loiterAfterArrival) — orbitCenter alone would wrongly block editing a
+  // perfectly normal, real route just because it happens to end in a loiter.
   const getMissionRouteForEdit = useCallback((selectedIds) => {
     const resolved = resolveSelectionMission(selectedIds);
     if (!resolved) {
       pushAlert("Select one or more aircraft from a single active mission to edit its route.", "warning");
       return null;
     }
-    if (resolved.meta.orbitCenter) {
+    if (resolved.meta.entrancePoint) {
       pushAlert("Loiter missions can't be edited as a waypoint route — redirect or stop the loiter instead.", "warning");
       return null;
     }

@@ -378,6 +378,17 @@ class GroundOperationsService:
         with self._lock:
             return dict(self._command_outcomes.get(command_id, {}))
 
+    def runway_threshold(self, airport_id: str, runway_id: str) -> dict[str, float] | None:
+        """Plain-dict runway arrival point for SimulationTwin.apply's
+        RETURN_TO_RUNWAY handling — the twin has no knowledge of static
+        ground infrastructure, so this is its only window into it."""
+        with self._lock:
+            try:
+                runway = self._runway(airport_id, runway_id)
+            except GroundOperationError:
+                return None
+            return {"lat": runway.threshold_a.lat, "lon": runway.threshold_a.lon, "alt": runway.threshold_a.alt}
+
     def _record_command_outcomes(self, command_id: str, outcomes: dict[str, str]) -> None:
         self._command_outcomes[command_id] = dict(outcomes)
         if len(self._command_outcomes) > 10_000:
@@ -437,6 +448,21 @@ class GroundOperationsService:
                     "COMMAND_EXECUTION_REVERTED", aircraft_ids=[aircraft_id],
                     staging_zone_id=state.staging_zone_id, command_id=command_id, reason=reason,
                 )
+
+    def complete_airborne_command(self, command_id: str, aircraft_ids: list[str], now: float) -> None:
+        """Close out a twin command that completes synchronously in
+        SimulationTwin.apply() itself (JOIN_SWARM: membership changes
+        immediately, no route/tick-based progress to wait for) instead of
+        over several sync_twin_aircraft() calls like a route does. Goes
+        through _finish_command_or_loiter so a queued next command is still
+        chained without an unnecessary LOITERING detour, same as every other
+        completion path."""
+        with self._lock:
+            for aircraft_id in {str(item) for item in aircraft_ids}:
+                state = self._aircraft.get(aircraft_id)
+                if state is None or state.active_command_id != command_id:
+                    continue
+                self._finish_command_or_loiter(state, now, "COMMAND_APPLIED_INSTANTLY")
 
     def sync_twin_aircraft(self, aircraft: list[dict[str, object]], now: float) -> None:
         """Mirror the backend twin's route result into authoritative operation state."""

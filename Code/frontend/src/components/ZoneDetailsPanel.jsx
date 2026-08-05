@@ -356,6 +356,7 @@ function operationsSection({
         </FormRow>
         <FormRow label="Auto-Placement Pattern">
           <select value={placementPattern} onChange={event => setPlacementPattern(event.target.value)} style={inputStyle}>
+            <option value="SQUARE">Square Formation (rows/columns)</option>
             <option value="GRID">Compact Grid</option>
             <option value="LINE">Line</option>
             <option value="COLUMN">Column</option>
@@ -418,6 +419,28 @@ function assignmentsSection({
     content: (
       <div className="config-grid">
         <FormRow className="config-grid__full" label={`Assigned Aircraft (${assignedAircraft.length})`}>
+          {acs.length > 0 && (
+            <div className="fleet-assignment-list__actions">
+              <button
+                type="button"
+                className="btn subtle"
+                disabled={assignedAircraft.length === acs.length}
+                onClick={() => acs.forEach(aircraft => {
+                  if (aircraft.assignedStartZoneId !== zone.id) onAssignAircraft(aircraft.id, zone.id);
+                })}
+              >
+                <Icon name="checkall" size={12}/> Select All
+              </button>
+              <button
+                type="button"
+                className="btn subtle"
+                disabled={assignedAircraft.length === 0}
+                onClick={() => assignedAircraft.forEach(aircraft => onAssignAircraft(aircraft.id, null))}
+              >
+                Clear All
+              </button>
+            </div>
+          )}
           <div className="fleet-assignment-list">
             {acs.length === 0 && <div className="flyout-empty">No aircraft in the Fleet.</div>}
             {acs.map(aircraft => (
