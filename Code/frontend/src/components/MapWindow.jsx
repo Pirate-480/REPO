@@ -1055,7 +1055,7 @@ export default function MapWindow() {
       missionConstraints,
     );
     let result;
-    if (command.commandType === "GOTO_POINT" || command.commandType === "GOTO_TARGET") {
+    if (command.commandType === "GOTO_POINT" || command.commandType === "GOTO_TARGET" || command.commandType === "GOTO_MARKER") {
       result = await engine.sendToTarget(
         command.params.coordinate,
         aircraftIds,

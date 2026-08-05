@@ -258,7 +258,7 @@ export default function TimelineContextMenu({
                 </label>
               )}
 
-              {["GOTO_POINT", "GOTO_TARGET", "LOITER"].includes(selectedType) && (
+              {["GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "LOITER"].includes(selectedType) && (
                 <div className="timeline-context-menu__coordinates">
                   <label>
                     <span>Latitude</span>

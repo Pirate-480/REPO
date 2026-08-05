@@ -21,7 +21,7 @@ _VALIDATION_LIMITS = get_backend_config().validation_limits
 # /plan/leave|join/{mission_id} uzerinden calisir — bkz.
 # docs/MISSION_COMMAND_CONTRACT.md.
 COMMAND_TYPES = (
-    "GOTO_POINT", "GOTO_TARGET", "RTB", "LOITER", "FOLLOW_ROUTE",
+    "GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "RTB", "LOITER", "FOLLOW_ROUTE",
     "REFORM", "IMMEDIATE_DIVE", "LEAVE_SWARM", "JOIN_SWARM",
     "TAXI", "TAKEOFF", "CLIMB",
 )

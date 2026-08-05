@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 import { normalizeTimelineTasks, timelineMenuCommands } from "./timelineCommands.js";
 
 describe("timeline command definitions", () => {
-  it("keeps all eleven specified task types addressable", () => {
+  it("keeps all twelve specified task types addressable", () => {
     const commands = timelineMenuCommands();
 
-    expect(commands).toHaveLength(11);
+    expect(commands).toHaveLength(12);
     expect(commands.every(command => command.commandType)).toBe(true);
+    expect(commands.some(command => command.commandType === "GOTO_MARKER")).toBe(true);
   });
 
   it("normalizes a durable backend task into a renderable command", () => {

@@ -62,6 +62,7 @@ export const TASK_TYPES = [
   { id:"SURUDEN_AYRIL", label:"Leaving Swarm" },
   { id:"NOKTAYA_GIT",   label:"Going to Point" },
   { id:"HEDEFE_GIT",    label:"Going to Target" },
+  { id:"ISARETE_GIT",   label:"Going to Marker" },
   { id:"HEMEN_DAL",     label:"Diving Now" },
   { id:"PISTE_DON",     label:"Returning to Base" },
   { id:"GOREV_PLANLANIYOR", label:"Planning Mission" },

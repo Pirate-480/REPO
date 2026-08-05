@@ -71,15 +71,29 @@ def test_flight_commands_are_illegal_for_a_tracked_grounded_or_taxiing_aircraft(
     # backward-compat exemption only ever applied to NEVER-tracked aircraft
     # (see test_never_tracked_aircraft_is_legal_for_every_command_type).
     flight_state.transition(["ac-1"], "TAXI", "mission-a")
-    for command_type in ("GOTO_POINT", "GOTO_TARGET", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
+    for command_type in ("GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
         with pytest.raises(flight_state.IllegalFlightStateTransition):
             flight_state.check_command_legal(["ac-1"], command_type)
 
 
 def test_flight_commands_are_legal_once_airborne():
     flight_state.transition(["ac-1"], "GOTO_POINT", "mission-a")
-    for command_type in ("GOTO_POINT", "GOTO_TARGET", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
+    for command_type in ("GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
         flight_state.check_command_legal(["ac-1"], command_type)  # does not raise
+
+
+def test_goto_marker_follows_the_same_rule_as_goto_point():
+    # GOTO_MARKER is just GOTO_POINT with a marker-resolved coordinate (see
+    # models.COMMAND_TYPES) - same legal-source phases, same resulting
+    # AIRBORNE phase, no special-casing needed anywhere in flight_state.py.
+    flight_state.transition(["ac-1"], "TAXI", "mission-a")
+    with pytest.raises(flight_state.IllegalFlightStateTransition):
+        flight_state.check_command_legal(["ac-1"], "GOTO_MARKER")
+
+    flight_state.transition(["ac-2"], "GOTO_POINT", "mission-b")
+    flight_state.check_command_legal(["ac-2"], "GOTO_MARKER")  # does not raise
+    flight_state.transition(["ac-2"], "GOTO_MARKER", "mission-c")
+    assert flight_state.current_state("ac-2") == flight_state.AIRBORNE
 
 
 def test_check_command_legal_ignores_an_untracked_command_type():

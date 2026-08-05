@@ -190,6 +190,16 @@ def test_cancel_task_rejects_a_stale_expected_state_version(store_path):
         )
 
 
+def test_goto_marker_is_a_valid_timeline_command_type(store_path):
+    task = timeline_store.create_task(
+        _payload(command_type="GOTO_MARKER", params={"marker_id": "m-1", "coordinate": [41.0, 29.0]}),
+        now=1_000.0,
+        path=store_path,
+    )
+    assert task["command_type"] == "GOTO_MARKER"
+    assert task["params"]["marker_id"] == "m-1"
+
+
 def test_waiting_task_cannot_be_claimed(store_path):
     timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
     waiting = timeline_store.create_task(
