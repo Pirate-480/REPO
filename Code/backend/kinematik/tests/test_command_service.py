@@ -137,22 +137,83 @@ class CommandServiceTests(unittest.TestCase):
                 else CommandType.TAKEOFF if command.type == CommandType.CLIMB
                 else None
             )
-            return predecessor is None or not self.service.has_pending_predecessor(command, predecessor)
+            if predecessor is not None and self.service.has_pending_predecessor(command, predecessor):
+                return f"AWAITING_{predecessor.value}_COMPLETION"
+            return None
 
         self.assertTrue(self.service.has_pending_predecessor(takeoff, CommandType.TAXI))
         self.assertTrue(self.service.has_pending_predecessor(climb, CommandType.TAKEOFF))
         started = self.service.process_due(can_start)
         self.assertEqual([record.command_id for record in started], [taxi.command_id])
-        self.assertEqual(self.service.get(takeoff.command_id).status, CommandStatus.ACCEPTED)
-        self.assertEqual(self.service.get(climb.command_id).status, CommandStatus.ACCEPTED)
+        self.assertEqual(self.service.get(takeoff.command_id).status, CommandStatus.WAITING_FOR_CONDITION)
+        self.assertEqual(self.service.get(takeoff.command_id).wait_reason, "AWAITING_TAXI_COMPLETION")
+        self.assertEqual(self.service.get(climb.command_id).status, CommandStatus.WAITING_FOR_CONDITION)
+        self.assertEqual(self.service.get(climb.command_id).wait_reason, "AWAITING_TAKEOFF_COMPLETION")
+        self.assertTrue(any(
+            event.type == "COMMAND_WAITING" and event.command_id == takeoff.command_id
+            for event in self.service.events()
+        ))
 
         self.service.complete(taxi.command_id)
         started = self.service.process_due(can_start)
         self.assertEqual([record.command_id for record in started], [takeoff.command_id])
+        self.assertIsNone(self.service.get(takeoff.command_id).wait_reason)
 
         self.service.complete(takeoff.command_id)
         started = self.service.process_due(can_start)
         self.assertEqual([record.command_id for record in started], [climb.command_id])
+    def test_reject_sets_rejected_status_distinct_from_fail(self):
+        record = self.service.submit(self.request(client_command_id="never-started"))
+        self.service.reject(record.command_id, "NO_AIRCRAFT_ACCEPTED")
+        updated = self.service.get(record.command_id)
+        self.assertEqual(updated.status, CommandStatus.REJECTED)
+        self.assertEqual(updated.failure_reason, "NO_AIRCRAFT_ACCEPTED")
+        self.assertTrue(any(event.type == "COMMAND_REJECTED" for event in self.service.events()))
+
+    def test_waiting_for_condition_does_not_spam_duplicate_events(self):
+        record = self.service.submit(self.request(client_command_id="blocked", execute_at=1_000.0))
+        blocked_events = lambda: [e for e in self.service.events() if e.type == "COMMAND_WAITING"]
+        self.service.process_due(lambda command: "STILL_BLOCKED")
+        self.assertEqual(len(blocked_events()), 1)
+        self.service.process_due(lambda command: "STILL_BLOCKED")
+        self.assertEqual(len(blocked_events()), 1)
+        self.assertEqual(self.service.get(record.command_id).status, CommandStatus.WAITING_FOR_CONDITION)
+
+    def test_sync_wait_reason_updates_record_and_dedupes(self):
+        record = self.service.submit(self.request(client_command_id="in-flight"))
+        self.service.process_due()
+        self.assertEqual(self.service.get(record.command_id).status, CommandStatus.EXECUTING)
+        self.service.sync_wait_reason(record.command_id, "RUNWAY_SEPARATION")
+        self.assertEqual(self.service.get(record.command_id).wait_reason, "RUNWAY_SEPARATION")
+        version_after_first_sync = self.service.get(record.command_id).state_version
+        self.service.sync_wait_reason(record.command_id, "RUNWAY_SEPARATION")
+        self.assertEqual(self.service.get(record.command_id).state_version, version_after_first_sync)
+        self.service.sync_wait_reason(record.command_id, None)
+        self.assertIsNone(self.service.get(record.command_id).wait_reason)
+
+    def test_climb_parameters_enforce_altitude_and_rate_ceilings(self):
+        with self.assertRaises(ValueError):
+            CommandCreateRequest(
+                client_command_id="too-high",
+                aircraft_ids=["uav-1"],
+                type=CommandType.CLIMB,
+                parameters={"target_altitude_msl": 50_000, "target_speed_mps": 25, "rate_limit_mps": 3},
+            )
+        with self.assertRaises(ValueError):
+            CommandCreateRequest(
+                client_command_id="too-fast-rate",
+                aircraft_ids=["uav-1"],
+                type=CommandType.CLIMB,
+                parameters={"target_altitude_msl": 2000, "target_speed_mps": 25, "rate_limit_mps": 999},
+            )
+        ok = CommandCreateRequest(
+            client_command_id="with-heading",
+            aircraft_ids=["uav-1"],
+            type=CommandType.CLIMB,
+            parameters={"target_altitude_msl": 2000, "target_speed_mps": 25, "rate_limit_mps": 3, "initial_heading_deg": 45},
+        )
+        self.assertEqual(ok.parameters["initial_heading_deg"], 45)
+
     def test_command_contract_rejects_legacy_enum_and_free_parameters(self):
         with self.assertRaises(ValueError):
             CommandCreateRequest(

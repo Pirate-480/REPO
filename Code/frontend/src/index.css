@@ -3493,6 +3493,27 @@ button { -webkit-tap-highlight-color: transparent; }
 .timeline-command--formation { border-color:#a77be5; background:rgba(105,65,171,.26); }
 .tone-formation { background:#ae82ee; }
 
+/* Command status coloring (spec's suggested palette) — layered on top of the
+   tone-based border/fill above via a left status stripe + outline, so both
+   "what kind of command" (tone) and "what state is it in" (status) stay
+   visible on the same block at once. */
+.timeline-command--scheduled { box-shadow:inset 3px 0 0 #35c3f0, 0 0 0 1px rgba(53,195,240,.35); }
+.timeline-command--accepted { box-shadow:inset 3px 0 0 #35c3f0, 0 0 0 1px rgba(53,195,240,.35); }
+.timeline-command--waiting_for_condition { box-shadow:inset 3px 0 0 #f5a623, 0 0 0 1px rgba(245,166,35,.4); background:rgba(245,166,35,.14); }
+.timeline-command--executing { box-shadow:inset 3px 0 0 #38e07a, 0 0 0 1px rgba(56,224,122,.5); background:rgba(56,224,122,.14); }
+.timeline-command--completed { box-shadow:inset 3px 0 0 #4c9d72; opacity:.62; }
+.timeline-command--failed { box-shadow:inset 3px 0 0 #ff4d4d, 0 0 0 1px rgba(255,77,77,.45); background:rgba(255,77,77,.16); }
+.timeline-command--rejected { box-shadow:inset 3px 0 0 #7a2b2b; background:rgba(122,43,43,.28); opacity:.75; }
+.timeline-command--cancelled { box-shadow:inset 3px 0 0 #6b7a79; background:rgba(107,122,121,.16); opacity:.55; text-decoration:line-through; }
+.timeline-command--not-draggable { cursor:default; }
+.timeline-command--not-draggable:active { cursor:default; }
+
+/* "Now" line and the elapsed (past) portion of the track, per spec: bright
+   blue playhead, low-opacity light-blue fill from the left edge up to it. */
+.timeline-now-line { background:#2f8fff; box-shadow:0 0 8px rgba(47,143,255,.75); }
+.timeline-now-line::before { background:#2f8fff; color:#04121f; }
+.timeline-past-shade { position:absolute; top:0; bottom:0; left:0; background:rgba(47,143,255,.08); pointer-events:none; z-index:0; }
+
 /* Bottom operational bar always spans the entire viewport. */
 .bottom-bar { left:0; right:0; width:auto; }
 

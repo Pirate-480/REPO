@@ -30,6 +30,7 @@ import { useRouteTool } from "../hooks/useRouteTool.js";
 import { useGroundPhaseTool } from "../hooks/useGroundPhaseTool.js";
 import { useTaxiNodePickTool } from "../hooks/useTaxiNodePickTool.js";
 import { useRunwayPickTool } from "../hooks/useRunwayPickTool.js";
+import { useMapPointPickTool } from "../hooks/useMapPointPickTool.js";
 import { useTargetTool } from "../hooks/useTargetTool.js";
 import { useGcsTool } from "../hooks/useGcsTool.js";
 import { useMeasureTool } from "../hooks/useMeasureTool.js";
@@ -83,6 +84,7 @@ import MapLasso       from "./MapLasso.jsx";
 import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
 import MissionRouteLayer from "./MissionRouteLayer.jsx";
+import GroundOperationRouteLayer from "./GroundOperationRouteLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
 import GroundInfrastructureLayer from "./GroundInfrastructureLayer.jsx";
@@ -529,6 +531,45 @@ export default function MapWindow() {
   // GroundNodePickLayer.jsx/useTaxiNodePickTool.js/useRunwayPickTool.js.
   const taxiNodePickTool = useTaxiNodePickTool({ interactionMode, setInteractionMode });
   const runwayPickTool = useRunwayPickTool({ interactionMode, setInteractionMode });
+  // Timeline-scheduled GO_TO_POINT "Pick on Map" and CLIMB "Pick Heading on
+  // Map" — both just need ONE map click, so both reuse the shared `pinpoint`
+  // capture instance (see usePinpointCapture.js) instead of a dedicated
+  // Cesium layer; CommandEditor derives the climb heading itself from the
+  // picked point and the target aircraft's live position.
+  const pointPickTool = useMapPointPickTool(pinpoint, "the Go To Point target");
+  const climbHeadingPickTool = useMapPointPickTool(pinpoint, "the climb heading");
+  // Timeline FOLLOW_ROUTE "Draw new route" — reuses the same routeTool/
+  // RouteDrawLayer/RouteConfirmModal draw-then-confirm flow as the Draw
+  // menu's own Route button (no second Cesium layer), and just watches
+  // routeTool.items for the new route confirmPendingRoute() persists, then
+  // hands its id back to CommandEditor (which already knows how to turn a
+  // route id into waypoints for its FOLLOW_ROUTE dropdown). Note: exactly
+  // like the ordinary Draw-menu Route flow, confirmPendingRoute() will also
+  // send it to any currently-selected aircraft via the legacy engine —
+  // clear the map selection first if only the Timeline command should move.
+  const timelineRouteDraftRef = useRef(false);
+  const timelineRouteKnownIdsRef = useRef(new Set());
+  const [timelineRouteResult, setTimelineRouteResult] = useState(null);
+  const startTimelineRouteDraw = useCallback(() => {
+    timelineRouteDraftRef.current = true;
+    timelineRouteKnownIdsRef.current = new Set(routeTool.items.map(item => item.id));
+    routeTool.toggleDraw();
+  }, [routeTool]);
+  useEffect(() => {
+    if (!timelineRouteDraftRef.current) return;
+    const newRoute = routeTool.items.find(item => !timelineRouteKnownIdsRef.current.has(item.id));
+    if (newRoute) {
+      timelineRouteDraftRef.current = false;
+      setTimelineRouteResult({ route_id: String(newRoute.id) });
+    }
+  }, [routeTool.items]);
+  const consumeTimelineRouteResult = useCallback(() => setTimelineRouteResult(null), []);
+  const timelineRouteTool = {
+    active: routeTool.active || Boolean(routeTool.pendingRoute),
+    start: startTimelineRouteDraw,
+    result: timelineRouteResult,
+    consumeResult: consumeTimelineRouteResult,
+  };
 
   // Configured-aircraft create/edit popup (AircraftConfigPanel) — a lightweight
   // parallel to zoneTool/targetTool/gcsTool's editingId pattern, but not a
@@ -1818,6 +1859,11 @@ export default function MapWindow() {
               visible={layerVisibility.routes}
               synchronizedRoutes={synchronizedMissionRoutes}
             />
+            <GroundOperationRouteLayer
+              viewer={viewer}
+              aircraft={groundOperationStatus.aircraft}
+              visible={layerVisibility.routes}
+            />
             <GroundPhaseDrawLayer
               viewer={viewer}
               phase="TAXI"
@@ -2207,7 +2253,7 @@ export default function MapWindow() {
       </div>
 
       {expanderOpen && (
-        <ExpanderPanel acs={acs} swarms={backendSwarmRegistry.swarms} routes={renderedRoutes} targets={targetTool.items} markers={markers} groundOperationStatus={groundOperationStatus} mapPick={{ taxi: taxiNodePickTool, takeoff: runwayPickTool }} onReset={handleResetSimulation} onClose={() => setExpanderOpen(false)}/>
+        <ExpanderPanel acs={acs} swarms={backendSwarmRegistry.swarms} routes={renderedRoutes} targets={targetTool.items} markers={markers} groundOperationStatus={groundOperationStatus} mapPick={{ taxi: taxiNodePickTool, takeoff: runwayPickTool, point: pointPickTool, climb: climbHeadingPickTool, route: timelineRouteTool }} onReset={handleResetSimulation} onClose={() => setExpanderOpen(false)}/>
       )}
 
       {targetTool.editing && (

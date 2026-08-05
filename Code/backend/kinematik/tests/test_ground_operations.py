@@ -169,6 +169,35 @@ class GroundOperationsTests(unittest.TestCase):
         self.assertEqual(state.phase, GroundPhase.LOITERING)
         self.assertEqual(state.position.alt, 1800)
 
+    def test_climb_with_heading_flies_a_horizontal_leg_before_the_vertical_segment(self):
+        self.service.start_taxi("cmd-taxi", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
+        self.service.tick(20)
+        self.service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
+        self.service.tick(100)
+        origin = next(state for state in self.service.aircraft_states() if state.aircraft_id == "uav-1").position
+
+        self.service.start_climb("cmd-climb-heading", ["uav-1"], target_altitude_msl=1800, rate_limit_mps=100, now=100, initial_heading_deg=90)
+        state = next(state for state in self.service.aircraft_states() if state.aircraft_id == "uav-1")
+        self.assertEqual(len(state.active_route), 3)
+        self.assertAlmostEqual(state.active_route[0].lat, origin.lat, places=5)
+        # Heading 90 (east): longitude moves, latitude stays effectively flat.
+        self.assertGreater(state.active_route[1].lon, origin.lon)
+        self.assertAlmostEqual(state.active_route[1].lat, origin.lat, places=3)
+        self.assertEqual(state.active_route[-1].alt, 1800)
+
+        completed = self.service.tick(110)
+        final_state = next(state for state in self.service.aircraft_states() if state.aircraft_id == "uav-1")
+        self.assertEqual(completed[-1].phase, GroundPhase.LOITERING)
+        self.assertEqual(final_state.position.alt, 1800)
+
+    def test_climb_rejects_an_out_of_range_heading(self):
+        self.service.start_taxi("cmd-taxi", ["uav-1"], airport_id=self.airport, start_node_id="APRON-A", destination_node_id="HOLD-09", max_speed_mps=100, now=0)
+        self.service.tick(20)
+        self.service.start_takeoff("cmd-takeoff", ["uav-1"], airport_id=self.airport, runway_id="RWY-09-27", target_altitude_msl=1200, separation_seconds=0, now=20)
+        self.service.tick(100)
+        with self.assertRaises(GroundOperationError):
+            self.service.start_climb("cmd-climb-bad-heading", ["uav-1"], target_altitude_msl=1800, rate_limit_mps=100, now=100, initial_heading_deg=360)
+
     def test_taxi_chain_exposes_backend_waypoint_progress_and_stable_loiter(self):
         options = self.service.taxi_options(["uav-1"])
         self.assertIn("HOLD-09", options["aircraft"][0]["destination_node_ids"])

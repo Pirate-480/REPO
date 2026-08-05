@@ -45,6 +45,7 @@ class CommandPriority(StrEnum):
 class CommandStatus(StrEnum):
     ACCEPTED = "ACCEPTED"
     SCHEDULED = "SCHEDULED"
+    WAITING_FOR_CONDITION = "WAITING_FOR_CONDITION"
     EXECUTING = "EXECUTING"
     COMPLETED = "COMPLETED"
     FAILED = "FAILED"
@@ -90,11 +91,20 @@ class TakeoffParameters(_CommandParameters):
     separation_seconds: float = Field(default=8, ge=0)
 
 
+CLIMB_MAX_ALTITUDE_MSL = 12_000.0
+CLIMB_MAX_RATE_LIMIT_MPS = 30.0
+
+
 class ClimbParameters(_CommandParameters):
-    target_altitude_msl: float = Field(gt=0)
+    target_altitude_msl: float = Field(gt=0, le=CLIMB_MAX_ALTITUDE_MSL)
     target_speed_mps: float = Field(gt=0)
-    rate_limit_mps: float = Field(gt=0)
+    rate_limit_mps: float = Field(gt=0, le=CLIMB_MAX_RATE_LIMIT_MPS)
     resume_route: bool = True
+    # Optional heading the operator drew on the map (Timeline "Pick Heading on
+    # Map") for the initial leg of the climb — start position/altitude always
+    # come from live backend telemetry (see ground_operations.start_climb),
+    # never from this request; this only orients the horizontal component.
+    initial_heading_deg: float | None = Field(default=None, ge=0, lt=360)
 
 
 class FollowRouteParameters(_CommandParameters):
@@ -236,6 +246,7 @@ class CommandRecord(BaseModel):
     updated_at: datetime
     cancel_requested: bool = False
     failure_reason: str | None = None
+    wait_reason: str | None = None
     aircraft_outcomes: dict[str, str] = Field(default_factory=dict)
     request_fingerprint: str = Field(exclude=True)
 
@@ -407,11 +418,12 @@ class CommandService:
             record = self._commands.get(command_id)
             if record is None:
                 raise CommandNotFoundError(command_id)
-            if record.status not in (CommandStatus.ACCEPTED, CommandStatus.SCHEDULED):
-                raise CommandConflictError("Only ACCEPTED or SCHEDULED commands can be rescheduled.")
+            if record.status not in (CommandStatus.ACCEPTED, CommandStatus.SCHEDULED, CommandStatus.WAITING_FOR_CONDITION):
+                raise CommandConflictError("Only ACCEPTED, SCHEDULED, or WAITING_FOR_CONDITION commands can be rescheduled.")
             self._assert_expected_version(request.expected_state_version)
             record.scheduled_for = request.execute_at
             record.status = CommandStatus.SCHEDULED if request.execute_at > self._sim_now() else CommandStatus.ACCEPTED
+            record.wait_reason = None
             self._touch(record)
             self._event(record, "COMMAND_RESCHEDULED", scheduled_for=record.scheduled_for)
             return record.model_copy(deep=True)
@@ -435,6 +447,21 @@ class CommandService:
             record.failure_reason = reason
             self._touch(record)
             self._event(record, "COMMAND_FAILED", reason=reason)
+            self._prune_records_locked()
+
+    def reject(self, command_id: str, reason: str) -> None:
+        """Mark a command REJECTED: it never started for any aircraft (a
+        structural validation failure at dispatch time, e.g. unknown taxi
+        node/runway, or every targeted aircraft was ineligible) — distinct
+        from fail(), which is for a command that started and then failed."""
+        with self._lock:
+            record = self._commands.get(command_id)
+            if record is None or record.status == CommandStatus.CANCELLED:
+                return
+            record.status = CommandStatus.REJECTED
+            record.failure_reason = reason
+            self._touch(record)
+            self._event(record, "COMMAND_REJECTED", reason=reason)
             self._prune_records_locked()
 
     def outcomes(self, command_id: str, outcomes: dict[str, str]) -> CommandRecord:
@@ -497,9 +524,27 @@ class CommandService:
         """Publish a backend-produced operational phase without browser state."""
         with self._lock:
             record = self._commands.get(command_id)
-            if record is None or record.status in (CommandStatus.CANCELLED, CommandStatus.FAILED):
+            if record is None or record.status in (CommandStatus.CANCELLED, CommandStatus.FAILED, CommandStatus.REJECTED):
                 return
             self._event(record, "COMMAND_PHASE_CHANGED", flight_phase=flight_phase, **payload)
+
+    def sync_wait_reason(self, command_id: str, wait_reason: str | None) -> None:
+        """Mirror GroundAircraftState.wait_reason onto the owning command.
+
+        Called every ground_command_bridge.pump() tick (~0.5s) for every
+        aircraft with an active command — a no-op unless the reason actually
+        changed, so the replay log/timeline isn't flooded with duplicate
+        events for a condition that hasn't moved.
+        """
+        with self._lock:
+            record = self._commands.get(command_id)
+            if record is None or record.status in (CommandStatus.CANCELLED, CommandStatus.FAILED, CommandStatus.REJECTED, CommandStatus.COMPLETED):
+                return
+            if record.wait_reason == wait_reason:
+                return
+            record.wait_reason = wait_reason
+            self._touch(record)
+            self._event(record, "COMMAND_PHASE_CHANGED", wait_reason=wait_reason)
 
     def has_pending_predecessor(self, record: CommandRecord, command_type: CommandType) -> bool:
         """Whether a compatible earlier command must finish before ``record``.
@@ -509,7 +554,7 @@ class CommandService:
         state, instead of being marked failed merely because both commands are
         already due.
         """
-        pending = {CommandStatus.ACCEPTED, CommandStatus.SCHEDULED, CommandStatus.EXECUTING}
+        pending = {CommandStatus.ACCEPTED, CommandStatus.SCHEDULED, CommandStatus.WAITING_FOR_CONDITION, CommandStatus.EXECUTING}
         with self._lock:
             target_ids = set(record.aircraft_ids)
             return any(
@@ -521,22 +566,36 @@ class CommandService:
                 for candidate in self._commands.values()
             )
 
-    def process_due(self, can_start: Callable[[CommandRecord], bool] | None = None) -> list[CommandRecord]:
+    def process_due(self, can_start: Callable[[CommandRecord], str | None] | None = None) -> list[CommandRecord]:
         """Start due commands whose operational prerequisites are satisfied.
 
         ``can_start`` is evaluated while the command lock is held so a deferred
-        command stays ACCEPTED/SCHEDULED and remains editable in the Timeline.
+        command stays queued and remains editable in the Timeline. It returns
+        ``None`` when the command may start, or a short reason string when it
+        must wait — a due-but-blocked command is moved to
+        WAITING_FOR_CONDITION (with that reason recorded) instead of sitting
+        silently at ACCEPTED/SCHEDULED, so the Timeline can render it as
+        amber/blocked rather than indistinguishable from "not yet due".
         """
         started: list[CommandRecord] = []
         with self._lock:
             now = self._sim_now()
             for record in self._commands.values():
-                if record.status not in (CommandStatus.ACCEPTED, CommandStatus.SCHEDULED) or record.scheduled_for > now:
+                if record.status not in (CommandStatus.ACCEPTED, CommandStatus.SCHEDULED, CommandStatus.WAITING_FOR_CONDITION):
+                    continue
+                if record.scheduled_for > now:
                     continue
                 snapshot = record.model_copy(deep=True)
-                if can_start is not None and not can_start(snapshot):
+                reason = can_start(snapshot) if can_start is not None else None
+                if reason is not None:
+                    if record.status != CommandStatus.WAITING_FOR_CONDITION or record.wait_reason != reason:
+                        record.status = CommandStatus.WAITING_FOR_CONDITION
+                        record.wait_reason = reason
+                        self._touch(record)
+                        self._event(record, "COMMAND_WAITING", wait_reason=reason)
                     continue
                 record.status = CommandStatus.EXECUTING
+                record.wait_reason = None
                 self._touch(record)
                 self._event(record, "COMMAND_STARTED")
                 started.append(record.model_copy(deep=True))

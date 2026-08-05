@@ -59,6 +59,23 @@ class GeoPoint(BaseModel):
         return value
 
 
+# Length of the horizontal leg flown on the operator-drawn heading before a
+# CLIMB command's vertical segment begins (see start_climb's initial_heading_deg).
+CLIMB_INITIAL_LEG_M = 400.0
+
+
+def _point_at_heading(origin: GeoPoint, heading_deg: float, distance_m: float) -> GeoPoint:
+    """Same flat-earth approximation as _path_distances/_point_along_path
+    below (lat_scale=111_320 m/deg, lon scaled by cos(lat)) — good enough for
+    the short (hundreds-of-meters) initial climb leg this is used for."""
+    lat_scale = 111_320.0
+    lon_scale = lat_scale * math.cos(math.radians(origin.lat))
+    heading_rad = math.radians(heading_deg)
+    d_lat = (distance_m * math.cos(heading_rad)) / lat_scale
+    d_lon = (distance_m * math.sin(heading_rad)) / lon_scale if lon_scale else 0.0
+    return GeoPoint(lat=origin.lat + d_lat, lon=origin.lon + d_lon, alt=origin.alt)
+
+
 class DefaultLoiterPattern(BaseModel):
     """Configurable post-takeoff holding behavior for a staging zone."""
     model_config = ConfigDict(extra="forbid")
@@ -767,8 +784,16 @@ class GroundOperationsService:
             self._runway_available_at[runway.runway_id] = available_at
             return events
 
-    def start_climb(self, command_id: str, aircraft_ids: list[str], *, target_altitude_msl: float, rate_limit_mps: float, now: float) -> list[GroundLifecycleEvent]:
-        """Climb from post-takeoff loiter, then resume loiter at the new altitude."""
+    def start_climb(self, command_id: str, aircraft_ids: list[str], *, target_altitude_msl: float, rate_limit_mps: float, now: float, initial_heading_deg: float | None = None) -> list[GroundLifecycleEvent]:
+        """Climb from post-takeoff loiter, then resume loiter at the new altitude.
+
+        ``initial_heading_deg`` (optional — the heading the operator drew on
+        the map via Timeline's Climb "Pick Heading on Map") orients a short
+        horizontal leg before the vertical climb; omitted, the aircraft
+        climbs straight up from its current position, as before. Start
+        position/altitude always come from the aircraft's live GroundAircraftState
+        above (``state.position``), never from the request.
+        """
         with self._lock:
             target_altitude = float(target_altitude_msl)
             rate = float(rate_limit_mps)
@@ -776,6 +801,11 @@ class GroundOperationsService:
                 raise GroundOperationError("Climb target altitude must be positive.")
             if not math.isfinite(rate) or rate <= 0:
                 raise GroundOperationError("Climb rate must be positive.")
+            heading = None
+            if initial_heading_deg is not None:
+                heading = float(initial_heading_deg)
+                if not math.isfinite(heading) or not (0 <= heading < 360):
+                    raise GroundOperationError("Climb initial heading must be within [0, 360) degrees.")
             states: list[GroundAircraftState] = []
             for aircraft_id in aircraft_ids:
                 current = self._aircraft.get(aircraft_id)
@@ -792,11 +822,20 @@ class GroundOperationsService:
                 duration = max((target_altitude - state.position.alt) / rate, 0.1)
                 state.phase = GroundPhase.CLIMBING
                 state.active_command_id = command_id
-                state.active_route = [
-                    state.position.model_copy(deep=True),
-                    state.position.model_copy(update={"alt": target_altitude}),
-                ]
-                state.remaining_route = [state.active_route[-1].model_copy(deep=True)]
+                if heading is not None:
+                    leg_point = _point_at_heading(state.position, heading, CLIMB_INITIAL_LEG_M)
+                    path_points = [
+                        state.position.model_copy(deep=True),
+                        leg_point,
+                        leg_point.model_copy(update={"alt": target_altitude}),
+                    ]
+                else:
+                    path_points = [
+                        state.position.model_copy(deep=True),
+                        state.position.model_copy(update={"alt": target_altitude}),
+                    ]
+                state.active_route = [point.model_copy(deep=True) for point in path_points]
+                state.remaining_route = [point.model_copy(deep=True) for point in path_points[1:]]
                 state.active_waypoint_index = 1
                 state.active_waypoint_node_id = "CLIMB_TARGET"
                 state.route_progress = 0.0
@@ -806,7 +845,7 @@ class GroundOperationsService:
                     target_phase=GroundPhase.LOITERING, complete_at=now + duration,
                     next_node_id=state.current_node_id, begin_at=now, kind="climb",
                     target_altitude_msl=target_altitude,
-                    path_points=[state.position.model_copy(deep=True), state.position.model_copy(update={"alt": target_altitude})],
+                    path_points=[point.model_copy(deep=True) for point in path_points],
                     route_node_ids=[state.current_node_id, "CLIMB_TARGET"],
                 ))
                 events.append(GroundLifecycleEvent(command_id, state.aircraft_id, GroundPhase.CLIMBING))

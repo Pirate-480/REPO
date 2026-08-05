@@ -86,7 +86,18 @@ class GroundCommandBridge:
         self._last_twin_tick = resolved_now
         simulation_twin.tick(dt)
         ground_operations.sync_twin_aircraft(simulation_twin.snapshot()["aircraft"], resolved_now)
+        self._sync_wait_reasons(command_service, ground_operations)
         self._reap_completed(command_service, ground_operations)
+
+    @staticmethod
+    def _sync_wait_reasons(command_service: CommandService, ground_operations: GroundOperationsService) -> None:
+        """Mirror each aircraft's GroundAircraftState.wait_reason (e.g.
+        AWAITING_TAKEOFF_COMMAND, RUNWAY_SEPARATION) onto its active command
+        so the Timeline can show WHY an EXECUTING/WAITING_FOR_CONDITION
+        command hasn't progressed — see command_service.sync_wait_reason."""
+        for state in ground_operations.aircraft_states():
+            if state.active_command_id:
+                command_service.sync_wait_reason(state.active_command_id, state.wait_reason)
 
     def _dispatch_due(
         self,
@@ -106,18 +117,22 @@ class GroundCommandBridge:
                 self._dispatch_twin_one(command_service, ground_operations, simulation_twin, swarm_registry, record, now)
 
     @staticmethod
-    def _can_start(command_service: CommandService, record: CommandRecord) -> bool:
+    def _can_start(command_service: CommandService, record: CommandRecord) -> str | None:
         """A TAKEOFF must wait behind a same-aircraft TAXI still in flight,
         and a CLIMB behind a same-aircraft TAKEOFF — has_pending_predecessor's
         own docstring describes exactly this "operator schedules a taxi and
         its takeoff together" case. Non-ground command types are left alone
-        (returning True is a no-op for them: this bridge is not their
-        dispatcher, so it must never be the thing that blocks them)."""
-        if record.type == CommandType.TAKEOFF:
-            return not command_service.has_pending_predecessor(record, CommandType.TAXI)
-        if record.type == CommandType.CLIMB:
-            return not command_service.has_pending_predecessor(record, CommandType.TAKEOFF)
-        return True
+        (returning None is a no-op for them: this bridge is not their
+        dispatcher, so it must never be the thing that blocks them).
+
+        Returns None when the command may start, or a short wait_reason when
+        it must stay queued — command_service.process_due() surfaces the
+        latter as WAITING_FOR_CONDITION."""
+        if record.type == CommandType.TAKEOFF and command_service.has_pending_predecessor(record, CommandType.TAXI):
+            return "AWAITING_TAXI_COMPLETION"
+        if record.type == CommandType.CLIMB and command_service.has_pending_predecessor(record, CommandType.TAKEOFF):
+            return "AWAITING_TAKEOFF_COMPLETION"
+        return None
 
     def _dispatch_one(
         self,
@@ -151,7 +166,7 @@ class GroundCommandBridge:
                     record.command_id, record.aircraft_ids,
                     target_altitude_msl=params["target_altitude_msl"],
                     rate_limit_mps=params["rate_limit_mps"],
-                    now=now,
+                    now=now, initial_heading_deg=params.get("initial_heading_deg"),
                 )
         except GroundOperationError as exc:
             # A structural rejection (unknown node, bad runway, aircraft not
@@ -169,7 +184,7 @@ class GroundCommandBridge:
                 "ground_command_bridge.dispatch_failed command_id=%s type=%s error=%s",
                 record.command_id, record.type.value, exc,
             )
-            command_service.fail(record.command_id, str(exc))
+            command_service.reject(record.command_id, str(exc))
             return
 
         outcomes = ground_operations.command_outcomes(record.command_id)
@@ -177,7 +192,7 @@ class GroundCommandBridge:
         if outcomes:
             command_service.outcomes(record.command_id, outcomes)
         if not applied:
-            command_service.fail(record.command_id, "; ".join(outcomes.values()) or "No aircraft accepted this command.")
+            command_service.reject(record.command_id, "; ".join(outcomes.values()) or "No aircraft accepted this command.")
             return
         self._in_flight[record.command_id] = applied
 
@@ -203,7 +218,7 @@ class GroundCommandBridge:
         ground_outcomes = ground_operations.command_outcomes(record.command_id)
         if not handed_off:
             command_service.outcomes(record.command_id, ground_outcomes)
-            command_service.fail(record.command_id, "; ".join(ground_outcomes.values()) or "No aircraft accepted this command.")
+            command_service.reject(record.command_id, "; ".join(ground_outcomes.values()) or "No aircraft accepted this command.")
             return
 
         simulation_twin.register([
@@ -239,7 +254,10 @@ class GroundCommandBridge:
 
         command_service.outcomes(record.command_id, {**ground_outcomes, **twin_outcomes})
         if not applied:
-            command_service.fail(record.command_id, "; ".join(twin_outcomes.values()) or "No aircraft accepted this command.")
+            # Every handed-off aircraft was already reverted above (abort_
+            # airborne_command), so nothing is left mid-flight — this command
+            # never actually started, which is REJECTED, not FAILED.
+            command_service.reject(record.command_id, "; ".join(twin_outcomes.values()) or "No aircraft accepted this command.")
             return
 
         if record.type == CommandType.JOIN_SWARM:
