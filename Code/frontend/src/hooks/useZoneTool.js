@@ -66,6 +66,7 @@ export function useZoneTool({
       const groundStartDefaults = pendingKind === ZONE_KIND.GROUND_START ? {
         ...GROUND_START_ZONE_DEFAULTS,
         placementPattern: "GRID",
+        aircraftPerRow: 1,
         terrainStatus: "UNVERIFIED",
       } : {};
       const id = drawingStore.add("zone", points, {
@@ -74,6 +75,13 @@ export function useZoneTool({
         name: "",
         zoneKind: pendingKind,
       });
+      // A staging zone has exactly one identity across the UI and backend
+      // authoritative workspace. The operational-sync layer sends this same
+      // drawing record to the backend, so its drawing id is the canonical
+      // ground-zone id; no separately maintained static-id mapping exists.
+      if (pendingKind === ZONE_KIND.GROUND_START) {
+        drawingStore.update(id, { properties: { groundZoneId: id } });
+      }
       setEditingId(id);
       // Fire-and-forget the instant a No-Fly Zone is drawn — warms the
       // backend's tile/terrain and node-mask context for this area before

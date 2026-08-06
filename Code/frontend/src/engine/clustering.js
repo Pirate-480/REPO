@@ -1,43 +1,89 @@
 // engine/clustering.js
-// Ekran-uzayı ızgara tabanlı kümeleme — O(n²) çift-karşılaştırma DEĞİL, O(n)
-// grid bucketing. AircraftLayer.jsx uzaklaşınca/yoğun bölgelerde çakışan
-// billboard'ları tek bir "N adet HA" etiketiyle değiştirmek için kullanır.
+// Ekran-uzayı MESAFE tabanlı kümeleme (ızgara sadece komşu aramayı
+// hızlandırmak için kullanılır, kümelenme kararını vermez) — O(n log n)
+// değil ama pratikte O(n)'e yakın: her nokta sadece kendi hücresi + 8
+// komşu hücredeki noktalarla karşılaştırılır. AircraftLayer.jsx
+// uzaklaşınca/yoğun bölgelerde çakışan billboard'ları tek bir "N adet HA"
+// etiketiyle değiştirmek için kullanır.
+//
+// ÖNCEDEN saf floor()-tabanlı ızgara bucketing'ti: iki noktanın aynı
+// kümeye girip girmeyeceği, EKRANIN MUTLAK (0,0) noktasına sabitlenmiş
+// hücre sınırlarına göre belirleniyordu — iki uçağın BİRBİRİNE olan piksel
+// mesafesi hiç değişmese bile, kamera kaydırıldığında (pan) sabit ızgara
+// altlarında kaydığı için kümelenme durumu değişebiliyordu ("ne zaman
+// kümelenip ne zaman kümelenmediği belli değil, sistem tutarsız"
+// şikayeti). Bunu düzeltmek için önceden "sticky" bir hücre-hatırlama
+// mekanizması eklenmişti, ama bu sadece TEK bir noktanın kendi eski
+// hücresinde kalma eğilimini yumuşatıyordu — asıl kaynak (ızgaranın
+// noktalara değil ekrana sabit olması) çözülmüyordu.
+//
+// Şimdiki yöntem: iki nokta ancak GERÇEK piksel mesafeleri cellSizePx'i
+// aşmıyorsa aynı kümeye girer (zincirleme geçişli: A-B ve B-C kümelenirse
+// A-C mesafesi eşiği aşsa bile üçü tek küme olur — standart marker-
+// clustering davranışı). Bu, kameranın pan/zoom'una göre DEĞİŞMEZ: iki
+// noktanın birbirine göre konumu aynı kaldığı sürece kümelenme kararı da
+// aynı kalır. Bu artık "sticky" hücre hatırlamaya ihtiyaç duymuyor —
+// AircraftLayer.jsx'in kendi çağrısı da buna göre sadeleşti.
 
 // points: [{ id, x, y, ... }] — ekran pikseli koordinatları
-// options.stickyKeyById: Map<id, [cellX,cellY]> — VERİLİRSE (AircraftLayer.jsx
-// kalıcı bir ref'i geçer), bir noktanın bir önceki turda atandığı hücre,
-// noktanın o hücrenin (options.marginPx kadar GENİŞLETİLMİŞ) sınırları
-// içinde kalması sürdükçe TERCİH EDİLİR — sert floor()-tabanlı bucketing'in
-// tek başına yaptığı gibi, hücre sınırına yakın duran bir nokta EN UFAK bir
-// piksel sapmasında (kamera/render kaynaklı, uçağın kendisi hareket etmese
-// bile) farklı bir bucket'a atlayıp o bucket'ın (dolayısıyla küme rozetinin
-// konumu için ortalanan) üyeliğini değiştirmiyor — "kümelenen uçaklar
-// titriyor" (uçaklar durgunken bile küme rozetinin konumunun oynaması) bu
-// yüzden oluşuyordu. Map çağıran tarafta MUTATE edilir (her nokta için o
-// turda KULLANILAN — sticky veya taze — hücre bir sonraki tur için yazılır).
-// Dönüş: bucket'lar dizisi, her biri aynı hücreye düşen point'lerin dizisi.
-export function groupByScreenGrid(points, cellSizePx, options = {}) {
-  const { stickyKeyById, marginPx = 0 } = options;
+// Dönüş: bucket'lar dizisi, her biri aynı kümeye giren point'lerin dizisi.
+export function groupByScreenGrid(points, cellSizePx) {
+  if (points.length === 0) return [];
+
+  // Hızlı komşu araması için ızgara — SADECE arama alanını daraltmak için,
+  // kümelenme kararının kendisi aşağıdaki gerçek mesafe testiyle veriliyor.
+  const cellKey = (cx, cy) => `${cx},${cy}`;
   const grid = new Map();
-  for (const p of points) {
-    let cx = Math.floor(p.x / cellSizePx);
-    let cy = Math.floor(p.y / cellSizePx);
-
-    if (stickyKeyById) {
-      const prev = stickyKeyById.get(p.id);
-      if (prev) {
-        const [pcx, pcy] = prev;
-        const withinOldCellX = p.x >= pcx * cellSizePx - marginPx && p.x < (pcx + 1) * cellSizePx + marginPx;
-        const withinOldCellY = p.y >= pcy * cellSizePx - marginPx && p.y < (pcy + 1) * cellSizePx + marginPx;
-        if (withinOldCellX && withinOldCellY) { cx = pcx; cy = pcy; }
-      }
-      stickyKeyById.set(p.id, [cx, cy]);
-    }
-
-    const key = `${cx},${cy}`;
+  points.forEach((p, index) => {
+    const cx = Math.floor(p.x / cellSizePx);
+    const cy = Math.floor(p.y / cellSizePx);
+    const key = cellKey(cx, cy);
     let bucket = grid.get(key);
     if (!bucket) { bucket = []; grid.set(key, bucket); }
-    bucket.push(p);
+    bucket.push(index);
+  });
+
+  // Union-Find (disjoint set) — path compression ile, iki nokta gerçek
+  // mesafe eşiğinin altındaysa aynı kümeye (aynı kök) bağlanır.
+  const parent = points.map((_, index) => index);
+  function find(i) {
+    while (parent[i] !== i) {
+      parent[i] = parent[parent[i]];
+      i = parent[i];
+    }
+    return i;
   }
-  return [...grid.values()];
+  function union(a, b) {
+    const rootA = find(a);
+    const rootB = find(b);
+    if (rootA !== rootB) parent[rootA] = rootB;
+  }
+
+  const radiusSq = cellSizePx * cellSizePx;
+  points.forEach((p, index) => {
+    const cx = Math.floor(p.x / cellSizePx);
+    const cy = Math.floor(p.y / cellSizePx);
+    for (let dx = -1; dx <= 1; dx += 1) {
+      for (let dy = -1; dy <= 1; dy += 1) {
+        const bucket = grid.get(cellKey(cx + dx, cy + dy));
+        if (!bucket) continue;
+        for (const otherIndex of bucket) {
+          if (otherIndex <= index) continue; // her çifti bir kez değerlendir
+          const other = points[otherIndex];
+          const ddx = p.x - other.x;
+          const ddy = p.y - other.y;
+          if (ddx * ddx + ddy * ddy <= radiusSq) union(index, otherIndex);
+        }
+      }
+    }
+  });
+
+  const groups = new Map();
+  points.forEach((p, index) => {
+    const root = find(index);
+    let group = groups.get(root);
+    if (!group) { group = []; groups.set(root, group); }
+    group.push(p);
+  });
+  return [...groups.values()];
 }

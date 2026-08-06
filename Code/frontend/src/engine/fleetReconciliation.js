@@ -38,6 +38,29 @@
 //   fleetConfig  — the configured record's raw properties, or null.
 //   fleetEntityId — the fleetStore record id backing this aircraft, or null.
 
+// "Airborne" for ground-ops/staging-count purposes: has real live telemetry
+// behind it (CONNECTED = matched to a configured record, UNCONFIGURED = live
+// telemetry with no Fleet record at all), as opposed to a CONFIGURED/
+// AWAITING_TELEMETRY roster entry still parked/staged. Mirrors SidePanel.jsx's
+// own (previously duplicated, now centralized here) "GCS" ground-ops
+// isAirborne predicate — NOT the map-rendering filter (see isMapVisibleAircraft
+// below): a parked/staged aircraft is still shown on the map, just not
+// counted as "airborne" in the ground-ops summary.
+export function isAirborneAircraft(ac) {
+  return ac?.fleetStatus === "CONNECTED" || ac?.fleetStatus === "UNCONFIGURED";
+}
+
+// Map-rendering filter: every fleetStatus gets drawn at its currentCoords
+// (CONFIGURED/AWAITING_TELEMETRY show parked at their assigned start-zone/
+// ground position — see buildConfiguredOnlyAircraft — so the operator can see
+// their staged fleet before any mission dispatches) EXCEPT "enabled: false"
+// records (buildDisabledAircraft) — those are the operator's explicit "take
+// this airframe out of the active fleet" and must not appear anywhere on the
+// map, parked or otherwise.
+export function isMapVisibleAircraft(ac) {
+  return ac?.fleetStatus !== "DISABLED";
+}
+
 const RELATIONSHIP_FIELDS = ["assignedGcsId", "assignedStartZoneId", "swarmId"];
 const LIMIT_FIELDS = ["safetyRadiusMeters", "minSeparationMeters", "maxSpeedKmh", "maxAltitudeM"];
 

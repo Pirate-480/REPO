@@ -15,7 +15,7 @@
 import { memo, useEffect } from "react";
 import * as Cesium from "cesium";
 import { pickGroundLatLng, latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
-import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
+import { createHeightLockGroup, lockPointToSampledHeight } from "../engine/terrainSampling.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { getTargetIconCanvas } from "../engine/iconCache.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
@@ -33,7 +33,8 @@ function TargetLayer({ viewer, targets, active, onMapClick, onCancel, visible = 
   // bu öneki tıklama yönlendirmesinde tanır.
   useEffect(() => {
     if (!viewer || !visible) return;
-    let cancelled = false;
+    const cancelledRef = { current: false };
+    const heightLocks = createHeightLockGroup(viewer);
     const entities = targets.map(t => viewer.entities.add({
       id: `target-${t.id}`,
       position: latLngToCartesian(t.coordinates),
@@ -55,16 +56,19 @@ function TargetLayer({ viewer, targets, active, onMapClick, onCancel, visible = 
     // reason to keep re-clamping every frame — see AirportLayer.jsx's
     // identical fix and its comment on why CLAMP_TO_GROUND alone visibly
     // drifts (re-samples whatever terrain LOD happens to be loaded THAT
-    // frame) as finer tiles stream in during a zoom.
+    // frame) as finer tiles stream in during a zoom. lockPointToSampledHeight
+    // does the initial fixed-level lock; heightLocks (createHeightLockGroup,
+    // same mechanism ZoneDrawLayer.jsx uses for saved vertices) keeps
+    // re-converging the point onto the currently-rendered LOD as the camera
+    // settles/finer tiles stream in, so it doesn't lag behind and visibly
+    // drift sideways under the oblique camera at extreme zoom.
     entities.forEach((entity, index) => {
-      sampleTerrainHeight(viewer, targets[index].coordinates).then(result => {
-        if (cancelled || result.status !== TERRAIN_SAMPLE_STATUS.AVAILABLE) return;
-        entity.position = latLngToCartesian(targets[index].coordinates, result.ellipsoidHeightMeters);
-        entity.billboard.heightReference = Cesium.HeightReference.NONE;
-      });
+      lockPointToSampledHeight(viewer, entity, targets[index].coordinates, cancelledRef);
+      heightLocks.track(entity, targets[index].coordinates);
     });
     return () => {
-      cancelled = true;
+      cancelledRef.current = true;
+      heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
   }, [viewer, targets, visible]);

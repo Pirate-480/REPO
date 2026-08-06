@@ -221,5 +221,5 @@ async def stop_planning_pool():
         state.followed_route_pool.shutdown(wait=True, cancel_futures=True)
         state.followed_route_pool = None
     if state.planning_process_pool is not None:
-        state.planning_process_pool.terminate_workers()
+        state.planning_process_pool.shutdown(wait=True, cancel_futures=True)
         state.planning_process_pool = None

@@ -22,11 +22,11 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { aircraftDisplayHeight, safeViewerCleanup } from "../engine/cesiumInteraction.js";
-import { getSwarmColor } from "../engine/swarmColors.js";
+import { getSwarmColorCesium } from "../engine/swarmColorsCesium.js";
 import {
   createFleetTrailBuffer, pushFleetTrailPoint, materializeFleetTrail, resetFleetTrailBuffer,
 } from "../engine/fleetTrailBuffer.js";
-import { FLEET_TRAIL_LAYER_CONFIG, SWARM_COLOR_CACHE_MAX } from "../config/index.js";
+import { FLEET_TRAIL_LAYER_CONFIG } from "../config/index.js";
 
 // Recomputing/pushing a new point every render tick (~30Hz, see
 // AircraftLayer.jsx's own throttle comment) would push far denser than this
@@ -75,25 +75,10 @@ function haversineMeters(a, b) {
   return 6_371_008.8 * 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
 }
 
-// swarmId -> Cesium.Color cache, same idiom as AircraftLayer.jsx's own
-// swarmColorObj (kept as a separate instance here — this file has no reason
-// to share state with that one, and re-parsing per swarm, not per aircraft,
-// is already cheap regardless).
-// Shared verbatim with AircraftLayer.jsx's identical cache-size constant —
-// see config/index.js's SWARM_COLOR_CACHE_MAX comment.
-const SWARM_COLOR_OBJ_CACHE_MAX = SWARM_COLOR_CACHE_MAX;
-const swarmColorObjCache = new Map();
-function swarmColorObj(swarmId) {
-  let color = swarmColorObjCache.get(swarmId);
-  if (!color) {
-    color = Cesium.Color.fromCssColorString(getSwarmColor(swarmId));
-    if (swarmColorObjCache.size >= SWARM_COLOR_OBJ_CACHE_MAX) {
-      swarmColorObjCache.delete(swarmColorObjCache.keys().next().value);
-    }
-    swarmColorObjCache.set(swarmId, color);
-  }
-  return color;
-}
+// swarmId -> Cesium.Color cache is now the shared engine/swarmColorsCesium.js
+// instance (getSwarmColorCesium) — same one AircraftLayer.jsx/MissionRouteLayer.jsx
+// use, so a swarm's trail, its aircraft icon, and its flight path all read
+// the exact same cached Color object instead of three independent caches.
 
 function trailToPositions(points, viewer, scratchPool) {
   while (scratchPool.length < points.length) scratchPool.push(new Cesium.Cartesian3());
@@ -207,14 +192,14 @@ export default function FleetTrailLayer({ viewer, engine, visible = false }) {
             positions: trailToPositions(points, viewer, scratchPool),
             width,
             material: Cesium.Material.fromType(Cesium.Material.ColorType, {
-              color: swarmColorObj(swarmId).withAlpha(alpha),
+              color: getSwarmColorCesium(swarmId).withAlpha(alpha),
             }),
           });
           polylineBySwarmRef.current.set(swarmId, line);
         } else {
           line.show = true;
           line.width = width;
-          line.material.uniforms.color = swarmColorObj(swarmId).withAlpha(alpha);
+          line.material.uniforms.color = getSwarmColorCesium(swarmId).withAlpha(alpha);
           if (pushThisTick) line.positions = trailToPositions(points, viewer, scratchPool);
         }
       });

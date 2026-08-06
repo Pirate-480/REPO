@@ -170,7 +170,10 @@ export default function SidebarPopup({
     top,
     width: popupWidth,
     maxHeight: `calc(100vh - ${top + EDGE_MARGIN}px)`,
-    zIndex: Math.min(1400, 1000 + zIndexBoost),
+    // The mission timeline is an interactive layer at z=1100. Popups must
+    // sit above it or their visible controls become untouchable wherever the
+    // timeline overlaps them; keep modal dialogs (z=1500) above both.
+    zIndex: Math.min(1450, 1200 + zIndexBoost),
     opacity: mounted ? 1 : 0,
     transform: mounted ? "translateX(0)" : "translateX(-8px)",
   };

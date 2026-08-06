@@ -289,6 +289,7 @@ export function lockPointToSampledHeight(viewer, entity, coordinate, cancelledRe
     entity.position = latLngToCartesian(coordinate, result.ellipsoidHeightMeters);
     if (entity.point) entity.point.heightReference = Cesium.HeightReference.NONE;
     if (entity.label) entity.label.heightReference = Cesium.HeightReference.NONE;
+    if (entity.billboard) entity.billboard.heightReference = Cesium.HeightReference.NONE;
   });
 }
 
@@ -317,6 +318,7 @@ function relockPointToRenderedHeight(viewer, entity, coordinate) {
   entity.position = latLngToCartesian(coordinate, height);
   if (entity.point) entity.point.heightReference = Cesium.HeightReference.NONE;
   if (entity.label) entity.label.heightReference = Cesium.HeightReference.NONE;
+  if (entity.billboard) entity.billboard.heightReference = Cesium.HeightReference.NONE;
 }
 
 // moveEnd only fires once camera motion FULLY stops. During one continuous

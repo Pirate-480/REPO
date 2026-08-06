@@ -1,7 +1,7 @@
 import { useMemo, useState } from "react";
 import { TASK_TYPES } from "../services/TelemetryData.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
-import { buildAircraftGroups } from "../engine/aircraftGroups.js";
+import { buildSwarmGroups } from "../engine/swarmGroups.js";
 import Icon from "./icons/Icon.jsx";
 import { EXPANDER_PANEL_CONFIG } from "../config/index.js";
 
@@ -144,7 +144,9 @@ function aircraftMatches(aircraft, query, taskFilter) {
   return haystack.includes(query);
 }
 
-export default function ExpanderPanel({ acs = [], timeline, onOpenFullTimeline, onClose }) {
+const NO_SELECTION = new Set();
+
+export default function ExpanderPanel({ acs = [], timeline, swarmNames = {}, onOpenFullTimeline, onClose }) {
   const [openSwarms, setOpenSwarms] = useState(() => new Set());
   const [queryText, setQueryText] = useState("");
   const [taskFilter, setTaskFilter] = useState("ALL");
@@ -156,7 +158,10 @@ export default function ExpanderPanel({ acs = [], timeline, onOpenFullTimeline, 
   const events = timeline?.events ?? [];
   const query = queryText.trim().toLowerCase();
 
-  const groups = useMemo(() => buildAircraftGroups(aircraft), [aircraft]);
+  const groups = useMemo(
+    () => buildSwarmGroups(aircraft, NO_SELECTION, swarmNames, { includeAllUnassigned: true }),
+    [aircraft, swarmNames],
+  );
   const taskOptions = useMemo(() => {
     const ids = new Set(aircraft.map(member => member.currentTask || "IDLE"));
     return [...ids].sort((left, right) => taskLabel(left).localeCompare(taskLabel(right)));

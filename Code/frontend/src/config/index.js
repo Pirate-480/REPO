@@ -305,8 +305,31 @@ export const AIRCRAFT_LAYER_CONFIG = Object.freeze({
   trailUpdateEveryNTicks: 6, // per-aircraft trail update stride (ticks)
   guidanceUpdateEveryNTicks: 3, // route-guidance overlay update stride
   clusterUpdateEveryNTicks: 5, // clustering recompute stride
-  clusterCellPx: 34, // screen-space cluster cell size, tied to billboard icon width
-  clusterMinCount: 4, // min group size to cluster
+  // Was 34px (icon width) → widened to 56px earlier this session to fix
+  // "I have to zoom in a LOT to make sense of the screen" for a genuinely
+  // overlapping/coincident group (e.g. parked Staging Zone aircraft sharing
+  // one exact position). That case is now solved differently — clustering.js
+  // clusters by real pixel distance (a proper union-find over actual
+  // proximity, not floor()-grid bucketing), so a coincident group merges
+  // reliably regardless of cell size (their distance is ~0 either way).
+  // With that fixed, 56px was too generous for a moving formation flying a
+  // route: aircraft with real (if modest) screen separation while en route
+  // were merging into a badge sooner than the operator wanted to lose
+  // individual visibility of them (reported: "I'd rather see them
+  // individually while progressing along the route"). Back down close to
+  // the icon's own width — still enough margin to merge near-touching
+  // icons, but a spread-out formation now needs to be zoomed out
+  // meaningfully further before it clusters.
+  clusterCellPx: 38, // screen-space cluster cell size
+  // Was raised 3 -> 4 to stop clustering from triggering the instant icons
+  // merely got close (see AircraftLayer.jsx's own comment on this history) —
+  // but that overshot: a 3-aircraft group (a common single-swarm/staging
+  // size) then NEVER clustered no matter how tightly packed, which read as
+  // "clustering doesn't happen" (reported). Back to 3 — CLUSTER_CELL_PX
+  // already being tied to the icon's own width (34px) is what stops
+  // clustering from triggering before icons actually visually overlap; the
+  // min-count doesn't need to also carry that job.
+  clusterMinCount: 3, // min group size to cluster
   // clusterMinCountSticky is NOT a separate config value — AircraftLayer.jsx
   // derives it as `clusterMinCount - 1` (a Schmitt-trigger hysteresis pair
   // that must always stay exactly 1 apart) rather than risk the two

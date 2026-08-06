@@ -25,6 +25,14 @@ describe("planStartZonePlacement", () => {
     expect(result.separationMeters).toBe(500);
   });
 
+  it("fails fast instead of walking a runaway grid when separation is far too fine for the zone", () => {
+    const start = performance.now();
+    const result = planStartZonePlacement(square, 4, { separationMeters: 1 });
+    const elapsedMs = performance.now() - start;
+    expect(result).toMatchObject({ ok: false, reason: "SEPARATION_TOO_FINE_FOR_ZONE", positions: [] });
+    expect(elapsedMs).toBeLessThan(500);
+  });
+
   it("rejects a non-enclosing boundary", () => {
     expect(planStartZonePlacement([[1, 1], [2, 2]], 2)).toMatchObject({
       ok: false,
@@ -39,5 +47,17 @@ describe("planStartZonePlacement", () => {
     expect(grid).toMatchObject({ ok: true, pattern: "GRID" });
     expect(line).toMatchObject({ ok: true, pattern: "LINE" });
     expect(line.positions).not.toEqual(grid.positions);
+  });
+
+  it("forms multiple launch lines when aircraft-per-row is configured", () => {
+    const result = planStartZonePlacement(square, 7, {
+      separationMeters: 60,
+      pattern: "LINE",
+      aircraftPerRow: 3,
+    });
+
+    expect(result).toMatchObject({ ok: true, pattern: "LINE", aircraftPerRow: 3 });
+    const distinctRows = new Set(result.positions.map(([lat]) => lat.toFixed(6)));
+    expect(distinctRows.size).toBe(3); // 3 + 3 + 1 aircraft, three parallel lines
   });
 });

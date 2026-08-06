@@ -222,6 +222,21 @@ async def simulation_loop():
                     error=error,
                 )
         try:
+            _settle_flight_states()
+        except Exception as error:
+            log_event(
+                "ERROR",
+                "simulation",
+                "flight_state_settlement.failed",
+                "Flight-state settlement failed; this cycle was skipped.",
+                error=error,
+            )
+        # A mission must never become terminal while its aircraft are still
+        # recorded as TAKING_OFF/CLIMBING/TAXIING. Besides keeping the
+        # timeline's phase truthful, this ordering means the command API sees
+        # the final AIRBORNE/LOITERING/GROUNDED phase as soon as an arrival is
+        # published, so the next operator command is accepted immediately.
+        try:
             _mark_arrived_missions()
         except Exception as error:
             log_event(
@@ -238,17 +253,7 @@ async def simulation_loop():
                 "ERROR",
                 "simulation",
                 "command_history_update.failed",
-                "Command-history progression failed; this cycle was skipped.",
-                error=error,
-            )
-        try:
-            _settle_flight_states()
-        except Exception as error:
-            log_event(
-                "ERROR",
-                "simulation",
-                "flight_state_settlement.failed",
-                "Flight-state settlement failed; this cycle was skipped.",
+                "Mission command-history progression failed; this cycle was skipped.",
                 error=error,
             )
         try:

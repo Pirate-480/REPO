@@ -2,6 +2,25 @@ import { drawingIsFillableBoundary, drawingPointInPolygon } from "./drawingGeome
 
 const METERS_PER_DEGREE = 111_319.49079327357;
 
+// Safety cap on the candidate grid the scan below walks (rows × columns,
+// before any point-in-polygon filtering). separationMeters floors at 1m (see
+// below) whenever a zone/aircraft has no separation configured yet — e.g. a
+// just-drawn Staging Zone whose properties haven't been Saved yet, since
+// MapWindow's "assign an aircraft" checkbox fires this planner immediately
+// (see MapWindow.jsx's pendingStartZonePlacementId effect), before the
+// operator ever opens the zone's own Capacity/Safety tab. At 1m separation, a
+// real-world zone even a few hundred meters across produces a grid of
+// hundreds of thousands to millions of cells — each needing its own
+// point-in-polygon test — which locks up the tab for as long as it takes to
+// walk that grid (reported: the browser tab freezing solid on a Staging Zone
+// assignment). A well-formed operator input never legitimately needs a grid
+// this large (see below the loop for what MAX_CANDIDATE_GRID_CELLS-many
+// candidates does), so bailing out BEFORE walking it turns a multi-minute
+// page freeze into an instant, honest "can't do this at that separation"
+// result — same shape of failure the function already returns for
+// INSUFFICIENT_USABLE_AREA.
+const MAX_CANDIDATE_GRID_CELLS = 200_000;
+
 function centerOf(points) {
   return [
     points.reduce((sum, point) => sum + point[0], 0) / points.length,
@@ -54,6 +73,7 @@ export function planStartZonePlacement(coordinates, count, options = {}) {
   const separationMeters = Math.max(1, Number(options.separationMeters) || 25);
   const boundaryMarginMeters = Math.max(0, Number(options.boundaryMarginMeters) || 0);
   const pattern = ["GRID", "LINE", "COLUMN", "RING"].includes(options.pattern) ? options.pattern : "GRID";
+  const aircraftPerRow = Math.max(1, Math.floor(Number(options.aircraftPerRow) || 1));
   const origin = centerOf(coordinates);
   const polygon = coordinates.map(point => project(point, origin));
   const xs = polygon.map(point => point[0]);
@@ -63,6 +83,27 @@ export function planStartZonePlacement(coordinates, count, options = {}) {
   const minY = Math.min(...ys);
   const maxY = Math.max(...ys);
   const rowStep = separationMeters * Math.sqrt(3) / 2;
+
+  // See MAX_CANDIDATE_GRID_CELLS's own comment — estimate the grid size
+  // BEFORE walking it (+1 row/col of headroom, matching the loops' own
+  // `+ 0.001` inclusive-bound slack) so a too-fine separationMeters relative
+  // to the zone's real-world size fails fast instead of freezing the tab.
+  const estimatedCols = Math.floor((maxX - minX) / separationMeters) + 1;
+  const estimatedRows = Math.floor((maxY - minY) / rowStep) + 1;
+  if (estimatedCols * estimatedRows > MAX_CANDIDATE_GRID_CELLS) {
+    return {
+      ok: false,
+      positions: [],
+      reason: "SEPARATION_TOO_FINE_FOR_ZONE",
+      requiredCount: count,
+      candidateCount: 0,
+      separationMeters,
+      boundaryMarginMeters,
+      pattern,
+      aircraftPerRow: pattern === "LINE" ? aircraftPerRow : null,
+    };
+  }
+
   const candidates = [];
 
   let row = 0;
@@ -72,13 +113,13 @@ export function planStartZonePlacement(coordinates, count, options = {}) {
       const coordinate = unproject([x, y], origin);
       if (!drawingPointInPolygon(coordinate, coordinates, geometryMode, enforceBoundaryRules)) continue;
       if (boundaryDistance([x, y], polygon) + 0.01 < boundaryMarginMeters) continue;
-      candidates.push({ coordinate, x, y, distanceToCenter: Math.hypot(x, y) });
+      candidates.push({ coordinate, x, y, row, distanceToCenter: Math.hypot(x, y) });
     }
   }
 
   const ringRadius = Math.max(separationMeters, separationMeters * count / (2 * Math.PI));
   candidates.sort((a, b) => {
-    if (pattern === "LINE") return Math.abs(a.y) - Math.abs(b.y) || Math.abs(a.x) - Math.abs(b.x);
+    if (pattern === "LINE") return Math.abs(a.y) - Math.abs(b.y) || a.row - b.row || Math.abs(a.x) - Math.abs(b.x);
     if (pattern === "COLUMN") return Math.abs(a.x) - Math.abs(b.x) || Math.abs(a.y) - Math.abs(b.y);
     if (pattern === "RING") return Math.abs(a.distanceToCenter - ringRadius) - Math.abs(b.distanceToCenter - ringRadius);
     return a.distanceToCenter - b.distanceToCenter;
@@ -93,15 +134,45 @@ export function planStartZonePlacement(coordinates, count, options = {}) {
       separationMeters,
       boundaryMarginMeters,
       pattern,
+      aircraftPerRow: pattern === "LINE" ? aircraftPerRow : null,
+    };
+  }
+  const selectedCandidates = pattern === "LINE"
+    ? selectLineRows(candidates, count, aircraftPerRow)
+    : candidates.slice(0, count);
+  if (selectedCandidates.length < count) {
+    return {
+      ok: false,
+      positions: selectedCandidates.map(candidate => candidate.coordinate),
+      reason: "INSUFFICIENT_USABLE_AREA",
+      requiredCount: count,
+      candidateCount: selectedCandidates.length,
+      separationMeters,
+      boundaryMarginMeters,
+      pattern,
+      aircraftPerRow: pattern === "LINE" ? aircraftPerRow : null,
     };
   }
   return {
     ok: true,
-    positions: candidates.slice(0, count).map(candidate => candidate.coordinate),
+    positions: selectedCandidates.map(candidate => candidate.coordinate),
     requiredCount: count,
     candidateCount: candidates.length,
     separationMeters,
     boundaryMarginMeters,
     pattern,
+    aircraftPerRow: pattern === "LINE" ? aircraftPerRow : null,
   };
+}
+
+function selectLineRows(candidates, count, aircraftPerRow) {
+  const rows = new Map();
+  for (const candidate of candidates) {
+    const row = rows.get(candidate.row) ?? [];
+    row.push(candidate);
+    rows.set(candidate.row, row);
+  }
+  return [...rows.values()]
+    .flatMap(row => row.sort((a, b) => Math.abs(a.x) - Math.abs(b.x)).slice(0, aircraftPerRow))
+    .slice(0, count);
 }

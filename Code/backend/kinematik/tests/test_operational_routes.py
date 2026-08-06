@@ -108,6 +108,7 @@ def test_workspace_replace_is_accepted_by_the_api_contract(tmp_path):
         "id": "zone-1",
         "type": "zone",
         "coordinates": [[41.0, 29.0], [41.1, 29.0], [41.0, 29.1]],
+        "properties": {"zoneKind": "GROUND_START", "groundZoneId": "zone-1"},
     }]
     with TestClient(app) as client:
         response = client.post("/operational/mutations", json={

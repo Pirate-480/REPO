@@ -21,6 +21,9 @@ import Icon from "./icons/Icon.jsx";
 const CLIMB_MAX_GAMMA_DEG = 15;
 const M_PER_DEG_LAT = 111_320;
 const DEFAULT_CLIMB_AMOUNT_M = 300;
+// backend/models.py#CLIMB_MAX_RATE_LIMIT_MPS ile AYNI ust sinir — round-trip'e
+// gitmeden erken, okunakli bir hata vermek icin burada da tekrarlanir.
+const CLIMB_MAX_RATE_LIMIT_MPS = 30;
 
 function horizontalDistanceM(points) {
   let total = 0;
@@ -37,9 +40,16 @@ function horizontalDistanceM(points) {
 
 export default function ClimbAltitudeModal({ points, selectedAircraft, currentAltitudeM, onConfirm, onClose }) {
   const [climbAmountM, setClimbAmountM] = useState(String(DEFAULT_CLIMB_AMOUNT_M));
+  // Ikisi de opsiyonel (bkz. backend/models.py'nin climb_target_speed_mps/
+  // climb_rate_limit_mps yorumu) — bos birakilirsa null gonderilir, backend
+  // normal seyir V_max'ini/sadece aci-sinirli tirmanisi kullanir.
+  const [targetSpeedMps, setTargetSpeedMps] = useState("");
+  const [rateLimitMps, setRateLimitMps] = useState("");
 
   useEffect(() => {
     setClimbAmountM(String(DEFAULT_CLIMB_AMOUNT_M));
+    setTargetSpeedMps("");
+    setRateLimitMps("");
   }, [points]);
 
   useEscapeToClose(onClose);
@@ -56,11 +66,18 @@ export default function ClimbAltitudeModal({ points, selectedAircraft, currentAl
     ? (Math.atan2(target - start, horizontalM) * 180) / Math.PI
     : null;
   const infeasible = requiredGammaDeg != null && Math.abs(requiredGammaDeg) > CLIMB_MAX_GAMMA_DEG;
-  const canConfirm = validNumbers && !infeasible;
+
+  const parsedTargetSpeed = targetSpeedMps.trim() === "" ? null : Number(targetSpeedMps);
+  const targetSpeedInvalid = parsedTargetSpeed != null && (!Number.isFinite(parsedTargetSpeed) || parsedTargetSpeed <= 0);
+  const parsedRateLimit = rateLimitMps.trim() === "" ? null : Number(rateLimitMps);
+  const rateLimitInvalid = parsedRateLimit != null
+    && (!Number.isFinite(parsedRateLimit) || parsedRateLimit <= 0 || parsedRateLimit > CLIMB_MAX_RATE_LIMIT_MPS);
+
+  const canConfirm = validNumbers && !infeasible && !targetSpeedInvalid && !rateLimitInvalid;
 
   const handleConfirm = () => {
     if (!canConfirm) return;
-    onConfirm(start, target);
+    onConfirm(start, target, parsedTargetSpeed, parsedRateLimit);
   };
 
   return (
@@ -95,6 +112,38 @@ export default function ClimbAltitudeModal({ points, selectedAircraft, currentAl
               onChange={e => setClimbAmountM(e.target.value)}
               autoFocus
             />
+          </div>
+
+          <div style={{ marginTop: 12 }}>
+            <div className="report-section__title">Target Airspeed (m/s, optional)</div>
+            <input
+              className="context-menu__input"
+              type="number"
+              placeholder="Cruise V_max"
+              value={targetSpeedMps}
+              onChange={e => setTargetSpeedMps(e.target.value)}
+            />
+            {targetSpeedInvalid && (
+              <div className="timeline-context-menu__error" style={{ marginTop: 4 }}>
+                Target airspeed must be a positive number.
+              </div>
+            )}
+          </div>
+
+          <div style={{ marginTop: 12 }}>
+            <div className="report-section__title">Climb Rate Limit (m/s, optional)</div>
+            <input
+              className="context-menu__input"
+              type="number"
+              placeholder={`Up to ${CLIMB_MAX_RATE_LIMIT_MPS}`}
+              value={rateLimitMps}
+              onChange={e => setRateLimitMps(e.target.value)}
+            />
+            {rateLimitInvalid && (
+              <div className="timeline-context-menu__error" style={{ marginTop: 4 }}>
+                Climb rate limit must be a positive number, at most {CLIMB_MAX_RATE_LIMIT_MPS} m/s.
+              </div>
+            )}
           </div>
 
           {!hasKnownCurrentAltitude && (

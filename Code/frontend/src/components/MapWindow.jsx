@@ -84,7 +84,6 @@ import { COMMAND_TYPE_STYLE } from "../engine/routeDrawStyle.js";
 import MissionRouteLayer from "./MissionRouteLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
-import FleetConflictLayer from "./FleetConflictLayer.jsx";
 import GcsDetailsPanel from "./GcsDetailsPanel.jsx";
 import AircraftConfigPanel from "./AircraftConfigPanel.jsx";
 import TargetDetailsPanel from "./TargetDetailsPanel.jsx";
@@ -96,7 +95,6 @@ import MeasureLayer, { anchorFor as measurementAnchorFor } from "./MeasureLayer.
 import MarkerLayer    from "./MarkerLayer.jsx";
 import TargetPingLayer from "./TargetPingLayer.jsx";
 import MapCommandPanel from "./MapCommandPanel.jsx";
-import SwarmSummary   from "./SwarmSummary.jsx";
 import MapOrientationHud from "./MapOrientationHud.jsx";
 import ExpanderPanel  from "./ExpanderPanel.jsx";
 import MissionTimelineView from "./MissionTimelineView.jsx";
@@ -367,8 +365,8 @@ export default function MapWindow() {
   // entity (store/fleetStore.js "swarm" records, see hooks/useFleetAwareEngine.js)
   // rather than the ephemeral local-state map this used to be — the name now
   // survives reloads and is the same value shown everywhere, not a
-  // display-only side-channel. buildSwarmGroups/SwarmRosterPanel/SwarmSummary
-  // keep the exact same {swarmId: name} shape, only the source changed.
+  // display-only side-channel. buildSwarmGroups/SwarmRosterPanel keep the
+  // exact same {swarmId: name} shape, only the source changed.
   const swarmNames = useMemo(() => Object.fromEntries(
     fleetStore.entities
       .filter(e => e.type === "swarm")
@@ -461,7 +459,15 @@ export default function MapWindow() {
         task_type_id: request.taskTypeId,
         command_type: request.commandType,
         aircraft_ids: request.lane.aircraftIds,
-        swarm_id: null,
+        // request.swarmId was already correctly resolved by
+        // TimelineContextMenu.jsx's requestDraw (null for a single-aircraft
+        // lane, even one nested under an expanded swarm) — do NOT fall back
+        // to request.lane.swarmId here: that field is the PARENT swarm's id
+        // on every lane type (used for the color swatch), so `??`-falling-
+        // back to it would silently turn request.swarmId's correct `null`
+        // back into a swarm id, re-widening a single-aircraft schedule to
+        // the whole swarm at dispatch time.
+        swarm_id: request.swarmId ?? null,
         params: { ...missionConstraintsRecord(missionConstraints), ...params },
         scheduled_at: request.dispatchAt / 1000,
         duration_seconds: request.durationMs / 1000,
@@ -553,6 +559,7 @@ export default function MapWindow() {
   // history for the CenterOfMassStat null-currentCoords crash this replaced.
   const NEW_AIRCRAFT_DRAFT_ID = "__new_aircraft_draft__";
   const [editingAircraftConfigId, setEditingAircraftConfigId] = useState(null);
+  const [pendingStartZonePlacementId, setPendingStartZonePlacementId] = useState(null);
   const draftAircraftConfig = useMemo(() => ({
     id: NEW_AIRCRAFT_DRAFT_ID, type: "aircraft", position: null,
     properties: { enabled: true, autoCreated: false }, createdAt: 0, updatedAt: 0,
@@ -566,6 +573,7 @@ export default function MapWindow() {
   const saveAircraftConfig = (id, patch) => {
     if (id === NEW_AIRCRAFT_DRAFT_ID) fleetStore.add("aircraft", patch.properties, patch.position);
     else fleetStore.update(id, patch);
+    if (patch.properties?.assignedStartZoneId) setPendingStartZonePlacementId(patch.properties.assignedStartZoneId);
   };
   const deleteAircraftConfig = (id) => {
     if (id !== NEW_AIRCRAFT_DRAFT_ID) fleetStore.remove(id);
@@ -645,30 +653,50 @@ export default function MapWindow() {
   // popup's own auto-pin-while-a-detail-popup-is-open behavior.
   const pinFleetHub = Boolean(editingAircraftConfig) || gcsEditFromFleet || zoneEditFromFleet;
 
-  const autoPlaceStartZone = async (zoneId, requestedPattern) => {
+  const autoPlaceStartZone = async (zoneId, requestedOptions) => {
     const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
     if (!zone || zoneKindOf(zone) !== ZONE_KIND.GROUND_START) return { ok: false, reason: "START_ZONE_NOT_FOUND" };
+    const placementOptions = typeof requestedOptions === "string"
+      ? { pattern: requestedOptions }
+      : (requestedOptions ?? {});
     const assignedSwarmIds = new Set(fleetStore.entities
       .filter(entity => entity.type === "swarm" && entity.properties?.assignedStartZoneId === zoneId)
       .map(entity => parseFleetNumericId(entity.id)));
-    const assignedAircraft = engine.acRef.current.filter(aircraft =>
-      aircraft.assignedStartZoneId === zoneId || assignedSwarmIds.has(Number(aircraft.swarmId)));
+    // Read the Fleet source directly so a just-saved assignment is placed in
+    // the same turn, before telemetry reconciliation has produced a new view.
+    const assignedAircraft = fleetStore.entities
+      .filter(entity => entity.type === "aircraft")
+      .filter(aircraft => aircraft.properties?.assignedStartZoneId === zoneId
+        || assignedSwarmIds.has(Number(aircraft.properties?.swarmId)));
     const separationMeters = Math.max(
-      Number(zone.properties?.minAircraftSeparationMeters) || 0,
-      ...assignedAircraft.map(aircraft => Number(aircraft.minSeparationMeters) || 0),
+      Number(placementOptions.minAircraftSeparationMeters ?? zone.properties?.minAircraftSeparationMeters) || 0,
+      ...assignedAircraft.map(aircraft => Number(aircraft.properties?.minSeparationMeters) || 0),
       1,
     );
+    const hasMaxAircraftCapacity = Object.hasOwn(placementOptions, "maxAircraftCapacity");
+    const maxAircraftCapacity = hasMaxAircraftCapacity
+      ? placementOptions.maxAircraftCapacity
+      : zone.properties?.maxAircraftCapacity;
+    const capacityIsConfigured = maxAircraftCapacity !== null && maxAircraftCapacity !== "";
+    if (capacityIsConfigured && Number.isFinite(Number(maxAircraftCapacity)) && assignedAircraft.length > Number(maxAircraftCapacity)) {
+      mapNotice.show(`Safe placement blocked: ${assignedAircraft.length} assigned aircraft exceeds this Staging Zone's capacity of ${maxAircraftCapacity}.`);
+      return { ok: false, reason: "CAPACITY_EXCEEDED", assignedCount: assignedAircraft.length, maxAircraftCapacity: Number(maxAircraftCapacity) };
+    }
     const placementPlan = planStartZonePlacement(zone.coordinates, assignedAircraft.length, {
       separationMeters,
-      boundaryMarginMeters: Number(zone.properties?.boundarySafetyMarginMeters) || 0,
-      pattern: requestedPattern ?? zone.properties?.placementPattern,
+      boundaryMarginMeters: Number(placementOptions.boundarySafetyMarginMeters ?? zone.properties?.boundarySafetyMarginMeters) || 0,
+      pattern: placementOptions.pattern ?? zone.properties?.placementPattern,
+      aircraftPerRow: placementOptions.aircraftPerRow ?? zone.properties?.aircraftPerRow,
       geometryMode: hudConfig.drawingGeometryMode,
       enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
     });
     if (!placementPlan.ok) {
-      mapNotice.show(placementPlan.reason === "INSUFFICIENT_USABLE_AREA"
+      const message = placementPlan.reason === "INSUFFICIENT_USABLE_AREA"
         ? `Safe placement failed: ${placementPlan.candidateCount}/${placementPlan.requiredCount} positions fit at ${placementPlan.separationMeters} m separation.`
-        : "Safe placement failed: the Staging Zone geometry is invalid.");
+        : placementPlan.reason === "SEPARATION_TOO_FINE_FOR_ZONE"
+          ? `Safe placement failed: ${placementPlan.separationMeters} m separation is too fine for this zone's size — set a minimum aircraft separation (Capacity & Safety tab) before assigning aircraft.`
+          : "Safe placement failed: the Staging Zone geometry is invalid.";
+      mapNotice.show(message);
       return placementPlan;
     }
     const terrainSamples = viewer
@@ -679,6 +707,10 @@ export default function MapWindow() {
     zoneTool.save(zone.id, {
       properties: {
         placementPattern: placementPlan.pattern,
+        ...(placementOptions.aircraftPerRow != null ? { aircraftPerRow: placementPlan.aircraftPerRow } : {}),
+        ...(placementOptions.minAircraftSeparationMeters != null ? { minAircraftSeparationMeters: Number(placementOptions.minAircraftSeparationMeters) || 0 } : {}),
+        ...(placementOptions.boundarySafetyMarginMeters != null ? { boundarySafetyMarginMeters: Number(placementOptions.boundarySafetyMarginMeters) || 0 } : {}),
+        ...(hasMaxAircraftCapacity ? { maxAircraftCapacity: Number(placementOptions.maxAircraftCapacity) || null } : {}),
         terrainStatus,
         terrainVerifiedAt: Date.now(),
         terrainSource: terrainSamples.find(sample => sample.provenance)?.provenance?.source ?? null,
@@ -689,11 +721,9 @@ export default function MapWindow() {
       return { ...placementPlan, ok: false, reason: "TERRAIN_UNAVAILABLE", terrainSamples };
     }
 
-    const updates = assignedAircraft.map((aircraft, index) => {
-      const configured = engine.ensureConfiguredAircraft(aircraft.id);
-      return {
-        id: configured.id,
-        patch: {
+    const updates = assignedAircraft.map((aircraft, index) => ({
+      id: aircraft.id,
+      patch: {
           position: placementPlan.positions[index],
           properties: {
             assignedStartZoneId: zoneId,
@@ -702,14 +732,22 @@ export default function MapWindow() {
             startElevationEgm96Meters: terrainSamples[index]?.orthometricHeightMeters ?? null,
             terrainStatus: terrainSamples[index]?.status ?? TERRAIN_SAMPLE_STATUS.UNAVAILABLE,
           },
-        },
-      };
-    });
+      },
+    }));
     fleetStore.updateMany(updates);
     mapNotice.show(`Placed ${assignedAircraft.length} aircraft in a ${placementPlan.pattern.toLowerCase()} pattern inside ${zone.properties?.name || zone.id} with ${separationMeters} m separation.`);
     return { ...placementPlan, terrainSamples };
   };
 
+  // Assignment and location are one operation: whenever an aircraft or its
+  // swarm is moved to a staging zone, re-run that zone's safe placement plan.
+  // This runs after the Fleet write has committed, so newly assigned aircraft
+  // are included even before the telemetry merge refreshes.
+  useEffect(() => {
+    if (!pendingStartZonePlacementId) return;
+    setPendingStartZonePlacementId(null);
+    void autoPlaceStartZone(pendingStartZonePlacementId);
+  }, [pendingStartZonePlacementId]); // autoPlaceStartZone is render-local by design.
   const bulkUpdateFleet = async ({ entityType, ids, properties }) => {
     try {
       const result = updateFleetRecords({
@@ -720,6 +758,9 @@ export default function MapWindow() {
         drawingStore,
         source: COORDINATED_MUTATION_SOURCE,
       });
+      if ((entityType === "AIRCRAFT" || entityType === "SWARMS") && properties.assignedStartZoneId) {
+        setPendingStartZonePlacementId(properties.assignedStartZoneId);
+      }
       const label = {
         AIRCRAFT: "aircraft configuration",
         SWARMS: "swarm",
@@ -1049,7 +1090,24 @@ export default function MapWindow() {
   };
 
   const handleTimelineDispatch = useCallback(async command => {
-    const aircraftIds = new Set(command.aircraftIds);
+    // A swarm-scoped command (command.swarmId set) re-resolves its targets
+    // from CURRENT swarm membership at the moment of actual dispatch, rather
+    // than trusting the aircraft ids captured back when the command was
+    // queued (queueCommand/TimelineContextMenu.jsx) — membership can change
+    // (join/leave) in between, and "sürüye atanan komut tüm sürüyü
+    // ilgilendirir" means the swarm as it stands NOW. A single-aircraft
+    // command (swarmId == null) is unaffected — its captured id is already
+    // exactly what it should target.
+    let aircraftIds = command.swarmId != null
+      ? new Set(acs.filter(ac => ac.swarmId === command.swarmId).map(ac => ac.id))
+      : new Set(command.aircraftIds);
+    if (aircraftIds.size === 0) {
+      // The swarm was fully disbanded (or every member left) since this
+      // command was queued — fall back to the captured snapshot rather than
+      // silently dispatching to nobody, but warn that it may be stale.
+      aircraftIds = new Set(command.aircraftIds);
+      if (command.swarmId != null) mapNotice.show("Swarm membership may have changed since this command was queued — dispatching to its last known members.");
+    }
     const commandMissionConstraints = missionConstraintsFromRecord(
       command.params,
       missionConstraints,
@@ -1097,6 +1155,7 @@ export default function MapWindow() {
       result = await engine.sendClimb(
         command.params.waypoints, aircraftIds, formationRef.current,
         command.params.targetAltitudeM, commandMissionConstraints,
+        command.params.climbTargetSpeedMps ?? null, command.params.climbRateLimitMps ?? null,
       );
     } else {
       result = { ok: false, acknowledged: false, error: `Unsupported timeline command: ${command.commandType}` };
@@ -1105,7 +1164,7 @@ export default function MapWindow() {
     if (result?.ok === false) mapNotice.show(result.error);
     else mapNotice.show(`${command.label} dispatched from Timeline`);
     return result;
-  }, [engine, mapNotice, missionConstraints]);
+  }, [engine, mapNotice, missionConstraints, acs]);
 
   const handleRTB = async () => {
     if (selection.selectedRef.current.size === 0) return;
@@ -1207,7 +1266,7 @@ export default function MapWindow() {
 
   // Climb — ikinci asama: ClimbAltitudeModal'in onayindan sonra cagrilir
   // (bkz. climbTool'un onPathReady'si, ustteki climbPendingPoints).
-  const handleConfirmClimb = async (startAltitudeM, targetAltitudeM) => {
+  const handleConfirmClimb = async (startAltitudeM, targetAltitudeM, climbTargetSpeedMps = null, climbRateLimitMps = null) => {
     if (!climbPendingPoints || selection.selectedRef.current.size === 0) {
       setClimbPendingPoints(null);
       return;
@@ -1217,12 +1276,12 @@ export default function MapWindow() {
     if (scheduledDrawRequest?.commandType === "CLIMB") {
       const request = scheduledDrawRequest;
       setScheduledDrawRequest(null);
-      const result = await queueScheduledCommand(request, { waypoints: points, targetAltitudeM });
+      const result = await queueScheduledCommand(request, { waypoints: points, targetAltitudeM, climbTargetSpeedMps, climbRateLimitMps });
       if (result?.ok === false) mapNotice.show(result.error);
       selection.clearSelection();
       return;
     }
-    const result = await engine.sendClimb(points, selection.selectedRef.current, formationRef.current, targetAltitudeM, missionConstraints);
+    const result = await engine.sendClimb(points, selection.selectedRef.current, formationRef.current, targetAltitudeM, missionConstraints, climbTargetSpeedMps, climbRateLimitMps);
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return;
@@ -1774,6 +1833,7 @@ export default function MapWindow() {
               }}
               onSave={(properties) => {
                 if (swarmEntity) fleetStore.update(swarmEntity.id, { properties });
+                if (properties.assignedStartZoneId) setPendingStartZonePlacementId(properties.assignedStartZoneId);
               }}
               gcsStations={gcsTool.items}
               startZones={renderedZones.filter(zone => zoneKindOf(zone) === ZONE_KIND.GROUND_START)}
@@ -1967,14 +2027,6 @@ export default function MapWindow() {
               selectedGcsId={gcsTool.editing?.id ?? null}
               conflictSeverityById={fleetValidation.severityBySubjectId}
             />
-            <FleetConflictLayer
-              viewer={viewer}
-              conflicts={fleetValidation.conflicts}
-              fleetEntities={fleetStore.entities}
-              aircraft={acs}
-              zones={renderedZones}
-              visible={layerVisibility.fleetConflicts}
-            />
             <MeasureLayer
               viewer={viewer}
               measurements={renderedMeasurements}
@@ -2100,7 +2152,6 @@ export default function MapWindow() {
           onCreateLoiter={handleLoiterAt}
         />
 
-        {hudConfig.showSwarmSummary && <SwarmSummary acs={acs} swarmNames={swarmNames}/>}
         {hudConfig.showMapOrientationHud && <MapOrientationHud viewer={viewer}/>}
       </div>
 
@@ -2266,6 +2317,7 @@ export default function MapWindow() {
         <ExpanderPanel
           acs={acs}
           timeline={timeline}
+          swarmNames={swarmNames}
           onOpenFullTimeline={() => {
             setExpanderOpen(false);
             setMissionTimelineOpen(true);
@@ -2279,6 +2331,7 @@ export default function MapWindow() {
         aircraft={acs}
         timeline={timeline}
         selectedIds={selection.selectedIds}
+        swarmNames={swarmNames}
         commandCapabilities={engine.commandCapabilities}
         missionConstraints={missionConstraints}
         onDispatchCommand={handleTimelineDispatch}
@@ -2413,10 +2466,20 @@ export default function MapWindow() {
           onRedo={zoneReview.redo}
           onValidationError={mapNotice.show}
           acs={acs}
+          fleetAircraft={fleetStore.entities.filter(entity => entity.type === "aircraft")}
           swarmEntities={fleetStore.entities.filter(entity => entity.type === "swarm")}
           conflicts={fleetValidation.conflictsBySubjectId[zoneReview.current.id] ?? []}
-          onAssignAircraft={(aircraftId, zoneId) => engine.assignAircraftToStartZone(aircraftId, zoneId)}
-          onAssignSwarm={(swarmId, zoneId) => engine.assignSwarmToStartZone(swarmId, zoneId)}
+          onAssignAircraft={(aircraftId, zoneId) => {
+            const result = fleetStore.update(aircraftId, { properties: { assignedStartZoneId: zoneId } });
+            if (!result) return { ok: false, error: "Aircraft configuration no longer exists." };
+            if (zoneId) setPendingStartZonePlacementId(zoneId);
+            return { ok: true };
+          }}
+          onAssignSwarm={(swarmId, zoneId) => {
+            const result = engine.assignSwarmToStartZone(swarmId, zoneId);
+            if (zoneId) setPendingStartZonePlacementId(zoneId);
+            return result;
+          }}
           onAutoPlace={(pattern) => autoPlaceStartZone(zoneReview.current.id, pattern)}
           sidebarWidth={sidebarCollapsed ? SIDEBAR_WIDTH.collapsed : SIDEBAR_WIDTH.expanded}
           datumMode={hudConfig.datumMode}

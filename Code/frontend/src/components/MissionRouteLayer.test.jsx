@@ -86,7 +86,12 @@ describe("MissionRouteLayer synchronized route projection", () => {
     expect(entities.remove).toHaveBeenCalledTimes(2);
   });
 
-  it("disables depth testing for every mission route, ground-hugging or not, so none can be hidden under the terrain", () => {
+  it("sets a depthFailMaterial for every mission route, ground-hugging or not, so none can be hidden under the terrain", () => {
+    // disableDepthTestDistance is NOT a real PolylineGraphics property in
+    // the installed Cesium version (silently dropped, confirmed against the
+    // Cesium source) — depthFailMaterial is the one that actually keeps a
+    // route visible (dimmed) through occluding terrain. See
+    // MissionRouteLayer.jsx's comment on this for the full explanation.
     const entities = { add: vi.fn(specification => ({ specification })), remove: vi.fn() };
     const viewer = { entities };
     const engine = { missionRoutesRef: { current: [] }, subscribe: vi.fn(() => () => {}) };
@@ -99,7 +104,9 @@ describe("MissionRouteLayer synchronized route projection", () => {
 
     const taxiCall = entities.add.mock.calls.find(call => call[0].id === "missionroute-taxi-mission-planned");
     const flightCall = entities.add.mock.calls.find(call => call[0].id === "missionroute-flight-mission-planned");
-    expect(taxiCall[0].polyline.disableDepthTestDistance).toBe(Number.POSITIVE_INFINITY);
-    expect(flightCall[0].polyline.disableDepthTestDistance).toBe(Number.POSITIVE_INFINITY);
+    expect(taxiCall[0].polyline.disableDepthTestDistance).toBeUndefined();
+    expect(taxiCall[0].polyline.depthFailMaterial).toBeTruthy();
+    expect(flightCall[0].polyline.disableDepthTestDistance).toBeUndefined();
+    expect(flightCall[0].polyline.depthFailMaterial).toBeTruthy();
   });
 });

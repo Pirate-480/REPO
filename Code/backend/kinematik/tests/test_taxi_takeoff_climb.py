@@ -227,6 +227,26 @@ def test_climb_rejects_zero_horizontal_distance():
         validate_mission_payload(payload)
 
 
+def test_climb_target_speed_rejected_on_a_non_climb_command():
+    payload = MissionPayload(**_payload(command_type="TAKEOFF", waypoints=[LIFTOFF], climb_target_speed_mps=10.0))
+    with pytest.raises(ValueError, match="climb_target_speed_mps"):
+        validate_mission_payload(payload)
+
+
+def test_climb_rate_limit_rejected_on_a_non_climb_command():
+    payload = MissionPayload(**_payload(command_type="TAXI", climb_rate_limit_mps=5.0))
+    with pytest.raises(ValueError, match="climb_rate_limit_mps"):
+        validate_mission_payload(payload)
+
+
+def test_climb_accepts_typed_speed_and_rate_parameters():
+    payload = MissionPayload(**_payload(
+        command_type="CLIMB", goal={**GOAL, "alt": START["alt"] + 100.0},
+        climb_target_speed_mps=15.0, climb_rate_limit_mps=5.0,
+    ))
+    validate_mission_payload(payload)  # does not raise
+
+
 # ── /plan end-to-end (real DEM/routing data, real physics) ─────────────────
 
 @pytest.fixture(autouse=True)
@@ -267,6 +287,28 @@ def test_taxi_mission_reaches_ready_with_a_capped_ground_speed():
         for uav in swarm.uavs:
             assert uav.V_max <= TAXI_MAX_SPEED_MPS
             assert uav.roll_max == pytest.approx(math.radians(TAXI_ROLL_MAX_DEG))
+
+
+def test_climb_mission_reaches_ready_with_capped_target_speed_and_climb_rate():
+    with TestClient(app) as client:
+        response = client.post("/plan", json=_payload(
+            command_type="CLIMB", goal={**GOAL, "alt": START["alt"] + 100.0},
+            climb_target_speed_mps=12.0, climb_rate_limit_mps=2.0, N=1,
+        ))
+        assert response.status_code == 200
+        mission_id = response.json()["mission_id"]
+
+        status = _wait_for_status(client, mission_id)
+        assert status == "READY", f"Climb mission did not become READY: {status}"
+
+        swarm = state.active_missions[mission_id]
+        assert swarm.center_uav.V_max <= 12.0
+        assert swarm.center_uav.climb_rate_cap_mps == pytest.approx(2.0)
+        # Followers keep their normal correction-speed margin — capping the
+        # leader's climb speed must not remove their ability to close a
+        # formation offset (see physics.py#SwarmEngine.__init__'s comment).
+        for uav in swarm.uavs:
+            assert uav.V_max > 12.0
 
 
 def test_taxi_mission_stays_near_the_ground_not_at_flight_altitude():

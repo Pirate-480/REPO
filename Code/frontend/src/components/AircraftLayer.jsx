@@ -9,10 +9,11 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache.js";
-import { getSwarmColor } from "../engine/swarmColors.js";
+import { getSwarmColorCesium } from "../engine/swarmColorsCesium.js";
 import { worldToWindowPx, aircraftDisplayHeight, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
-import { AIRCRAFT_LAYER_CONFIG, SWARM_COLOR_CACHE_MAX } from "../config/index.js";
+import { isMapVisibleAircraft } from "../engine/fleetReconciliation.js";
+import { AIRCRAFT_LAYER_CONFIG } from "../config/index.js";
 
 // İz her tick'te (33ms) değil, uçak başına ~200ms'de bir güncellenir — bir iz
 // çizgisinin göze çarpır şekilde her karede değişmesi gerekmiyor. YAYILMIŞ:
@@ -30,13 +31,19 @@ const GUIDANCE_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.guidanceUpdateEveryN
 // Throttle edilir (~6/sn @33ms tick) — worldToWindowPx her uçak için matris
 // dönüşümü gerektirir, her karede koşulsuz çağırmak gereksiz maliyet olurdu.
 const CLUSTER_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.clusterUpdateEveryNTicks;
-// Hücre boyutu billboard genişliğine (34px) yakın tutulur — daha büyük bir
-// hücre, ikonlar ekranda birbirine henüz DEĞMEDEN kümelemeyi tetikliyordu
-// ("kümeleme çok erken oluyor" şikayeti). CLUSTER_MIN_COUNT de 3'ten 4'e
-// çıkarıldı — 3 uçaklık küçük gruplar artık kümeye düşmeden kendi
-// ikonlarıyla görünür kalır, kümeleme sadece gerçekten kalabalık noktalarda devreye girer.
+// Hücre boyutu bir ara TAM OLARAK billboard genişliğine (34px) eşitti —
+// ikonlar ekranda neredeyse tamamen üst üste binmeden kümelemeyi
+// tetiklemiyordu, bu da normal (aşırı yakın olmayan) zoom seviyelerinde sıkı
+// bir grubun temiz bir rozet yerine dağınık/çakışık bir yığın gibi
+// görünmesine yol açıyordu ("sadece ekranı anlamlandırmak için ÇOK fazla
+// zoom yapmam lazım" olarak bildirildi) — bkz. config/index.js'in
+// clusterCellPx yorumu, 56px'e (ikon genişliğinin ~1.65 katı) genişletildi.
+// CLUSTER_MIN_COUNT bir ara 3'ten 4'e çıkarılmıştı, ama bu fazla ileri gitti:
+// 3 uçaklık bir grup (tek bir sürü/staging zone için yaygın bir büyüklük) ne
+// kadar sıkışık dursa da HİÇBİR ZAMAN kümelenmiyordu ("clustering
+// gerçekleşmiyor" olarak bildirildi) — geri 3'e alındı.
 const CLUSTER_CELL_PX = AIRCRAFT_LAYER_CONFIG.clusterCellPx;
-const CLUSTER_MIN_COUNT = AIRCRAFT_LAYER_CONFIG.clusterMinCount; // 1-3'lük gruplar normal billboard olarak kalır
+const CLUSTER_MIN_COUNT = AIRCRAFT_LAYER_CONFIG.clusterMinCount; // 1-2'lik gruplar normal billboard olarak kalır
 // Zaten kümeli bir uçak, ızgara hücre sınırında bir-iki komşusunu geçici
 // kaybetse bile kümede KALIR (CLUSTER_MIN_COUNT'a değil bu daha düşük eşiğe
 // bakılır) — Schmitt-trigger (giriş/çıkış eşiği farklı) deseni: tek bir sabit
@@ -56,31 +63,12 @@ const CLUSTER_COLOR = Cesium.Color.fromCssColorString("#000000");
 // neresini kontrol ediyor" birbirinden asla sapmaz.
 const displayHeight = (aircraft, viewer) => aircraftDisplayHeight(aircraft, viewer) ?? 0;
 
-// swarmId → Cesium.Color nesnesi önbelleği — getSwarmColor zaten CSS string'i
-// önbelliğe alıyordu, ama billboard.color HER TICK'TE (33ms, throttle YOK) o
-// string'i Cesium.Color.fromCssColorString'e vererek YENİDEN PARSE ediyordu —
-// 300+ uçaklı bir filoda bu, kamera render döngüsüyle rekabet eden gereksiz
-// bir ana-thread maliyeti (bkz. kullanıcının "zoom/hareket titriyor" şikayeti,
-// bu döngü render kare hızını düşüren adaylardan biriydi). Aynı swarmId için
-// aynı Color NESNESİ paylaşılır — billboard.color sadece okunur/kopyalanır,
-// mutasyona uğratılmaz, bu yüzden paylaşım güvenli.
-// swarmId sayacı oturum boyunca hep artar (bkz. swarmColors.js'teki AYNI
-// gerekçe) — sınırsız büyümeyi önlemek için aynı FIFO üst sınır burada da uygulanır.
-// Shared verbatim with FleetTrailLayer.jsx's identical cache-size constant —
-// see config/index.js's SWARM_COLOR_CACHE_MAX comment.
-const SWARM_COLOR_OBJ_CACHE_MAX = SWARM_COLOR_CACHE_MAX;
-const swarmColorObjCache = new Map();
-function swarmColorObj(swarmId) {
-  let color = swarmColorObjCache.get(swarmId);
-  if (!color) {
-    color = Cesium.Color.fromCssColorString(getSwarmColor(swarmId));
-    if (swarmColorObjCache.size >= SWARM_COLOR_OBJ_CACHE_MAX) {
-      swarmColorObjCache.delete(swarmColorObjCache.keys().next().value);
-    }
-    swarmColorObjCache.set(swarmId, color);
-  }
-  return color;
-}
+// swarmId → Cesium.Color nesnesi önbelleği artık engine/swarmColorsCesium.js'te
+// paylaşılan tek kaynak (getSwarmColorCesium) — billboard.color HER TICK'TE
+// (33ms, throttle YOK) okunduğundan (bkz. kullanıcının "zoom/hareket titriyor"
+// şikayeti) burada AYRICA bir CSS-string yeniden-parse'ından kaçınmak önemli,
+// ama bu artık FleetTrailLayer.jsx/MissionRouteLayer.jsx ile PAYLAŞILAN aynı
+// önbellek — üç ayrı kopya yerine tek bir kaynak.
 
 // Sabit durum renkleri modül yüklenirken BİR KEZ parse edilir — RTB/seçili
 // rengi hiçbir zaman değişmez, her çağrıda yeniden parse etmenin anlamı yok.
@@ -88,19 +76,18 @@ const RTB_COLOR = Cesium.Color.fromCssColorString("#f5a623");
 // Matches iconCache.js's STATE_COLORS.selected — the trail of a selected
 // aircraft should read the same gold as its icon, not a different color.
 const SELECTED_COLOR = Cesium.Color.fromCssColorString("#ffd700");
-const OWN_UNIT_COLOR = Cesium.Color.fromCssColorString("#64b5ff");
 
 // Not: geofence/çarpışma alarmı artık uçağı/izini kırmızıya boyamıyor —
 // bu durum Alarm sekmesi/istatistik kartından takip edilir.
 function colorForState(ac) {
   if (ac.rtb) return RTB_COLOR;
-  return swarmColorObj(ac.swarmId);
+  return getSwarmColorCesium(ac.swarmId);
 }
 
 function colorForStateSelected(ac, isSelected) {
   if (ac.rtb) return RTB_COLOR;
   if (isSelected) return SELECTED_COLOR;
-  return swarmColorObj(ac.swarmId);
+  return getSwarmColorCesium(ac.swarmId);
 }
 
 // ── Tahsis azaltma — Cesium scratch nesneleri ───────────────────────────────
@@ -240,7 +227,6 @@ export default function AircraftLayer({
   const clusterBadgesRef = useRef(null);
   const clusterSlotsRef = useRef([]);
   const lastClusteredIdsRef = useRef(new Set());
-  const clusterStickyKeyRef = useRef(new Map()); // bkz. clustering.js'in stickyKeyById yorumu
   const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
   const showTrailsRef = useRef(showTrails); showTrailsRef.current = showTrails;
   const showRouteGuidanceRef = useRef(showRouteGuidance); showRouteGuidanceRef.current = showRouteGuidance;
@@ -319,7 +305,6 @@ export default function AircraftLayer({
     guidanceByIdRef.current.clear();
     stateKeyByIdRef.current.clear();
     lastClusteredIdsRef.current = new Set();
-    clusterStickyKeyRef.current = new Map();
     trailScratchPoolRef.current = new Map();
     guidanceScratchPoolRef.current = new Map();
     guidanceTargetHeightByIdRef.current = new Map();
@@ -408,14 +393,6 @@ export default function AircraftLayer({
       trailScratchPoolRef.current.delete(id);
       guidanceScratchPoolRef.current.delete(id);
       guidanceTargetHeightByIdRef.current.delete(id);
-      // Was missing (bkz. bu oturumun OOM denetimi): clustering.js'in
-      // stickyKeyById'si bu Map'e her kumeleme gecisinde yazar ama hicbir
-      // yerde silmiyordu — bu ucak filodan tamamen ayrilsa bile (redirect/
-      // stale-eviction) burada sonsuza dek bir giris olarak kaliyordu.
-      // MAVLink systemId alani (1-255) tarafindan zaten sinirlandigi icin tek
-      // basina bir OOM nedeni degil, ama gercek bir sizinti — digerleriyle
-      // AYNI temizlik disiplinine tabi olmali.
-      clusterStickyKeyRef.current.delete(id);
     };
 
     const applyFrame = () => {
@@ -429,6 +406,12 @@ export default function AircraftLayer({
       const currentIds = new Set();
       for (const ac of engine.acRef.current) {
         if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
+        // Every fleetStatus renders here EXCEPT an explicitly disabled
+        // airframe (see fleetReconciliation.js#isMapVisibleAircraft) —
+        // CONFIGURED/AWAITING_TELEMETRY roster entries are shown parked at
+        // their assigned start-zone/ground position so the operator can see
+        // their staged fleet before any mission dispatches.
+        if (!isMapVisibleAircraft(ac)) continue;
         currentIds.add(ac.id);
         if (!billboardByIdRef.current.has(ac.id)) ensureAircraftEntity(ac);
       }
@@ -445,18 +428,14 @@ export default function AircraftLayer({
         const projected = [];
         for (const ac of engine.acRef.current) {
           if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
+          if (!isMapVisibleAircraft(ac)) continue; // bkz. yukarıdaki uzlaştırma döngüsünün aynı kontrolü
           const p = worldToWindowPx(viewer, ac.currentCoords, displayHeight(ac, viewer));
           if (p) projected.push({ id: ac.id, x: p.x, y: p.y, ac });
         }
-        // marginPx: hücre sınırına yakın duran bir uçağın, kendisi hiç
-        // hareket etmese bile kamera/render kaynaklı bir-iki piksellik
-        // oynamayla farklı bir bucket'a atlayıp küme rozetinin konumunu
-        // kaydırmasını önler (bkz. clustering.js'in stickyKeyById yorumu).
-        const CLUSTER_STICKY_MARGIN_PX = 6;
-        const groups = groupByScreenGrid(projected, CLUSTER_CELL_PX, {
-          stickyKeyById: clusterStickyKeyRef.current,
-          marginPx: CLUSTER_STICKY_MARGIN_PX,
-        });
+        // Artık gerçek piksel mesafesine göre kümeleniyor (bkz. clustering.js'in
+        // kendi başlık yorumu) — kameranın pan/zoom'una göre değişmez, ayrıca
+        // bir "sticky hücre" hatırlama mekanizmasına ihtiyaç duymaz.
+        const groups = groupByScreenGrid(projected, CLUSTER_CELL_PX);
         const previouslyClustered = lastClusteredIdsRef.current;
 
         // ÖNEMLİ (eski hâlin "yanıp sönme" bug'ı): önceki sürüm, hangi uçakların
@@ -532,10 +511,16 @@ export default function AircraftLayer({
           billboard.setImage(`aircraft-${key}`, AIRCRAFT_ICON_CANVASES[key]);
           stateKeyByIdRef.current.set(ac.id, key);
         }
-        // Own-air symbols use one stable light-blue identity. Swarm membership
-        // remains visible through trails and summaries without turning a dense
-        // formation into a field of competing marker colors.
-        billboard.color = key === "idle" ? OWN_UNIT_COLOR : Cesium.Color.WHITE;
+        // Icon tint now matches the same swarm color used for its trail/route
+        // (colorForStateSelected — RTB/selected still take priority over
+        // swarm color, exactly as the trail already did) — a swarm reads as
+        // one consistent color across its icons, trail, and flight path.
+        // "idle" state's own canvas fill is plain white (see iconCache.js's
+        // STATE_COLORS.idle), so this tint IS the icon's entire visible
+        // color; "selected"/"rtb" canvases are already drawn in
+        // near-identical colors to SELECTED_COLOR/RTB_COLOR, so tinting them
+        // too changes nothing visible for those two states.
+        billboard.color = colorForStateSelected(ac, isSel);
         // Sürü-değiştirme önizlemesi (SwarmSwapModal.jsx) EN YÜKSEK öncelikle
         // yukarıdaki idle/selected/rtb tint'ini ezer — geçici, en fazla 2 uçak.
         if (swapPreviewIdsRef.current?.has(ac.id)) billboard.color = SWAP_PREVIEW_COLOR;

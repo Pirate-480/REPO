@@ -98,6 +98,7 @@ import { DroneStateManager } from "@proxy/DroneStateManager.js";
 import { MAVLINK_MSG_ID } from "@proxy/telemetryTypes.js";
 import { degToCompass, riskLevelFromScore } from "../services/TelemetryData.js";
 import { canonicalizeAircraftSelection } from "../engine/aircraftIdentity.js";
+import { createSwarmOnStore } from "../engine/swarmFormation.js";
 import { zonesNearRoute } from "../engine/geometry.js";
 import {
   missionConstraintsPayload,
@@ -423,6 +424,12 @@ export function useBackendTelemetryEngine(
       .filter(m => m.routeWaypoints)
       .map(m => ({
         key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints, commandType: m.commandType,
+        // The mission's real current participants (numeric aircraft ids) —
+        // used by MissionRouteLayer.jsx to resolve the route's REAL Fleet
+        // swarmId (this `swarmId` field above is a synthetic per-mission
+        // bookkeeping counter, not the Fleet's actual swarm identity; see
+        // MISSION_SWARM_ID_BASE's own comment).
+        aircraftIds: [...m.dispatchedIdSet],
         // Follower-model prediction (see the fetchMissionFollowedRoute fire-
         // and-forget above) — absent until the backend's background thread
         // finishes building it, sometimes never (best-effort).
@@ -810,6 +817,12 @@ export function useBackendTelemetryEngine(
     // telemetry) as the mission `start`'s altitude, instead of the AGL=0
     // default every other point uses — see startAltSpec below.
     useLiveAltitudeAsStart = false,
+    // Climb-only, optional (bkz. sendClimb/ClimbAltitudeModal.jsx, backend/
+    // models.py'nin climb_target_speed_mps/climb_rate_limit_mps yorumu) —
+    // null ise backend'in normal seyir V_max'i/sadece aci-sinirli tirmanisi
+    // kullanilir, davranis degismez.
+    climbTargetSpeedMps = null,
+    climbRateLimitMps = null,
   }) => {
     let effectiveMissionConstraints;
     try {
@@ -924,6 +937,28 @@ export function useBackendTelemetryEngine(
       const error = `Backend supports at most ${MAX_BACKEND_N} UAVs per mission — select a smaller group.`;
       pushAlert(error, "warning");
       return { ok: false, acknowledged: false, error };
+    }
+
+    // Auto-form a real Fleet swarm when 2+ aircraft are dispatched together
+    // and NONE of them already belongs to one — this is what gives a
+    // multi-aircraft mission the same shared color/roster/timeline identity
+    // "Create Swarm" gives explicitly (see engine/swarmFormation.js). Only
+    // triggers on an unambiguous "fresh group of unassigned aircraft"; a
+    // selection that's already partly/fully in an existing swarm (or spans
+    // more than one) is left alone — SwarmCreateModal's own merge-warning
+    // flow is the deliberate path for that, not a silent auto-merge here.
+    // Requires every selected aircraft to already have a real fleetStore
+    // "aircraft" record (clientId is a string entity id, not a bare numeric
+    // fallback for a live aircraft with no Fleet record at all) — a rare
+    // edge case left unassigned rather than partially/incorrectly formed.
+    if (selected.length >= 2) {
+      const store = fleetStoreRef.current;
+      const allHaveFleetRecord = selected.every(ac => typeof ac.clientId === "string" && store.getById(ac.clientId));
+      const allUnassigned = allHaveFleetRecord
+        && selected.every(ac => store.getById(ac.clientId)?.properties?.swarmId == null);
+      if (allUnassigned) {
+        createSwarmOnStore(store, selected.map(ac => ac.clientId), undefined);
+      }
     }
 
     const leader = selected[0];
@@ -1065,6 +1100,8 @@ export function useBackendTelemetryEngine(
         takeoff_waypoint_stages: takeoffWaypointStages,
         takeoff_emergency_landing: takeoffEmergencyLanding,
         formation_transition_altitude_m: formationTransitionAltitudeM,
+        climb_target_speed_mps: climbTargetSpeedMps,
+        climb_rate_limit_mps: climbRateLimitMps,
         ...missionConstraintsPayload(effectiveMissionConstraints),
         ...effectiveLiveKinematics,
       }, DEFAULT_API_BASE_URL);
@@ -1299,7 +1336,7 @@ export function useBackendTelemetryEngine(
   // which is nearly always. targetAltitudeM here is already the ABSOLUTE
   // MSL goal (current altitude + the operator's climb amount — computed by
   // the caller, see ClimbAltitudeModal.jsx/handleConfirmClimb).
-  const sendClimb = useCallback((waypoints, selectedIds, formationMode, targetAltitudeM, missionConstraints = null) => {
+  const sendClimb = useCallback((waypoints, selectedIds, formationMode, targetAltitudeM, missionConstraints = null, climbTargetSpeedMps = null, climbRateLimitMps = null) => {
     if (!Array.isArray(waypoints) || waypoints.length < 2) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "Climb requires at least two path points." });
     }
@@ -1311,6 +1348,8 @@ export function useBackendTelemetryEngine(
       goalAltitudeOverrideM: targetAltitudeM,
       suppressHoldAltitude: true,
       useLiveAltitudeAsStart: true,
+      climbTargetSpeedMps: Number.isFinite(climbTargetSpeedMps) ? climbTargetSpeedMps : null,
+      climbRateLimitMps: Number.isFinite(climbRateLimitMps) ? climbRateLimitMps : null,
     });
   }, [dispatchToBackend]);
 

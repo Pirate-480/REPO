@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { buildAircraftGroups } from "../engine/aircraftGroups.js";
+import { buildSwarmGroups } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import {
   normalizeBackendCommands,
@@ -72,20 +72,24 @@ function flattenGroupLanes(groups, openSwarms) {
   return lanes;
 }
 
+function laneGroupId(swarmId) {
+  return swarmId == null ? "unassigned" : `swarm-${swarmId}`;
+}
+
 function scopedLanes(groups, openSwarms, scope, selectedMembers) {
   if (scope === "UAV" && selectedMembers[0]) {
     const member = selectedMembers[0];
     return [{
       id: `aircraft:${member.id}`,
       type: "aircraft",
-      groupId: member.swarmId == null ? "UNASSIGNED" : String(member.swarmId),
+      groupId: laneGroupId(member.swarmId),
       label: member.name || `UAV-${member.id}`,
       swarmId: member.swarmId ?? null,
       aircraftIds: [member.id],
     }];
   }
   if (scope === "SWARM" && selectedMembers.length > 0) {
-    const groupId = selectedMembers[0].swarmId == null ? "UNASSIGNED" : String(selectedMembers[0].swarmId);
+    const groupId = laneGroupId(selectedMembers[0].swarmId);
     return flattenGroupLanes(groups.filter(group => group.id === groupId), openSwarms);
   }
   return flattenGroupLanes(groups, openSwarms);
@@ -95,6 +99,21 @@ function commandsForLane(commands, lane, statusFilter) {
   const laneIds = new Set(lane.aircraftIds.map(String));
   return commands.filter(command => {
     if (statusFilter !== "ALL" && command.status !== statusFilter) return false;
+    // A swarm's own summary lane shows ONLY commands that apply to EVERY
+    // current member of that swarm (laneIds ⊆ command's aircraftIds) — not
+    // any command that merely touches ONE of its members. Checking coverage
+    // this way (rather than command.swarmId === lane.swarmId) also works
+    // for commands with no swarmId metadata at all — e.g. a real dispatched
+    // mission's command, synthesized from timeline.records, never carries a
+    // swarmId, but if it targeted every member of a swarm it's still
+    // meaningfully "a swarm command" for this summary. Reported: "a dive I
+    // gave to one aircraft shows up in the swarm's summary row," which read
+    // as though it had gone to the whole swarm even though dispatch itself
+    // was already correctly scoped to just that one aircraft.
+    if (lane.type === "swarm") {
+      const commandIds = new Set(command.aircraftIds.map(String));
+      return laneIds.size > 0 && [...laneIds].every(id => commandIds.has(id));
+    }
     return command.aircraftIds.some(id => laneIds.has(String(id)));
   });
 }
@@ -190,7 +209,16 @@ function TimelineCommandBlock({
     const aircraftIds = dropLane?.dataset.aircraftIds
       ? JSON.parse(dropLane.dataset.aircraftIds)
       : command.aircraftIds;
-    onMove(command, previewIssuedAt ?? command.issuedAt, aircraftIds);
+    // Dropping onto a lane must move the command's SCOPE (single aircraft vs
+    // swarm) to match that lane, not just its aircraft_ids — otherwise a
+    // command dragged from a swarm lane onto one aircraft's own lane would
+    // keep the stale swarm_id while aircraft_ids narrowed to one id, and the
+    // dispatch-time re-resolution (MapWindow.jsx#handleTimelineDispatch)
+    // would silently re-expand it back to the whole swarm at dispatch time.
+    const swarmId = dropLane
+      ? (dropLane.dataset.swarmId === "" ? null : Number(dropLane.dataset.swarmId))
+      : command.swarmId;
+    onMove(command, previewIssuedAt ?? command.issuedAt, aircraftIds, swarmId);
     setPreviewIssuedAt(null);
   };
 
@@ -275,6 +303,13 @@ function TimelineLane({
       className={`mission-timeline__lane is-${lane.type}`}
       style={{ top, height: LANE_HEIGHT }}
       data-aircraft-ids={JSON.stringify(lane.aircraftIds)}
+      // Drop-target scope for endDrag below: only a swarm's own parent lane
+      // makes a dropped command swarm-scoped. lane.swarmId is the PARENT
+      // swarm's id on an aircraft lane too (used for its color swatch), so
+      // it must not leak through here — that would make dropping a command
+      // onto one aircraft's lane (nested under an expanded swarm) revert to
+      // targeting the whole swarm at dispatch time.
+      data-swarm-id={lane.type === "swarm" ? (lane.swarmId ?? "") : ""}
     >
       <button
         type="button"
@@ -320,6 +355,7 @@ export default function MissionTimelineView({
   aircraft = [],
   timeline,
   selectedIds = new Set(),
+  swarmNames = {},
   commandCapabilities,
   missionConstraints = {},
   onDispatchCommand,
@@ -332,6 +368,7 @@ export default function MissionTimelineView({
   const scrollRef = useRef(null);
   const dispatchingRef = useRef(new Set());
   const panRef = useRef(null);
+  const verticalResizeRef = useRef(null);
   const [now, setNow] = useState(initialNow);
   const [view, setView] = useState({
     start: initialNow - TIMELINE_VIEW_CONFIG.initialWindowBeforeMs,
@@ -347,8 +384,12 @@ export default function MissionTimelineView({
   const [plotWidth, setPlotWidth] = useState(1);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(400);
+  const [timelineHeight, setTimelineHeight] = useState(null);
 
-  const groups = useMemo(() => buildAircraftGroups(aircraft), [aircraft]);
+  const groups = useMemo(
+    () => buildSwarmGroups(aircraft, selectedIds, swarmNames, { includeAllUnassigned: true }),
+    [aircraft, selectedIds, swarmNames],
+  );
   const selectedMembers = useMemo(() => selectedAircraft(aircraft, selectedIds), [aircraft, selectedIds]);
   const backendCommands = useMemo(() => normalizeBackendCommands(timeline?.records), [timeline?.records, timeline?.version]);
   const allCommands = useMemo(() => {
@@ -549,10 +590,11 @@ export default function MissionTimelineView({
     }
   }, [refreshTasks]);
 
-  const moveCommand = useCallback((command, issuedAt, aircraftIds) => {
+  const moveCommand = useCallback((command, issuedAt, aircraftIds, swarmId) => {
     updateTaskCommand(command, {
       scheduled_at: issuedAt / 1000,
       aircraft_ids: aircraftIds,
+      swarm_id: swarmId ?? null,
     });
   }, [updateTaskCommand]);
 
@@ -624,6 +666,26 @@ export default function MissionTimelineView({
     panRef.current = null;
   };
 
+  const beginVerticalResize = event => {
+    if (event.button !== 0 || !rootRef.current) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    verticalResizeRef.current = { y: event.clientY, height: rootRef.current.clientHeight };
+  };
+
+  const moveVerticalResize = event => {
+    const resizing = verticalResizeRef.current;
+    if (!resizing) return;
+    const maxHeight = Math.max(320, window.innerHeight - 64);
+    setTimelineHeight(Math.max(320, Math.min(maxHeight, resizing.height + resizing.y - event.clientY)));
+  };
+
+  const endVerticalResize = event => {
+    if (!verticalResizeRef.current) return;
+    event.currentTarget.releasePointerCapture(event.pointerId);
+    verticalResizeRef.current = null;
+  };
+
   const openContextMenu = (event, lane) => {
     event.preventDefault();
     const rootBounds = rootRef.current.getBoundingClientRect();
@@ -647,7 +709,22 @@ export default function MissionTimelineView({
   if (!open) return null;
 
   return (
-    <section ref={rootRef} className="mission-timeline" aria-label="Mission timeline">
+    <section
+      ref={rootRef}
+      className="mission-timeline"
+      style={timelineHeight == null ? undefined : { "--mission-timeline-height": `${timelineHeight}px` }}
+      aria-label="Mission timeline"
+    >
+      <div
+        className="mission-timeline__vertical-resize"
+        role="separator"
+        aria-label="Resize timeline height"
+        aria-orientation="horizontal"
+        onPointerDown={beginVerticalResize}
+        onPointerMove={moveVerticalResize}
+        onPointerUp={endVerticalResize}
+        onPointerCancel={endVerticalResize}
+      />
       <header className="mission-timeline__header">
         <div className="mission-timeline__title">
           <Icon name="expander" size={15}/>

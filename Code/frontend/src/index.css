@@ -3353,13 +3353,14 @@ button { -webkit-tap-highlight-color: transparent; }
 .mission-timeline {
   --timeline-label-w:176px;
   position:absolute;
-  top:50px;
+  top:auto;
   right:var(--sidebar-right-w, 0px);
   bottom:var(--status-bar-h);
   left:var(--sidebar-w);
   z-index:var(--z-mission-timeline, 1100);
   min-width:620px;
-  min-height:430px;
+  height:clamp(320px, var(--mission-timeline-height, 68dvh), calc(100dvh - 64px));
+  max-height:calc(100dvh - 50px - var(--status-bar-h));
   display:flex;
   flex-direction:column;
   overflow:hidden;
@@ -3370,6 +3371,28 @@ button { -webkit-tap-highlight-color: transparent; }
   transition:left .22s ease, right .22s ease;
 }
 
+.mission-timeline__vertical-resize {
+  position:absolute;
+  z-index:3;
+  top:0;
+  right:0;
+  left:0;
+  height:10px;
+  cursor:ns-resize;
+  touch-action:none;
+}
+.mission-timeline__vertical-resize::after {
+  position:absolute;
+  top:3px;
+  left:50%;
+  width:34px;
+  height:2px;
+  border-radius:99px;
+  background:var(--c-border-strong);
+  content:"";
+  transform:translateX(-50%);
+}
+.mission-timeline__vertical-resize:hover::after { background:#7edee8; }
 .mission-timeline__header {
   min-height:46px;
   display:grid;
@@ -3682,7 +3705,7 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 
 @media (max-width: 760px) {
-  .mission-timeline { top:38px; right:0; left:0; min-width:0; --timeline-label-w:126px; }
+  .mission-timeline { top:auto; right:0; left:0; min-width:0; --timeline-label-w:126px; }
   .mission-timeline__workspace { grid-template-columns:1fr; }
   .command-detail { position:absolute; right:0; bottom:0; width:min(286px, 86vw); height:calc(100% - 84px); z-index:8; border-left:1px solid var(--c-border-strong); box-shadow:-12px 0 28px rgba(0,0,0,.48); }
   .command-detail--empty { display:none; }

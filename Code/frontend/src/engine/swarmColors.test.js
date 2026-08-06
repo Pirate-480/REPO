@@ -18,7 +18,7 @@ describe("getSwarmColor", () => {
   });
 
   it("hsl(...) formatında bir renk string'i döner", () => {
-    expect(getSwarmColor(301)).toMatch(/^hsl\(\d+(\.\d+)?, 68%, 56%\)$/);
+    expect(getSwarmColor(301)).toMatch(/^hsl\(\d+(\.\d+)?, 85%, 58%\)$/);
   });
 
   it("cache MAX_CACHE_SIZE'ı aşınca en eski girişleri FIFO ile atar (sınırsız büyüme yok)", () => {

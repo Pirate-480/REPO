@@ -194,6 +194,7 @@ function StartZoneActions({ apply }) {
           { key: "boundarySafetyMarginMeters", label: "Boundary Margin (m)" },
           { key: "launchHeadingDeg", label: "Launch Heading (deg)", nullable: true },
           { key: "aircraftFootprintMeters", label: "Aircraft Footprint (m)" },
+          { key: "aircraftPerRow", label: "Aircraft Side-by-Side per Row" },
         ]}
         onApply={value => apply({ [numericProperty]: value })}/>
     </>

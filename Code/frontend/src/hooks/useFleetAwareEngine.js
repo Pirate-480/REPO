@@ -11,13 +11,11 @@
 // popups.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { mergeFleetAircraft } from "../engine/fleetReconciliation.js";
+import { createSwarmOnStore, parseFleetNumericId } from "../engine/swarmFormation.js";
+
+export { parseFleetNumericId };
 
 const VALID_SYSTEM_ID = (n) => Number.isInteger(n) && n > 0 && n < 256;
-
-export function parseFleetNumericId(fleetEntityId) {
-  const n = parseInt(String(fleetEntityId).split("-").pop(), 10);
-  return Number.isFinite(n) ? n : null;
-}
 
 export function useFleetAwareEngine(engine, fleetStore) {
   const mergedAcRef = useRef([]);
@@ -100,19 +98,8 @@ export function useFleetAwareEngine(engine, fleetStore) {
       return { ok: false, acknowledged: false, error: "Create swarm requires at least two selected aircraft." };
     }
     const store = fleetStoreRef.current;
-    const swarmEntityId = store.add("swarm", {
-      name: name?.trim() || undefined,
-      leaderId: null,
-      backupLeaderId: null,
-      formationType: "FREE",
-      memberIds: ids,
-    });
-    const swarmId = parseFleetNumericId(swarmEntityId);
-    const membershipUpdates = ids.map(aircraftId => {
-      const configured = ensureConfiguredAircraft(aircraftId);
-      return { id: configured.id, patch: { properties: { swarmId } } };
-    });
-    store.updateMany(membershipUpdates);
+    const memberClientIds = ids.map(aircraftId => ensureConfiguredAircraft(aircraftId).id);
+    const { swarmId, swarmEntityId } = createSwarmOnStore(store, memberClientIds, name);
     recompute();
     return { ok: true, acknowledged: true, swarmId, swarmEntityId };
   }, [ensureConfiguredAircraft, recompute]);

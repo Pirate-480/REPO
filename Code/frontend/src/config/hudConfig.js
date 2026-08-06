@@ -44,7 +44,6 @@ export const DEFAULT_LAYER_VISIBILITY = {
   trails: true,
   routeGuidance: true,
   aircraftClusters: true,
-  fleetConflicts: true,
   swarmCentroids: true,
   // Default OFF, unlike every other layer above — new, memory-sensitive,
   // always-growing-until-explicitly-reset state (see FleetTrailLayer.jsx's
@@ -77,7 +76,6 @@ export const DEFAULT_HUD_CONFIG = {
   configVersion: HUD_CONFIG_VERSION,
   density: "compact",
   accent: "cyan",
-  showSwarmSummary: true,
   showCommandHint: true,
   showBottomHint: true,
   showMapOrientationHud: true,
@@ -142,7 +140,6 @@ function normalizedHudConfig(source = {}) {
     configVersion: HUD_CONFIG_VERSION,
     density: DENSITIES.has(source.density) ? source.density : defaults.density,
     accent: ACCENTS.has(source.accent) ? source.accent : defaults.accent,
-    showSwarmSummary: storedBoolean(source, "showSwarmSummary", defaults.showSwarmSummary),
     showCommandHint: storedBoolean(source, "showCommandHint", defaults.showCommandHint),
     showBottomHint: storedBoolean(source, "showBottomHint", defaults.showBottomHint),
     showMapOrientationHud: storedBoolean(source, "showMapOrientationHud", defaults.showMapOrientationHud),

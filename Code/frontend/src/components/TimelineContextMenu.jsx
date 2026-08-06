@@ -144,6 +144,17 @@ export default function TimelineContextMenu({
       commandType: selectedType,
       taskTypeId: selectedDefinition.taskTypeId,
       aircraftIds: lane.aircraftIds,
+      // The command's TRUE subject is a swarm only when queued from the
+      // swarm's own parent lane (lane.type === "swarm") — an individual
+      // aircraft's lane (nested under an expanded swarm, for the color
+      // swatch) also carries lane.swarmId (its parent swarm's id), but a
+      // command queued there must target ONLY that one aircraft. Using
+      // lane.swarmId unconditionally here made MapWindow.jsx's dispatch-time
+      // swarm-membership re-resolution treat a single-aircraft command as
+      // swarm-scoped, silently re-expanding it to every current swarm
+      // member (reported: "a command added to one aircraft affects the
+      // whole swarm").
+      swarmId: lane.type === "swarm" ? (lane.swarmId ?? null) : null,
       params: parameters,
       dispatchAt: Math.max(Date.now() + 1000, scheduledAt),
       durationMs: durationMinutes * 60_000,
@@ -162,6 +173,9 @@ export default function TimelineContextMenu({
       commandType: selectedType,
       taskTypeId: selectedDefinition.taskTypeId,
       lane,
+      // See submit()'s identical comment — only a swarm's own parent lane
+      // makes this a swarm-scoped command.
+      swarmId: lane.type === "swarm" ? (lane.swarmId ?? null) : null,
       dispatchAt: Math.max(Date.now() + 1000, scheduledAt),
       durationMs: durationMinutes * 60_000,
     });

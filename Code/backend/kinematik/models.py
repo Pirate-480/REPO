@@ -7,6 +7,15 @@ from config import get_backend_config
 
 _VALIDATION_LIMITS = get_backend_config().validation_limits
 
+# Climb (bkz. MissionPayload.climb_rate_limit_mps) — eski (proto-1.0.0
+# migrasyonundan once, ground_command_bridge donemi) ClimbParameters.
+# rate_limit_mps ile AYNI ust sinir; operatorun isteyebilecegi azami dikey
+# hizi kapar, CLIMB_MAX_GAMMA_DEG (validation.py, ucus yolu ACISI tavani)
+# ile CAKISMAZ — biri aci, digeri dikey hiz sinirlar, ikisi de gecerliyken
+# hangisi daha kisitlayiciysa o uygulanir (bkz. physics.py#CoordinatedUAV
+# Engine.update).
+CLIMB_MAX_RATE_LIMIT_MPS = 30.0
+
 # Timeline swim-lane komut turleri (bkz. MissionPayload.command_type,
 # state.py#record_command) — backend'in gercekten calistirdigi ucus
 # komutlari ve mevcut mission uzerinde calisan REFORM/IMMEDIATE_DIVE/
@@ -159,6 +168,23 @@ class MissionPayload(BaseModel):
     # secildiginde gosterilir.
     formation_transition_altitude_m: Optional[float] = Field(
         default=None, gt=0, allow_inf_nan=False
+    )
+    # command_type=="CLIMB" ICIN SECMELI — tirmanma bacaginin hedef hava
+    # hizi. TAXI'nin ground_speed_cap_mps'iyle AYNI mekanizmayla (V_max'i
+    # asagi ceker, bkz. physics.py#SwarmEngine.__init__) SADECE lidere
+    # (center_uav) uygulanir. None (varsayilan) = ucagin normal seyir
+    # V_max'i, davranis degismez.
+    climb_target_speed_mps: Optional[float] = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
+    # command_type=="CLIMB" ICIN SECMELI — dikey hiz (climb rate) tavani.
+    # CLIMB_MAX_GAMMA_DEG (validation.py) ucus yolu ACISINI kapar; bu ise
+    # AYRICA vz=speed*sin(gamma)'yi dogrudan kapar — ikisi birlikte
+    # calisir, hangisi actual_gamma'yi daha çok kisitliyorsa o kazanir
+    # (bkz. physics.py#CoordinatedUAVEngine.update). None (varsayilan) =
+    # sadece aci sinirlanir, davranis degismez.
+    climb_rate_limit_mps: Optional[float] = Field(
+        default=None, gt=0, le=CLIMB_MAX_RATE_LIMIT_MPS, allow_inf_nan=False
     )
 
 

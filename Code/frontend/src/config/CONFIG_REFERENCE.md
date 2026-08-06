@@ -310,8 +310,8 @@ if you want the default, omit the variable entirely rather than setting it empty
 | `trailUpdateEveryNTicks` | ticks | `6` | `1` | `6` | `30` | Per-aircraft trail update stride — hot render loop. |
 | `guidanceUpdateEveryNTicks` | ticks | `3` | `1` | `3` | `20` | Route-guidance overlay update stride. |
 | `clusterUpdateEveryNTicks` | ticks | `5` | `1` | `5` | `20` | Clustering recompute stride. |
-| `clusterCellPx` | px | `34` | `10` | `34` | `100` | Screen-space cluster cell size — tied to the 34px billboard icon width; keep in sync if you change icon size. |
-| `clusterMinCount` | count | `4` | `2` | `4` | `20` | Minimum group size to cluster. `clusterMinCountSticky` (hysteresis) is always derived as `clusterMinCount - 1`, not independently configurable. |
+| `clusterCellPx` | px | `38` | `10` | `38` | `100` | Screen-space cluster cell size (real pixel-distance clustering, see engine/clustering.js) — close to the 34px billboard icon width, so a moving formation stays individually visible longer while a coincident/stacked group (e.g. parked Staging Zone aircraft) still merges reliably regardless of this value. |
+| `clusterMinCount` | count | `3` | `2` | `3` | `20` | Minimum group size to cluster. `clusterMinCountSticky` (hysteresis) is always derived as `clusterMinCount - 1`, not independently configurable. |
 | `SWARM_COLOR_CACHE_MAX` | entries | `500` | `50` | `500` | `5,000` | Shared cache-size cap for two independent Cesium `Color` object caches (`AircraftLayer.jsx`, `FleetTrailLayer.jsx`). |
 
 ### B12. `FLEET_TRAIL_LAYER_CONFIG` — swarm-level trail rendering

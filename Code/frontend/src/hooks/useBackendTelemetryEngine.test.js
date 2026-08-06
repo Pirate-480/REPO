@@ -54,15 +54,37 @@ function makeGcsEntity(id, position) {
 
 function makeFleetStore(initialEntities = []) {
   let entities = [...initialEntities];
+  let counter = entities.reduce((max, e) => {
+    const n = parseInt(String(e.id).split("-").pop(), 10);
+    return Number.isFinite(n) ? Math.max(max, n) : max;
+  }, 0);
   const update = vi.fn((id, patch) => {
     entities = entities.map(e => e.id === id
       ? { ...e, ...patch, properties: { ...e.properties, ...patch.properties } }
       : e);
   });
+  // Minimal fakes of fleetStore.js's real add()/updateMany() — needed since
+  // dispatchToBackend now auto-forms a Fleet swarm (engine/swarmFormation.js)
+  // when 2+ previously-unassigned aircraft are dispatched together.
+  const add = vi.fn((type, properties = {}, position = null) => {
+    counter += 1;
+    const id = `${type}-${counter}`;
+    entities = [...entities, { id, type, position, properties: { ...properties }, updatedAt: 0 }];
+    return id;
+  });
+  const updateMany = vi.fn((updates) => {
+    for (const { id, patch } of updates ?? []) {
+      entities = entities.map(e => e.id === id
+        ? { ...e, ...patch, properties: { ...e.properties, ...patch.properties } }
+        : e);
+    }
+  });
   return {
     getByType: (type) => entities.filter(e => e.type === type),
     getById: (id) => entities.find(e => e.id === id) ?? null,
     update,
+    add,
+    updateMany,
   };
 }
 
@@ -1376,6 +1398,32 @@ describe("useBackendTelemetryEngine", () => {
     expect(payload.hold_altitude_msl).toBeUndefined();
     // heading/speed continuity is still preserved — only hold_altitude_msl is stripped.
     expect(Number.isFinite(payload.initial_heading_deg)).toBe(true);
+  });
+
+  it("sendClimb sends climb_target_speed_mps/climb_rate_limit_mps when given", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    await act(async () => {
+      await result.current.sendClimb([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE", 400, null, 12, 5);
+    });
+    expect(plannedPayloads[0].climb_target_speed_mps).toBe(12);
+    expect(plannedPayloads[0].climb_rate_limit_mps).toBe(5);
+  });
+
+  it("sendClimb omits climb_target_speed_mps/climb_rate_limit_mps (as null) when not given", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    await act(async () => {
+      await result.current.sendClimb([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE", 400);
+    });
+    expect(plannedPayloads[0].climb_target_speed_mps).toBeNull();
+    expect(plannedPayloads[0].climb_rate_limit_mps).toBeNull();
   });
 
   it("sendClimb rejects a missing target altitude", async () => {

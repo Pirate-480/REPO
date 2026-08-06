@@ -17,6 +17,7 @@ import {
   DEFAULT_ZOOM_CEILING, MIN_ZOOM_CEILING_LEVEL, MAX_ZOOM_CEILING_LEVEL, clampZoomCeilingLevel,
 } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
+import { isAirborneAircraft } from "../engine/fleetReconciliation.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import { UI_CONFIG } from "../config/index.js";
 import { zoomLevelScaleLabel } from "../engine/imageryPrefetch.js";
@@ -718,7 +719,6 @@ export default function SidePanel({
     zones: zones.length, routes: allRoutesCount, targets: targets.length,
     measurements: measurements.length, markers: markers.length,
     gcs: stations.length, gcsCoverage: stations.length,
-    fleetConflicts: fleetValidation.conflicts.length,
   };
   const layerBreakdowns = {
     // Kind split, plus (only when at least one Staging Zone has a capacity
@@ -760,12 +760,6 @@ export default function SidePanel({
       acc[label] = (acc[label] ?? 0) + 1;
       return acc;
     }, {})),
-    // Severity is the one dimension that actually matters for a conflicts
-    // layer — count/kind breakdowns (as used elsewhere) don't apply since
-    // every entry here already IS a single flat list of findings.
-    fleetConflicts: Object.entries(fleetValidation.counts || {})
-      .filter(([, value]) => value > 0)
-      .map(([severity, value]) => [severity.charAt(0).toUpperCase() + severity.slice(1), value]),
   };
   layerBreakdowns.gcsCoverage = layerBreakdowns.gcs;
   // Raw entity arrays behind the Layers detail popup's "Jump to" preview
@@ -815,7 +809,7 @@ export default function SidePanel({
         // new position/zone-membership computation needed, this is exactly
         // "airborne" for this purpose. assignedStartZoneId is the SAME
         // field the Zones popup's own capacity check already uses.
-        const isAirborne = (a) => a.fleetStatus === "CONNECTED" || a.fleetStatus === "UNCONFIGURED";
+        const isAirborne = isAirborneAircraft;
         const airborneCount = acs.filter(isAirborne).length;
         const startZones = zones.filter(z => zoneKindOf(z) === ZONE_KIND.GROUND_START);
         const stagingByZone = startZones.map(z => ({
@@ -1474,8 +1468,6 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
         </HudConfigSection>
 
         <HudConfigSection title="Panel Visibility">
-          <ToggleRow label="Swarm Summary" hint="Top-right fleet roster card"
-            checked={hudConfig.showSwarmSummary} onChange={v => setHudConfig({ showSwarmSummary: v })}/>
           <ToggleRow label="Command Bar Hint" hint="Middle-click hint in the top bar"
             checked={hudConfig.showCommandHint} onChange={v => setHudConfig({ showCommandHint: v })}/>
           <ToggleRow label="Bottom Bar Hint" hint="Interaction hint in the footer"
@@ -1917,7 +1909,6 @@ const LAYER_ROW_DEFS = [
   ["markers", "Markers", "Operator map notes", "marker-pin", "Planning"],
   ["gcs", "Ground Control Stations", "GCS markers and connection/backup/warning state icons", "hash", "Fleet"],
   ["gcsCoverage", "GCS Coverage Rings", "Estimated command-link coverage radius around each GCS", "circle-shape", "Fleet"],
-  ["fleetConflicts", "Fleet Conflicts", "Validated separation, coverage, assignment, and placement conflicts", "warning", "Fleet"],
   ["swarmCentroids", "Swarm Center of Mass", "\"+\" marker at the centroid of a selected swarm's members", "orbit", "Fleet"],
   ["airports", "Airports", "Airport and heliport reference markers", "locate", "Reference"],
   ["airspaces", "Real Airspace", "Published CTR, TMA, restricted, and controlled polygons from configured GeoJSON", "hexagon-outline", "Reference"],
@@ -1948,7 +1939,7 @@ const LAYER_ROW_GROUPS = LAYER_ROW_DEFS.reduce((groups, row) => {
 const LAYER_ROW_CATEGORY_POPUP = {
   zones: "ZONES", routes: "ROUTES", targets: "TARGETS",
   measurements: "MEASUREMENTS", markers: "MARKERS",
-  gcs: "GCS", gcsCoverage: "GCS", fleetConflicts: "FLEET",
+  gcs: "GCS", gcsCoverage: "GCS",
 };
 
 // Per-layer adapter: turns that layer's own raw record shape into the

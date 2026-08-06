@@ -204,6 +204,7 @@ class CoordinatedUAVEngine:
         post_takeoff_behavior: str | None = None,
         post_takeoff_cruise_altitude_m: float | None = None,
         takeoff_ends_grounded: bool = False,
+        climb_rate_cap_mps: float | None = None,
     ):
         self.route_xyz, self.remaining_xy_m = shared_route or _load_shared_route(utm_csv_path)
         self.total_points = len(self.route_xyz)
@@ -293,6 +294,13 @@ class CoordinatedUAVEngine:
         # _settle_flight_states'in ucagi AIRBORNE degil GROUNDED'a
         # gecirmesi icin okunur.
         self.takeoff_ends_grounded = takeoff_ends_grounded
+
+        # command_type=="CLIMB" ICIN SECMELI (bkz. models.py#MissionPayload.
+        # climb_rate_limit_mps) — verilirse update()'in actual_gamma'si,
+        # gamma_max'a EK olarak, vz=speed*sin(gamma) bu degeri asmayacak
+        # sekilde de kirpilir. None (varsayilan) = sadece aci sinirlanir,
+        # davranis degismez.
+        self.climb_rate_cap_mps = climb_rate_cap_mps
 
         self.fault_motor = False
         # fault_gps: telemetriye SON SAĞLIKLI konum gönderilmeye devam eder
@@ -718,6 +726,10 @@ class CoordinatedUAVEngine:
         actual_gamma = math.atan2(dz, horizontal_distance) if self.speed > 0 else 0.0
         if abs(actual_gamma) > self.gamma_max:
             actual_gamma = math.copysign(self.gamma_max, actual_gamma)
+        if self.climb_rate_cap_mps is not None and self.speed > 1e-6:
+            max_gamma_from_rate = math.asin(min(1.0, self.climb_rate_cap_mps / self.speed))
+            if abs(actual_gamma) > max_gamma_from_rate:
+                actual_gamma = math.copysign(max_gamma_from_rate, actual_gamma)
         v_xy_mag = self.speed * math.cos(actual_gamma)
         vx = v_xy_mag * math.cos(self.yaw)
         vy = v_xy_mag * math.sin(self.yaw)
@@ -815,6 +827,8 @@ class SwarmEngine:
         takeoff_ends_grounded: bool = False,
         formation_transition_altitude_m: float | None = None,
         taxi_locked_to_line_formation: bool = False,
+        climb_speed_cap_mps: float | None = None,
+        climb_rate_cap_mps: float | None = None,
     ):
         self.N = N
         self.d = d
@@ -867,6 +881,7 @@ class SwarmEngine:
             post_takeoff_behavior=post_takeoff_behavior,
             post_takeoff_cruise_altitude_m=post_takeoff_cruise_altitude_m,
             takeoff_ends_grounded=takeoff_ends_grounded,
+            climb_rate_cap_mps=climb_rate_cap_mps,
         )
         self.uavs = [
             CoordinatedUAVEngine(utm_csv_path, shared_route=shared_route)
@@ -900,6 +915,13 @@ class SwarmEngine:
             for uav in self.uavs:
                 uav.V_max = min(uav.V_max, ground_speed_cap_mps)
                 uav.roll_max = roll_max
+        # Climb (bkz. models.py#MissionPayload.climb_target_speed_mps) —
+        # SADECE lidere (center_uav) uygulanir, takipcilerin %35 duzeltme
+        # hiz payina (yukaridaki yorum) DOKUNULMAZ: onlari da bu hedef hiza
+        # kirpmak, tirmanma sirasinda formasyon konum hatasini duzeltecek
+        # marjlarini yok eder. Diger her komut icin bu blok atlanir.
+        if climb_speed_cap_mps is not None:
+            self.center_uav.V_max = min(self.center_uav.V_max, climb_speed_cap_mps)
         self.geo_transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
 
         # Rüzgar — SADECE telemetri (bkz. mavlink_codec.py#encode_swarm_

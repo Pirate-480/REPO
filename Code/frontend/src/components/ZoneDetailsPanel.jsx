@@ -41,7 +41,7 @@ export default function ZoneDetailsPanel({
   reviewMode = false, canUndo = false, canRedo = false, onUndo = () => {}, onRedo = () => {},
   onValidationError = () => {},
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
-  acs = [], swarmEntities = [], conflicts = [], onAssignAircraft = () => {}, onAssignSwarm = () => {},
+  acs = [], fleetAircraft = [], swarmEntities = [], conflicts = [], onAssignAircraft = () => {}, onAssignSwarm = () => {},
   onAutoPlace = () => {},
   wide = false,
   geometryMode,
@@ -64,6 +64,7 @@ export default function ZoneDetailsPanel({
   const [launchHeading, setLaunchHeading] = useState(zone.properties.launchHeadingDeg ?? "");
   const [priority, setPriority] = useState(zone.properties.priority ?? "NORMAL");
   const [placementPattern, setPlacementPattern] = useState(zone.properties.placementPattern ?? "GRID");
+  const [aircraftPerRow, setAircraftPerRow] = useState(zone.properties.aircraftPerRow ?? 1);
   const [zoneNotes, setZoneNotes] = useState(zone.properties.notes || "");
   const [footprintM, setFootprintM] = useState(zone.properties.aircraftFootprintMeters ?? DEFAULT_AIRCRAFT_FOOTPRINT_METERS);
 
@@ -79,6 +80,7 @@ export default function ZoneDetailsPanel({
     setLaunchHeading(zone.properties.launchHeadingDeg ?? "");
     setPriority(zone.properties.priority ?? "NORMAL");
     setPlacementPattern(zone.properties.placementPattern ?? "GRID");
+    setAircraftPerRow(zone.properties.aircraftPerRow ?? 1);
     setZoneNotes(zone.properties.notes || "");
     setFootprintM(zone.properties.aircraftFootprintMeters ?? DEFAULT_AIRCRAFT_FOOTPRINT_METERS);
   }, [zone.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -129,6 +131,7 @@ export default function ZoneDetailsPanel({
         launchHeadingDeg: launchHeading === "" ? null : Number(launchHeading) || null,
         priority,
         placementPattern,
+        aircraftPerRow: Math.max(1, Math.floor(Number(aircraftPerRow) || 1)),
         notes: zoneNotes,
         aircraftFootprintMeters: Number(footprintM) || DEFAULT_AIRCRAFT_FOOTPRINT_METERS,
       };
@@ -147,8 +150,32 @@ export default function ZoneDetailsPanel({
     boundaryMarginMeters: Number(boundaryMarginM) || 0,
     aircraftFootprintMeters: Number(footprintM) || DEFAULT_AIRCRAFT_FOOTPRINT_METERS,
   }) : null;
-  const assignedAircraft = acs.filter(aircraft => aircraft.assignedStartZoneId === zone.id);
+  // Staging is configuration, not telemetry. Build this list directly from
+  // Fleet records so assignments work immediately for AWAITING_TELEMETRY
+  // aircraft and never wait for a telemetry snapshot to refresh.
+  const aircraftForAssignments = fleetAircraft.length > 0
+    ? fleetAircraft.map(aircraft => {
+      const live = acs.find(candidate => candidate.fleetEntityId === aircraft.id || candidate.id === aircraft.properties?.systemId);
+      return {
+        id: aircraft.id,
+        name: aircraft.properties?.name || live?.name || aircraft.properties?.callsign || aircraft.id.toUpperCase(),
+        fleetStatus: live?.fleetStatus || (aircraft.properties?.systemId != null ? "AWAITING_TELEMETRY" : "CONFIGURED"),
+        assignedStartZoneId: aircraft.properties?.assignedStartZoneId ?? null,
+        swarmId: aircraft.properties?.swarmId ?? null,
+      };
+    })
+    : acs;
   const assignedSwarms = swarmEntities.filter(swarm => swarm.properties?.assignedStartZoneId === zone.id);
+  // A swarm-level staging assignment applies to every member. Keep the
+  // panel's count and checklist aligned with Fleet validation and placement.
+  const assignedSwarmIds = new Set(assignedSwarms.flatMap(swarm => [
+    swarm.id,
+    swarm.properties?.swarmId,
+    String(swarm.id).split("-").at(-1),
+  ]).filter(value => value != null).map(String));
+  const isAircraftAssignedHere = aircraft => aircraft.assignedStartZoneId === zone.id
+    || (aircraft.swarmId != null && assignedSwarmIds.has(String(aircraft.swarmId)));
+  const assignedAircraft = aircraftForAssignments.filter(isAircraftAssignedHere);
   const sections = [
     identitySection({ name, setName, icon, setIcon, color, setColor, hatch, setHatch }),
     geometrySection(areaM2),
@@ -160,11 +187,13 @@ export default function ZoneDetailsPanel({
       }),
       operationsSection({
         launchHeading, setLaunchHeading, priority, setPriority,
-        placementPattern, setPlacementPattern, zoneNotes, setZoneNotes,
+        placementPattern, setPlacementPattern, aircraftPerRow, setAircraftPerRow, zoneNotes, setZoneNotes,
       }),
       assignmentsSection({
-        zone, acs, swarmEntities, assignedAircraft, assignedSwarms,
+        zone, acs: aircraftForAssignments, swarmEntities, assignedAircraft, assignedSwarms,
         placementPattern, onAssignAircraft, onAssignSwarm, onAutoPlace,
+        isAircraftAssignedHere,
+        minSeparationM, boundaryMarginM, maxAircraft, aircraftPerRow,
       }),
     ] : []),
     ...validationSections(conflicts),
@@ -304,7 +333,7 @@ function capacitySafetySection({
   };
 }
 
-function operationsSection({ launchHeading, setLaunchHeading, priority, setPriority, placementPattern, setPlacementPattern, zoneNotes, setZoneNotes }) {
+function operationsSection({ launchHeading, setLaunchHeading, priority, setPriority, placementPattern, setPlacementPattern, aircraftPerRow, setAircraftPerRow, zoneNotes, setZoneNotes }) {
   return {
     id: "operations",
     title: "Operations",
@@ -327,6 +356,9 @@ function operationsSection({ launchHeading, setLaunchHeading, priority, setPrior
             <option value="RING">Ring</option>
           </select>
         </FormRow>
+        <FormRow label="Aircraft Side-by-Side per Row">
+          <input type="number" min="1" step="1" value={aircraftPerRow} onChange={event => setAircraftPerRow(event.target.value)} style={inputStyle} disabled={placementPattern !== "LINE"}/>
+        </FormRow>
         <FormRow className="config-grid__full" label="Notes">
           <textarea value={zoneNotes} onChange={event => setZoneNotes(event.target.value)} style={{ ...inputStyle, minHeight: 60, resize: "vertical" }}/>
         </FormRow>
@@ -338,6 +370,7 @@ function operationsSection({ launchHeading, setLaunchHeading, priority, setPrior
 function assignmentsSection({
   zone, acs, swarmEntities, assignedAircraft, assignedSwarms,
   placementPattern, onAssignAircraft, onAssignSwarm, onAutoPlace,
+  isAircraftAssignedHere, minSeparationM, boundaryMarginM, maxAircraft, aircraftPerRow,
 }) {
   return {
     id: "assignments",
@@ -352,10 +385,12 @@ function assignmentsSection({
               <label key={aircraft.id}>
                 <input
                   type="checkbox"
-                  checked={aircraft.assignedStartZoneId === zone.id}
+                  checked={isAircraftAssignedHere(aircraft)}
+                  disabled={aircraft.assignedStartZoneId !== zone.id && isAircraftAssignedHere(aircraft)}
+                  title={aircraft.assignedStartZoneId !== zone.id && isAircraftAssignedHere(aircraft) ? "Managed by the assigned swarm" : undefined}
                   onChange={event => onAssignAircraft(aircraft.id, event.target.checked ? zone.id : null)}
                 />
-                <span>{aircraft.name}</span><small>{aircraft.fleetStatus || "UNCONFIGURED"}</small>
+                <span>{aircraft.name}</span><small>{aircraft.assignedStartZoneId !== zone.id && isAircraftAssignedHere(aircraft) ? "via swarm" : (aircraft.fleetStatus || "UNCONFIGURED")}</small>
               </label>
             ))}
           </div>
@@ -375,7 +410,13 @@ function assignmentsSection({
             ))}
           </div>
         </FormRow>
-        <button type="button" className="btn config-grid__full" onClick={() => onAutoPlace(placementPattern)}>
+        <button type="button" className="btn config-grid__full" onClick={() => onAutoPlace({
+          pattern: placementPattern,
+          minAircraftSeparationMeters: minSeparationM,
+          boundarySafetyMarginMeters: boundaryMarginM,
+          maxAircraftCapacity: maxAircraft === "" ? null : Number(maxAircraft),
+          aircraftPerRow,
+        })}>
           <Icon name="move" size={12}/> Auto Arrange Safe Ground Positions
         </button>
       </div>

@@ -17,8 +17,20 @@
 //     both states; there's no "closed vs open" transition to signal.
 import * as Cesium from "cesium";
 
-export const CLOSED_EDGE_WIDTH = 2.2;
-export const OPEN_EDGE_WIDTH = 2.5;
+// Widened +1px from the original 2.2/2.5 — a thin GEODESIC/clampToGround
+// edge (GroundPolylinePrimitive) anti-aliases down to looking faint/half-
+// transparent once it's covering only a sliver of screen space at moderate-
+// to-far zoom (reported: "the edge looks see-through past a certain
+// distance"), even though its material alpha (0.92-0.98) never actually
+// changes — it's a rendering-coverage illusion, not a real alpha drop. A
+// STATIC width increase (same value at every zoom level, baked in once at
+// entity creation) fixes that without touching per-tick/camera-driven width
+// mutation — that was tried and reverted (see MeasureLayer.jsx git history):
+// live-reassigning a ground-clamped entity's polyline.width on every
+// camera.changed event visibly broke GroundPolylinePrimitive's tessellation
+// into a "beaded" line instead. A fixed width has none of that risk.
+export const CLOSED_EDGE_WIDTH = 3.2;
+export const OPEN_EDGE_WIDTH = 3.5;
 export const DASH_LENGTH = 16;
 // HAFF-inspired dash-dot-dot cadence: a precise, repeatable drafting pattern
 // shared by live boundaries, routes, staging zones, and ruler paths.

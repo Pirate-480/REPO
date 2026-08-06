@@ -26,7 +26,13 @@ export function getSwarmColor(swarmId) {
   if (swarmId == null) return NEUTRAL_COLOR;
   if (colorCache.has(swarmId)) return colorCache.get(swarmId);
   const hue = (swarmId * GOLDEN_ANGLE) % 360;
-  const color = `hsl(${hue.toFixed(1)}, 68%, 56%)`;
+  // Aircraft icons now carry this same color (not just trails/routes — see
+  // AircraftLayer.jsx), so it needs to read clearly as a small icon tint at
+  // typical zoom, not just as a thicker trail line — bumped from 68%/56% to
+  // a more saturated, slightly brighter value so adjacent swarms stay
+  // visually distinct on both the dark map background and inside small UI
+  // swatches (Roster panel, Timeline lane labels).
+  const color = `hsl(${hue.toFixed(1)}, 85%, 58%)`;
   if (colorCache.size >= MAX_CACHE_SIZE) {
     colorCache.delete(colorCache.keys().next().value);
   }

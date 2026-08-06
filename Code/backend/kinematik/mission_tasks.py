@@ -278,6 +278,12 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
                 payload.formation_transition_altitude_m if payload.command_type == "TAKEOFF" else None
             ),
             taxi_locked_to_line_formation=payload.command_type == "TAXI",
+            # Climb hiz/dikey-hiz tavanlari (bkz. models.py#MissionPayload.
+            # climb_target_speed_mps/climb_rate_limit_mps) — SADECE
+            # command_type=="CLIMB" icin doldurulur; diger her komut icin
+            # None (davranis degismez).
+            climb_speed_cap_mps=payload.climb_target_speed_mps if payload.command_type == "CLIMB" else None,
+            climb_rate_cap_mps=payload.climb_rate_limit_mps if payload.command_type == "CLIMB" else None,
         )
         state.mission_statuses[mission_id] = "READY"
         state.mission_completed_at[mission_id] = time.time()

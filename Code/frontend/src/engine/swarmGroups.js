@@ -1,10 +1,10 @@
-export function buildSwarmGroups(aircraft, selectedIds, swarmNames = {}) {
+export function buildSwarmGroups(aircraft, selectedIds, swarmNames = {}, { includeAllUnassigned = false } = {}) {
   const membersBySwarm = new Map();
   const unassigned = [];
 
   aircraft.forEach(unit => {
     if (unit.swarmId == null) {
-      if (selectedIds.has(unit.id)) unassigned.push(unit);
+      if (includeAllUnassigned || selectedIds.has(unit.id)) unassigned.push(unit);
       return;
     }
     if (!membersBySwarm.has(unit.swarmId)) membersBySwarm.set(unit.swarmId, []);
