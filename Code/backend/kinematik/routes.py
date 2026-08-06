@@ -22,7 +22,7 @@ from fastapi import (
 import flight_state
 import state
 import timeline_store
-from console_logging import log_event
+from console_logging import console_event_line, log_event, log_trace_event, write_remote_session_line
 from debug_dashboard import DEBUG_ARCHITECTURE_HTML, DEBUG_DASHBOARD_HTML, DEBUG_MISSION_DETAIL_HTML
 from mavlink_codec import capture_swarm_packet_snapshot, encode_swarm_mavlink_batch
 from mission_tasks import (
@@ -359,6 +359,50 @@ async def api_health():
             "cache": _last_known_route_cache_stats(),
         },
     }
+
+
+# Frontend/browser log shipping (bkz. Code/frontend/src/engine/sessionLogger.js)
+# — a browser tab cannot write files directly, so it batches its own
+# console-style events client-side and periodically POSTs them here, which
+# persists them into the SAME logs/<component>/session-<id>/*.log tree the
+# backend writes its own events into (bkz. console_logging.py#
+# write_remote_session_line) — grepping across every component's logs for
+# one request/session works the same way regardless of which side actually
+# wrote the line. One request is one flushed client-side buffer, capped
+# well below MAX_REQUEST_BODY_BYTES already — this cap is about not letting
+# a single ingest call block the event loop iterating an unbounded list, a
+# separate concern from raw byte size.
+_MAX_LOG_INGEST_ENTRIES = 500
+
+
+@router.post("/logs/ingest")
+async def api_logs_ingest(payload: dict):
+    component = str(payload.get("component") or "frontend")
+    session_id = str(payload.get("session_id") or "unknown")
+    entries = payload.get("entries")
+    if not isinstance(entries, list):
+        raise HTTPException(status_code=400, detail="entries must be a list.")
+    accepted = 0
+    for entry in entries[:_MAX_LOG_INGEST_ENTRIES]:
+        if not isinstance(entry, dict):
+            continue
+        level = str(entry.get("level") or "INFO")
+        category = str(entry.get("category") or "debug")
+        event = str(entry.get("event") or "client.event")
+        message = str(entry.get("message") or "")
+        raw_context = entry.get("context")
+        context = raw_context if isinstance(raw_context, dict) else {}
+        try:
+            line = console_event_line(level, category, event, message, component=component, **context)
+        except (ValueError, TypeError):
+            # Bad level string, or a context field name that collides with
+            # console_event_line's own parameters (e.g. a client sending
+            # context={"subsystem": ...}) — skip just this one malformed
+            # entry rather than failing the whole batch over it.
+            continue
+        write_remote_session_line(component, session_id, level, category, line)
+        accepted += 1
+    return {"accepted": accepted, "received": len(entries)}
 
 
 @router.get("/sim/time")
@@ -1035,6 +1079,16 @@ async def websocket_telemetry(websocket: WebSocket, mission_id: str):
             include_slow_fields = tick % SLOW_FIELD_EVERY_N_TICKS == 0
             batch, per_aircraft_bytes = encode_swarm_mavlink_batch(swarm, include_slow_fields)
             await websocket.send_bytes(batch)
+            # TRACE-tier only (bkz. console_logging.py#log_trace_event'in dosya
+            # basi yorumu) — bu dongu 20-50Hz calisir, DIGER her verbosity
+            # kademesinde (varsayilan DAHIL) tamamen no-op'tur; sadece
+            # LOG_VERBOSITY=TRACE ile acikca istenince her giden telemetri
+            # batch'inin kendi satirini yazar.
+            log_trace_event(
+                "telemetry", "websocket.batch_sent", "Sent a telemetry batch.",
+                mission_id=mission_id, tick=tick, batch_bytes=len(batch),
+                aircraft_count=len(per_aircraft_bytes),
+            )
             # bkz. state.py#DEBUG_PACKET_CAPTURE_ENABLED — sadece Paket
             # İzleyici için, DEBUG_PACKET_CAPTURE=0 ile tick maliyeti
             # tamamen atlanır (PERFORMANCE_EVIDENCE.md §2, ölçülü %34 pay).

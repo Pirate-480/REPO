@@ -12,6 +12,7 @@ import time
 
 from config import VehicleSpec
 from frame_scan import DEFAULT_MAX_BUFFER_BYTES, StreamFrameScanner, peek_datagram_sysid
+from gateway_logging import log_event
 from hub import BrowserHub
 from transports import Transport, TransportClosed
 
@@ -76,6 +77,8 @@ class VehicleConnection:
                 self._outbound.put_nowait(data)
             except asyncio.QueueFull:
                 logger.warning("Vehicle %s: outbound queue still full after eviction — dropped a command.", self.spec.label)
+                log_event("WARNING", "vehicle", "outbound.dropped",
+                          "Outbound queue still full after eviction — dropped a command.", vehicle=self.spec.label)
 
     def health(self) -> dict:
         return {
@@ -97,6 +100,8 @@ class VehicleConnection:
                 first_attempt = False
                 self.status = "connected"
                 backoff = self._initial_backoff_s
+                log_event("INFO", "vehicle", "status.connected", "Vehicle transport connected.",
+                          vehicle=self.spec.label, kind=self.spec.kind)
                 while True:
                     # TODO: no inbound-data staleness/keepalive timeout here — a
                     # vehicle that silently stops sending (esp. UDP, whose socket
@@ -110,8 +115,12 @@ class VehicleConnection:
                 raise
             except TransportClosed as exc:
                 logger.warning("Vehicle %s: transport closed (%s) — retrying in %.1fs", self.spec.label, exc, backoff)
-            except Exception:
+                log_event("WARNING", "vehicle", "status.transport_closed", "Vehicle transport closed — retrying.",
+                          vehicle=self.spec.label, error=exc, retry_in_s=round(backoff, 1))
+            except Exception as exc:
                 logger.exception("Vehicle %s: reader loop error — retrying in %.1fs", self.spec.label, backoff)
+                log_event("ERROR", "vehicle", "reader.error", "Vehicle reader loop raised an unhandled exception.",
+                          vehicle=self.spec.label, error=exc, retry_in_s=round(backoff, 1))
             self.status = "reconnecting"
             await self._safe_close()
             await asyncio.sleep(backoff)
@@ -147,11 +156,17 @@ class VehicleConnection:
                 # mid-reconnect is just dropped (matching the outbound
                 # queue's own drop-oldest policy under backpressure).
                 logger.warning("Vehicle %s: write failed, transport not ready (%s)", self.spec.label, exc)
-            except Exception:
+                log_event("WARNING", "vehicle", "write.failed", "Vehicle write failed, transport not ready.",
+                          vehicle=self.spec.label, error=exc)
+            except Exception as exc:
                 logger.exception("Vehicle %s: write failed", self.spec.label)
+                log_event("ERROR", "vehicle", "write.error", "Vehicle write raised an unhandled exception.",
+                          vehicle=self.spec.label, error=exc)
 
     async def _safe_close(self) -> None:
         try:
             await self._transport.close()
-        except Exception:
+        except Exception as exc:
             logger.exception("Vehicle %s: error closing transport", self.spec.label)
+            log_event("ERROR", "vehicle", "close.error", "Error closing vehicle transport.",
+                      vehicle=self.spec.label, error=exc)

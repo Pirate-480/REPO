@@ -16,6 +16,7 @@ import {
   MAX_MISSION_TELEMETRY_MESSAGE_BYTES,
   MISSION_PLAN_POLL_INTERVAL_MS,
 } from "./proxyConfig.js";
+import { createConsoleLogger } from "./consoleLogger.js";
 
 // Re-exported for backward compatibility — existing consumers (this app's
 // own frontend hooks, this file's own tests) import these four straight
@@ -23,6 +24,22 @@ import {
 // proxyConfig.js (see that file's header for why centralizing here doesn't
 // break proxy's own standalone vitest run or the frontend's Vite build).
 export { DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL, MAX_ROUTE_PACKET_BYTES, MAX_MISSION_TELEMETRY_MESSAGE_BYTES };
+
+// The single choke point EVERY /plan call passes through (every command
+// type, every caller) — logging exactly here, rather than in each of
+// useBackendTelemetryEngine.js's dispatch call sites, gives one place that
+// always shows the REAL wire payload/response with no risk of a caller
+// drifting out of sync with what was actually sent. Pairs with
+// kinematik/routes.py#api_plan's plan.received/plan.rejected_*/
+// plan.response backend-side log_event calls (see
+// docs/MISSION_COMMAND_CONTRACT.md) — grep either side's logs (browser
+// console, or logs/frontend/session-*/api.log and logs/backend/session-*/
+// mission.log once dev-mode file logging picks these up — see
+// frontendTerminalLogger.js/console_logging.py) for "mission_dispatch" /
+// "mission" to line up what the frontend asked for against what the
+// backend actually did with it (e.g. "N aircraft selected, backend only
+// moved a subset").
+const logger = createConsoleLogger("proxy", "mission_dispatch");
 
 function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
@@ -33,25 +50,19 @@ function sleep(ms) {
 // ziyaret edilecek ara noktalar (main.py#_plan_chained_path bunları ayrı
 // bacaklar hâlinde planlayıp tek rotada birleştirir).
 // Dönüş: { missionId, status } | 400/diğer hatada backend'in `detail` mesajını taşıyan bir Error fırlatır.
-//
-// [MISSION-DISPATCH] console logging: the single choke point EVERY /plan
-// call passes through (every command type, every caller) — logging exactly
-// here, rather than in each of useBackendTelemetryEngine.js's dispatch
-// call sites, gives one place that always shows the REAL wire payload/
-// response with no risk of a caller drifting out of sync with what was
-// actually sent. Pairs with kinematik/routes.py#api_plan's
-// plan.received/plan.rejected_*/plan.response backend-side log_event calls
-// (see docs/MISSION_COMMAND_CONTRACT.md) — grep the browser console for
-// "[MISSION-DISPATCH]" and the backend console for "mission | plan." to
-// line up what the frontend asked for against what the backend actually did
-// with it (e.g. "N aircraft selected, backend only moved a subset").
 export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  console.log("[MISSION-DISPATCH] frontend -> backend /plan request", payload);
+  logger.info("plan.request", "frontend -> backend /plan request", {
+    command_type: payload.command_type, n: payload.N,
+    client_aircraft_ids: payload.client_aircraft_ids, formation: payload.formation,
+    start: payload.start, goal: payload.goal,
+  });
+  const requestStartedAt = Date.now();
   const res = await fetch(`${apiBaseUrl}/plan`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify(payload),
   });
+  const durationMs = Date.now() - requestStartedAt;
   if (!res.ok) {
     let detail = `Mission planning request rejected (HTTP ${res.status}).`;
     try {
@@ -60,16 +71,16 @@ export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
     } catch {
       // Gövde JSON değilse (örn. sunucu tamamen kapalıysa boş yanıt) yukarıdaki varsayılan mesaj kullanılır.
     }
-    console.error("[MISSION-DISPATCH] backend -> frontend /plan response REJECTED", {
+    logger.error("plan.response_rejected", "backend -> frontend /plan response REJECTED", {
       status: res.status, detail, command_type: payload.command_type,
-      n: payload.N, client_aircraft_ids: payload.client_aircraft_ids,
+      n: payload.N, client_aircraft_ids: payload.client_aircraft_ids, duration_ms: durationMs,
     });
     throw new Error(detail);
   }
   const data = await res.json();
-  console.log("[MISSION-DISPATCH] backend -> frontend /plan response", {
-    missionId: data.mission_id, status: data.status, command_type: payload.command_type,
-    n: payload.N, client_aircraft_ids: payload.client_aircraft_ids,
+  logger.info("plan.response", "backend -> frontend /plan response", {
+    mission_id: data.mission_id, status: data.status, command_type: payload.command_type,
+    n: payload.N, client_aircraft_ids: payload.client_aircraft_ids, duration_ms: durationMs,
   });
   return { missionId: data.mission_id, status: data.status };
 }
@@ -224,11 +235,11 @@ export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BA
     const { status } = await pollMissionStatus(missionId, apiBaseUrl, { signal });
     onStatusChange?.(status);
     if (status === "READY") {
-      console.log("[MISSION-DISPATCH] mission became READY", { missionId });
+      logger.info("plan.ready", "mission became READY", { mission_id: missionId });
       return;
     }
     if (typeof status === "string" && status.startsWith("FAILED")) {
-      console.error("[MISSION-DISPATCH] mission FAILED during planning", { missionId, status });
+      logger.error("plan.failed", "mission FAILED during planning", { mission_id: missionId, status });
       throw new Error(status.slice("FAILED:".length).trim() || status);
     }
     await sleep(intervalMs);
@@ -245,10 +256,18 @@ export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BA
 // onMessages(messages): messages = [{ sysid, msgid, message }, ...] (bkz. MavlinkStreamParser.js#parse)
 // onErrors(errors): parser'ın senkronizasyon/CRC hataları (bkz. telemetryTypes.js#ParserError)
 //   — SADECE errors.length > 0 ise çağrılır, console.warn YERİNE (bkz. MavlinkStreamParser.js).
+const wsLogger = createConsoleLogger("proxy", "mission_telemetry");
+
 export function createMissionSocket(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, { onMessages, onErrors, onError, onClose } = {}) {
   const socket = new WebSocket(`${wsBaseUrl}/ws/telemetry/${missionId}`);
   socket.binaryType = "arraybuffer";
   const parser = new MavlinkStreamParser();
+
+  // Connection LIFECYCLE only (open/close/error) — not per-message, which
+  // is 20-50Hz and would flood this the same way it would the backend's own
+  // logs (see console_logging.py#log_trace_event's TRACE-tier gate for that
+  // side of the same tradeoff).
+  socket.onopen = () => wsLogger.info("socket.opened", "mission telemetry socket opened", { mission_id: missionId });
 
   socket.onmessage = (event) => {
     const messageBytes = Number(event.data?.byteLength ?? event.data?.size ?? 0);
@@ -266,8 +285,18 @@ export function createMissionSocket(missionId, wsBaseUrl = DEFAULT_WS_BASE_URL, 
     if (result.errors.length > 0) onErrors?.(result.errors);
     onMessages?.(result.messages);
   };
-  socket.onerror = () => onError?.(new Error("Mission telemetri soketi hata verdi."));
-  socket.onclose = event => onClose?.(event);
+  socket.onerror = () => {
+    onError?.(new Error("Mission telemetri soketi hata verdi."));
+    wsLogger.error("socket.error", "mission telemetry socket error", { mission_id: missionId });
+  };
+  socket.onclose = event => {
+    onClose?.(event);
+    const closedCleanly = event?.code === 1000;
+    const logMethod = closedCleanly ? wsLogger.info : wsLogger.warning;
+    logMethod("socket.closed", "mission telemetry socket closed", {
+      mission_id: missionId, code: event?.code ?? null, reason: event?.reason || null,
+    });
+  };
 
   return { close: () => socket.close() };
 }

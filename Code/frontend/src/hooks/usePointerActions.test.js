@@ -153,7 +153,7 @@ describe("usePointerActions shape hover (GoToPointButton discoverability without
   it("reports hover over a zone/route/measurement entity resolved via classifyEntityId", () => {
     const viewer = makeViewer();
     const entity = Object.assign(new Cesium.Entity(), { id: "zone-abc#border" });
-    viewer.scene.pick.mockReturnValue({ id: entity });
+    viewer.scene.drillPick.mockReturnValue([{ id: entity }]);
     classifyEntityId.mockReturnValue({ kind: "zone", rawId: "abc" });
     const { handler, onShapeHoverRef } = mount(viewer);
 
@@ -164,10 +164,30 @@ describe("usePointerActions shape hover (GoToPointButton discoverability without
     expect(onShapeHoverRef.current).toHaveBeenCalledWith({ kind: "zone", rawId: "abc" });
   });
 
+  // Regression: MissionRouteLayer's live mission-route line (a real
+  // pickable entity classifyEntityId doesn't recognize) can sit on top of a
+  // route's own hit-line while its aircraft is actively flying it — drillPick
+  // must look PAST that unclassified entity to the classifiable one
+  // underneath instead of stopping at whatever is topmost.
+  it("looks past an unclassified decorative entity (e.g. a live mission route line) to the classifiable one underneath", () => {
+    const viewer = makeViewer();
+    const decorative = Object.assign(new Cesium.Entity(), { id: "missionroute-42-planned" });
+    const routeEntity = Object.assign(new Cesium.Entity(), { id: "route-1#hit" });
+    viewer.scene.drillPick.mockReturnValue([{ id: decorative }, { id: routeEntity }]);
+    classifyEntityId.mockImplementation((id) => (id === "route-1#hit" ? { kind: "route", rawId: "1" } : null));
+    const { handler, onShapeHoverRef } = mount(viewer);
+
+    act(() => {
+      handler.actions.get("MOUSE_MOVE")({ endPosition: { x: 50, y: 50 } });
+    });
+
+    expect(onShapeHoverRef.current).toHaveBeenCalledWith({ kind: "route", rawId: "1" });
+  });
+
   it("clears shape hover when the cursor moves off any recognized entity", () => {
     const viewer = makeViewer();
     const entity = Object.assign(new Cesium.Entity(), { id: "route-1" });
-    viewer.scene.pick.mockReturnValueOnce({ id: entity });
+    viewer.scene.drillPick.mockReturnValueOnce([{ id: entity }]);
     classifyEntityId.mockReturnValueOnce({ kind: "route", rawId: "1" });
     const { handler, onShapeHoverRef } = mount(viewer);
 
@@ -176,7 +196,7 @@ describe("usePointerActions shape hover (GoToPointButton discoverability without
     });
     expect(onShapeHoverRef.current).toHaveBeenLastCalledWith({ kind: "route", rawId: "1" });
 
-    viewer.scene.pick.mockReturnValue(null);
+    viewer.scene.drillPick.mockReturnValue([]);
     act(() => {
       handler.actions.get("MOUSE_MOVE")({ endPosition: { x: 400, y: 400 } });
     });

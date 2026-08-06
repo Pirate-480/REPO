@@ -38,6 +38,34 @@ const POINT_HIT_MARGIN_PX    = INTERACTION_CONFIG.pointHitMarginPx; // target cr
 // selection with an id that matches no real aircraft).
 const AIRPORT_ID_PREFIX = "airport-marker-";
 
+// Telemetry/visualization-only overlays (MissionRouteLayer's live planned/
+// followed route lines, DivePredictionLayer's prediction line,
+// SwarmCentroidLayer's "+" marker, ...) are real pickable Cesium entities
+// but carry an id classifyEntityId doesn't recognize. MissionRouteLayer's
+// planned-route line in particular is drawn right along/near the SAME path
+// as its mission's own saved drawingStore route, with disableDepthTestDistance
+// set — a plain scene.pick() can resolve to THAT line instead of the route
+// underneath, silently swallowing the click (classifyEntityId returns null,
+// so nothing happens) — BUG FIX: "clicking a route directly on the map no
+// longer works once its aircraft is actively flying it" (sidebar access
+// still worked, since that never goes through picking at all). drillPick
+// (the same technique already used above for edit-handle vs. wide-hit-line
+// disambiguation) looks PAST any such decorative/unclassified entity to the
+// first one underneath that resolves to something real — same {id} shape
+// scene.pick() returns, so every existing caller keeps working unchanged.
+function pickInteractiveEntity(viewer, position) {
+  const picks = viewer.scene.drillPick(position, 8);
+  for (const picked of picks) {
+    if (picked?.id instanceof Cesium.Entity) {
+      if (classifyEntityId(picked.id.id)) return picked;
+      continue; // decorative/unclassified entity — keep looking underneath
+    }
+    if (typeof picked?.id === "string" && picked.id.startsWith(AIRPORT_ID_PREFIX)) return picked;
+    if (picked && picked.id !== undefined) return picked; // aircraft billboard
+  }
+  return null;
+}
+
 export function useLeftClickTool({
   viewer, mode, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
   onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
@@ -223,7 +251,7 @@ export function useLeftClickTool({
         if (wasDragging) return; // sürüklemeydi — kasıtlı no-op, tık semantiği yok
         // Seç kapalıyken düz bir tık uçak SEÇMEZ, AMA bir hedef/bölge/rota/
         // havalimanına denk gelirse yine de kendi paneli/tooltip'i açılır.
-        const picked = viewer.scene.pick(e.position);
+        const picked = pickInteractiveEntity(viewer, e.position);
         if (picked?.id instanceof Cesium.Entity) {
           const hit = classifyEntityId(picked.id.id);
           if (hit) handleEntityClick(hit);
@@ -247,7 +275,7 @@ export function useLeftClickTool({
       // TEMİZLEMİYOR — seçimi iptal etmenin tek yolu sağ tık (bkz.
       // usePointerActions.js RIGHT_CLICK handler'ı, onCancelToolRef zaten
       // seçimi de temizliyor).
-      const picked = viewer.scene.pick(e.position);
+      const picked = pickInteractiveEntity(viewer, e.position);
       if (picked && picked.id instanceof Cesium.Entity) {
         const hit = classifyEntityId(picked.id.id);
         if (hit) handleEntityClick(hit);

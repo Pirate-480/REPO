@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
 
 from fastapi import APIRouter, FastAPI, Request, WebSocket, WebSocketDisconnect
 
 from config import GatewayConfig, load_gateway_config
+from gateway_logging import log_event, log_trace_event
 from hub import BrowserHub
 from registry import VehicleRegistry
 from transports import create_transport
@@ -34,14 +36,22 @@ async def gateway_ws(websocket: WebSocket) -> None:
     hub: BrowserHub = websocket.app.state.hub
     registry: VehicleRegistry = websocket.app.state.registry
     inbound_queue = hub.subscribe()
+    log_event("INFO", "websocket", "browser.connected", "Browser WS client connected.",
+              client=str(websocket.client), browser_clients=hub.subscriber_count)
 
     async def pump_to_browser() -> None:
         while True:
-            await websocket.send_bytes(await inbound_queue.get())
+            data = await inbound_queue.get()
+            await websocket.send_bytes(data)
+            # TRACE-tier only — this loop runs at full vehicle telemetry rate;
+            # every other verbosity leaves it a no-op (see gateway_logging.py).
+            log_trace_event("websocket", "frame.vehicle_to_browser", "Relayed a vehicle->browser frame.", bytes=len(data))
 
     async def pump_from_browser() -> None:
         while True:
-            registry.route_outbound(await websocket.receive_bytes())
+            data = await websocket.receive_bytes()
+            registry.route_outbound(data)
+            log_trace_event("websocket", "frame.browser_to_vehicle", "Relayed a browser->vehicle frame.", bytes=len(data))
 
     to_task = asyncio.create_task(pump_to_browser())
     from_task = asyncio.create_task(pump_from_browser())
@@ -57,6 +67,8 @@ async def gateway_ws(websocket: WebSocket) -> None:
         pass
     finally:
         hub.unsubscribe(inbound_queue)
+        log_event("INFO", "websocket", "browser.disconnected", "Browser WS client disconnected.",
+                  client=str(websocket.client), browser_clients=hub.subscriber_count)
 
 
 @router.get("/health")
@@ -74,6 +86,26 @@ def create_app(config: GatewayConfig | None = None) -> FastAPI:
     app = FastAPI(title="MAVLink Gateway")
     app.include_router(router)
     app.state.pending_config = config
+
+    @app.middleware("http")
+    async def log_http_traffic(request: Request, call_next):
+        """Same "request timing, response timing, payload sizes, status
+        codes" traffic-logging requirement as kinematik/main.py's own
+        log_http_traffic — this gateway's only HTTP surface is /health, but
+        that's exactly the endpoint an operator polls to check vehicle link
+        status, so its own timing/size history is worth having on disk too."""
+        start = time.perf_counter()
+        response = await call_next(request)
+        duration_ms = (time.perf_counter() - start) * 1000
+        response_bytes = response.headers.get("content-length")
+        log_event(
+            "WARNING" if response.status_code >= 400 else "INFO",
+            "http", "request.traffic", "HTTP request/response traffic.",
+            method=request.method, path=request.url.path,
+            status_code=response.status_code, duration_ms=round(duration_ms, 1),
+            response_bytes=int(response_bytes) if response_bytes is not None else None,
+        )
+        return response
 
     @app.on_event("startup")
     async def startup() -> None:
@@ -97,11 +129,15 @@ def create_app(config: GatewayConfig | None = None) -> FastAPI:
         app.state.registry = VehicleRegistry(vehicles)
         for vehicle in vehicles:
             vehicle.start()
+        log_event("INFO", "startup", "gateway.started", "Gateway started.",
+                  ws_host=cfg.ws_host, ws_port=cfg.ws_port,
+                  vehicles=[f"{v.spec.kind}:{v.spec.label}" for v in vehicles])
 
     @app.on_event("shutdown")
     async def shutdown() -> None:
         vehicles: list[VehicleConnection] = getattr(app.state, "vehicles", [])
         await asyncio.gather(*(vehicle.stop() for vehicle in vehicles), return_exceptions=True)
+        log_event("INFO", "startup", "gateway.stopped", "Gateway stopped.")
 
     return app
 

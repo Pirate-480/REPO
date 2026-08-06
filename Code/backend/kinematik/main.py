@@ -11,6 +11,7 @@
 import asyncio
 import os
 import sys
+import time
 from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
 from pathlib import Path
 
@@ -111,6 +112,44 @@ async def reject_oversized_request(request: Request, call_next):
         except ValueError:
             return JSONResponse(status_code=400, content={"detail": "Invalid Content-Length header."})
     return await call_next(request)
+
+
+@app.middleware("http")
+async def log_http_traffic(request: Request, call_next):
+    """Complements uvicorn's own access-log-derived `http | request.completed`
+    event (BackendConsoleFormatter, console_logging.py — method/path/status
+    only) with the fields it doesn't carry: request/response TIMING and
+    response PAYLOAD SIZE — the "request timing, response timing, payload
+    sizes" piece of the frontend<->backend traffic-logging requirement.
+    Every request through this app, not just /plan, so the same trace works
+    for /health, /alarms, /plan/status polling, etc. Distinct event name
+    (request.traffic, not request.completed) — this is additive, not a
+    replacement for uvicorn's own access-log event."""
+    start = time.perf_counter()
+    try:
+        response = await call_next(request)
+    except Exception as error:
+        duration_ms = (time.perf_counter() - start) * 1000
+        log_event(
+            "ERROR", "http", "request.failed",
+            "An HTTP request raised an unhandled exception.",
+            method=request.method, path=request.url.path,
+            duration_ms=round(duration_ms, 1), error=error,
+        )
+        raise
+    duration_ms = (time.perf_counter() - start) * 1000
+    request_bytes = request.headers.get("content-length")
+    response_bytes = response.headers.get("content-length")
+    log_event(
+        "WARNING" if response.status_code >= 400 else "INFO",
+        "http", "request.traffic", "HTTP request/response traffic.",
+        method=request.method, path=request.url.path,
+        status_code=response.status_code,
+        duration_ms=round(duration_ms, 1),
+        request_bytes=int(request_bytes) if request_bytes is not None else None,
+        response_bytes=int(response_bytes) if response_bytes is not None else None,
+    )
+    return response
 
 # RISK, PRESERVED AS-IS (see config.py's SecurityConfig docstring): wildcard
 # origin + allow_credentials=True is a known-bad CORS combo, kept exactly as

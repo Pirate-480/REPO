@@ -8,6 +8,8 @@ from __future__ import annotations
 import asyncio
 import logging
 
+from gateway_logging import log_event
+
 logger = logging.getLogger("gateway.hub")
 
 # Telemetry is inherently "latest state wins" tolerant (the same philosophy
@@ -54,3 +56,5 @@ class BrowserHub:
                     queue.put_nowait(data)
                 except asyncio.QueueFull:
                     logger.warning("Dropped a browser-bound frame: subscriber queue still full after eviction.")
+                    log_event("WARNING", "hub", "browser.frame_dropped",
+                              "Dropped a browser-bound frame: subscriber queue still full after eviction.")

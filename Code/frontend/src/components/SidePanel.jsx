@@ -329,6 +329,13 @@ export default function SidePanel({
     if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
+  // GCS Dashboard's own Recent Activity search/filter/sort — local to this
+  // popup (not persisted), reset whenever the panel is closed/reopened is
+  // intentionally NOT done here (matches every other popup's own filter/sort
+  // state in this file, e.g. none of them reset on close either).
+  const [gcsLogSearch, setGcsLogSearch] = useState("");
+  const [gcsLogTypeFilter, setGcsLogTypeFilter] = useState("ALL");
+  const [gcsLogSortAsc, setGcsLogSortAsc] = useState(false);
   const zCounterRef = useRef(0);
   const rulerButtonRef = useRef(null);
   const drawButtonRef = useRef(null);
@@ -857,48 +864,149 @@ export default function SidePanel({
           name: z.properties?.name || z.id.replace("zone-", "ZONE-"),
           count: acs.filter(a => !isAirborne(a) && a.assignedStartZoneId === z.id).length,
           capacity: z.properties?.maxAircraftCapacity ?? null,
+          coordinates: z.coordinates,
         }));
         const unassignedParkedCount = acs.filter(a => !isAirborne(a) && !a.assignedStartZoneId && a.fleetStatus !== "DISABLED").length;
-        // Session-local (bkz. useBackendTelemetryEngine.js#groundOpsLogRef'in
-        // yorumu) — sayfa yenilenince sifirlanir, kalici bir gecmis DEGILDIR.
-        const recentLog = [...(groundOpsLogRef?.current ?? [])].reverse().slice(0, 15);
+        const totalStagedCount = stagingByZone.reduce((sum, z) => sum + z.count, 0) + unassignedParkedCount;
         const GROUND_OPS_EVENT_LABEL = { TAKEOFF_ISSUED: "Takeoff", LANDED: "Landed" };
+
+        // Recent Activity — search (aircraft id or event label) + type
+        // filter, applied BEFORE capping to the last 15 so a search can
+        // reach further back than the default "most recent 15" would show;
+        // sort toggle only reorders those 15, it doesn't change WHICH 15
+        // match (bkz. useBackendTelemetryEngine.js#groundOpsLogRef, session-
+        // local, capped at MAX_GROUND_OPS_LOG_ENTRIES=200 — not a persisted
+        // history).
+        const gcsLogSearchLower = gcsLogSearch.trim().toLowerCase();
+        const logMatches = (entry) => {
+          if (gcsLogTypeFilter !== "ALL" && entry.type !== gcsLogTypeFilter) return false;
+          if (!gcsLogSearchLower) return true;
+          const label = (GROUND_OPS_EVENT_LABEL[entry.type] ?? entry.type).toLowerCase();
+          return label.includes(gcsLogSearchLower) || entry.aircraftIds.some(id => String(id).includes(gcsLogSearchLower));
+        };
+        const filteredLog = (groundOpsLogRef?.current ?? []).filter(logMatches);
+        const recentMatches = filteredLog.slice(-15);
+        const recentLog = gcsLogSortAsc ? recentMatches : [...recentMatches].reverse();
+        const totalLogCount = groundOpsLogRef?.current?.length ?? 0;
+
+        const stagingCollapsed = collapsedGroups.has("GCS_DASHBOARD_STAGING");
+        const logCollapsed = collapsedGroups.has("GCS_DASHBOARD_LOG");
+        const sectionHeader = (label, key, extra = null) => (
+          <button
+            type="button"
+            className="flyout-group-title flyout-group-title--collapsible"
+            onClick={() => toggleGroupCollapsed(key)}
+            aria-expanded={!collapsedGroups.has(key)}
+          >
+            <span className="flyout-group-title__lead"><span>{label}</span></span>
+            <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+              {extra}
+              <Icon name={collapsedGroups.has(key) ? "chevron-down" : "chevron-up"} size={11}/>
+            </span>
+          </button>
+        );
 
         return { title: "GCS Dashboard", body: (
           <>
-            <div className="flyout-section-header">Ground Ops</div>
-            <div style={{ padding: "0 8px" }}>
-              <div className="report-row">
-                <span className="report-row__label">Airborne</span>
-                <span className="report-row__val">{airborneCount}</span>
+            <div style={{ display: "flex", gap: 6, padding: "8px 8px 0" }}>
+              <div className="gcs-stat-tile">
+                <span className="gcs-stat-tile__val">{airborneCount}</span>
+                <span className="gcs-stat-tile__label">Airborne</span>
               </div>
-              {stagingByZone.map(z => (
-                <div className="report-row" key={z.id}>
-                  <span className="report-row__label">{z.name}</span>
-                  <span className="report-row__val">{z.count}{z.capacity != null ? ` / ${z.capacity}` : ""}</span>
-                </div>
-              ))}
-              {unassignedParkedCount > 0 && (
-                <div className="report-row">
-                  <span className="report-row__label">Parked (no staging zone)</span>
-                  <span className="report-row__val">{unassignedParkedCount}</span>
-                </div>
-              )}
+              <div className="gcs-stat-tile">
+                <span className="gcs-stat-tile__val">{totalStagedCount}</span>
+                <span className="gcs-stat-tile__label">Staged</span>
+              </div>
+              <div className="gcs-stat-tile">
+                <span className="gcs-stat-tile__val">{airborneCount + totalStagedCount}</span>
+                <span className="gcs-stat-tile__label">Total</span>
+              </div>
             </div>
-            {recentLog.length > 0 && (
-              <>
-                <div className="flyout-section-header">Recent Takeoffs / Landings</div>
-                <div style={{ padding: "0 8px" }}>
-                  {recentLog.map((entry, i) => (
-                    <div className="report-row" key={i}>
-                      <span className="report-row__label">
-                        <time>{new Date(entry.at).toLocaleTimeString("en-GB", { hour12: false })}</time> {GROUND_OPS_EVENT_LABEL[entry.type] ?? entry.type}
-                      </span>
-                      <span className="report-row__val">{entry.aircraftIds.length} UAV{entry.aircraftIds.length > 1 ? "s" : ""}</span>
+
+            {sectionHeader("Staging Zones", "GCS_DASHBOARD_STAGING")}
+            {!stagingCollapsed && (
+              <div style={{ padding: "0 8px" }}>
+                {stagingByZone.length === 0 && unassignedParkedCount === 0 && (
+                  <div className="swarm-create__member-battery" style={{ padding: "4px 0" }}>No staging zones drawn yet.</div>
+                )}
+                {stagingByZone.map(z => (
+                  <div className="report-row" key={z.id}>
+                    <span className="report-row__label">{z.name}</span>
+                    <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
+                      <span className="report-row__val">{z.count}{z.capacity != null ? ` / ${z.capacity}` : ""}</span>
+                      <button
+                        type="button"
+                        className="asset-row__action"
+                        style={{ padding: "0 5px" }}
+                        title="Go to zone"
+                        onClick={() => onGoToLocation(z.coordinates)}
+                      >
+                        <Icon name="locate" size={11}/>
+                      </button>
+                    </span>
+                  </div>
+                ))}
+                {unassignedParkedCount > 0 && (
+                  <div className="report-row">
+                    <span className="report-row__label">Parked (no staging zone)</span>
+                    <span className="report-row__val">{unassignedParkedCount}</span>
+                  </div>
+                )}
+              </div>
+            )}
+
+            {sectionHeader(
+              "Recent Activity", "GCS_DASHBOARD_LOG",
+              totalLogCount > 0 && <span className="category-btn__count">{totalLogCount}</span>,
+            )}
+            {!logCollapsed && (
+              <div style={{ padding: "0 8px" }}>
+                {totalLogCount === 0 ? (
+                  <div className="swarm-create__member-battery" style={{ padding: "4px 0" }}>No takeoffs or landings yet this session.</div>
+                ) : (
+                  <>
+                    <input
+                      className="context-menu__input"
+                      type="text"
+                      placeholder="Search by aircraft id…"
+                      value={gcsLogSearch}
+                      onChange={e => setGcsLogSearch(e.target.value)}
+                      style={{ marginBottom: 6 }}
+                    />
+                    <div style={{ display: "flex", gap: 4, marginBottom: 6 }}>
+                      {[["ALL", "All"], ["TAKEOFF_ISSUED", "Takeoff"], ["LANDED", "Landed"]].map(([value, label]) => (
+                        <button
+                          key={value}
+                          type="button"
+                          className={`btn subtle small${gcsLogTypeFilter === value ? " active" : ""}`}
+                          onClick={() => setGcsLogTypeFilter(value)}
+                        >
+                          {label}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        className="btn subtle small"
+                        style={{ marginLeft: "auto" }}
+                        title={gcsLogSortAsc ? "Oldest first" : "Newest first"}
+                        onClick={() => setGcsLogSortAsc(v => !v)}
+                      >
+                        <Icon name={gcsLogSortAsc ? "chevron-up" : "chevron-down"} size={11}/>
+                      </button>
                     </div>
-                  ))}
-                </div>
-              </>
+                    {recentLog.length === 0 ? (
+                      <div className="swarm-create__member-battery" style={{ padding: "4px 0" }}>No matching activity.</div>
+                    ) : recentLog.map((entry, i) => (
+                      <div className="report-row" key={i}>
+                        <span className="report-row__label">
+                          <time>{new Date(entry.at).toLocaleTimeString("en-GB", { hour12: false })}</time> {GROUND_OPS_EVENT_LABEL[entry.type] ?? entry.type}
+                        </span>
+                        <span className="report-row__val">{entry.aircraftIds.length} UAV{entry.aircraftIds.length > 1 ? "s" : ""}</span>
+                      </div>
+                    ))}
+                  </>
+                )}
+              </div>
             )}
           </>
         ) };

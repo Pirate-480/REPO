@@ -121,6 +121,31 @@ MIN_TAKEOFF_DISTANCE_M = 150.0
 # koşulunu GERÇEK bir sinyalle besler: rpm itki gücüyle orantılı, arızada 0.
 SIM_MOTOR_RPM_IDLE = 1800.0
 SIM_MOTOR_RPM_MAX = 6500.0
+# _fly_towards (takipçi pursuit) — BUG FIX: bir takipçi normal seyirde
+# hedefini (lider konumu + formasyon offset'i) feedforward SAYESİNDE
+# SIKI takip eder — pozisyon hatası (distance) küçük kalması NORMAL ve
+# İSTENEN bir durumdur, "neredeyse vardı" anlamına GELMEZ (ilk denemede
+# distance'a esikleyen bir "yaw dondurma" kapisi bu yuzden YANLIS: lider
+# normal seyirde/donusteyken bile distance kucuk kaldigi icin takipcinin
+# yaw'ini donuslerde de dondurup ilk bacaktaki yonde KALICI olarak
+# kilitliyordu). Dogru sinyal liderin O ANKİ hareketi (base_vx/base_vy,
+# SwarmEngine.update()'in feedforward'i) — lider hareket ederken (donuste
+# DAHIL) yaw normal guncellenir; lider tamamen durunca (ÖZELLİKLE ANİDEN,
+# bkz. CoordinatedUAVEngine.update()'in current_idx>=total_points dali)
+# takipcinin kendi max_accel'iyle sinirli yavaslamasi bir-iki tik SONRA
+# tamamlanir — bu gecikme hedefi birkaç santim/desimetre AŞMASINA (overshoot)
+# yol acar, ve bu asimi geri almak icin hesaplanan duzeltme vektoru DOGAL
+# olarak GERIYE (kat edilen yonun TAM TERSINE) bakar — kucuk olsa da
+# `if abs(vx) > 0.01 or abs(vy) > 0.01` esigini gececek kadar buyuktur, yaw'i
+# ~180° TERSINE cevirir, ve takipci tam o noktada durunca (tam-dur kapisinin
+# esiginin altina duserek) bu ters yon KALICI olarak kilitlenir — "bazi
+# ucaklar rota tamamlandiktan sonra ters yone donuyor" hatasinin GERCEK
+# kaynagi (CoordinatedUAVEngine.update()'in KENDI yaw'i hep dogruydu —
+# telemetriye giden swarm.uavs[i] ise HER ZAMAN bu pursuit fonksiyonundan
+# gecer, N=1 tek-ucak gorevlerinde bile). Konum hala TAM olarak
+# yakinsamali (vx/vy'ye dokunulmaz) — sadece yaw, lider durduktan SONRAKI bu
+# son, gurultu-seviyesi duzeltmeden yeniden turetilmez.
+FOLLOWER_YAW_FREEZE_LEADER_SPEED_MPS = 0.05
 
 
 def propulsion_power_w(speed_mps: float, vz_mps: float, roll_rad: float = 0.0) -> float:
@@ -702,19 +727,39 @@ class CoordinatedUAVEngine:
         else:
             self.speed = V_target
 
+        horizontal_distance = math.hypot(dx, dy)
+
         # Ucak, waypoint'e aninda "bakip" o yone ziplayamaz — istek basiyla
         # mevcut bas arasindaki fark, yatis limitinden turetilen azami yaw
         # hizi ile kapatilir. Bu ozellikle havada yeniden hedeflemede ilk
         # telemetri karesindeki gercekci olmayan yon kirilmasini engeller.
-        desired_yaw = math.atan2(dy, dx)
-        yaw_error = math.atan2(math.sin(desired_yaw - self.yaw), math.cos(desired_yaw - self.yaw))
-        turn_speed = max(self.speed, 5.0)
-        max_yaw_rate = (self.g * math.tan(self.roll_max)) / turn_speed
-        self.yaw_rate = max(-max_yaw_rate, min(max_yaw_rate, yaw_error / dt))
-        self.yaw += self.yaw_rate * dt
-        self.yaw = math.atan2(math.sin(self.yaw), math.cos(self.yaw))
+        # SADECE horizontal_distance anlamli bir yon tasidiginda gecerli —
+        # _fly_towards'in (takipciler icin) ZATEN sahip oldugu "vx/vy ~0 ise
+        # yaw'a DOKUNMA" deseninin lider esdegeri (bkz. o metodun `if abs(vx)
+        # > 0.01 or abs(vy) > 0.01` kapisi). BUG FIX: rota sonuna dogru
+        # DECELERE ederken (terminal_speed, asagida) hem dx/dy HEM de bu
+        # mesafe es zamanli sifira yakinsar — _route_lookahead_target rota
+        # bitince hedefi route_xyz[-1]'e SABITLER, aracin kendisi de TAM O
+        # noktaya varinca iki neredeyse-sifir kayan-nokta bileseninin
+        # atan2'si TANIMSIZ/gurultulu bir yon uretir; update() rota bitince
+        # (current_idx >= total_points) yaw'i BIR DAHA HIC guncellemedigi
+        # icin o gurultu KALICI olarak kilitlenirdi — "bazi ucaklar rotayi
+        # tamamladiktan sonra yanlis/rastgele yone donuyor, digerleri dogru"
+        # tutarsizligi (iki ucak arasindaki farkli kayan-nokta gurultusu).
+        # Esik (1cm), gercek hedef mesafelerinden (en kucuk look_ahead_
+        # distance=12m) COK asagida, sadece bu tam-durma anini yakalar —
+        # o anda yaw'a DOKUNMAMAK zaten "son hareket vektorunu koru" demek.
+        if horizontal_distance > 0.01:
+            desired_yaw = math.atan2(dy, dx)
+            yaw_error = math.atan2(math.sin(desired_yaw - self.yaw), math.cos(desired_yaw - self.yaw))
+            turn_speed = max(self.speed, 5.0)
+            max_yaw_rate = (self.g * math.tan(self.roll_max)) / turn_speed
+            self.yaw_rate = max(-max_yaw_rate, min(max_yaw_rate, yaw_error / dt))
+            self.yaw += self.yaw_rate * dt
+            self.yaw = math.atan2(math.sin(self.yaw), math.cos(self.yaw))
+        else:
+            self.yaw_rate = 0.0
 
-        horizontal_distance = math.hypot(dx, dy)
         actual_gamma = math.atan2(dz, horizontal_distance) if self.speed > 0 else 0.0
         if abs(actual_gamma) > self.gamma_max:
             actual_gamma = math.copysign(self.gamma_max, actual_gamma)
@@ -1618,7 +1663,8 @@ class SwarmEngine:
         uav.z += vz * dt
         uav.vz_mps = vz
 
-        if abs(vx) > 0.01 or abs(vy) > 0.01:
+        leader_moving = math.hypot(base_vx, base_vy) > FOLLOWER_YAW_FREEZE_LEADER_SPEED_MPS
+        if (abs(vx) > 0.01 or abs(vy) > 0.01) and leader_moving:
             uav.yaw = math.atan2(vy, vx)
             uav.roll = 0.0
             gamma = math.asin(vz / uav.speed) if uav.speed > 0 else 0.0

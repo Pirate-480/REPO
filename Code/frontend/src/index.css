@@ -2256,8 +2256,26 @@ div.hud-cfg-rules-info__note {
    the same modal footer (both used to render as identical accent buttons). */
 .btn.subtle { color:#9aa7b0; background:transparent; border-color:var(--c-border-strong); }
 .btn.subtle:hover { background:rgba(154,167,176,.08); border-color:#9aa7b0; color:#dce4e8; }
+.btn.subtle.active { color: var(--c-accent); border-color: var(--c-accent); background: color-mix(in srgb, var(--c-accent) 14%, transparent); }
 .btn:disabled { opacity:.4; cursor:not-allowed; pointer-events:none; }
 .btn.small { padding:4px 10px; font-size:9.5px; }
+
+/* GCS Dashboard (SidePanel.jsx) — 3-up summary tiles (Airborne/Staged/Total)
+   at the top of the popup, ahead of the collapsible Staging Zones/Recent
+   Activity sections. */
+.gcs-stat-tile {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  padding: 8px 4px;
+  border: 1px solid var(--c-border);
+  background: rgba(0,0,0,.22);
+}
+.gcs-stat-tile__val { font-family: var(--font-mono); font-size: 15px; font-weight: 800; color: var(--c-accent); }
+.gcs-stat-tile__label { font-size: 8px; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; color: var(--c-muted); }
 /* Two-way GROUND/CLIMB per-point picker (TakeoffBehaviorModal.jsx) — a
    plain button pair, not a radio group, since each button toggles the
    WHOLE cascade rather than just its own state. */

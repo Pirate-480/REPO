@@ -194,12 +194,25 @@ export function usePointerActions({
       // visual priority over a shape's own hit-line at the same pixel).
       // scene.pick already resolves to each shape's dedicated wide invisible
       // "#hit" companion line (see ZoneDrawLayer/RouteDrawLayer/MeasureLayer),
-      // the same pick path clicking to select already relies on.
+      // the same pick path clicking to select already relies on. drillPick,
+      // not a single pick — a mission's own live route line (MissionRouteLayer,
+      // disableDepthTestDistance set, drawn right along the SAME path as its
+      // saved drawingStore route) is a real pickable entity with an id
+      // classifyEntityId doesn't recognize; a single pick() could resolve to
+      // THAT line instead of the route underneath, silently killing hover-
+      // highlight for a route whose aircraft is actively flying it (see
+      // useLeftClickTool.js's identical fix/comment for the click-path twin
+      // of this bug).
       let hoveredShape = null;
       if (hoveredTargetId == null && hoveredMarkerId == null) {
-        const picked = viewer.scene.pick(event.endPosition);
-        const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
-        if (hit && (hit.kind === "zone" || hit.kind === "route" || hit.kind === "measurement")) hoveredShape = hit;
+        const picks = viewer.scene.drillPick(event.endPosition, 8);
+        for (const picked of picks) {
+          const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
+          if (hit && (hit.kind === "zone" || hit.kind === "route" || hit.kind === "measurement")) {
+            hoveredShape = hit;
+            break;
+          }
+        }
       }
       const shapeKey = hoveredShape ? `${hoveredShape.kind}:${hoveredShape.rawId}` : null;
       if (shapeKey !== lastHoveredShapeKey) {
