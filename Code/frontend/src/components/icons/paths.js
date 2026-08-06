@@ -222,6 +222,14 @@ export const ICON_PATHS = {
     { t: "line", x1: 2, y1: 12, x2: 6, y2: 12 },
     { t: "line", x1: 18, y1: 12, x2: 22, y2: 12 },
   ]},
+  lock: { shapes: [
+    { t: "rect", x: 5, y: 11, width: 14, height: 10, rx: 2 },
+    { t: "path", d: "M8 11 V7 a4 4 0 0 1 8 0 V11", fill: false },
+  ]},
+  "lock-open": { shapes: [
+    { t: "rect", x: 5, y: 11, width: 14, height: 10, rx: 2 },
+    { t: "path", d: "M8 11 V7 a4 4 0 0 1 7.5 -2.5", fill: false },
+  ]},
   check: { shapes: [
     { t: "polyline", points: "5,13 9.5,17.5 19,6" },
   ]},

@@ -10,8 +10,22 @@ import { useEffect, useReducer, useRef } from "react";
 import { summarizeMissions } from "../engine/missionSummary.js";
 import { UI_CONFIG } from "../config/index.js";
 
+// Mutates `.selected` directly onto the engine's own aircraft objects
+// instead of allocating a fresh wrapper object per aircraft, every tick,
+// for as long as telemetry streams (a real fleet runs hundreds of aircraft;
+// this ran 5x/second for the whole session — the single biggest source of
+// needless re-renders cascading through MapWindow.jsx/SidePanel.jsx, per the
+// perf investigation this responds to). This is NOT a new pattern:
+// hooks/useSelection.js's applySelection ALREADY does exactly this in place
+// on the SAME engine.acRef objects the instant selection actually changes
+// (see its own header comment on why that's safe — telemetryReconciler.js
+// mutates aircraft objects in place across ticks for a given id, never
+// replacing them) — this just stops needlessly re-deriving and re-copying
+// what useSelection already stamped on, into a brand-new object, on every
+// single throttled tick regardless of whether selection changed at all.
 function mergeSelected(list, selectedSet) {
-  return list.map(ac => ({ ...ac, selected: selectedSet.has(ac.id) }));
+  for (const ac of list) ac.selected = selectedSet.has(ac.id);
+  return list;
 }
 
 function buildSnapshot(engine, selection) {

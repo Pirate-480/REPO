@@ -1,4 +1,6 @@
 import { drawingIsFillableBoundary, drawingPointInPolygon } from "./drawingGeometry.js";
+import { computeZoneGrid } from "./zoneGrid.js";
+import { computeCellSideMeters } from "./zoneCapacity.js";
 
 const METERS_PER_DEGREE = 111_319.49079327357;
 
@@ -53,7 +55,8 @@ export function planStartZonePlacement(coordinates, count, options = {}) {
 
   const separationMeters = Math.max(1, Number(options.separationMeters) || 25);
   const boundaryMarginMeters = Math.max(0, Number(options.boundaryMarginMeters) || 0);
-  const pattern = ["GRID", "LINE", "COLUMN", "RING"].includes(options.pattern) ? options.pattern : "GRID";
+  const VALID_PATTERNS = ["GRID", "LINE", "COLUMN", "RING", "SQUARE_GRID_POINTS", "SQUARE_GRID_CELLS"];
+  const pattern = VALID_PATTERNS.includes(options.pattern) ? options.pattern : "GRID";
   const origin = centerOf(coordinates);
   const polygon = coordinates.map(point => project(point, origin));
   const xs = polygon.map(point => point[0]);
@@ -62,17 +65,38 @@ export function planStartZonePlacement(coordinates, count, options = {}) {
   const maxX = Math.max(...xs);
   const minY = Math.min(...ys);
   const maxY = Math.max(...ys);
-  const rowStep = separationMeters * Math.sqrt(3) / 2;
   const candidates = [];
 
-  let row = 0;
-  for (let y = minY; y <= maxY + 0.001; y += rowStep, row += 1) {
-    const offset = row % 2 ? separationMeters / 2 : 0;
-    for (let x = minX + offset; x <= maxX + 0.001; x += separationMeters) {
-      const coordinate = unproject([x, y], origin);
-      if (!drawingPointInPolygon(coordinate, coordinates, geometryMode, enforceBoundaryRules)) continue;
-      if (boundaryDistance([x, y], polygon) + 0.01 < boundaryMarginMeters) continue;
+  if (pattern === "SQUARE_GRID_POINTS" || pattern === "SQUARE_GRID_CELLS") {
+    // Literal axis-aligned square grid — see zoneGrid.js's header comment
+    // for why this is a SEPARATE candidate source from the hex-lattice
+    // below rather than a sort variant over it: this is the SAME
+    // tessellation ZoneDrawLayer.jsx draws as a visible grid overlay, so
+    // "Square Grid" placement always lands aircraft exactly on the grid
+    // the operator can see, either at line intersections or centered
+    // inside a cell. cellSideM matches zoneCapacity.js's own capacity-
+    // estimate formula (footprint + separation) so the visible grid's cell
+    // count also matches that estimate.
+    const cellSideM = computeCellSideMeters(options.aircraftFootprintMeters, separationMeters);
+    const grid = computeZoneGrid(coordinates, cellSideM, boundaryMarginMeters, geometryMode, enforceBoundaryRules);
+    const rawCandidates = grid
+      ? (pattern === "SQUARE_GRID_POINTS" ? grid.intersections : grid.cells.map(cell => cell.center))
+      : [];
+    for (const coordinate of rawCandidates) {
+      const [x, y] = project(coordinate, origin);
       candidates.push({ coordinate, x, y, distanceToCenter: Math.hypot(x, y) });
+    }
+  } else {
+    const rowStep = separationMeters * Math.sqrt(3) / 2;
+    let row = 0;
+    for (let y = minY; y <= maxY + 0.001; y += rowStep, row += 1) {
+      const offset = row % 2 ? separationMeters / 2 : 0;
+      for (let x = minX + offset; x <= maxX + 0.001; x += separationMeters) {
+        const coordinate = unproject([x, y], origin);
+        if (!drawingPointInPolygon(coordinate, coordinates, geometryMode, enforceBoundaryRules)) continue;
+        if (boundaryDistance([x, y], polygon) + 0.01 < boundaryMarginMeters) continue;
+        candidates.push({ coordinate, x, y, distanceToCenter: Math.hypot(x, y) });
+      }
     }
   }
 

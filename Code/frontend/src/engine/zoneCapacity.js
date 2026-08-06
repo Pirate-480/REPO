@@ -12,6 +12,15 @@ import { DEFAULT_AIRCRAFT_FOOTPRINT_METERS, ZONE_CAPACITY_FALLBACK_DEFAULTS } fr
 
 export { DEFAULT_AIRCRAFT_FOOTPRINT_METERS };
 
+// Single source of truth for "how big is one aircraft's grid cell" — used
+// here, by the Square Grid auto-placement patterns (startZonePlacement.js),
+// and by the visible grid overlay (ZoneDrawLayer.jsx/engine/zoneGrid.js) —
+// all three MUST agree, or the drawn grid, the capacity estimate, and where
+// "Auto Arrange" actually seats aircraft would each tell a different story.
+export function computeCellSideMeters(aircraftFootprintMeters = DEFAULT_AIRCRAFT_FOOTPRINT_METERS, minSeparationMeters = 0) {
+  return Math.max(0.5, (Number(aircraftFootprintMeters) || DEFAULT_AIRCRAFT_FOOTPRINT_METERS) + Math.max(0, Number(minSeparationMeters) || 0));
+}
+
 // perimeter*marginM is a linear boundary erosion — it slightly overcounts
 // area lost at corners (double-subtracted there), which only makes this
 // estimate more conservative, never optimistic.
@@ -27,7 +36,7 @@ export function estimateZoneCapacity({
   }
   const marginLoss = Number.isFinite(perimeterM) ? perimeterM * Math.max(0, boundaryMarginMeters) : 0;
   const usableAreaM2 = Math.max(0, areaM2 - marginLoss);
-  const cellSideM = Math.max(0.5, aircraftFootprintMeters + Math.max(0, minSeparationMeters));
+  const cellSideM = computeCellSideMeters(aircraftFootprintMeters, minSeparationMeters);
   const cellAreaM2 = cellSideM * cellSideM;
   const capacity = Math.max(0, Math.floor(usableAreaM2 / cellAreaM2));
   return { capacity, usableAreaM2, cellAreaM2, cellSideM };

@@ -40,4 +40,40 @@ describe("planStartZonePlacement", () => {
     expect(line).toMatchObject({ ok: true, pattern: "LINE" });
     expect(line.positions).not.toEqual(grid.positions);
   });
+
+  // Square Grid patterns (zoneGrid.js) — a literal axis-aligned grid,
+  // distinct from the hex-lattice GRID/LINE/COLUMN/RING patterns above.
+  describe("SQUARE_GRID_POINTS / SQUARE_GRID_CELLS", () => {
+    it("places aircraft at grid line intersections, inside the boundary, with required separation", () => {
+      const result = planStartZonePlacement(square, 6, {
+        separationMeters: 60, boundaryMarginMeters: 20, pattern: "SQUARE_GRID_POINTS", aircraftFootprintMeters: 3.5,
+      });
+      expect(result).toMatchObject({ ok: true, pattern: "SQUARE_GRID_POINTS" });
+      expect(result.positions).toHaveLength(6);
+      result.positions.forEach(position => expect(pointInPolygon(position, square)).toBe(true));
+    });
+
+    it("places aircraft centered inside grid cells, inside the boundary", () => {
+      const result = planStartZonePlacement(square, 6, {
+        separationMeters: 60, boundaryMarginMeters: 20, pattern: "SQUARE_GRID_CELLS", aircraftFootprintMeters: 3.5,
+      });
+      expect(result).toMatchObject({ ok: true, pattern: "SQUARE_GRID_CELLS" });
+      expect(result.positions).toHaveLength(6);
+      result.positions.forEach(position => expect(pointInPolygon(position, square)).toBe(true));
+    });
+
+    it("intersections and cell-centers are genuinely different position sets", () => {
+      const points = planStartZonePlacement(square, 6, { separationMeters: 60, pattern: "SQUARE_GRID_POINTS" });
+      const cells = planStartZonePlacement(square, 6, { separationMeters: 60, pattern: "SQUARE_GRID_CELLS" });
+      expect(points.positions).not.toEqual(cells.positions);
+    });
+
+    it("reports insufficient usable area without reducing safety distances (same contract as the hex patterns)", () => {
+      const result = planStartZonePlacement(square, 100, {
+        separationMeters: 500, boundaryMarginMeters: 100, pattern: "SQUARE_GRID_CELLS",
+      });
+      expect(result.ok).toBe(false);
+      expect(result.reason).toBe("INSUFFICIENT_USABLE_AREA");
+    });
+  });
 });

@@ -53,23 +53,72 @@ const AIRPORT_ID_PREFIX = "airport-marker-";
 // disambiguation) looks PAST any such decorative/unclassified entity to the
 // first one underneath that resolves to something real — same {id} shape
 // scene.pick() returns, so every existing caller keeps working unchanged.
-function pickInteractiveEntity(viewer, position) {
-  const picks = viewer.scene.drillPick(position, 8);
+//
+// SECOND, independent bug fixed here: an aircraft's own billboard (a raw
+// Cesium.BillboardCollection primitive — AircraftLayer.jsx — never a
+// Cesium.Entity) is picked as `{ id: <aircraft id> }`, same shape as any
+// other non-Entity pick. A taxiing/parked/just-landed aircraft sits ON or
+// immediately next to its own route for most of the route's length — so a
+// click AIMED at the route very often lands on the aircraft billboard
+// first. Previously this function returned that billboard pick immediately
+// (`return picked; // aircraft billboard`), which — per this file's own
+// header comment ("Hedef/bölge/rota entity'sine tıklama ... HER MODDA aynı
+// şekilde çalışır... sadece uçak billboard'una tıklama hâlâ SELECT modunu
+// gerektiriyor") — is backwards: an entity click (route/zone/target/
+// measurement/gcs) is supposed to ALWAYS win over an aircraft-billboard
+// pick, in every mode; the aircraft billboard is only meant to be the
+// FALLBACK when nothing classifiable sits anywhere in the same drill stack.
+// Deselecting the aircraft never fixed this — the billboard is still
+// physically there intercepting the pick regardless of selection state.
+//
+// THIRD: a zone's or GCS station's "lock down" toggle (Zones/GCS popups)
+// makes that entity unselectable by click too, not just zones by box-select
+// (see findEntitiesInBox's identical `!z.properties?.locked` guard below) —
+// a locked zone/gcs's own entity is treated exactly like a decorative/
+// unclassified one here (kept looking underneath), so a click aimed at an
+// aircraft parked inside/on a locked staging zone's boundary, or sitting
+// near a locked GCS marker, never opens that zone's/station's own popup by
+// mistake.
+//
+// FOURTH: no drillPick depth LIMIT at all here (previously capped at 8) — a
+// selected SWARM can be 50+ aircraft (real fleets in this app run that
+// large), and sending a whole swarm to a taxi/route mission lands them
+// tightly clustered, often at/near the exact same screen pixel as the route
+// they were sent to fly. With a depth limit, once 8 stacked aircraft
+// billboards were drilled through, the route entity sitting UNDER the 9th+
+// one was never reached, so the "still hitting the same annoying error…
+// when there's a plane in hand" report kept reproducing even after the
+// single/couple-billboard case above was fixed — that fix only worked when
+// fewer than `limit` aircraft happened to share the pixel. A single click is
+// not a per-frame hot path, so an unbounded drillPick here costs nothing that
+// matters; DrawingEditHandlesLayer.jsx's own LEFT_DOWN drillPick and this
+// hook's edit-handle check below stay capped (6) since those exist purely to
+// special-case ONE possible handle-vs-hit-line overlap, not to look past an
+// arbitrarily large stack of aircraft.
+function pickInteractiveEntity(viewer, position, isHitLocked = () => false) {
+  const picks = viewer.scene.drillPick(position);
+  let aircraftFallback = null;
   for (const picked of picks) {
     if (picked?.id instanceof Cesium.Entity) {
-      if (classifyEntityId(picked.id.id)) return picked;
-      continue; // decorative/unclassified entity — keep looking underneath
+      const hit = classifyEntityId(picked.id.id);
+      if (hit && !isHitLocked(hit)) return picked;
+      continue; // decorative/unclassified entity, or a locked zone/gcs — keep looking underneath
     }
     if (typeof picked?.id === "string" && picked.id.startsWith(AIRPORT_ID_PREFIX)) return picked;
-    if (picked && picked.id !== undefined) return picked; // aircraft billboard
+    if (picked && picked.id !== undefined) {
+      // Aircraft billboard — remember the first (topmost) one as a fallback,
+      // but keep drilling: a route/zone/target/etc. underneath still wins.
+      if (aircraftFallback === null) aircraftFallback = picked;
+      continue;
+    }
   }
-  return null;
+  return aircraftFallback;
 }
 
 export function useLeftClickTool({
   viewer, mode, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
   onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
-  acRef, targets = [], zones = [], routes = [],
+  acRef, targets = [], zones = [], routes = [], gcs = [],
   setGcsClass, pinpointActiveRef = null,
 }) {
   const selectActive = mode === "SELECT";
@@ -82,6 +131,7 @@ export function useLeftClickTool({
   const targetsRef = useRef(targets); targetsRef.current = targets;
   const zonesRef   = useRef(zones);   zonesRef.current   = zones;
   const routesRef  = useRef(routes);  routesRef.current  = routes;
+  const gcsRef     = useRef(gcs);     gcsRef.current     = gcs;
 
   // Ctrl/Cmd (or Shift) held during a plain aircraft click means "add/remove
   // this one from the current selection" instead of "select only this one"
@@ -151,6 +201,16 @@ export function useLeftClickTool({
     const inBox = (p, minX, maxX, minY, maxY, margin) =>
       !!p && p.x >= minX - margin && p.x <= maxX + margin && p.y >= minY - margin && p.y <= maxY + margin;
 
+    // See pickInteractiveEntity's own "THIRD" comment above — a locked zone
+    // or GCS station is skipped the same way, box-select's own
+    // `!z.properties?.locked` guard below covers zones only (GCS markers
+    // were never part of box-select detection to begin with).
+    const isHitLocked = (hit) => {
+      if (hit.kind === "zone") return !!zonesRef.current.find(z => z.id === hit.rawId)?.properties?.locked;
+      if (hit.kind === "gcs") return !!gcsRef.current.find(g => g.id === hit.rawId)?.properties?.locked;
+      return false;
+    };
+
     const findEntitiesInBox = (x1, y1, x2, y2) => {
       const minX = Math.min(x1, x2), maxX = Math.max(x1, x2);
       const minY = Math.min(y1, y2), maxY = Math.max(y1, y2);
@@ -177,8 +237,18 @@ export function useLeftClickTool({
       // Bölge/rota çokgen/çizgi — herhangi bir köşe noktası kutuya değiyorsa
       // eşleşmiş sayılır (tam poligon-dikdörtgen kesişimi yerine ucuz bir
       // yaklaşıklık, mevcut nokta-tabanlı yaklaşımla tutarlı).
+      //
+      // LOCKED zones ("lock down" toggle, Zones popup) are skipped entirely
+      // here — a box drawn to grab the parked aircraft SITTING INSIDE a
+      // staging zone almost always also touches that zone's own boundary
+      // vertices, which used to ALSO populate zoneId and pop its edit panel
+      // open (onBoxSelectRef in useMapInteractions.js) alongside the
+      // aircraft selection — "selecting planes in a zone selects the zone
+      // itself by mistake." A locked zone is still fully visible/rendered
+      // and its aircraft are still selected normally; only ITS OWN
+      // selection-by-box/click is suppressed until unlocked.
       const zoneId = zonesRef.current.find(z =>
-        z.coordinates.some(v => inBox(worldToWindowPx(viewer, v), minX, maxX, minY, maxY, 0))
+        !z.properties?.locked && z.coordinates.some(v => inBox(worldToWindowPx(viewer, v), minX, maxX, minY, maxY, 0))
       )?.id ?? null;
       const routeId = routesRef.current.find(r =>
         r.coordinates.some(v => inBox(worldToWindowPx(viewer, v), minX, maxX, minY, maxY, 0))
@@ -251,7 +321,7 @@ export function useLeftClickTool({
         if (wasDragging) return; // sürüklemeydi — kasıtlı no-op, tık semantiği yok
         // Seç kapalıyken düz bir tık uçak SEÇMEZ, AMA bir hedef/bölge/rota/
         // havalimanına denk gelirse yine de kendi paneli/tooltip'i açılır.
-        const picked = pickInteractiveEntity(viewer, e.position);
+        const picked = pickInteractiveEntity(viewer, e.position, isHitLocked);
         if (picked?.id instanceof Cesium.Entity) {
           const hit = classifyEntityId(picked.id.id);
           if (hit) handleEntityClick(hit);
@@ -275,7 +345,7 @@ export function useLeftClickTool({
       // TEMİZLEMİYOR — seçimi iptal etmenin tek yolu sağ tık (bkz.
       // usePointerActions.js RIGHT_CLICK handler'ı, onCancelToolRef zaten
       // seçimi de temizliyor).
-      const picked = pickInteractiveEntity(viewer, e.position);
+      const picked = pickInteractiveEntity(viewer, e.position, isHitLocked);
       if (picked && picked.id instanceof Cesium.Entity) {
         const hit = classifyEntityId(picked.id.id);
         if (hit) handleEntityClick(hit);

@@ -120,9 +120,23 @@ export default function RouteDetailsPanel({
 
   // Seçili İHA'ları BU ANKİ rotayla (waypoint'leri her zaman canlı/kaydedilmiş
   // hâliyle — artık paneldeki bekleyen/kaydedilmemiş bir kopya yok) gönderir.
+  //
+  // onSave is ONLY called here if the checkpoint fields were actually
+  // touched — BUG FIX: under Edit Review Mode, onSave routes through
+  // useDraftEditSession's applyPatch (MapWindow.jsx), which unconditionally
+  // appends to the draft history (and therefore flips hasChanges to true)
+  // every time it's called, regardless of whether the patch actually
+  // differs from what's already stored. This button used to call onSave
+  // UNCONDITIONALLY as a "make sure current constraints are persisted"
+  // safety net — so simply opening a Taxi route and immediately clicking
+  // "Send Selected UAVs to This Route" (never touching checkpoint mode/
+  // radius) still registered as an "edit," popping the Review Changes
+  // dialog on close for a route that was never actually modified.
   const handleSendToSelection = () => {
     if (selCount === 0 || checkpointRadiusError) return;
-    onSave(route.id, { properties: checkpointConstraints });
+    const constraintsChanged = checkpointMode !== (route.properties.checkpointMode ?? DEFAULT_CHECKPOINT_MODE)
+      || Number(checkpointCaptureRadius) !== (route.properties.checkpointCaptureRadiusM ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M);
+    if (constraintsChanged) onSave(route.id, { properties: checkpointConstraints });
     onSendToSelection(route.coordinates, checkpointConstraints);
   };
 

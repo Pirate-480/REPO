@@ -485,8 +485,10 @@ export default function MapWindow() {
   // Every exit from a ground-phase draw (cancel, or the confirm modal's own
   // Cancel/close) must clear a pending scheduledDrawRequest — otherwise it
   // silently applies to the NEXT, unrelated immediate-dispatch draw of the
-  // same phase.
-  const clearScheduledDrawRequest = () => setScheduledDrawRequest(null);
+  // same phase. useCallback (perf fix — see the three onCancelXDraw handlers
+  // below): a plain inline arrow here would still have a fresh reference
+  // every render, which those handlers would inherit as a dependency anyway.
+  const clearScheduledDrawRequest = useCallback(() => setScheduledDrawRequest(null), []);
   // Taxi/Takeoff/Climb reuse useRouteTool.js — the SAME drawingStore-backed
   // persistence/rendering/editing Route already has, only recolored (bkz.
   // RouteDrawLayer.jsx'in COMMAND_TYPE_STYLE'i) — instead of the old
@@ -525,6 +527,25 @@ export default function MapWindow() {
     interactionModeKey: "DRAW_CLIMB",
     onPathReady: setClimbPendingPoints,
   });
+  // Perf fix (see the perf investigation this responds to, finding #5): a
+  // fresh inline arrow here defeated RouteDrawLayer.jsx's own React.memo on
+  // every one of MapWindow's renders — including every 5Hz telemetry-driven
+  // one — for these three instances specifically (the plain "Route" one
+  // below never had this problem, its onCancel is already routeTool.onCancel
+  // directly). taxiTool.onCancel/takeoffTool.onCancel/climbTool.onCancel are
+  // themselves already stable (useRouteTool.js wraps them in useCallback).
+  const onCancelTaxiDraw = useCallback(
+    () => { clearScheduledDrawRequest(); taxiTool.onCancel(); },
+    [clearScheduledDrawRequest, taxiTool.onCancel],
+  );
+  const onCancelTakeoffDraw = useCallback(
+    () => { clearScheduledDrawRequest(); takeoffTool.onCancel(); },
+    [clearScheduledDrawRequest, takeoffTool.onCancel],
+  );
+  const onCancelClimbDraw = useCallback(
+    () => { clearScheduledDrawRequest(); climbTool.onCancel(); },
+    [clearScheduledDrawRequest, climbTool.onCancel],
+  );
   // Route/Taxi/Takeoff/Climb all share the drawingStore "route" type (bkz.
   // useRouteTool.js'in commandType yorumu) — a clicked entity's OWN
   // commandType (not which tool happens to be "active") decides which
@@ -812,15 +833,14 @@ export default function MapWindow() {
     }
   }
 
-  // Deleting a drawing must never route through closeReviewedEditor — a
-  // panel's handleDelete calls onDelete(id) then onClose() in the same tick,
-  // and onClose's closure still sees THIS render's session.hasChanges (true,
-  // from edits made before the delete) since the store removal hasn't
-  // re-rendered yet. That popped the "Review Changes" comparison modal for a
-  // drawing that had just been deleted — there's nothing left to review or
-  // apply, so it must close immediately and unconditionally instead. Also
-  // clears any already-open pendingReview for this session so a delete can't
-  // leave a stale modal behind either.
+  // Deleting a drawing must never route through closeReviewedEditor — every
+  // panel's handleDelete calls onDelete(id) [[= deleteReviewed]] directly,
+  // WITHOUT also calling onClose(), specifically so a drawing with pending
+  // draft changes doesn't pop the "Review Changes" comparison modal for
+  // something that's just been deleted — there's nothing left to review or
+  // apply. deleteReviewed closes the editor immediately and unconditionally
+  // instead. Also clears any already-open pendingReview for this session so
+  // a delete can't leave a stale modal behind either.
   function deleteReviewed(kind, remove, closeEditing, id) {
     if (kind === "zone") {
       const deletedZone = drawingStore.drawingsRef.current.find(drawing => drawing.id === id);
@@ -1849,6 +1869,7 @@ export default function MapWindow() {
               markers={visibleMarkers}
               zones={visibleZones}
               routes={visibleRoutes}
+              gcs={gcsTool.items}
               setGcsClass={setGcsClass}
               mode={interactionMode}
               editHandleActivityRef={editHandleActivityRef}
@@ -1905,7 +1926,7 @@ export default function MapWindow() {
               routes={renderedTaxiRoutes}
               active={taxiTool.active}
               onFinish={taxiTool.onFinish}
-              onCancel={() => { clearScheduledDrawRequest(); taxiTool.onCancel(); }}
+              onCancel={onCancelTaxiDraw}
               visible={layerVisibility.routes}
               showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
@@ -1920,7 +1941,7 @@ export default function MapWindow() {
               routes={renderedTakeoffRoutes}
               active={takeoffTool.active}
               onFinish={takeoffTool.onFinish}
-              onCancel={() => { clearScheduledDrawRequest(); takeoffTool.onCancel(); }}
+              onCancel={onCancelTakeoffDraw}
               visible={layerVisibility.routes}
               showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}
@@ -1935,7 +1956,7 @@ export default function MapWindow() {
               routes={renderedClimbRoutes}
               active={climbTool.active}
               onFinish={climbTool.onFinish}
-              onCancel={() => { clearScheduledDrawRequest(); climbTool.onCancel(); }}
+              onCancel={onCancelClimbDraw}
               visible={layerVisibility.routes}
               showLabels={layerVisibility.labels}
               snapEnabled={snapToGeometry}

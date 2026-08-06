@@ -203,6 +203,45 @@ describe("usePointerActions shape hover (GoToPointButton discoverability without
     expect(onShapeHoverRef.current).toHaveBeenLastCalledWith(null);
   });
 
+  // Zones popup "lock down" toggle (properties.locked) — a locked zone isn't
+  // click-selectable right now (see useLeftClickTool.js's isZoneLocked
+  // guards), so hover-highlighting it / offering its GoTo button would be
+  // misleading. Must still fall through to a classifiable entity underneath.
+  it("skips hover for a LOCKED zone, but still finds a route underneath it", () => {
+    const viewer = makeViewer();
+    const zoneEntity = Object.assign(new Cesium.Entity(), { id: "zone-9#hit" });
+    const routeEntity = Object.assign(new Cesium.Entity(), { id: "route-1#hit" });
+    viewer.scene.drillPick.mockReturnValue([{ id: zoneEntity }, { id: routeEntity }]);
+    classifyEntityId.mockImplementation((id) => {
+      if (id === "zone-9#hit") return { kind: "zone", rawId: "9" };
+      if (id === "route-1#hit") return { kind: "route", rawId: "1" };
+      return null;
+    });
+    const lockedZone = { id: "9", properties: { locked: true } };
+    const { handler, onShapeHoverRef } = mount(viewer, { zones: [lockedZone] });
+
+    act(() => {
+      handler.actions.get("MOUSE_MOVE")({ endPosition: { x: 50, y: 50 } });
+    });
+
+    expect(onShapeHoverRef.current).toHaveBeenCalledWith({ kind: "route", rawId: "1" });
+  });
+
+  it("still hovers an UNLOCKED zone (regression)", () => {
+    const viewer = makeViewer();
+    const zoneEntity = Object.assign(new Cesium.Entity(), { id: "zone-9#hit" });
+    viewer.scene.drillPick.mockReturnValue([{ id: zoneEntity }]);
+    classifyEntityId.mockReturnValue({ kind: "zone", rawId: "9" });
+    const unlockedZone = { id: "9", properties: {} };
+    const { handler, onShapeHoverRef } = mount(viewer, { zones: [unlockedZone] });
+
+    act(() => {
+      handler.actions.get("MOUSE_MOVE")({ endPosition: { x: 50, y: 50 } });
+    });
+
+    expect(onShapeHoverRef.current).toHaveBeenCalledWith({ kind: "zone", rawId: "9" });
+  });
+
   it("ignores aircraft/GCS entity kinds classifyEntityId resolves but shape hover doesn't handle", () => {
     const viewer = makeViewer();
     const entity = Object.assign(new Cesium.Entity(), { id: "gcs-1" });

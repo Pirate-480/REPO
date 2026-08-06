@@ -30,13 +30,15 @@ const TARGET_HOVER_MARGIN_PX = INTERACTION_CONFIG.targetHoverMarginPx;
 export function usePointerActions({
   viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
   onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
-  targets = [], markers = [], setGcsClass,
+  targets = [], markers = [], zones = [], setGcsClass,
   editHandleActivityRef = null, pinpointActiveRef = null,
 }) {
   const targetsRef = useRef(targets);
   targetsRef.current = targets;
   const markersRef = useRef(markers);
   markersRef.current = markers;
+  const zonesRef = useRef(zones);
+  zonesRef.current = zones;
 
   useEffect(() => {
     if (!viewer) return;
@@ -208,10 +210,14 @@ export function usePointerActions({
         const picks = viewer.scene.drillPick(event.endPosition, 8);
         for (const picked of picks) {
           const hit = picked?.id instanceof Cesium.Entity ? classifyEntityId(picked.id.id) : null;
-          if (hit && (hit.kind === "zone" || hit.kind === "route" || hit.kind === "measurement")) {
-            hoveredShape = hit;
-            break;
-          }
+          if (!hit || (hit.kind !== "zone" && hit.kind !== "route" && hit.kind !== "measurement")) continue;
+          // A locked zone (Zones popup "lock down" toggle — see
+          // useLeftClickTool.js's identical guard) shouldn't hover-highlight
+          // or offer its GoTo button either — it isn't selectable by click
+          // right now, so hinting that it is would be misleading.
+          if (hit.kind === "zone" && zonesRef.current.find(z => z.id === hit.rawId)?.properties?.locked) continue;
+          hoveredShape = hit;
+          break;
         }
       }
       const shapeKey = hoveredShape ? `${hoveredShape.kind}:${hoveredShape.rawId}` : null;

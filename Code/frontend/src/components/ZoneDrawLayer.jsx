@@ -28,7 +28,22 @@ import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, T
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import { INTERACTION_CONFIG } from "../config/index.js";
+import { computeZoneGrid } from "../engine/zoneGrid.js";
+import { computeCellSideMeters } from "../engine/zoneCapacity.js";
+import { GROUND_START_ZONE_DEFAULTS } from "../config/fleetSafety.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
+
+// A staging zone's "Show Grid" toggle (properties.showGrid) — see
+// engine/zoneGrid.js's header comment for why this is the EXACT SAME
+// tessellation "Square Grid" auto-placement uses, not just a similar-
+// looking decoration. Kept visually subtle (thin, low-alpha, undyed by the
+// zone's own color) so it reads as a measurement overlay, not another
+// competing shape outline. No `id` is set on these entities on purpose —
+// the zone's own fill polygon underneath is already clickable across its
+// entire area, so the grid lines don't need their own pick target, and
+// giving them an id starting with "zone-" (this file's own click-routing
+// prefix) would risk classifyEntityId mis-slicing a fake zone id out of it.
+const GRID_LINE_COLOR = Cesium.Color.WHITE;
 
 // Previously a separate hardcoded literal identical to MeasureLayer.jsx's own
 // copy — consolidated into config/index.js's INTERACTION_CONFIG comment.
@@ -349,7 +364,38 @@ function ZoneDrawLayer({
         heightLocks.track(entity, coordinate);
         return entity;
       });
-      return [...fills, ...borderEntities, ...fallbackVertices];
+      // Staging Zone "Show Grid" overlay — see this file's GRID_LINE_COLOR
+      // comment. Only meaningful (and only offered in the UI) for
+      // GROUND_START zones — a parking layout has no analog for a No-Fly
+      // Zone. cellSideM/boundaryMarginMeters mirror the SAME
+      // footprint+separation formula engine/zoneCapacity.js's capacity
+      // estimate and the "Square Grid" auto-placement patterns
+      // (engine/startZonePlacement.js) already use, read from this zone's
+      // own properties (with the same fallback defaults ZoneDetailsPanel.jsx
+      // seeds its fields from) — so the grid drawn here is always the exact
+      // one "Auto Arrange" would place aircraft onto, not an approximation.
+      const gridEntities = (isValid && isStartZone && z.properties?.showGrid) ? (() => {
+        const cellSideM = computeCellSideMeters(
+          z.properties?.aircraftFootprintMeters,
+          z.properties?.minAircraftSeparationMeters ?? GROUND_START_ZONE_DEFAULTS.minAircraftSeparationMeters,
+        );
+        const boundaryMarginMeters = Number(z.properties?.boundarySafetyMarginMeters) || GROUND_START_ZONE_DEFAULTS.boundarySafetyMarginMeters;
+        const grid = computeZoneGrid(z.coordinates, cellSideM, boundaryMarginMeters, geometryMode, enforceBoundaryRules);
+        if (!grid) return [];
+        return grid.cells.map(cell => viewer.entities.add({
+          polyline: {
+            positions: [...cell.corners, cell.corners[0]].map(p => latLngToCartesian(p)),
+            width: 1,
+            clampToGround: true,
+            arcType: GROUND_DRAWING_ARC_TYPE,
+            // Between zoneFill (10) and zoneBorderUnderlay (19) — above the
+            // fill so it's visible over the hatch/color, below the border.
+            zIndex: 15,
+            material: GRID_LINE_COLOR.withAlpha(0.35),
+          },
+        }));
+      })() : [];
+      return [...fills, ...borderEntities, ...fallbackVertices, ...gridEntities];
     });
     return () => {
       cancelledRef.current = true;

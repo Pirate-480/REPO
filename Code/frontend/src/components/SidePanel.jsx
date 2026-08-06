@@ -98,6 +98,11 @@ export const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
 // only grows by 1 per popup focus/open — this session realistically never
 // gets near 300).
 export const FLEET_HUB_WIDTH = 760;
+// Wider than the 300px popup default — the dashboard packs a 3-up stat row,
+// a per-station list, a staging-zone breakdown, and a searchable/filterable/
+// sortable activity log into one popup; 300px forced the filter buttons to
+// wrap and the log's timestamp+label to truncate.
+const GCS_DASHBOARD_WIDTH = 420;
 export const FLEET_CHILD_Z_BOOST = 350;
 const HUD_CFG_WIDTH = 300;
 // Mirrors SidebarPopup.jsx's own private EDGE_MARGIN/left-position formula —
@@ -232,6 +237,7 @@ export default function SidePanel({
   const { active: selectToolActive = false, toggle: onToggleSelectTool = () => {} } = selectTool;
   const {
     items: zones = [], remove: onRemoveZone = () => {}, edit: onEditZone = () => {},
+    save: onSaveZone = () => {},
     active: zoneDrawActive = false, toggleDraw: onToggleZoneDraw = () => {},
     pendingKind: zonePendingKind = ZONE_KIND.RESTRICTED,
   } = zoneTool;
@@ -244,7 +250,7 @@ export default function SidePanel({
     active: targetDrawActive = false, toggleDraw: onToggleTargetDraw = () => {},
   } = targetTool;
   const {
-    items: stations = [], remove: onRemoveGcs = () => {},
+    items: stations = [], remove: onRemoveGcs = () => {}, save: onSaveGcs = () => {},
     active: gcsDrawActive = false, toggleDraw: onToggleGcsDraw = () => {},
   } = gcsTool;
   const {
@@ -283,8 +289,6 @@ export default function SidePanel({
   const anyDetailsPanelOpen = !!(zoneTool.editing || routeTool.editing || targetTool.editing || measureTool.editing);
 
   const activeMissions = missions.filter(m => m.status === "ACTIVE");
-  const alarmedCount = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
-  const lowBatCount = acs.filter(a => Number.isFinite(a.battery) && a.battery < 20).length;
 
   // Inline sub-mode row for the Ruler/Draw tools: null | "RULER" | "DRAW".
   const [openFlyout, setOpenFlyout] = useState(null);
@@ -813,16 +817,36 @@ export default function SidePanel({
         // matches the kind's map color for free. The per-row " · Staging
         // Zone" suffix the old flat list needed is gone: the group heading
         // already says which kind these are.
-        const renderZoneRow = (z) => (
-          <AssetRow key={z.id}
-            swatch={z.properties.color}
-            title={z.properties.name || z.id.replace("zone-", "ZONE-")}
-            meta={`${z.coordinates.length} pts`}
-            onClick={() => onEditZone(z.id)}
-            onDelete={() => onRemoveZone(z.id)}
-            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(z.coordinates) }]}
-          />
-        );
+        const renderZoneRow = (z) => {
+          const locked = !!z.properties?.locked;
+          return (
+            <AssetRow key={z.id}
+              swatch={z.properties.color}
+              title={z.properties.name || z.id.replace("zone-", "ZONE-")}
+              meta={`${z.coordinates.length} pts${locked ? " · Locked" : ""}`}
+              onClick={() => onEditZone(z.id)}
+              onDelete={() => onRemoveZone(z.id)}
+              actions={[
+                {
+                  // "Lock down" a zone so selecting the aircraft parked
+                  // inside/near it (click or box-select) no longer ALSO
+                  // selects/opens the zone itself by mistake — see
+                  // useLeftClickTool.js's isZoneLocked guards. The zone
+                  // stays fully visible and its aircraft still select
+                  // normally; only its OWN click/box selection is skipped
+                  // until unlocked again from here.
+                  icon: locked ? "lock" : "lock-open",
+                  active: locked,
+                  title: locked
+                    ? "Unlock (allow selecting this zone on the map again)"
+                    : "Lock (skip this zone when selecting aircraft near/inside it)",
+                  onClick: () => onSaveZone(z.id, { properties: { locked: !locked } }),
+                },
+                { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(z.coordinates) },
+              ]}
+            />
+          );
+        };
         return { title: "Zones", body: groupedAssetList(
           Object.values(ZONE_KIND).map(kind => ({
             label: ZONE_KIND_LABELS[kind],
@@ -833,15 +857,32 @@ export default function SidePanel({
         "No zones drawn yet.") };
       }
       case "GCS": {
-        return { title: "Ground Control Stations", body: assetList(stations, g => (
-          <AssetRow key={g.id}
-            title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
-            meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}`}
-            onClick={() => onEditGcs(g.id)}
-            onDelete={() => onRemoveGcs(g.id)}
-            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
-          />
-        ), "No GCS locations placed yet.") };
+        return { title: "Ground Control Stations", body: assetList(stations, g => {
+          const gcsLocked = !!g.properties?.locked;
+          return (
+            <AssetRow key={g.id}
+              title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
+              meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}${gcsLocked ? " · Locked" : ""}`}
+              onClick={() => onEditGcs(g.id)}
+              onDelete={() => onRemoveGcs(g.id)}
+              actions={[
+                // Same "lock down" idea as the Zones popup (see
+                // useLeftClickTool.js's isHitLocked) — clicking near an
+                // aircraft parked next to a GCS marker no longer opens this
+                // station's own popup by mistake while it's locked.
+                {
+                  icon: gcsLocked ? "lock" : "lock-open",
+                  active: gcsLocked,
+                  title: gcsLocked
+                    ? "Unlock (allow selecting this station on the map again)"
+                    : "Lock (skip this station when selecting aircraft near it)",
+                  onClick: () => onSaveGcs(g.id, { properties: { locked: !gcsLocked } }),
+                },
+                { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) },
+              ]}
+            />
+          );
+        }, "No GCS locations placed yet.") };
       }
       case "GCS_DASHBOARD": {
         // Standalone Ground Ops summary — "GCS should hold the information
@@ -865,6 +906,7 @@ export default function SidePanel({
           count: acs.filter(a => !isAirborne(a) && a.assignedStartZoneId === z.id).length,
           capacity: z.properties?.maxAircraftCapacity ?? null,
           coordinates: z.coordinates,
+          locked: !!z.properties?.locked,
         }));
         const unassignedParkedCount = acs.filter(a => !isAirborne(a) && !a.assignedStartZoneId && a.fleetStatus !== "DISABLED").length;
         const totalStagedCount = stagingByZone.reduce((sum, z) => sum + z.count, 0) + unassignedParkedCount;
@@ -889,24 +931,34 @@ export default function SidePanel({
         const recentLog = gcsLogSortAsc ? recentMatches : [...recentMatches].reverse();
         const totalLogCount = groundOpsLogRef?.current?.length ?? 0;
 
+        const stationsCollapsed = collapsedGroups.has("GCS_DASHBOARD_STATIONS");
         const stagingCollapsed = collapsedGroups.has("GCS_DASHBOARD_STAGING");
         const logCollapsed = collapsedGroups.has("GCS_DASHBOARD_LOG");
-        const sectionHeader = (label, key, extra = null) => (
+        // Every section header now carries the SAME two things — a leading
+        // icon (matching that section's own sidebar/popup iconography, so
+        // it's scannable at a glance) and a count badge (previously only
+        // Stations/Recent Activity had one; Staging Zones had neither) —
+        // one consistent visual language across the whole popup instead of
+        // three ad hoc header styles.
+        const sectionHeader = (label, key, icon, count = null) => (
           <button
             type="button"
             className="flyout-group-title flyout-group-title--collapsible"
             onClick={() => toggleGroupCollapsed(key)}
             aria-expanded={!collapsedGroups.has(key)}
           >
-            <span className="flyout-group-title__lead"><span>{label}</span></span>
+            <span className="flyout-group-title__lead">
+              <Icon name={icon} size={12}/>
+              <span>{label}</span>
+            </span>
             <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
-              {extra}
+              {count != null && count > 0 && <span className="category-btn__count">{count}</span>}
               <Icon name={collapsedGroups.has(key) ? "chevron-down" : "chevron-up"} size={11}/>
             </span>
           </button>
         );
 
-        return { title: "GCS Dashboard", body: (
+        return { title: "GCS Dashboard", width: GCS_DASHBOARD_WIDTH, body: (
           <>
             <div style={{ display: "flex", gap: 6, padding: "8px 8px 0" }}>
               <div className="gcs-stat-tile">
@@ -923,7 +975,40 @@ export default function SidePanel({
               </div>
             </div>
 
-            {sectionHeader("Staging Zones", "GCS_DASHBOARD_STAGING")}
+            {sectionHeader("Stations", "GCS_DASHBOARD_STATIONS", "hash", stations.length)}
+            {!stationsCollapsed && (
+              <div style={{ padding: "0 8px" }}>
+                {assetList(stations, g => {
+                  const gcsLocked = !!g.properties?.locked;
+                  return (
+                    <AssetRow key={g.id}
+                      title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
+                      meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}${gcsLocked ? " · Locked" : ""}`}
+                      onClick={() => onEditGcs(g.id)}
+                      onDelete={() => onRemoveGcs(g.id)}
+                      actions={[
+                        // Same lock toggle as the standalone GCS (Stations)
+                        // popup — kept in sync here too, since this is the
+                        // dashboard the user is most likely already looking
+                        // at when locking a station to avoid selecting it
+                        // by mistake while box-selecting nearby aircraft.
+                        {
+                          icon: gcsLocked ? "lock" : "lock-open",
+                          active: gcsLocked,
+                          title: gcsLocked
+                            ? "Unlock (allow selecting this station on the map again)"
+                            : "Lock (skip this station when selecting aircraft near it)",
+                          onClick: () => onSaveGcs(g.id, { properties: { locked: !gcsLocked } }),
+                        },
+                        { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) },
+                      ]}
+                    />
+                  );
+                }, "No GCS locations placed yet.")}
+              </div>
+            )}
+
+            {sectionHeader("Staging Zones", "GCS_DASHBOARD_STAGING", "zone-staging", stagingByZone.length)}
             {!stagingCollapsed && (
               <div style={{ padding: "0 8px" }}>
                 {stagingByZone.length === 0 && unassignedParkedCount === 0 && (
@@ -931,9 +1016,20 @@ export default function SidePanel({
                 )}
                 {stagingByZone.map(z => (
                   <div className="report-row" key={z.id}>
-                    <span className="report-row__label">{z.name}</span>
+                    <span className="report-row__label">{z.name}{z.locked ? " · Locked" : ""}</span>
                     <span style={{ display: "flex", alignItems: "center", gap: 6 }}>
                       <span className="report-row__val">{z.count}{z.capacity != null ? ` / ${z.capacity}` : ""}</span>
+                      <button
+                        type="button"
+                        className={`asset-row__action ${z.locked ? "active" : ""}`.trim()}
+                        style={{ padding: "0 5px" }}
+                        title={z.locked
+                          ? "Unlock (allow selecting this zone on the map again)"
+                          : "Lock (skip this zone when selecting aircraft near/inside it)"}
+                        onClick={() => onSaveZone(z.id, { properties: { locked: !z.locked } })}
+                      >
+                        <Icon name={z.locked ? "lock" : "lock-open"} size={11}/>
+                      </button>
                       <button
                         type="button"
                         className="asset-row__action"
@@ -955,10 +1051,7 @@ export default function SidePanel({
               </div>
             )}
 
-            {sectionHeader(
-              "Recent Activity", "GCS_DASHBOARD_LOG",
-              totalLogCount > 0 && <span className="category-btn__count">{totalLogCount}</span>,
-            )}
+            {sectionHeader("Recent Activity", "GCS_DASHBOARD_LOG", "chart", totalLogCount)}
             {!logCollapsed && (
               <div style={{ padding: "0 8px" }}>
                 {totalLogCount === 0 ? (
@@ -1198,7 +1291,15 @@ export default function SidePanel({
         // Callers destructure {title, body, width} directly (no null-check),
         // so this returns an empty object rather than null/undefined.
         return {};
-      case "ACTIONS":
+      case "ACTIONS": {
+        // Perf fix — these two used to be unconditional top-level consts,
+        // recomputed via a full acs.filter() pass on EVERY SidePanel render
+        // (up to 5Hz, for the whole session) even though they're only ever
+        // displayed here, inside this one popup. Moved into getPopupContent
+        // so they only run when this specific case actually executes (i.e.
+        // only while the Actions popup is open — see openPopups.map below).
+        const alarmedCount = acs.filter(a => a.geofenceAlert || a.collisionAlert).length;
+        const lowBatCount = acs.filter(a => Number.isFinite(a.battery) && a.battery < 20).length;
         return { title: "Actions", body: (
           <div className="flyout-list" style={{ padding: 4 }}>
             <button className="sidebar-popup__item" onClick={() => runAction("ACTIONS", handleSelectAll)}>
@@ -1222,6 +1323,7 @@ export default function SidePanel({
             </button>
           </div>
         ) };
+      }
       case "FLEET":
         return { title: "Fleet Management", width: FLEET_HUB_WIDTH, body: (
           <div className="flyout-list">

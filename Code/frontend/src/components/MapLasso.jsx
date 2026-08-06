@@ -22,18 +22,18 @@ export default function MapLasso({
   viewer, onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
   onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef, onMeasurementContextRef,
   onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
-  acRef, targets = [], markers = [], zones = [], routes = [],
+  acRef, targets = [], markers = [], zones = [], routes = [], gcs = [],
   setGcsClass, mode = "NORMAL", editHandleActivityRef = null, pinpointActiveRef = null,
 }) {
   usePointerActions({
     viewer, onTargetRef, onSelectTargetRef, onMeasurementContextRef,
-    onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef, targets, markers, setGcsClass,
+    onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef, targets, markers, zones, setGcsClass,
     editHandleActivityRef, pinpointActiveRef,
   });
 
   useLeftClickTool({
     viewer, mode, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
-    onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef, acRef, targets, zones, routes,
+    onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef, acRef, targets, zones, routes, gcs,
     setGcsClass, pinpointActiveRef,
   });
 

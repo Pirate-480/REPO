@@ -64,6 +64,7 @@ export default function ZoneDetailsPanel({
   const [launchHeading, setLaunchHeading] = useState(zone.properties.launchHeadingDeg ?? "");
   const [priority, setPriority] = useState(zone.properties.priority ?? "NORMAL");
   const [placementPattern, setPlacementPattern] = useState(zone.properties.placementPattern ?? "GRID");
+  const [showGrid, setShowGrid] = useState(!!zone.properties.showGrid);
   const [zoneNotes, setZoneNotes] = useState(zone.properties.notes || "");
   const [footprintM, setFootprintM] = useState(zone.properties.aircraftFootprintMeters ?? DEFAULT_AIRCRAFT_FOOTPRINT_METERS);
 
@@ -79,6 +80,7 @@ export default function ZoneDetailsPanel({
     setLaunchHeading(zone.properties.launchHeadingDeg ?? "");
     setPriority(zone.properties.priority ?? "NORMAL");
     setPlacementPattern(zone.properties.placementPattern ?? "GRID");
+    setShowGrid(!!zone.properties.showGrid);
     setZoneNotes(zone.properties.notes || "");
     setFootprintM(zone.properties.aircraftFootprintMeters ?? DEFAULT_AIRCRAFT_FOOTPRINT_METERS);
   }, [zone.id]); // eslint-disable-line react-hooks/exhaustive-deps
@@ -129,6 +131,7 @@ export default function ZoneDetailsPanel({
         launchHeadingDeg: launchHeading === "" ? null : Number(launchHeading) || null,
         priority,
         placementPattern,
+        showGrid,
         notes: zoneNotes,
         aircraftFootprintMeters: Number(footprintM) || DEFAULT_AIRCRAFT_FOOTPRINT_METERS,
       };
@@ -160,7 +163,7 @@ export default function ZoneDetailsPanel({
       }),
       operationsSection({
         launchHeading, setLaunchHeading, priority, setPriority,
-        placementPattern, setPlacementPattern, zoneNotes, setZoneNotes,
+        placementPattern, setPlacementPattern, showGrid, setShowGrid, zoneNotes, setZoneNotes,
       }),
       assignmentsSection({
         zone, acs, swarmEntities, assignedAircraft, assignedSwarms,
@@ -304,7 +307,10 @@ function capacitySafetySection({
   };
 }
 
-function operationsSection({ launchHeading, setLaunchHeading, priority, setPriority, placementPattern, setPlacementPattern, zoneNotes, setZoneNotes }) {
+function operationsSection({
+  launchHeading, setLaunchHeading, priority, setPriority, placementPattern, setPlacementPattern,
+  showGrid, setShowGrid, zoneNotes, setZoneNotes,
+}) {
   return {
     id: "operations",
     title: "Operations",
@@ -325,8 +331,18 @@ function operationsSection({ launchHeading, setLaunchHeading, priority, setPrior
             <option value="LINE">Line</option>
             <option value="COLUMN">Column</option>
             <option value="RING">Ring</option>
+            <option value="SQUARE_GRID_POINTS">Square Grid — Intersections</option>
+            <option value="SQUARE_GRID_CELLS">Square Grid — Cell Centers</option>
           </select>
         </FormRow>
+        {(placementPattern === "SQUARE_GRID_POINTS" || placementPattern === "SQUARE_GRID_CELLS") && (
+          <FormRow label="Show Grid on Map">
+            <div style={{ display: "flex", gap: 6 }}>
+              <button className={`quick-select-btn ${!showGrid ? "active" : ""}`} onClick={() => setShowGrid(false)}>Off</button>
+              <button className={`quick-select-btn ${showGrid ? "active" : ""}`} onClick={() => setShowGrid(true)}>On</button>
+            </div>
+          </FormRow>
+        )}
         <FormRow className="config-grid__full" label="Notes">
           <textarea value={zoneNotes} onChange={event => setZoneNotes(event.target.value)} style={{ ...inputStyle, minHeight: 60, resize: "vertical" }}/>
         </FormRow>
