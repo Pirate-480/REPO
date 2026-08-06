@@ -1140,8 +1140,18 @@ export default function MapWindow() {
       result = await engine.sendImmediateDive(aircraftIds, command.params.diveAngleDeg, command.params.terminalAltitudeM ?? null);
     } else if (command.commandType === "LEAVE_SWARM") {
       result = await engine.sendLeaveSwarm(aircraftIds);
+      if (result?.ok !== false) engine.disbandSwarm(aircraftIds);
     } else if (command.commandType === "JOIN_SWARM") {
       result = await engine.sendJoinSwarm(aircraftIds, command.params.targetAircraftId);
+      if (result?.ok !== false) {
+        const targetSwarmId = acs.find(ac => String(ac.id) === String(command.params.targetAircraftId))?.swarmId;
+        if (targetSwarmId != null) {
+          [...aircraftIds].forEach(aircraftId => {
+            const configured = engine.ensureConfiguredAircraft(aircraftId);
+            fleetStore.update(configured.id, { properties: { swarmId: targetSwarmId } });
+          });
+        }
+      }
     } else if (command.commandType === "TAXI") {
       result = await engine.sendTaxi(command.params.waypoints, aircraftIds, formationRef.current, commandMissionConstraints);
     } else if (command.commandType === "TAKEOFF") {
@@ -1164,7 +1174,7 @@ export default function MapWindow() {
     if (result?.ok === false) mapNotice.show(result.error);
     else mapNotice.show(`${command.label} dispatched from Timeline`);
     return result;
-  }, [engine, mapNotice, missionConstraints, acs]);
+  }, [engine, mapNotice, missionConstraints, acs, fleetStore]);
 
   const handleRTB = async () => {
     if (selection.selectedRef.current.size === 0) return;
@@ -2334,8 +2344,19 @@ export default function MapWindow() {
         swarmNames={swarmNames}
         commandCapabilities={engine.commandCapabilities}
         missionConstraints={missionConstraints}
+        targets={targetTool.items}
+        markers={markers}
         onDispatchCommand={handleTimelineDispatch}
         onRequestPathDraw={handleRequestPathDraw}
+        onRequestMapTarget={() => {
+          setMissionTimelineOpen(false);
+          setInteractionMode("DRAW_TARGET");
+          mapNotice.show("Click the map to add a target, then reopen Timeline to select it.");
+        }}
+        onRequestMapMarker={() => {
+          setMissionTimelineOpen(false);
+          mapNotice.show("Use the map context menu's Add Marker action, then reopen Timeline to select it.");
+        }}
         onClose={() => setMissionTimelineOpen(false)}
       />
 

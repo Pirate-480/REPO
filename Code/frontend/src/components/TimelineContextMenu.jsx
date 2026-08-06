@@ -83,12 +83,18 @@ export default function TimelineContextMenu({
   aircraft,
   dispatchAt,
   capabilities,
+  targets = [],
+  markers = [],
   onQueue,
   onRequestPathDraw,
+  onRequestMapTarget,
+  onRequestMapMarker,
   onClose,
 }) {
   const [selectedType, setSelectedType] = useState(null);
   const [error, setError] = useState("");
+  const [selectedLocationId, setSelectedLocationId] = useState('');
+  const [leaveConfirmed, setLeaveConfirmed] = useState(false);
   const rootRef = useRef(null);
   const members = useMemo(() => {
     const ids = new Set(lane.aircraftIds.map(String));
@@ -131,7 +137,29 @@ export default function TimelineContextMenu({
     setForm(current => ({ ...current, [field]: value }));
   };
 
+  const locations = selectedType === 'GOTO_TARGET' ? targets
+    : selectedType === 'GOTO_MARKER' ? markers : [];
+  const locationKind = selectedType === 'GOTO_TARGET' ? 'target' : 'marker';
+  const selectLocation = value => {
+    if (value === '__add__') {
+      if (locationKind === 'target') onRequestMapTarget?.();
+      else onRequestMapMarker?.();
+      onClose();
+      return;
+    }
+    const location = locations.find(item => String(item.id) === value);
+    setSelectedLocationId(value);
+    if (Array.isArray(location?.coordinates)) {
+      setForm(current => ({ ...current,
+        latitude: String(location.coordinates[0]), longitude: String(location.coordinates[1]) }));
+    }
+  };
+
   const submit = () => {
+    if (selectedType === 'LEAVE_SWARM' && !leaveConfirmed) {
+      setError('Confirm that the selected UAV will leave its swarm.');
+      return;
+    }
     const parameters = commandParameters(selectedType, form);
     const scheduledAt = new Date(form.dispatchAt).getTime();
     const durationMinutes = Number(form.durationMinutes);
@@ -273,6 +301,17 @@ export default function TimelineContextMenu({
               )}
 
               {["GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "LOITER"].includes(selectedType) && (
+                <>
+                  {["GOTO_TARGET", "GOTO_MARKER"].includes(selectedType) && (
+                    <label>
+                      <span>{locationKind === 'target' ? 'Map target' : 'Map marker'}</span>
+                      <select className="context-menu__input" value={selectedLocationId} onChange={event => selectLocation(event.target.value)}>
+                        <option value="">— Select {locationKind} —</option>
+                        {locations.map(location => <option key={location.id} value={location.id}>{location.properties?.name || location.properties?.label || String(location.id)}</option>)}
+                        <option value="__add__">+ Add {locationKind} on map</option>
+                      </select>
+                    </label>
+                  )}
                 <div className="timeline-context-menu__coordinates">
                   <label>
                     <span>Latitude</span>
@@ -293,6 +332,7 @@ export default function TimelineContextMenu({
                     />
                   </label>
                 </div>
+                </>
               )}
 
               {selectedType === "LOITER" && (
@@ -337,13 +377,30 @@ export default function TimelineContextMenu({
 
               {selectedType === "JOIN_SWARM" && (
                 <label>
-                  <span>Target aircraft ID</span>
-                  <input
+                  <span>Swarm to join</span>
+                  <select
                     className="context-menu__input"
-                    type="number"
                     value={form.targetAircraftId}
                     onChange={event => update("targetAircraftId", event.target.value)}
-                  />
+                  >
+                    <option value="">— Select swarm —</option>
+                    {[...new Map(
+                      aircraft
+                        .filter(member => member.swarmId != null && !lane.aircraftIds.map(String).includes(String(member.id)))
+                        .map(member => [String(member.swarmId), member]),
+                    ).values()].map(member => (
+                      <option key={member.swarmId} value={member.id}>
+                        SWARM-{member.swarmId} ({member.name || `UAV-${member.id}`})
+                      </option>
+                    ))}
+                  </select>
+                </label>
+              )}
+
+              {selectedType === "LEAVE_SWARM" && (
+                <label className="timeline-context-menu__confirm">
+                  <input type="checkbox" checked={leaveConfirmed} onChange={event => setLeaveConfirmed(event.target.checked)} />
+                  <span>I confirm: remove this UAV from its swarm and show it as an individual timeline lane.</span>
                 </label>
               )}
 

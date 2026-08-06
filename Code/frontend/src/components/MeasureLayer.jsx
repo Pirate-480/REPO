@@ -108,16 +108,15 @@ export function anchorFor(m, geometryMode, enforceBoundaryRules) {
 // Also draws an explicit radius line (center -> edge) so the radius reads as
 // a measured line, not just an implied circle boundary.
 function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, id) {
-  const ring = circlePolygon(center, radiusMeters);
-  // circlePolygon's fixed 28-side approximation is coarse for a large-radius
-  // circle (visibly faceted, not round) — pre-subdividing the same way
-  // zones/areas do (see boundaryGeodesicSubdivided) both smooths it at any
-  // radius and keeps fill and border sharing the identical dense point set.
-  // Persisted only (id set): this same function also drives the LIVE
-  // radius-drag preview at ~20Hz (no id), where a fresh dense subdivision on
-  // every hover tick would reintroduce exactly the per-tick recompute cost
-  // this app's live-drawing paths have already been tuned to avoid.
-  const denseRing = id ? boundaryGeodesicSubdivided(ring) : ring;
+  // A persisted circle used to be split into up to 7,000 ground-polyline
+  // vertices while its live preview kept the original 28-point ring. At far
+  // zoom Cesium's ground-polyline batches visibly fragmented that dense,
+  // saved-only path, making the boundary look translucent after completion.
+  // Use the same bounded ring in both states; add only enough vertices for a
+  // large circle to remain visually round, rather than sub-dividing every
+  // edge to terrain-detail precision.
+  const sides = Math.max(28, Math.min(96, Math.ceil(radiusMeters / 50_000) * 4));
+  const denseRing = circlePolygon(center, radiusMeters, sides);
   const entities = [];
   const fillZIndex = id ? DRAWING_Z_INDEX.measurementFill : DRAWING_Z_INDEX.liveFill;
   const lineZIndex = id ? DRAWING_Z_INDEX.measurementLine : DRAWING_Z_INDEX.liveLine;
@@ -143,7 +142,7 @@ function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, i
       clampToGround: true,
       arcType: GROUND_DRAWING_ARC_TYPE,
       zIndex: underlayZIndex,
-      material: Cesium.Color.BLACK.withAlpha(0.72),
+      material: Cesium.Color.BLACK,
     },
   }));
   entities.push(viewer.entities.add({
@@ -154,7 +153,7 @@ function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, i
       clampToGround: true,
       arcType: GROUND_DRAWING_ARC_TYPE,
       zIndex: lineZIndex,
-      material: solidLineMaterial(MEASURE_COLOR, 0.85),
+      material: solidLineMaterial(MEASURE_COLOR, 1),
     },
   }));
   entities.push(viewer.entities.add({
@@ -165,7 +164,7 @@ function circleEntities(viewer, center, edgePoint, radiusMeters, geometryMode, i
       clampToGround: true,
       arcType: GROUND_DRAWING_ARC_TYPE,
       zIndex: lineZIndex,
-      material: dashedLineMaterial(MEASURE_COLOR, 0.8, 6),
+      material: dashedLineMaterial(MEASURE_COLOR, 1, 6),
     },
   }));
   return entities;
@@ -818,7 +817,7 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
         clampToGround: true,
         arcType: GROUND_DRAWING_ARC_TYPE,
         zIndex: DRAWING_Z_INDEX.measurementBorderUnderlay,
-        material: Cesium.Color.BLACK.withAlpha(0.72),
+        material: Cesium.Color.BLACK,
       },
     });
     const border = viewer.entities.add({
@@ -830,8 +829,8 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
         arcType: GROUND_DRAWING_ARC_TYPE,
         zIndex: DRAWING_Z_INDEX.measurementLine,
         material: isValid
-          ? solidLineMaterial(MEASURE_COLOR, 0.98)
-          : dashedLineMaterial(MEASURE_COLOR, 0.98),
+          ? solidLineMaterial(MEASURE_COLOR, 1)
+          : dashedLineMaterial(MEASURE_COLOR, 1),
       },
     });
     return [...polygons, underlay, border, ...vertices];
@@ -848,7 +847,6 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
     ];
   }
   if (visiblePath.length < 2) return vertices;
-  const isValid = isValidLine(m.coordinates);
   // Finished linear measurements keep the same amber tactical language as the
   // live preview, with permanent vertex anchors for start/end/intermediate points.
   const positions = visiblePath.map(p => latLngToCartesian(p));
@@ -860,7 +858,7 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
       clampToGround: true,
       arcType: GROUND_DRAWING_ARC_TYPE,
       zIndex: DRAWING_Z_INDEX.measurementBorderUnderlay,
-      material: Cesium.Color.BLACK.withAlpha(0.72),
+      material: Cesium.Color.BLACK,
     },
   });
   const line = viewer.entities.add({
@@ -871,7 +869,7 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
       clampToGround: true,
       arcType: GROUND_DRAWING_ARC_TYPE,
       zIndex: DRAWING_Z_INDEX.measurementLine,
-      material: dashedLineMaterial(MEASURE_COLOR, isValid ? 0.98 : 0.82),
+      material: dashedLineMaterial(MEASURE_COLOR, 1),
     },
   });
   // Invisible wide companion line, classifying back to the same measurement

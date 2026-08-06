@@ -358,8 +358,12 @@ export default function MissionTimelineView({
   swarmNames = {},
   commandCapabilities,
   missionConstraints = {},
+  targets = [],
+  markers = [],
   onDispatchCommand,
   onRequestPathDraw,
+  onRequestMapTarget,
+  onRequestMapMarker,
   onClose,
 }) {
   const initialNow = Date.now();
@@ -868,8 +872,12 @@ export default function MissionTimelineView({
           {...contextMenu}
           aircraft={aircraft}
           capabilities={commandCapabilities}
+          targets={targets}
+          markers={markers}
           onQueue={queueCommand}
           onRequestPathDraw={onRequestPathDraw}
+          onRequestMapTarget={onRequestMapTarget}
+          onRequestMapMarker={onRequestMapMarker}
           onClose={() => setContextMenu(null)}
         />
       )}

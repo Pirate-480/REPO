@@ -30,6 +30,7 @@ describe("TimelineContextMenu", () => {
     renderMenu({ onQueue });
 
     fireEvent.click(screen.getByRole("button", { name: "LEV Leaving Swarm" }));
+    fireEvent.click(screen.getByRole("checkbox"));
     fireEvent.click(screen.getByRole("button", { name: "Queue" }));
 
     expect(onQueue).toHaveBeenCalledTimes(1);
@@ -58,15 +59,18 @@ describe("TimelineContextMenu", () => {
     expect(queued.params).toEqual({ diveAngleDeg: 60, terminalAltitudeM: null });
   });
 
-  it("requires a target aircraft id before JOIN_SWARM can be queued, and forwards it", () => {
+  it("requires a swarm selection before JOIN_SWARM can be queued", () => {
     const onQueue = vi.fn();
-    renderMenu({ onQueue });
+    renderMenu({
+      onQueue,
+      aircraft: [...AIRCRAFT, { id: 42, name: "UAV-042", swarmId: 9 }],
+    });
 
     fireEvent.click(screen.getByRole("button", { name: "JON Joining Swarm" }));
     fireEvent.click(screen.getByRole("button", { name: "Queue" }));
     expect(onQueue).not.toHaveBeenCalled();
 
-    fireEvent.change(screen.getByLabelText("Target aircraft ID"), { target: { value: "42" } });
+    fireEvent.change(screen.getByLabelText("Swarm to join"), { target: { value: "42" } });
     fireEvent.click(screen.getByRole("button", { name: "Queue" }));
 
     expect(onQueue).toHaveBeenCalledTimes(1);
