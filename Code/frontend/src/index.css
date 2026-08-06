@@ -572,6 +572,17 @@ button.fleet-validation-item { cursor:pointer; }
 }
 .asset-row__delete:hover { background: color-mix(in srgb, var(--c-danger) 18%, transparent); border-color: var(--c-danger); }
 
+/* Routes popup (SidePanel.jsx#renderRouteRow): a route's own expandable
+   waypoint list — indented one level under its AssetRow, each point its
+   own smaller clickable row (opens the route AND centers the camera on
+   that one waypoint) so every waypoint is reachable straight from this
+   popup without ever needing to find/click it on the map. */
+.flyout-sublist { margin: 0 0 5px 14px; }
+.asset-row--sub { margin-bottom: 3px; }
+.asset-row--sub .asset-row__body { padding: 4px 8px; border-left-width: 1px; }
+.asset-row--sub .asset-row__title { color: var(--c-text); font-size: 9.5px; font-weight: 700; }
+.asset-row--sub .asset-row__meta { font-size: 8.5px; }
+
 .layer-manager { padding: 10px 12px 12px; display: flex; flex-direction: column; gap: 10px; }
 .layer-manager__presets {
   display: grid;

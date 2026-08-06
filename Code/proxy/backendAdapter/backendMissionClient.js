@@ -33,7 +33,20 @@ function sleep(ms) {
 // ziyaret edilecek ara noktalar (main.py#_plan_chained_path bunları ayrı
 // bacaklar hâlinde planlayıp tek rotada birleştirir).
 // Dönüş: { missionId, status } | 400/diğer hatada backend'in `detail` mesajını taşıyan bir Error fırlatır.
+//
+// [MISSION-DISPATCH] console logging: the single choke point EVERY /plan
+// call passes through (every command type, every caller) — logging exactly
+// here, rather than in each of useBackendTelemetryEngine.js's dispatch
+// call sites, gives one place that always shows the REAL wire payload/
+// response with no risk of a caller drifting out of sync with what was
+// actually sent. Pairs with kinematik/routes.py#api_plan's
+// plan.received/plan.rejected_*/plan.response backend-side log_event calls
+// (see docs/MISSION_COMMAND_CONTRACT.md) — grep the browser console for
+// "[MISSION-DISPATCH]" and the backend console for "mission | plan." to
+// line up what the frontend asked for against what the backend actually did
+// with it (e.g. "N aircraft selected, backend only moved a subset").
 export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  console.log("[MISSION-DISPATCH] frontend -> backend /plan request", payload);
   const res = await fetch(`${apiBaseUrl}/plan`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
@@ -47,9 +60,17 @@ export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
     } catch {
       // Gövde JSON değilse (örn. sunucu tamamen kapalıysa boş yanıt) yukarıdaki varsayılan mesaj kullanılır.
     }
+    console.error("[MISSION-DISPATCH] backend -> frontend /plan response REJECTED", {
+      status: res.status, detail, command_type: payload.command_type,
+      n: payload.N, client_aircraft_ids: payload.client_aircraft_ids,
+    });
     throw new Error(detail);
   }
   const data = await res.json();
+  console.log("[MISSION-DISPATCH] backend -> frontend /plan response", {
+    missionId: data.mission_id, status: data.status, command_type: payload.command_type,
+    n: payload.N, client_aircraft_ids: payload.client_aircraft_ids,
+  });
   return { missionId: data.mission_id, status: data.status };
 }
 
@@ -202,8 +223,12 @@ export async function waitForMissionReady(missionId, apiBaseUrl = DEFAULT_API_BA
     if (signal?.aborted) throw new Error("Mission wait was canceled.");
     const { status } = await pollMissionStatus(missionId, apiBaseUrl, { signal });
     onStatusChange?.(status);
-    if (status === "READY") return;
+    if (status === "READY") {
+      console.log("[MISSION-DISPATCH] mission became READY", { missionId });
+      return;
+    }
     if (typeof status === "string" && status.startsWith("FAILED")) {
+      console.error("[MISSION-DISPATCH] mission FAILED during planning", { missionId, status });
       throw new Error(status.slice("FAILED:".length).trim() || status);
     }
     await sleep(intervalMs);

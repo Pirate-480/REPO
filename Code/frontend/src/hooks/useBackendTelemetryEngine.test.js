@@ -919,7 +919,15 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.alertLogRef.current.at(-1).msg).toContain("Leave Swarm failed");
   });
 
-  it("sendTaxi dispatches with command_type TAXI, the DRAWN start as mission start, and NO phantom waypoint", async () => {
+  it("sendTaxi sends start=the aircraft's REAL current position (not the drawn point), with the WHOLE drawn path as waypoints+goal", async () => {
+    // Regression test: start used to be forced to the DRAWN first point
+    // (startPositionOverride), which meant every aircraft in a multi-
+    // aircraft Taxi dispatch was forced to start the leg at the SAME single
+    // drawn point regardless of where it actually was — correct only when
+    // every selected aircraft happened to already be co-located. Taxi now
+    // matches every other command (Takeoff/Climb/Route): start is always
+    // the aircraft's own real position, and the ENTIRE drawn path (point 0
+    // included) becomes a real leg to fly over.
     const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.5, 28.5] })]);
     const { fetchMock, plannedPayloads } = makeFetchMock();
     global.fetch = fetchMock;
@@ -928,26 +936,18 @@ describe("useBackendTelemetryEngine", () => {
 
     let response;
     await act(async () => {
-      // Aircraft's configured position (40.5, 28.5) is deliberately far from
-      // the drawn path — proves `start` comes from the DRAWN first point,
-      // not the aircraft's own position (the bug: start used to always be
-      // leader.startPosition regardless of what was drawn).
       response = await result.current.sendTaxi([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
     });
 
     expect(response.ok).toBe(true);
     expect(plannedPayloads[0].command_type).toBe("TAXI");
-    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].start).toEqual({ lat: 40.5, lon: 28.5, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].waypoints).toEqual([{ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" }]);
     expect(plannedPayloads[0].goal).toEqual({ lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" });
-    // A 2-point taxi draw is start->goal directly — no phantom waypoint
-    // (this is what the "Takeoff does not support waypoints" bug looked
-    // like for Taxi too, before startPositionOverride excluded points[0]
-    // from the waypoints computation).
-    expect(plannedPayloads[0].waypoints).toBeNull();
   });
 
-  it("sendTaxi keeps only the MIDDLE drawn points as waypoints, excluding the drawn start", async () => {
-    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+  it("sendTaxi keeps every drawn point (including the first) as a waypoint ahead of the real-position start", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.0, 28.0] })]);
     const { fetchMock, plannedPayloads } = makeFetchMock();
     global.fetch = fetchMock;
     const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
@@ -958,9 +958,41 @@ describe("useBackendTelemetryEngine", () => {
       );
     });
 
-    expect(plannedPayloads[0].start).toEqual({ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" });
-    expect(plannedPayloads[0].waypoints).toEqual([{ lat: 40.9005, lon: 28.8005, alt: 0, alt_reference: "AGL" }]);
+    expect(plannedPayloads[0].start).toEqual({ lat: 40.0, lon: 28.0, alt: 0, alt_reference: "AGL" });
+    expect(plannedPayloads[0].waypoints).toEqual([
+      { lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" },
+      { lat: 40.9005, lon: 28.8005, alt: 0, alt_reference: "AGL" },
+    ]);
     expect(plannedPayloads[0].goal).toEqual({ lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" });
+  });
+
+  it("sendTaxi dispatches EACH selected aircraft as its OWN independent N=1 mission, using its OWN real position as start", async () => {
+    // Same architectural fix as sendTakeoff, for the same reason: SwarmEngine
+    // snaps every follower onto the leader's position+formation-offset, and
+    // additionally (Taxi-specific) is_finished only checks the LEADER's
+    // progress — a follower can be cut off mid-catch-up with a WRONG
+    // reported "arrived" position. Splitting into independent N=1 missions
+    // eliminates both.
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] }),
+      makeAircraftEntity("aircraft-2", { systemId: 2, position: [20.0, 20.0] }),
+    ]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendTaxi([[40.9, 28.8], [40.901, 28.801]], new Set([1, 2]), "NONE");
+    });
+
+    expect(response.ok).toBe(true);
+    expect(response.missionIds).toHaveLength(2);
+    expect(plannedPayloads).toHaveLength(2);
+    plannedPayloads.forEach(payload => expect(payload.N).toBe(1));
+    const startsByClientIds = plannedPayloads.map(payload => [payload.client_aircraft_ids, payload.start]);
+    expect(startsByClientIds).toContainEqual([["aircraft-1"], { lat: 10.0, lon: 10.0, alt: 0, alt_reference: "AGL" }]);
+    expect(startsByClientIds).toContainEqual([["aircraft-2"], { lat: 20.0, lon: 20.0, alt: 0, alt_reference: "AGL" }]);
   });
 
   it("sendTaxi uses a tight checkpoint capture radius, overriding the flight-route-scale default", async () => {
@@ -1139,6 +1171,41 @@ describe("useBackendTelemetryEngine", () => {
     expect(plannedPayloads[0].start).toEqual({ lat: 10.0, lon: 10.0, alt: 0, alt_reference: "AGL" });
     expect(plannedPayloads[0].waypoints).toEqual([{ lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" }]);
     expect(plannedPayloads[0].goal).toEqual({ lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" });
+  });
+
+  it("sendTakeoff dispatches EACH selected aircraft as its OWN independent N=1 mission, using its OWN real position as start (not one shared N>1 mission collapsed onto the first aircraft's position)", async () => {
+    // Regression test: SwarmEngine.set_formation (physics.py) snaps every
+    // follower onto center_uav.position + a formation offset at mission
+    // init (reposition=True) — fine for an airborne swarm, but wrong for
+    // Takeoff, where each aircraft has just finished its OWN independent
+    // Taxi leg and sits at its OWN scattered real position. Three aircraft
+    // at three DIFFERENT positions must produce three SEPARATE /plan calls,
+    // each N=1, each carrying that one aircraft's own start — never one
+    // N=3 call whose `start` is only aircraft-1's position.
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] }),
+      makeAircraftEntity("aircraft-2", { systemId: 2, position: [20.0, 20.0] }),
+      makeAircraftEntity("aircraft-3", { systemId: 3, position: [30.0, 30.0] }),
+    ]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendTakeoff(
+        [[40.9, 28.8], [40.901, 28.801]], new Set([1, 2, 3]), "V",
+      );
+    });
+
+    expect(response.ok).toBe(true);
+    expect(response.missionIds).toHaveLength(3);
+    expect(plannedPayloads).toHaveLength(3);
+    plannedPayloads.forEach(payload => expect(payload.N).toBe(1));
+    const startsByClientIds = plannedPayloads.map(payload => [payload.client_aircraft_ids, payload.start]);
+    expect(startsByClientIds).toContainEqual([["aircraft-1"], { lat: 10.0, lon: 10.0, alt: 0, alt_reference: "AGL" }]);
+    expect(startsByClientIds).toContainEqual([["aircraft-2"], { lat: 20.0, lon: 20.0, alt: 0, alt_reference: "AGL" }]);
+    expect(startsByClientIds).toContainEqual([["aircraft-3"], { lat: 30.0, lon: 30.0, alt: 0, alt_reference: "AGL" }]);
   });
 
   it("a naturally-completed mission (WS closed with mission_completed) keeps its aircraft resolvable as live, so the NEXT dispatch uses its real last position, not the fleet's static spawn position", async () => {

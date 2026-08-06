@@ -299,6 +299,15 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
                 "The followed-route preview was skipped because its worker queue is full.",
                 mission_id=mission_id,
             )
+        # "Processing result" — active_uav_count is the ACTUAL number of
+        # aircraft SwarmEngine.update() will move each tick
+        # (len(active_uav_indices), set by set_formation in __init__); it
+        # must equal requested_n. A mismatch here (not a mismatch anywhere
+        # on the frontend) is the authoritative signal that the backend
+        # itself silently dropped part of a request — see this file's
+        # header note on why plan_mission_task's own bookkeeping is the
+        # single place that can observe this.
+        active_uav_count = len(state.active_missions[mission_id].active_uav_indices)
         log_event(
             "INFO",
             "mission",
@@ -308,9 +317,20 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             waypoint_count=meta.get("waypoints"),
             route_packet_bytes=len(route_packet),
             planner_profile=meta.get("planner_profile"),
-            aircraft_count=payload.N,
+            requested_n=payload.N,
+            active_uav_count=active_uav_count,
+            client_aircraft_ids=state.mission_client_aircraft_ids.get(mission_id),
             formation=payload.formation,
         )
+        if active_uav_count != payload.N:
+            log_event(
+                "ERROR",
+                "mission",
+                "plan.aircraft_count_mismatch",
+                "SwarmEngine activated fewer (or more) aircraft than were requested.",
+                mission_id=mission_id, requested_n=payload.N, active_uav_count=active_uav_count,
+                client_aircraft_ids=state.mission_client_aircraft_ids.get(mission_id),
+            )
 
     except UAVError as error:
         # uav paketinin hata mesaji duz string (e.details gibi yapili

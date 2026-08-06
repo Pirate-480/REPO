@@ -59,6 +59,13 @@ const ACCENT_OPTIONS = [
 const ASSET_CATEGORIES = [
   { id:"ZONES",        label:"Zones",        icon:"poly-shape" },
   { id:"GCS",          label:"GCS",          icon:"hash" },
+  // Standalone Ground Ops summary (airborne/staging counts + recent takeoff/
+  // landing log) — deliberately its OWN popup, not embedded in "GCS" above
+  // (which is the Stations list only): the two answer different questions
+  // ("where are my ground stations" vs. "what's happening on the ground
+  // right now across the whole fleet") and coupling them meant you could
+  // never see one without the other.
+  { id:"GCS_DASHBOARD", label:"GCS Dashboard", icon:"chart" },
   { id:"ROUTES",       label:"Routes",       icon:"route" },
   { id:"TARGETS",      label:"Targets",      icon:"target" },
   { id:"MEASUREMENTS", label:"Measurements", icon:"ruler" },
@@ -306,6 +313,20 @@ export default function SidePanel({
   const toggleGroupCollapsed = (label) => setCollapsedGroups(prev => {
     const next = new Set(prev);
     if (next.has(label)) next.delete(label); else next.add(label);
+    return next;
+  });
+  // Which Routes-popup rows (Route/Taxi/Takeoff/Climb, keyed by drawing id)
+  // have their individual waypoints expanded — bkz. renderRouteRow. Separate
+  // from collapsedGroups above: that's per-TYPE (Route vs Taxi vs...),
+  // this is per-ROUTE (an individual drawn path's own waypoint list).
+  // Every waypoint is reachable straight from this popup (click -> camera
+  // centers on that one point) independent of ever finding/clicking it on
+  // the map, per the "waypoints should also be accessible directly from the
+  // Routes popup" requirement.
+  const [expandedRouteIds, setExpandedRouteIds] = useState(() => new Set());
+  const toggleRouteExpanded = (id) => setExpandedRouteIds(prev => {
+    const next = new Set(prev);
+    if (next.has(id)) next.delete(id); else next.add(id);
     return next;
   });
   const zCounterRef = useRef(0);
@@ -805,8 +826,21 @@ export default function SidePanel({
         "No zones drawn yet.") };
       }
       case "GCS": {
-        // Ground ops summary — "GCS should hold the information of takeoffs/
-        // landings... how many aircraft parked at staging vs in the sky".
+        return { title: "Ground Control Stations", body: assetList(stations, g => (
+          <AssetRow key={g.id}
+            title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
+            meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}`}
+            onClick={() => onEditGcs(g.id)}
+            onDelete={() => onRemoveGcs(g.id)}
+            actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
+          />
+        ), "No GCS locations placed yet.") };
+      }
+      case "GCS_DASHBOARD": {
+        // Standalone Ground Ops summary — "GCS should hold the information
+        // of takeoffs/landings... how many aircraft parked at staging vs in
+        // the sky". Deliberately its OWN popup (see ASSET_CATEGORIES'
+        // GCS_DASHBOARD entry), independent of the Stations list above.
         // fleetStatus (engine/fleetReconciliation.js#mergeFleetAircraft)
         // already distinguishes a live/dispatched aircraft ("CONNECTED",
         // receiving real telemetry from an active mission — "UNCONFIGURED"
@@ -830,7 +864,7 @@ export default function SidePanel({
         const recentLog = [...(groundOpsLogRef?.current ?? [])].reverse().slice(0, 15);
         const GROUND_OPS_EVENT_LABEL = { TAKEOFF_ISSUED: "Takeoff", LANDED: "Landed" };
 
-        return { title: "Ground Control Stations", body: (
+        return { title: "GCS Dashboard", body: (
           <>
             <div className="flyout-section-header">Ground Ops</div>
             <div style={{ padding: "0 8px" }}>
@@ -866,16 +900,6 @@ export default function SidePanel({
                 </div>
               </>
             )}
-            <div className="flyout-section-header">Stations</div>
-            {assetList(stations, g => (
-              <AssetRow key={g.id}
-                title={g.properties.callsign || g.properties.name || g.id.toUpperCase()}
-                meta={`${g.properties.operationalState || "ACTIVE"} - ${g.properties.designation || "PRIMARY"}`}
-                onClick={() => onEditGcs(g.id)}
-                onDelete={() => onRemoveGcs(g.id)}
-                actions={[{ icon: "locate", title: "Go to location", onClick: () => onGoToLocation(g.position) }]}
-              />
-            ), "No GCS locations placed yet.")}
           </>
         ) };
       }
@@ -889,21 +913,49 @@ export default function SidePanel({
           const preflight = routePreflightById[r.id];
           const warningCount = preflight?.warnings?.length ?? 0;
           const meta = `${r.coordinates.length} pts${warningCount ? ` · ${warningCount} warning${warningCount > 1 ? "s" : ""}` : ""}`;
+          const isExpanded = expandedRouteIds.has(r.id);
           return (
-            <AssetRow key={r.id}
-              title={r.properties.name || r.id.replace("route-", `${idPrefix}-`)}
-              meta={meta}
-              onClick={() => onEdit(r.id)}
-              onDelete={() => onRemove(r.id)}
-              actions={[
-                { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(r.coordinates) },
-                selCount > 0 && {
-                  icon: "plane-send",
-                  title: `Send ${selCount} selected UAV${selCount > 1 ? "s" : ""} to this route`,
-                  onClick: () => onSendToSelection(r.coordinates),
-                },
-              ].filter(Boolean)}
-            />
+            <div key={r.id}>
+              <AssetRow
+                title={r.properties.name || r.id.replace("route-", `${idPrefix}-`)}
+                meta={meta}
+                onClick={() => onEdit(r.id)}
+                onDelete={() => onRemove(r.id)}
+                actions={[
+                  {
+                    icon: isExpanded ? "chevron-up" : "chevron-down",
+                    title: isExpanded ? "Hide waypoints" : "Show waypoints",
+                    active: isExpanded,
+                    onClick: () => toggleRouteExpanded(r.id),
+                  },
+                  { icon: "locate", title: "Go to location", onClick: () => onGoToLocation(r.coordinates) },
+                  selCount > 0 && {
+                    icon: "plane-send",
+                    title: `Send ${selCount} selected UAV${selCount > 1 ? "s" : ""} to this route`,
+                    onClick: () => onSendToSelection(r.coordinates),
+                  },
+                ].filter(Boolean)}
+              />
+              {isExpanded && (
+                <div className="flyout-sublist">
+                  {r.coordinates.map((point, i) => (
+                    <div
+                      key={i}
+                      className="asset-row asset-row--sub"
+                      onClick={() => { onEdit(r.id); onGoToLocation(point); }}
+                      title="Open this route and center the camera on this waypoint"
+                    >
+                      <div className="asset-row__body asset-row__body--clickable">
+                        <span className="asset-row__main">
+                          <span className="asset-row__title">Point {i + 1}</span>
+                          <span className="asset-row__meta">{point[0].toFixed(5)}, {point[1].toFixed(5)}</span>
+                        </span>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           );
         };
         // Same colors as the map lines themselves (bkz.

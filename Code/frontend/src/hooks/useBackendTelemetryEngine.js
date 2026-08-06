@@ -792,10 +792,13 @@ export function useBackendTelemetryEngine(
     takeoffEmergencyLanding = false,
     // Takeoff-only, opsiyonel — N>1 icin mevcut mesafe-bazli "LINE'dan cik,
     // istenen formasyona gec" gecisine (physics.py#SwarmEngine.
-    // takeoff_line_active) EK bir irtifa kapisi ekler (bkz.
-    // TakeoffBehaviorModal.jsx'in Formation reform altitude alani, backend/
-    // models.py'nin formation_transition_altitude_m yorumu). null
-    // (varsayilan) = sadece mevcut mesafe kosulu, davranis degismez.
+    // takeoff_line_active) EK bir irtifa kapisi ekler (bkz. backend/models.py'
+    // nin formation_transition_altitude_m yorumu). sendTakeoff artik HER
+    // ucagi kendi bagimsiz N=1 mission'i olarak gonderdigi icin (asagida)
+    // bu HER ZAMAN null gecer — TakeoffBehaviorModal.jsx'in eski "Formation
+    // reform altitude" alani KALDIRILDI (N=1'de reform edilecek bir grup
+    // hic kalmiyor). Parametre yine de burada durur: baska bir caller
+    // (ornegin dogrudan bir N>1 /plan cagrisi) hala kullanabilir.
     formationTransitionAltitudeM = null,
     // Climb-only (bkz. sendClimb): true iken liveKinematics'in hold_
     // altitude_msl alani GONDERILMEZ. hold_altitude_msl backend'de "bu
@@ -1225,13 +1228,41 @@ export function useBackendTelemetryEngine(
   // for why (the ground-roll/climb needs a real leg to happen over, and
   // Climb's altitude gain needs a real current-altitude baseline).
 
-  const sendTaxi = useCallback((waypoints, selectedIds, formationMode, missionConstraints = null) => {
+  const sendTaxi = useCallback(async (waypoints, selectedIds, formationMode, missionConstraints = null) => {
     if (!Array.isArray(waypoints) || waypoints.length < 2) {
-      return Promise.resolve({ ok: false, acknowledged: false, error: "Taxi requires at least two path points." });
+      return { ok: false, acknowledged: false, error: "Taxi requires at least two path points." };
     }
-    return dispatchToBackend({
-      points: waypoints, selectedIds, formationMode, commandType: "TAXI",
-      startPositionOverride: waypoints[0],
+    // One INDEPENDENT N=1 mission per aircraft — same reasoning, and the
+    // same physics.py mechanism, as sendTakeoff above. A second, TAXI-
+    // specific consequence of that shared-N>1-mission architecture: a
+    // mission's WS closes the instant SwarmEngine.is_finished sees the
+    // LEADER (selected[0]) reach the end of the route (physics.py:1204-1207
+    // checks ONLY center_uav.current_idx/total_points) — it never checks
+    // whether any FOLLOWER has actually caught up to its own formation-
+    // offset target yet. For a multi-aircraft Taxi, followers are typically
+    // further back in the ground-safe LINE formation than the leader, so
+    // the mission can end — and the WS can close — while a follower is
+    // still short of where it was actually headed. That follower's last-
+    // reported "arrived" position is then WRONG, so even a correctly
+    // per-aircraft-dispatched Takeoff right after would still (correctly!)
+    // start from that wrong position. One independent N=1 Taxi mission per
+    // aircraft means each aircraft IS its own center_uav — no follower, no
+    // formation catch-up lag, is_finished reflects THAT aircraft's own real
+    // arrival.
+    //
+    // startPositionOverride is dropped here (was: waypoints[0], forcing
+    // EVERY selected aircraft to start the leg at the SAME single drawn
+    // point, regardless of that aircraft's own real position — correct only
+    // when every selected aircraft is already co-located). Every aircraft
+    // now starts from its OWN real current position (effectiveStartPosition
+    // auto-resolves to leader.startPosition, same as Takeoff/Climb already
+    // do), with the drawn path's first point folded in as an ordinary via-
+    // point — a real (ground-hugging, per uav_adapter.py's command_type==
+    // "TAXI" branch) leg from wherever the aircraft actually is to where the
+    // operator started drawing, then the rest of the drawn path unchanged.
+    const ids = Array.from(selectedIds ?? []);
+    const results = await Promise.all(ids.map(id => dispatchToBackend({
+      points: waypoints, selectedIds: [id], formationMode, commandType: "TAXI",
       // Taxi legs are tens-to-hundreds of meters, not the km-scale flight
       // routes DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M (250m) was sized for —
       // left at that default, the backend's checkpoint smoothing "captures"
@@ -1243,7 +1274,17 @@ export function useBackendTelemetryEngine(
       // merging the other way around would make this override permanently
       // dead code (the caller's explicit-but-generic 250 would always win).
       missionConstraints: { ...missionConstraints, checkpointCaptureRadiusM: TAXI_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M },
-    });
+    })));
+    if (results.length === 0) {
+      return { ok: false, acknowledged: false, error: "No dispatchable aircraft in selection." };
+    }
+    const failed = results.filter(result => result?.ok === false);
+    return {
+      ok: failed.length === 0,
+      acknowledged: results.some(result => result?.acknowledged),
+      error: failed.length > 0 ? failed.map(result => result.error).join("; ") : undefined,
+      missionIds: results.map(result => result?.missionId).filter(Boolean),
+    };
   }, [dispatchToBackend]);
 
   // points: a DYNAMIC number of drawn points (>= 2) — every point except
@@ -1261,31 +1302,61 @@ export function useBackendTelemetryEngine(
   // ground-roll leg, then one climb to goal).
   // suppressHoldAltitude: true — this mixed ground+climb route must NOT be
   // flattened to the aircraft's current (ground-level) altitude.
-  const sendTakeoff = useCallback((
+  const sendTakeoff = useCallback(async (
     points, selectedIds, formationMode,
     postTakeoffBehavior = null, postTakeoffCruiseAltitudeM = null,
     missionConstraints = null, waypointStages = null, emergencyLanding = false,
     formationTransitionAltitudeM = null,
   ) => {
     if (!Array.isArray(points) || points.length < 2) {
-      return Promise.resolve({ ok: false, acknowledged: false, error: "Takeoff requires at least a ground-roll point and a point where cruise altitude is reached." });
+      return { ok: false, acknowledged: false, error: "Takeoff requires at least a ground-roll point and a point where cruise altitude is reached." };
     }
     if (waypointStages != null && waypointStages.length !== points.length - 1) {
-      return Promise.resolve({ ok: false, acknowledged: false, error: "Takeoff stage count must match the drawn path's point count." });
+      return { ok: false, acknowledged: false, error: "Takeoff stage count must match the drawn path's point count." };
     }
     if (postTakeoffBehavior === "CLIMB_THEN_LOITER" && !Number.isFinite(postTakeoffCruiseAltitudeM)) {
-      return Promise.resolve({ ok: false, acknowledged: false, error: "Climb-then-loiter requires a cruise altitude." });
+      return { ok: false, acknowledged: false, error: "Climb-then-loiter requires a cruise altitude." };
     }
     if (emergencyLanding && !waypointStages?.includes("CLIMB")) {
-      return Promise.resolve({ ok: false, acknowledged: false, error: "Emergency landing requires at least one Climb-staged point." });
+      return { ok: false, acknowledged: false, error: "Emergency landing requires at least one Climb-staged point." };
     }
-    return dispatchToBackend({
-      points, selectedIds, formationMode, commandType: "TAKEOFF", missionConstraints,
+    // One INDEPENDENT N=1 mission per aircraft, never one shared N>1
+    // mission for the whole selection. dispatchToBackend's `start` is
+    // always the WHOLE selection's single leader (selected[0]) — every
+    // OTHER aircraft's real position is DISCARDED and replaced by a
+    // formation-offset slot relative to that one leader, because
+    // SwarmEngine.__init__ calls set_formation(..., reposition=True) (see
+    // kinematik/physics.py), which INSTANTLY snaps every follower onto
+    // center_uav.position + offset. That's correct for an airborne swarm
+    // genuinely converging into formation, but wrong here: aircraft
+    // reaching Takeoff have each just finished their OWN independent Taxi
+    // leg and sit at their OWN scattered real positions, not a shared
+    // launch point. Dispatching the whole selection as one N>1 mission was
+    // teleporting followers onto/near the leader's position — and dragging
+    // the WHOLE group back to the staging zone whenever the leader itself
+    // resolved as a stale/idle aircraft. FORMATIONS[name](1, d) always
+    // degenerates to a single (0,0,0) offset, so an N=1 mission never
+    // repositions its one aircraft — formationMode becomes a no-op for
+    // Takeoff, which is intentional: there is no group left to keep in
+    // formation once each aircraft dispatches independently.
+    const ids = Array.from(selectedIds ?? []);
+    const results = await Promise.all(ids.map(id => dispatchToBackend({
+      points, selectedIds: [id], formationMode, commandType: "TAKEOFF", missionConstraints,
       postTakeoffBehavior, postTakeoffCruiseAltitudeM, takeoffWaypointStages: waypointStages,
       takeoffEmergencyLanding: emergencyLanding,
       formationTransitionAltitudeM,
       suppressHoldAltitude: true,
-    });
+    })));
+    if (results.length === 0) {
+      return { ok: false, acknowledged: false, error: "No dispatchable aircraft in selection." };
+    }
+    const failed = results.filter(result => result?.ok === false);
+    return {
+      ok: failed.length === 0,
+      acknowledged: results.some(result => result?.acknowledged),
+      error: failed.length > 0 ? failed.map(result => result.error).join("; ") : undefined,
+      missionIds: results.map(result => result?.missionId).filter(Boolean),
+    };
   }, [dispatchToBackend]);
 
   // Mission start = the aircraft's REAL current position/altitude (auto, no

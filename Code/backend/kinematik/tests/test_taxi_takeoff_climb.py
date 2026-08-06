@@ -23,6 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 from pathlib import Path
 
+import flight_state
 import state
 import uav_adapter
 from main import app
@@ -55,6 +56,16 @@ def _payload(**overrides):
     base = dict(start=START, goal=GOAL, formation="LINE", N=1)
     base.update(overrides)
     return base
+
+
+# TAKEOFF now requires a COMPLETED Taxi on record (bkz. flight_state.py'nin
+# TAXIED/_REQUIRES_TRACKED_STATE yorumu — "takeoff must only be accepted if
+# the aircraft has successfully completed its assigned taxi route"). These
+# tests exercise Takeoff's OWN physics/validation, not that policy, so they
+# seed the precondition directly instead of running a real Taxi mission to
+# completion first (client_aircraft_ids defaults to [1] for N=1 below).
+def _mark_taxied(aircraft_id=1):
+    state.record_flight_state(aircraft_id, flight_state.TAXIED, flight_state.TAXIED, None)
 
 
 def _wait_for_status(client, mission_id, deadline_s=30):
@@ -316,6 +327,7 @@ def test_taxi_mission_stays_near_the_ground_not_at_flight_altitude():
 
 
 def test_takeoff_mission_reaches_ready_with_normal_flight_speed():
+    _mark_taxied()
     with TestClient(app) as client:
         response = client.post("/plan", json=_payload(command_type="TAKEOFF", waypoints=[LIFTOFF], N=1))
         assert response.status_code == 200
@@ -337,6 +349,7 @@ def test_takeoff_mission_ground_roll_stays_low_then_climbs_to_cruise_altitude():
     # the liftoff->goal leg must show a REAL climb to a safe cruise altitude
     # (ground+vertical_clearance_m+5), not remain flat/ground-hugging too.
     agl_zero = {"alt": 0.0, "alt_reference": "AGL"}
+    _mark_taxied()
     with TestClient(app) as client:
         response = client.post("/plan", json=_payload(
             command_type="TAKEOFF", N=1,
@@ -378,6 +391,7 @@ def test_takeoff_mission_with_a_climb_checkpoint_stages_the_climb():
         "lon": (LIFTOFF["lon"] + GOAL["lon"]) / 2,
         **agl_zero,
     }
+    _mark_taxied()
     with TestClient(app) as client:
         response = client.post("/plan", json=_payload(
             command_type="TAKEOFF", N=1,
@@ -422,6 +436,7 @@ def test_takeoff_emergency_landing_climbs_then_descends_back_to_the_ground():
         "lon": (LIFTOFF["lon"] + GOAL["lon"]) / 2,
         **agl_zero,
     }
+    _mark_taxied()
     with TestClient(app) as client:
         response = client.post("/plan", json=_payload(
             command_type="TAKEOFF", N=1,

@@ -49,14 +49,6 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
   // behavior (backend rejects both together — landed already implies "stop
   // there", the same default freeze every other command gets).
   const [emergencyLanding, setEmergencyLanding] = useState(false);
-  // Optional — only meaningful for a multi-aircraft dispatch (bkz. backend/
-  // models.py'nin formation_transition_altitude_m yorumu, physics.py#
-  // SwarmEngine.takeoff_line_active/_update_formation_phase): adds an
-  // altitude gate on TOP of the existing distance-based "reform out of
-  // ground-safe LINE into the requested cruise formation" switch, since a
-  // Takeoff's distance is mostly covered LOW. Blank (default) = existing
-  // distance-only behavior, unchanged.
-  const [formationAltitudeM, setFormationAltitudeM] = useState("");
   // Runway-config batching — only meaningful for a multi-aircraft dispatch.
   // Blank batchSize (default) = every selected aircraft launches together,
   // exactly like today. A runway that can only safely release K aircraft at
@@ -71,7 +63,6 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
     setBehavior("LOITER");
     setCruiseAltitudeM("600");
     setEmergencyLanding(false);
-    setFormationAltitudeM("");
     setBatchSize("");
     setBatchIntervalS("30");
     // One stage per drawn point EXCEPT the last (always goal, never part of
@@ -98,12 +89,6 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
   const needsCruiseAltitude = !emergencyLanding && behavior === "CLIMB_THEN_LOITER";
   const cruiseAltitude = Number(cruiseAltitudeM);
   const aircraftCount = selectedAircraft?.length ?? 0;
-  const showFormationAltitude = aircraftCount > 1 && !emergencyLanding;
-  const formationAltitudeTrimmed = formationAltitudeM.trim();
-  const formationAltitude = Number(formationAltitudeTrimmed);
-  const formationAltitudeInvalid = showFormationAltitude
-    && formationAltitudeTrimmed !== ""
-    && (!Number.isFinite(formationAltitude) || formationAltitude <= 0);
   const showBatching = aircraftCount > 1;
   const batchSizeTrimmed = batchSize.trim();
   const batchSizeValue = Number(batchSizeTrimmed);
@@ -114,7 +99,7 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
   const batchIntervalValue = Number(batchIntervalS);
   const batchIntervalInvalid = batchingActive && (!Number.isFinite(batchIntervalValue) || batchIntervalValue <= 0);
   const canConfirm = (!needsCruiseAltitude || (Number.isFinite(cruiseAltitude) && cruiseAltitude > 0))
-    && !formationAltitudeInvalid && !batchSizeInvalid && !batchIntervalInvalid;
+    && !batchSizeInvalid && !batchIntervalInvalid;
 
   const handleConfirm = () => {
     if (!canConfirm) return;
@@ -123,7 +108,12 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
       needsCruiseAltitude ? cruiseAltitude : null,
       stages,
       emergencyLanding,
-      showFormationAltitude && formationAltitudeTrimmed !== "" ? formationAltitude : null,
+      // Every aircraft dispatches as its OWN independent N=1 Takeoff
+      // mission (see useBackendTelemetryEngine.js#sendTakeoff) — there is
+      // never a group left to reform into formation, so this argument slot
+      // is always null now (kept only to avoid reshuffling every caller's
+      // positional args).
+      null,
       batchingActive ? batchSizeValue : null,
       batchingActive ? batchIntervalValue : null,
     );
@@ -196,22 +186,6 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
             </label>
           </div>
 
-          {showFormationAltitude && (
-            <div style={{ marginTop: 12 }}>
-              <div className="report-section__title">Formation reform altitude (m MSL) — optional</div>
-              <input
-                className="context-menu__input"
-                type="number"
-                placeholder="Reform as soon as clear of the ground track (default)"
-                value={formationAltitudeM}
-                onChange={e => setFormationAltitudeM(e.target.value)}
-              />
-              <div className="swarm-create__member-battery" style={{ marginTop: 4 }}>
-                The group stays in ground-safe line spacing until BOTH clear of the takeoff track AND at/above this altitude, then reforms into the requested formation. Leave blank to reform based on distance alone.
-              </div>
-            </div>
-          )}
-
           {showBatching && (
             <div style={{ marginTop: 12 }}>
               <div className="report-section__title">Runway batch size — optional</div>
@@ -237,7 +211,7 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
               </div>
               <div className="swarm-create__member-battery" style={{ marginTop: 4 }}>
                 {batchingActive
-                  ? `${Math.ceil(aircraftCount / batchSizeValue)} batches of up to ${batchSizeValue}, ${batchIntervalS || "?"}s apart — each batch is its own Takeoff mission on the same path.`
+                  ? `${Math.ceil(aircraftCount / batchSizeValue)} batches of up to ${batchSizeValue}, ${batchIntervalS || "?"}s apart — each aircraft dispatches its own independent Takeoff mission from its own current position.`
                   : `How many of these ${aircraftCount} aircraft the runway can release at once. Leave blank to launch all ${aircraftCount} together.`}
               </div>
             </div>

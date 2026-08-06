@@ -205,17 +205,39 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
     raw_body = await request.body()
     mission_id = str(uuid.uuid4())[:8]  # Örn: 'a1b2c3d4'
     _record_mission_request(mission_id, payload, len(raw_body))
+    command_type = _infer_command_type(payload)
+    client_ids = list(payload.client_aircraft_ids or range(1, payload.N + 1))
+    # "Received" — logged BEFORE validation/legality can reject the request,
+    # so a request that never makes it to ACCEPTED still leaves a trace of
+    # exactly what the frontend sent (see docs/MISSION_COMMAND_CONTRACT.md's
+    # "Frontend<->backend dispatch logging" note) — this is the only point
+    # that has the RAW client_aircraft_ids/N the frontend actually asked for,
+    # to diagnose "N aircraft selected but the backend only moved a subset."
+    log_event(
+        "INFO", "mission", "plan.received",
+        "Received a /plan request.",
+        mission_id=mission_id, command_type=command_type, n=payload.N,
+        client_aircraft_ids=client_ids, formation=payload.formation,
+        start=payload.start.model_dump(), goal=payload.goal.model_dump(),
+        waypoint_count=len(payload.waypoints or []),
+    )
     try:
         validate_mission_payload(payload)
     except ValueError as e:
         state.mission_statuses[mission_id] = f"REJECTED: {e}"
+        log_event(
+            "WARNING", "mission", "plan.rejected_by_validation", str(e),
+            mission_id=mission_id, client_aircraft_ids=client_ids,
+        )
         raise HTTPException(status_code=400, detail=str(e))
-    command_type = _infer_command_type(payload)
-    client_ids = list(payload.client_aircraft_ids or range(1, payload.N + 1))
     try:
         flight_state.check_command_legal(client_ids, command_type)
     except flight_state.IllegalFlightStateTransition as e:
         state.mission_statuses[mission_id] = f"REJECTED: {e}"
+        log_event(
+            "WARNING", "mission", "plan.rejected_by_flight_state", str(e),
+            mission_id=mission_id, client_aircraft_ids=client_ids, command_type=command_type,
+        )
         raise HTTPException(status_code=409, detail=str(e))
     state.mission_statuses[mission_id] = "ACCEPTED"
     state.mission_client_aircraft_ids[mission_id] = client_ids
@@ -246,6 +268,11 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
         status="PLANNED",
     )
     bg_tasks.add_task(plan_mission_task, mission_id, payload)
+    log_event(
+        "INFO", "mission", "plan.response",
+        "Sending the /plan response.",
+        mission_id=mission_id, status="ACCEPTED", client_aircraft_ids=client_ids,
+    )
     return {"mission_id": mission_id, "status": "ACCEPTED"}
 
 

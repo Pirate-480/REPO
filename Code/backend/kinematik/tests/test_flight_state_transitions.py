@@ -9,15 +9,28 @@ import flight_state
 import state
 
 
-def test_never_tracked_aircraft_is_legal_for_every_command_type():
+def test_never_tracked_aircraft_is_legal_for_every_command_type_except_takeoff():
     # Backward-compat guarantee (see flight_state.py's file-header comment):
     # an aircraft with no prior recorded state must not be blocked by ANY
     # command, since ~200 pre-existing tests (and every real mission today)
     # dispatch GOTO_POINT/FOLLOW_ROUTE/etc. as an aircraft's very first
-    # command, with no TAKEOFF ever issued first.
+    # command, with no TAKEOFF ever issued first. TAKEOFF is the ONE
+    # deliberate exception (see flight_state.py's _REQUIRES_TRACKED_STATE) —
+    # "never tracked" and "never completed a Taxi" are the same fact, and a
+    # Takeoff must never launch from an unverified position (user
+    # requirement: "a takeoff command must only be accepted if the aircraft
+    # has successfully completed its assigned taxi route").
     assert flight_state.current_state("never-seen") is None
     for command_type in flight_state._TRANSITIONS:
+        if command_type == "TAKEOFF":
+            continue
         flight_state.check_command_legal(["never-seen"], command_type)  # does not raise
+
+
+def test_never_tracked_aircraft_is_illegal_for_takeoff():
+    assert flight_state.current_state("never-seen-2") is None
+    with pytest.raises(flight_state.IllegalFlightStateTransition):
+        flight_state.check_command_legal(["never-seen-2"], "TAKEOFF")
 
 
 def test_taxi_is_illegal_for_a_mid_flight_aircraft():

@@ -139,10 +139,15 @@ def _settle_flight_states() -> None:
                     flight_state.settle(client_id, flight_state.AIRBORNE)
             elif tracked == flight_state.TAXIING:
                 # Taxi'nin kendi runtime hold/climb makinesi YOK — rota
-                # bittiğinde tek anlamlı sonuç zemine dönmek (GROUNDED),
-                # leader_settled'ın AIRBORNE varsayılanı BURADA yanlış olur.
+                # bittiğinde tek anlamlı sonuç TAXIED (taksiyi TAMAMLADI, son
+                # waypoint'te duruyor, kalkışa hazır — bkz. flight_state.py'
+                # nin TAXIED yorumu), GROUNDED DEĞİL: GROUNDED "hiç taksi
+                # yapmadı" anlamına gelir ve TAKEOFF bunu artık KABUL ETMEZ
+                # (kullanıcı talebi — "takeoff must only be accepted if taxi
+                # completed"). leader_settled'ın AIRBORNE varsayılanı BURADA
+                # da yanlış olur, o yüzden bu dal ayrı kalır.
                 if leader_route_done:
-                    flight_state.settle(client_id, flight_state.GROUNDED)
+                    flight_state.settle(client_id, flight_state.TAXIED)
             elif tracked in (flight_state.TAKING_OFF, flight_state.CLIMBING) and leader_settled is not None:
                 flight_state.settle(client_id, leader_settled)
 

@@ -164,47 +164,12 @@ describe("TakeoffBehaviorModal", () => {
     expect(emergencyCheckbox.disabled).toBe(true);
   });
 
-  it("only shows the formation reform altitude field for a multi-aircraft, non-emergency-landing dispatch", () => {
-    const { rerender } = render(
-      <TakeoffBehaviorModal points={POINTS} selectedAircraft={[{ id: 1 }]} onConfirm={() => {}} onClose={() => {}} />,
-    );
-    expect(screen.queryByText(/Formation reform altitude/i)).toBeNull();
-
-    rerender(<TakeoffBehaviorModal points={POINTS} selectedAircraft={[{ id: 1 }, { id: 2 }]} onConfirm={() => {}} onClose={() => {}} />);
-    expect(screen.queryByText(/Formation reform altitude/i)).not.toBeNull();
-  });
-
-  it("hides the formation reform altitude field once Emergency Landing is checked (no cruise formation to reform into)", () => {
-    render(<TakeoffBehaviorModal points={THREE_POINTS} selectedAircraft={[{ id: 1 }, { id: 2 }]} onConfirm={() => {}} onClose={() => {}} />);
-    expect(screen.queryByText(/Formation reform altitude/i)).not.toBeNull();
-
-    fireEvent.click(screen.getAllByRole("button", { name: "Climb" })[1]);
-    fireEvent.click(screen.getByRole("checkbox", { name: /Emergency landing/i }));
-
-    expect(screen.queryByText(/Formation reform altitude/i)).toBeNull();
-  });
-
-  it("confirms with the entered formation reform altitude, or null when left blank", () => {
+  it("confirms with a null formation-reform-altitude argument for a multi-aircraft dispatch (every aircraft dispatches as its own independent N=1 mission — there is no group left to reform into formation)", () => {
     const onConfirm = vi.fn();
     render(<TakeoffBehaviorModal points={POINTS} selectedAircraft={[{ id: 1 }, { id: 2 }]} onConfirm={onConfirm} onClose={() => {}} />);
 
     fireEvent.click(screen.getByRole("button", { name: /send takeoff/i }));
     expect(onConfirm).toHaveBeenLastCalledWith("LOITER", null, ["GROUND"], false, null, null, null);
-
-    fireEvent.change(screen.getByPlaceholderText(/Reform as soon as clear/i), { target: { value: "450" } });
-    fireEvent.click(screen.getByRole("button", { name: /send takeoff/i }));
-    expect(onConfirm).toHaveBeenLastCalledWith("LOITER", null, ["GROUND"], false, 450, null, null);
-  });
-
-  it("disables Send Takeoff for an invalid (non-positive) formation reform altitude", () => {
-    render(<TakeoffBehaviorModal points={POINTS} selectedAircraft={[{ id: 1 }, { id: 2 }]} onConfirm={() => {}} onClose={() => {}} />);
-    const sendButton = screen.getByRole("button", { name: /send takeoff/i });
-
-    fireEvent.change(screen.getByPlaceholderText(/Reform as soon as clear/i), { target: { value: "-5" } });
-    expect(sendButton.disabled).toBe(true);
-
-    fireEvent.change(screen.getByPlaceholderText(/Reform as soon as clear/i), { target: { value: "450" } });
-    expect(sendButton.disabled).toBe(false);
   });
 
   it("only shows runway batch size for a multi-aircraft dispatch, and defaults to sending everyone together", () => {

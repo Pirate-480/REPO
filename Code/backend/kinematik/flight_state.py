@@ -21,15 +21,34 @@ import state
 
 GROUNDED = "GROUNDED"
 TAXIING = "TAXIING"
+# Ucak bir Taxi rotasini TAMAMLADI (fizigin kendi tamamlanma sinyaliyle,
+# bkz. simulation.py#_settle_flight_states) ve son taxi waypoint'inde
+# duruyor — TAKEOFF'un TEK legal source fazi (bkz. asagidaki
+# _TRANSITIONS/_REQUIRES_TRACKED_STATE). GROUNDED'dan KASITLI olarak AYRI:
+# "hic taksi yapmadi" (GROUNDED/hic izlenmedi) ile "taksiyi bitirdi, kalkisa
+# hazir" (TAXIED) ayni fazda BIRLESTIRILIRSE Takeoff'un "once taksiyi
+# tamamlamis olmali" sarti (kullanici talebi) ifade edilemez.
+TAXIED = "TAXIED"
 TAKING_OFF = "TAKING_OFF"
 AIRBORNE = "AIRBORNE"
 CLIMBING = "CLIMBING"
 DIVING = "DIVING"
 LOITERING = "LOITERING"
 
-ALL_STATES = frozenset({GROUNDED, TAXIING, TAKING_OFF, AIRBORNE, CLIMBING, DIVING, LOITERING})
+ALL_STATES = frozenset({GROUNDED, TAXIING, TAXIED, TAKING_OFF, AIRBORNE, CLIMBING, DIVING, LOITERING})
 _AIRBORNE_LIKE = frozenset({AIRBORNE, LOITERING, CLIMBING})
-_GROUND_LIKE = frozenset({GROUNDED, TAXIING})
+# Taxi'nin KENDI legal source'u — GROUNDED (hic taksi yapmamis/izlenmemis),
+# TAXIING (zaten taksi halindeyken yeniden yonlendirme, mevcut davranis), ve
+# TAXIED (bir taksiyi bitirmis ama HENUZ kalkisi verilmemis bir ucagi BASKA
+# bir noktaya yeniden taksi etmek — meşru bir kullanim, TAXIED'i kalkissiz
+# bir cikmaza sokmaz).
+_GROUND_LIKE = frozenset({GROUNDED, TAXIING, TAXIED})
+# TAKEOFF'un TEK legal source'u — bkz. TAXIED'in dosya-ici yorumu. GROUNDED
+# ve TAXIING KASITLI olarak DISLANMISTIR: "hic taksi yapmadi" ve "taksi
+# HENUZ bitmedi" ikisi de "taksiyi TAMAMLAMIS degil" demektir (kullanicinin
+# acik talebi: "A takeoff command must only be accepted if the aircraft has
+# successfully completed its assigned taxi route").
+_TAXI_COMPLETE = frozenset({TAXIED})
 # TAKING_OFF/DIVING KASITLI olarak hicbir komutun legal source kumesinde yer
 # almaz — kisa, fiziksel olarak taahhut edilmis (committed) manevralar,
 # kendi tamamlanma sinyaliyle (bkz. simulation.py#_settle_flight_states)
@@ -44,7 +63,7 @@ _GROUND_LIKE = frozenset({GROUNDED, TAXIING})
 # (kullanicinin "mantikli bir komut sirasi" istegi TAM OLARAK bunu kapsar).
 _TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     "TAXI": (_GROUND_LIKE, TAXIING),
-    "TAKEOFF": (_GROUND_LIKE, TAKING_OFF),
+    "TAKEOFF": (_TAXI_COMPLETE, TAKING_OFF),
     "CLIMB": (_AIRBORNE_LIKE, CLIMBING),
     "FOLLOW_ROUTE": (_AIRBORNE_LIKE, AIRBORNE),
     "GOTO_POINT": (_AIRBORNE_LIKE, AIRBORNE),
@@ -56,6 +75,14 @@ _TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     "LEAVE_SWARM": (_AIRBORNE_LIKE, LOITERING),
     "IMMEDIATE_DIVE": (_AIRBORNE_LIKE, DIVING),
 }
+# TAKEOFF is the ONE command_type that must reject even an UNTRACKED
+# aircraft — every other command_type here keeps this module's general
+# backward-compat default (see file header: "never tracked" = "never
+# restricted"). TAKEOFF is a deliberate exception: "no tracked history" and
+# "never completed a Taxi" are the SAME fact here, and the whole point of
+# this rule is that a Takeoff must never launch from an unverified position
+# (see check_command_legal).
+_REQUIRES_TRACKED_STATE: frozenset[str] = frozenset({"TAKEOFF"})
 
 
 class IllegalFlightStateTransition(ValueError):
@@ -93,7 +120,11 @@ def check_command_legal(client_ids: list, command_type: str) -> None:
     legal_sources, _ = transition_rule
     for aircraft_id in client_ids:
         tracked = current_state(aircraft_id)
-        if tracked is not None and tracked not in legal_sources:
+        if tracked is None:
+            if command_type in _REQUIRES_TRACKED_STATE:
+                raise IllegalFlightStateTransition(aircraft_id, command_type, "GROUNDED (no completed Taxi on record)")
+            continue
+        if tracked not in legal_sources:
             raise IllegalFlightStateTransition(aircraft_id, command_type, tracked)
 
 

@@ -91,13 +91,30 @@ def test_api_plan_rejects_taxi_for_a_mid_flight_aircraft():
     assert response.status_code == 409
 
 
-def test_api_plan_accepts_takeoff_for_a_never_tracked_aircraft_and_records_taking_off():
+def test_api_plan_rejects_takeoff_for_a_never_tracked_aircraft_no_completed_taxi_on_record():
+    # TAKEOFF is the one command_type that does NOT get the module's general
+    # "never tracked = never restricted" backward-compat leniency (see
+    # flight_state.py's _REQUIRES_TRACKED_STATE) — user requirement: "a
+    # takeoff command must only be accepted if the aircraft has successfully
+    # completed its assigned taxi route."
     with TestClient(app) as client:
         response = client.post("/plan", json=_payload(
             command_type="TAKEOFF", client_aircraft_ids=["ac-fresh"], waypoints=[LIFTOFF],
         ))
+    assert response.status_code == 409
+    assert "TAKEOFF" in response.json()["detail"]
+    assert flight_state.current_state("ac-fresh") is None  # rejected — no state written
+
+
+def test_api_plan_accepts_takeoff_for_an_aircraft_with_a_completed_taxi_on_record():
+    flight_state.transition(["ac-taxied"], "TAXI", "prior-taxi-mission")
+    flight_state.settle("ac-taxied", flight_state.TAXIED)
+    with TestClient(app) as client:
+        response = client.post("/plan", json=_payload(
+            command_type="TAKEOFF", client_aircraft_ids=["ac-taxied"], waypoints=[LIFTOFF],
+        ))
     assert response.status_code == 200
-    assert flight_state.current_state("ac-fresh") == flight_state.TAKING_OFF
+    assert flight_state.current_state("ac-taxied") == flight_state.TAKING_OFF
 
 
 def test_api_plan_rejection_does_not_start_a_background_planning_task():
@@ -235,7 +252,12 @@ def test_settle_flight_states_resolves_taking_off_to_grounded_for_an_emergency_l
     assert flight_state.current_state("ac-1") == flight_state.GROUNDED
 
 
-def test_settle_flight_states_resolves_taxiing_to_grounded_on_route_completion(tmp_path):
+def test_settle_flight_states_resolves_taxiing_to_taxied_on_route_completion(tmp_path):
+    # NOT flight_state.GROUNDED — TAXIED is a distinct "completed a Taxi,
+    # ready for Takeoff" phase (see flight_state.py's TAXIED comment):
+    # collapsing it into GROUNDED would make it indistinguishable from
+    # "never taxied at all", defeating the "Takeoff requires completed Taxi"
+    # requirement this phase exists to support.
     swarm = _make_short_swarm(tmp_path, "settle-taxi")
     swarm.start_flight()
     state.active_missions["settle-taxi-mission"] = swarm
@@ -250,7 +272,7 @@ def test_settle_flight_states_resolves_taxiing_to_grounded_on_route_completion(t
 
     simulation._settle_flight_states()
 
-    assert flight_state.current_state("ac-1") == flight_state.GROUNDED
+    assert flight_state.current_state("ac-1") == flight_state.TAXIED
 
 
 def test_settle_flight_states_resolves_diving_to_airborne_once_the_dive_completes(tmp_path):
