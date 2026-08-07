@@ -27,6 +27,7 @@ import {
   applyColumbusTranslateController, logColumbusDiagnostics,
 } from "../engine/cesiumViewerOptions.js";
 import { initialColumbusView } from "../engine/cesiumCamera.js";
+import { detectGpuCapabilities } from "../engine/gpuCapabilities.js";
 
 export const GLOBE_TILE_CACHE_SIZE = FRONTEND_MEMORY_LIMITS.globeTileCache;
 
@@ -52,6 +53,12 @@ export function useCesiumViewer(
   // browser console.
   const [mapSource, setMapSource] = useState({ imagery: null, terrain: null });
   const [imageryPrewarm, setImageryPrewarm] = useState(null);
+  // Detected once, lazily, on first render — see engine/gpuCapabilities.js.
+  // Cesium's own rendering is ALREADY GPU-accelerated whenever a GPU is
+  // available (there's no separate CPU-rendering mode to opt into); this is
+  // how the operator finds out if the browser silently fell back to a
+  // software rasterizer instead (surfaced in the bottom bar, MapWindow.jsx).
+  const [gpuCapabilities] = useState(() => detectGpuCapabilities());
 
   const regionFilterRef = useRef({ filterConfig: terrainRegionFilter, customAreasById, zoomCeiling });
   useEffect(() => {
@@ -278,5 +285,5 @@ export function useCesiumViewer(
 
   useCameraTiltControl(viewer);
 
-  return { viewer, mapSource };
+  return { viewer, mapSource, gpuCapabilities };
 }

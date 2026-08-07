@@ -24,6 +24,39 @@ describe("TakeoffBehaviorModal", () => {
     expect(onConfirm).toHaveBeenCalledWith("LOITER", null, ["GROUND"], false, null, null, null);
   });
 
+  // Regression coverage for item 7: options must come from the `options`
+  // prop (backend-fetched, see useBackendTelemetryEngine.js's
+  // fetchTakeoffBehaviors) rather than a permanently hardcoded list — the
+  // component only falls back to its own built-in defaults when the prop
+  // is missing/empty.
+  describe("backend-driven options prop", () => {
+    const CUSTOM_OPTIONS = [
+      { value: "LOITER", label: "Custom Loiter Label", hint: "Custom hint.", requiresCruiseAltitude: false },
+      { value: "HOVER_FOREVER", label: "Hover Forever", hint: "A brand new backend-only option.", requiresCruiseAltitude: true },
+    ];
+
+    it("renders exactly the options it's given, not the built-in fallback list", () => {
+      render(<TakeoffBehaviorModal points={POINTS} selectedAircraft={[]} options={CUSTOM_OPTIONS} onConfirm={() => {}} onClose={() => {}} />);
+      expect(screen.getByText("Custom Loiter Label")).toBeTruthy();
+      expect(screen.getByText("Hover Forever")).toBeTruthy();
+      expect(screen.queryByText("Continue straight & level")).toBeNull();
+    });
+
+    it("derives needsCruiseAltitude from the option's own requiresCruiseAltitude flag, not a hardcoded value check", () => {
+      render(<TakeoffBehaviorModal points={POINTS} selectedAircraft={[]} options={CUSTOM_OPTIONS} onConfirm={() => {}} onClose={() => {}} />);
+      expect(screen.queryByText("Cruise Altitude (m MSL)")).toBeNull();
+
+      fireEvent.click(screen.getByLabelText(/Hover Forever/));
+      expect(screen.queryByText("Cruise Altitude (m MSL)")).not.toBeNull();
+    });
+
+    it("falls back to the built-in default list when options is empty/omitted", () => {
+      render(<TakeoffBehaviorModal points={POINTS} selectedAircraft={[]} options={[]} onConfirm={() => {}} onClose={() => {}} />);
+      expect(screen.getByText("Loiter at cruise altitude")).toBeTruthy();
+      expect(screen.getByText("Climb further, then loiter")).toBeTruthy();
+    });
+  });
+
   it("does not show a cruise-altitude input until Climb-then-loiter is selected", () => {
     render(<TakeoffBehaviorModal points={POINTS} selectedAircraft={[]} onConfirm={() => {}} onClose={() => {}} />);
     expect(screen.queryByText("Cruise Altitude (m MSL)")).toBeNull();

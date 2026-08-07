@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from config import get_backend_config
+from console_logging import log_event
 
 WATCH_INTERVAL_SECONDS = get_backend_config().operational.watch_poll_interval_seconds
 
@@ -26,6 +27,19 @@ def publish_external_changes(store, hub, known_revisions: dict[str, int]) -> dic
             for event in events:
                 hub.broadcast(workspace_id, event)
         else:
+            # Another backend process committed revisions this one can't
+            # replay as a contiguous event stream (a gap, an out-of-band
+            # snapshot-requiring mutation, or this is the first poll ever) —
+            # WARNING, not because it's necessarily wrong (a resync is a
+            # correct, handled recovery path), but because it's the one
+            # signal that two backend processes are sharing the SAME
+            # operational_state.db, which is worth knowing about.
+            log_event(
+                "WARNING", "operational", "watch.external_revision_gap",
+                "Detected non-contiguous external revisions — forcing subscribers to resync.",
+                workspace_id=workspace_id, known_revision=known_revision, current_revision=current_revision,
+                events_found=len(events),
+            )
             hub.require_resync(workspace_id, "external_revision_gap")
     return current_revisions
 

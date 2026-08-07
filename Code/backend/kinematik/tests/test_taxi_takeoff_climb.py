@@ -238,6 +238,24 @@ def test_climb_rejects_zero_horizontal_distance():
         validate_mission_payload(payload)
 
 
+# ── climb_speed_mps (relative-to-route-geometry climb speed) ───────────────
+# See models.py#MissionPayload.climb_speed_mps and physics.py#SwarmEngine's
+# use of it — same command-scoped-override pattern as Taxi's
+# ground_speed_cap_mps, just for CLIMB instead.
+
+def test_climb_speed_mps_rejected_outside_a_climb_command():
+    payload = MissionPayload(**_payload(command_type="FOLLOW_ROUTE", climb_speed_mps=10.0))
+    with pytest.raises(ValueError, match="climb_speed_mps"):
+        validate_mission_payload(payload)
+
+
+def test_climb_speed_mps_accepted_with_a_feasible_climb():
+    payload = MissionPayload(**_payload(
+        command_type="CLIMB", goal={**GOAL, "alt": START["alt"] + 100.0}, climb_speed_mps=10.0,
+    ))
+    validate_mission_payload(payload)  # does not raise
+
+
 # ── /plan end-to-end (real DEM/routing data, real physics) ─────────────────
 
 @pytest.fixture(autouse=True)
@@ -278,6 +296,38 @@ def test_taxi_mission_reaches_ready_with_a_capped_ground_speed():
         for uav in swarm.uavs:
             assert uav.V_max <= TAXI_MAX_SPEED_MPS
             assert uav.roll_max == pytest.approx(math.radians(TAXI_ROLL_MAX_DEG))
+
+
+def test_climb_mission_applies_a_custom_climb_speed_below_cruise():
+    with TestClient(app) as client:
+        response = client.post("/plan", json=_payload(
+            command_type="CLIMB", goal={**GOAL, "alt": START["alt"] + 100.0}, N=1, climb_speed_mps=10.0,
+        ))
+        assert response.status_code == 200
+        mission_id = response.json()["mission_id"]
+
+        status = _wait_for_status(client, mission_id)
+        assert status == "READY", f"Climb mission did not become READY: {status}"
+
+        swarm = state.active_missions[mission_id]
+        assert swarm.center_uav.V_max <= 10.0
+        for uav in swarm.uavs:
+            assert uav.V_max <= 10.0
+
+
+def test_climb_mission_without_a_climb_speed_keeps_default_cruise_v_max():
+    with TestClient(app) as client:
+        response = client.post("/plan", json=_payload(
+            command_type="CLIMB", goal={**GOAL, "alt": START["alt"] + 100.0}, N=1,
+        ))
+        assert response.status_code == 200
+        mission_id = response.json()["mission_id"]
+
+        status = _wait_for_status(client, mission_id)
+        assert status == "READY", f"Climb mission did not become READY: {status}"
+
+        swarm = state.active_missions[mission_id]
+        assert swarm.center_uav.V_max == pytest.approx(25.0)
 
 
 def test_taxi_mission_stays_near_the_ground_not_at_flight_altitude():

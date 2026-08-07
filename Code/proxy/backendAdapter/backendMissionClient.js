@@ -406,6 +406,25 @@ export async function fetchMissionCommands(missionId, apiBaseUrl = DEFAULT_API_B
   return payload.commands ?? [];
 }
 
+// Post-takeoff behavior catalog — kinematik/models.py#POST_TAKEOFF_BEHAVIOR_
+// OPTIONS is the single source of truth for MissionPayload.post_takeoff_
+// behavior's values/labels/hints; TakeoffBehaviorModal.jsx used to hardcode
+// its own copy of this list. camelCases requires_cruise_altitude to match
+// this codebase's usual frontend field-naming convention (see
+// missionConstraints.js's snake_case->camelCase normalization at the same
+// kind of API boundary).
+export async function fetchTakeoffBehaviors(apiBaseUrl = DEFAULT_API_BASE_URL, { signal } = {}) {
+  const res = await fetch(`${apiBaseUrl}/takeoff/behaviors`, { signal });
+  if (!res.ok) throw new Error(`Could not fetch takeoff behaviors (HTTP ${res.status}).`);
+  const payload = await res.json();
+  return (payload.post_takeoff_behaviors ?? []).map(option => ({
+    value: option.value,
+    label: option.label,
+    hint: option.hint,
+    requiresCruiseAltitude: Boolean(option.requires_cruise_altitude),
+  }));
+}
+
 async function timelineRequest(path, options = {}, apiBaseUrl = DEFAULT_API_BASE_URL) {
   const response = await fetch(`${apiBaseUrl}${path}`, {
     ...options,

@@ -6,10 +6,11 @@
 # validate_mission_payload guard for post_takeoff_behavior on a non-TAKEOFF
 # command.
 import math
+import typing
 
 import pytest
 
-from models import MissionPayload
+from models import POST_TAKEOFF_BEHAVIOR_OPTIONS, MissionPayload
 from physics import (
     POST_TAKEOFF_CLIMB_GAMMA_DEG,
     TAKEOFF_LOITER_HOLD_RADIUS_M,
@@ -27,6 +28,33 @@ def _payload(**overrides):
     base = dict(start=START, goal=GOAL, waypoints=[LIFTOFF], formation="LINE", N=1, command_type="TAKEOFF")
     base.update(overrides)
     return MissionPayload(**base)
+
+
+def test_takeoff_behaviors_endpoint_serves_the_same_catalog():
+    # See routes.py#api_takeoff_behaviors — the frontend's ONLY source for
+    # TakeoffBehaviorModal.jsx's option list/labels/hints (no longer
+    # hardcoded client-side).
+    from fastapi.testclient import TestClient
+    from main import app
+
+    with TestClient(app) as client:
+        response = client.get("/takeoff/behaviors")
+    assert response.status_code == 200
+    body = response.json()
+    assert body == {"post_takeoff_behaviors": list(POST_TAKEOFF_BEHAVIOR_OPTIONS)}
+
+
+def test_post_takeoff_behavior_options_stay_in_sync_with_the_payload_literal():
+    # models.py's own header comment on POST_TAKEOFF_BEHAVIOR_OPTIONS admits
+    # these two can't be mechanically derived from one another (pydantic's
+    # Literal can't be built from a tuple at class-definition time) — this
+    # is the guard that catches the two drifting apart by hand-editing only
+    # one of them, since GET /takeoff/behaviors (routes.py) now serves the
+    # options catalog as the frontend's ONLY source for these values.
+    literal_type = typing.get_type_hints(MissionPayload)["post_takeoff_behavior"]
+    literal_values = set(typing.get_args(typing.get_args(literal_type)[0]))
+    catalog_values = {option["value"] for option in POST_TAKEOFF_BEHAVIOR_OPTIONS}
+    assert catalog_values == literal_values
 
 
 def _make_swarm(tmp_path, *, altitude=1000.0, length_m=100, behavior=None, cruise_altitude_m=None):

@@ -23,9 +23,20 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
+import { getSwarmColor } from "../engine/swarmColors.js";
 
-const PLANNED_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
-const FOLLOWED_COLOR = Cesium.Color.fromCssColorString("#ffb020");
+// Both the planned and predicted-followed lines used to render in one fixed
+// color (cyan/orange) for EVERY mission regardless of which aircraft/swarm
+// it belonged to — with several swarms mid-flight simultaneously, every
+// route on the map looked identical and there was no way to tell whose path
+// was whose at a glance. Colored per-swarm instead (same
+// engine/swarmColors.js#getSwarmColor every other swarm-aware layer uses,
+// so a route matches its own aircraft/centroid color); the dash pattern
+// alone keeps distinguishing planned vs. predicted-followed for the SAME
+// mission. Rebuilt only when a route's signature actually changes (see
+// plannedSignature/followedSignature below), not every tick, so re-parsing
+// the CSS color string here is cheap enough without its own object cache.
+const swarmRouteColor = (swarmId) => Cesium.Color.fromCssColorString(getSwarmColor(swarmId));
 // Depth testing is disabled UNCONDITIONALLY for every mission route line —
 // same disableDepthTestDistance escape hatch already used for the entrance-
 // point marker below. Taxi/Takeoff routes are planned only
@@ -150,7 +161,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
             group.planned.push(viewer.entities.add({
               id: `missionroute-${route.key}-planned`,
               polyline: {
-                positions, width: 2, material: PLANNED_COLOR.withAlpha(0.85),
+                positions, width: 3, material: swarmRouteColor(route.swarmId).withAlpha(0.85),
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
             }));
@@ -169,7 +180,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
               id: `missionroute-${route.key}-followed`,
               polyline: {
                 positions, width: 2,
-                material: new Cesium.PolylineDashMaterialProperty({ color: FOLLOWED_COLOR.withAlpha(0.85), dashLength: 12 }),
+                material: new Cesium.PolylineDashMaterialProperty({ color: swarmRouteColor(route.swarmId).withAlpha(0.7), dashLength: 12 }),
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
             }));

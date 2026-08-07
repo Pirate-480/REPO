@@ -278,6 +278,14 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
                 payload.formation_transition_altitude_m if payload.command_type == "TAKEOFF" else None
             ),
             taxi_locked_to_line_formation=payload.command_type == "TAXI",
+            # Climb (bkz. physics.py#SwarmEngine.__init__'in climb_speed_mps
+            # yorumu, ground_speed_cap_mps ile AYNI desen) — SADECE
+            # command_type=="CLIMB" icin doldurulur; diger her komut icin
+            # None (davranis degismez, normal seyir V_max'i kullanilir).
+            climb_speed_mps=payload.climb_speed_mps if payload.command_type == "CLIMB" else None,
+            # Logging context only — see physics.py#SwarmEngine.__init__'s
+            # mission_id comment.
+            mission_id=mission_id,
         )
         state.mission_statuses[mission_id] = "READY"
         state.mission_completed_at[mission_id] = time.time()

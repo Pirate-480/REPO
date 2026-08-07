@@ -10,9 +10,16 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { computeSwarmCentroid } from "../engine/swarmMath.js";
+import { getSwarmColor } from "../engine/swarmColors.js";
 import { latLngToCartesian, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 
-const CENTROID_COLOR = Cesium.Color.fromCssColorString("#ffd23f");
+// Every selected swarm's centroid used to share one fixed color regardless
+// of swarmId, making two selected swarms' "+" markers indistinguishable on
+// the map — same getSwarmColor(swarmId) every other swarm-aware layer
+// (AircraftLayer/FleetTrailLayer/etc.) already uses, so a swarm's centroid
+// marker matches its own aircraft's color. Small set (only selected swarms,
+// not every aircraft) so no per-frame Color-object cache is needed here.
+const centroidColor = (swarmId) => Cesium.Color.fromCssColorString(getSwarmColor(swarmId));
 
 export default function SwarmCentroidLayer({ viewer, engine, selection, visible = true }) {
   const entitiesBySwarmRef = useRef(new Map()); // swarmId -> Cesium.Entity
@@ -49,20 +56,21 @@ export default function SwarmCentroidLayer({ viewer, engine, selection, visible 
 
         let entity = entitiesBySwarmRef.current.get(swarmId);
         if (!entity) {
+          const color = centroidColor(swarmId);
           entity = viewer.entities.add({
             id: `swarmcentroid-${swarmId}`,
             position: pos,
             point: {
               pixelSize: 16,
               color: Cesium.Color.TRANSPARENT,
-              outlineColor: CENTROID_COLOR,
+              outlineColor: color,
               outlineWidth: 2,
               disableDepthTestDistance: Number.POSITIVE_INFINITY,
             },
             label: {
               text: `+ SWARM-${swarmId} Center of Mass`,
               font: "600 11px sans-serif",
-              fillColor: CENTROID_COLOR,
+              fillColor: color,
               pixelOffset: new Cesium.Cartesian2(0, -16),
               disableDepthTestDistance: Number.POSITIVE_INFINITY,
             },

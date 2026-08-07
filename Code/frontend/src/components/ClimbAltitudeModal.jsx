@@ -22,6 +22,34 @@ const CLIMB_MAX_GAMMA_DEG = 15;
 const M_PER_DEG_LAT = 111_320;
 const DEFAULT_CLIMB_AMOUNT_M = 300;
 
+// Mirrors kinematik/physics.py's SwarmEngine default V_max/SIM_CRUISE_SPEED_MPS
+// — the aircraft's normal (unconstrained) cruise airspeed, sent to the
+// backend as climb_speed_mps only when this formula computes something
+// LOWER (see physics.py's climb_speed_mps handling — it's a ceiling-capped
+// override, never lets a mission fly FASTER than normal cruise).
+const SIM_CRUISE_SPEED_MPS = 25;
+// Never drops the whole-flight climb speed below this fraction of cruise —
+// a real fixed-wing UAV needs enough airspeed for controllable flight
+// regardless of how short/steep/twisty the drawn climb path is.
+const MIN_CLIMB_SPEED_FRACTION = 0.35;
+// Distance factor: a long, gentle climb leg has room to fly at full cruise;
+// a very short one (tight quarters, little time to stabilize) is flown more
+// conservatively. Linear ramp between the two, clamped outside this range.
+const CLIMB_DISTANCE_FULL_SPEED_M = 1500;
+const CLIMB_DISTANCE_MIN_SPEED_M = 150;
+const CLIMB_DISTANCE_FLOOR_FRACTION = 0.6;
+// Angle factor: linear from full cruise at a shallow/zero climb angle down
+// to half cruise right at the feasibility ceiling (CLIMB_MAX_GAMMA_DEG) — a
+// steep climb trades forward speed for climb rate, same way a real aircraft
+// would need to.
+const CLIMB_ANGLE_FLOOR_FRACTION = 0.5;
+// Waypoint factor: every additional operator-drawn point beyond a plain
+// start->goal leg is another turn to fly through cleanly — each one trims a
+// little more speed, floored so a heavily way-pointed climb still has a
+// controllable, non-negligible airspeed.
+const CLIMB_WAYPOINT_PENALTY_PER_POINT = 0.08;
+const CLIMB_WAYPOINT_FLOOR_FRACTION = 0.7;
+
 function horizontalDistanceM(points) {
   let total = 0;
   for (let i = 1; i < points.length; i++) {
@@ -33,6 +61,27 @@ function horizontalDistanceM(points) {
     total += Math.hypot(dLat, dLon);
   }
   return total;
+}
+
+// Derives a climb-specific airspeed from the drawn route's own geometry —
+// distance, waypoint count, and required climb angle — instead of every
+// Climb command flying at the same fixed cruise speed regardless of how
+// short/steep/twisty its path is. Each factor is independently bounded
+// ([floor, 1]), so the combination can only ever REDUCE speed below cruise,
+// never exceed it. Returns null when there isn't enough information yet
+// (mirrors requiredGammaDeg's own null-when-incomplete contract).
+function computeClimbSpeedMps({ horizontalM, waypointCount, requiredGammaDeg }) {
+  if (!Number.isFinite(horizontalM) || horizontalM <= 0 || !Number.isFinite(requiredGammaDeg)) return null;
+  const distanceFraction = horizontalM >= CLIMB_DISTANCE_FULL_SPEED_M
+    ? 1
+    : CLIMB_DISTANCE_FLOOR_FRACTION + (1 - CLIMB_DISTANCE_FLOOR_FRACTION)
+      * Math.max(0, Math.min(1, (horizontalM - CLIMB_DISTANCE_MIN_SPEED_M) / (CLIMB_DISTANCE_FULL_SPEED_M - CLIMB_DISTANCE_MIN_SPEED_M)));
+  const angleFraction = 1 - (1 - CLIMB_ANGLE_FLOOR_FRACTION)
+    * Math.max(0, Math.min(1, Math.abs(requiredGammaDeg) / CLIMB_MAX_GAMMA_DEG));
+  const intermediateWaypoints = Math.max(0, (waypointCount ?? 2) - 2);
+  const waypointFraction = Math.max(CLIMB_WAYPOINT_FLOOR_FRACTION, 1 - intermediateWaypoints * CLIMB_WAYPOINT_PENALTY_PER_POINT);
+  const fraction = Math.max(MIN_CLIMB_SPEED_FRACTION, distanceFraction * angleFraction * waypointFraction);
+  return SIM_CRUISE_SPEED_MPS * fraction;
 }
 
 export default function ClimbAltitudeModal({ points, selectedAircraft, currentAltitudeM, onConfirm, onClose }) {
@@ -57,10 +106,13 @@ export default function ClimbAltitudeModal({ points, selectedAircraft, currentAl
     : null;
   const infeasible = requiredGammaDeg != null && Math.abs(requiredGammaDeg) > CLIMB_MAX_GAMMA_DEG;
   const canConfirm = validNumbers && !infeasible;
+  const climbSpeedMps = !infeasible
+    ? computeClimbSpeedMps({ horizontalM, waypointCount: points.length, requiredGammaDeg })
+    : null;
 
   const handleConfirm = () => {
     if (!canConfirm) return;
-    onConfirm(start, target);
+    onConfirm(start, target, climbSpeedMps);
   };
 
   return (
@@ -107,6 +159,18 @@ export default function ClimbAltitudeModal({ points, selectedAircraft, currentAl
             <div className={infeasible ? "timeline-context-menu__error" : "swarm-create__member-battery"} style={{ marginTop: 10 }}>
               Target altitude: {Math.round(target).toLocaleString()} m MSL · Required climb angle: {requiredGammaDeg.toFixed(1)}°
               {infeasible ? ` — exceeds the ${CLIMB_MAX_GAMMA_DEG}° feasibility limit` : ""}
+            </div>
+          )}
+
+          {climbSpeedMps != null && (
+            <div className="report-row" style={{ marginTop: 6 }}>
+              <span className="report-row__label">Climb Speed</span>
+              <span className="report-row__val">
+                {climbSpeedMps.toFixed(1)} m/s
+                {climbSpeedMps < SIM_CRUISE_SPEED_MPS
+                  ? ` (${Math.round((climbSpeedMps / SIM_CRUISE_SPEED_MPS) * 100)}% of cruise — reduced for this path's distance/angle/waypoints)`
+                  : " (full cruise)"}
+              </span>
             </div>
           )}
         </div>

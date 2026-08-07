@@ -38,20 +38,39 @@ export function initialColumbusView(viewer, { latitude, longitude, rangeMeters, 
 // resetting it. This matters most for Follow, which re-invokes this every
 // engine tick (~30Hz) — a hardcoded range would compound and snap zoom back
 // to a fixed level within a fraction of a second.
+//
+// options.targetHeightMeters: the point's actual ABSOLUTE height (ellipsoid
+// meters), when known — e.g. an airborne aircraft's real altitude (see
+// engine/cesiumInteraction.js#aircraftDisplayHeight, used by MapWindow.jsx's
+// Follow/Center-on-aircraft). Every other call site (zones, GCS positions,
+// routes, targets) has no meaningful altitude and omits this, so this
+// defaults to the terrain surface height exactly as before. Without it, an
+// airborne target was always framed at GROUND level directly beneath it —
+// as the aircraft climbed, the on-screen gap between the camera's ground
+// crosshair and the aircraft's own (real-altitude) billboard grew larger
+// and larger, which read as "the follow camera is late/behind the plane",
+// worse the faster/higher it climbed (e.g. right after takeoff).
 export function focusCameraOnPoint(viewer, coords, options = {}) {
   if (!viewer) return;
   const groundHeight = groundRenderHeightMeters(viewer, coords) ?? 0;
+  const targetHeight = Number.isFinite(options.targetHeightMeters) ? options.targetHeightMeters : groundHeight;
   const pitch = options.pitch ?? DEFAULT_FOCUS_PITCH;
   let range = options.range;
   if (!Number.isFinite(range)) {
     const currentHeight = viewer.camera.positionCartographic?.height;
     range = Number.isFinite(currentHeight)
-      ? (currentHeight - groundHeight) / Math.sin(Math.abs(pitch))
+      ? (currentHeight - targetHeight) / Math.sin(Math.abs(pitch))
       : CAMERA_CONFIG.defaultCenterRangeMeters;
+    // Only applied to the auto-derived range, never to an explicit
+    // options.range — a caller that names an exact distance means exactly
+    // that. Used by Follow (see MapWindow.jsx) to widen the shot as the
+    // followed aircraft's own speed increases, clamped within the same
+    // zoom envelope as every other range here.
+    if (Number.isFinite(options.rangeMultiplier)) range *= options.rangeMultiplier;
     range = Math.min(CAMERA_CONFIG.maxCenterRangeMeters, Math.max(CAMERA_CONFIG.minCenterRangeMeters, range));
   }
   viewer.camera.lookAt(
-    latLngToCartesian(coords, groundHeight),
+    latLngToCartesian(coords, targetHeight),
     new Cesium.HeadingPitchRange(options.heading ?? 0, pitch, range),
   );
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);

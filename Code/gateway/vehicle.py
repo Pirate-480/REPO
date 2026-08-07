@@ -42,7 +42,8 @@ class VehicleConnection:
         self._initial_backoff_s = initial_backoff_s
         self._max_backoff_s = max_backoff_s
         self._scanner: StreamFrameScanner | None = (
-            None if transport.is_datagram else StreamFrameScanner(max_buffer_bytes=frame_max_buffer_bytes)
+            None if transport.is_datagram
+            else StreamFrameScanner(max_buffer_bytes=frame_max_buffer_bytes, label=spec.label)
         )
         self._outbound: asyncio.Queue[bytes] = asyncio.Queue(maxsize=outbound_queue_max_size)
         self._tasks: list[asyncio.Task] = []

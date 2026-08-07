@@ -17,6 +17,8 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from gateway_logging import log_event, log_trace_event
+
 MAVLINK_V1_STX = 0xFE
 MAVLINK_V2_STX = 0xFD
 MAVLINK_V1_HEADER_SIZE = 6   # STX, len, seq, sysid, compid, msgid
@@ -185,9 +187,14 @@ class StreamFrameScanner:
     scanner.
     """
 
-    def __init__(self, max_buffer_bytes: int = DEFAULT_MAX_BUFFER_BYTES) -> None:
+    def __init__(self, max_buffer_bytes: int = DEFAULT_MAX_BUFFER_BYTES, label: str = "unknown") -> None:
         self._buffer = bytearray()
         self._max_buffer_bytes = max_buffer_bytes
+        # Identifies which vehicle's stream this is in the two log_event/
+        # log_trace_event calls below — see vehicle.py's construction
+        # (StreamFrameScanner(..., label=spec.label)). Purely a logging tag;
+        # never affects parsing.
+        self._label = label
 
     def feed(self, chunk: bytes) -> tuple[bytes, list[int]]:
         """Returns (validated_frame_bytes_concatenated, sysids_seen_in_order)
@@ -198,6 +205,14 @@ class StreamFrameScanner:
         sysids: list[int] = []
         offset = 0
         buf = self._buffer
+        # Bytes skipped via the offset+=1 resync path below (unrecognized
+        # STX or a CRC mismatch) — previously untracked, so a noisy/
+        # misconfigured link (wrong baud rate, EM interference, a non-
+        # MAVLink source) was completely invisible in the logs. Reported as
+        # ONE trace-tier summary per feed() call rather than per byte —
+        # this loop can resync many times in a single call on a truly
+        # garbage stream, which would otherwise flood even the TRACE tier.
+        resynced_bytes = 0
 
         while offset < len(buf):
             header = parse_header(bytes(buf), offset)
@@ -205,6 +220,7 @@ class StreamFrameScanner:
                 start_byte = buf[offset]
                 if start_byte not in (MAVLINK_V1_STX, MAVLINK_V2_STX):
                     offset += 1
+                    resynced_bytes += 1
                     continue
                 # A recognized STX but not enough bytes yet for a full
                 # header — stop here and wait for more data.
@@ -212,6 +228,7 @@ class StreamFrameScanner:
 
             if header.version == 2 and (self._peek_incompat_flags(buf, offset) & ~SUPPORTED_INCOMPAT_FLAGS) != 0:
                 offset += 1
+                resynced_bytes += 1
                 continue
 
             signature_len = SIGNATURE_SIZE if header.signed else 0
@@ -230,11 +247,19 @@ class StreamFrameScanner:
             computed_crc = None if magic is None else _x25crc(frame_without_crc, magic)
             if computed_crc is None or received_crc != computed_crc:
                 offset += 1
+                resynced_bytes += 1
                 continue
 
             out.extend(buf[offset:offset + frame_size])
             sysids.append(header.sysid)
             offset += frame_size
+
+        if resynced_bytes > 0:
+            log_trace_event(
+                "frame_scan", "stream.resynced",
+                "Skipped one or more bytes to resync onto a valid frame boundary.",
+                vehicle=self._label, resynced_bytes=resynced_bytes, frames_recovered=len(sysids),
+            )
 
         # Retain only the unresolved tail for the next feed() call.
         del self._buffer[:offset]
@@ -242,7 +267,14 @@ class StreamFrameScanner:
             # Never found a valid frame across a very long run of bytes
             # (garbage source, wrong baud rate) — drop the buffer rather
             # than grow it forever. A real source will resync on its next
-            # valid frame regardless.
+            # valid frame regardless. Previously silent — this is exactly
+            # the kind of "the link is misconfigured/noisy" condition an
+            # operator needs surfaced, not just an internal buffer reset.
+            log_event(
+                "WARNING", "frame_scan", "buffer.dropped",
+                "Stream buffer exceeded its max size without finding a valid frame; the buffer was cleared.",
+                vehicle=self._label, dropped_bytes=len(self._buffer), max_buffer_bytes=self._max_buffer_bytes,
+            )
             self._buffer.clear()
         return bytes(out), sysids
 

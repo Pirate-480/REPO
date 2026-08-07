@@ -32,7 +32,14 @@ from mission_tasks import (
     submit_route_prefetch,
     submit_zone_prefetch,
 )
-from models import DivePayload, JoinSwarmPayload, LeaveSwarmPayload, MissionPayload, ReformPayload
+from models import (
+    POST_TAKEOFF_BEHAVIOR_OPTIONS,
+    DivePayload,
+    JoinSwarmPayload,
+    LeaveSwarmPayload,
+    MissionPayload,
+    ReformPayload,
+)
 from physics import propulsion_power_w
 import uav_adapter
 from validation import validate_mission_payload
@@ -361,6 +368,16 @@ async def api_health():
     }
 
 
+@router.get("/takeoff/behaviors")
+async def api_takeoff_behaviors():
+    """Post-takeoff behavior catalog — see models.py#POST_TAKEOFF_BEHAVIOR_OPTIONS's
+    header comment. The frontend's TakeoffBehaviorModal.jsx fetches this
+    instead of hardcoding its own copy of MissionPayload.post_takeoff_behavior's
+    values/labels, so a backend that adds/renames/removes an option is
+    reflected in the UI without a matching frontend deploy."""
+    return {"post_takeoff_behaviors": list(POST_TAKEOFF_BEHAVIOR_OPTIONS)}
+
+
 # Frontend/browser log shipping (bkz. Code/frontend/src/engine/sessionLogger.js)
 # — a browser tab cannot write files directly, so it batches its own
 # console-style events client-side and periodically POSTs them here, which
@@ -427,6 +444,15 @@ async def api_sim_time_set(payload: dict):
         state.sim_clock["scale"] = min(max(scale, state.SIM_TIME_SCALE_MIN), state.SIM_TIME_SCALE_MAX)
     if paused is not None:
         state.sim_clock["paused"] = bool(paused)
+    if scale is not None or paused is not None:
+        # Affects EVERY active mission at once (see this endpoint's own
+        # docstring) — worth its own log line since a paused/sped-up
+        # simulation showing "stale" telemetry can otherwise look like a
+        # real bug rather than an intentional debug control.
+        log_event(
+            "WARNING", "simulation", "sim_time.changed", "Simulation clock was changed — affects every active mission.",
+            scale=state.sim_clock["scale"], paused=state.sim_clock["paused"],
+        )
     return dict(state.sim_clock)
 
 
@@ -440,14 +466,24 @@ async def api_debug_inject(mission_id: str, payload: dict):
     swarm = state.active_missions.get(mission_id)
     if swarm is None:
         raise HTTPException(status_code=404, detail="Mission bulunamadi veya henuz hazir degil.")
+    aircraft_id = int(payload.get("aircraft_id", 0))
+    failure = str(payload.get("failure", ""))
     try:
-        swarm.inject_fault(
-            int(payload.get("aircraft_id", 0)),
-            str(payload.get("failure", "")),
-            payload.get("value"),
-        )
+        swarm.inject_fault(aircraft_id, failure, payload.get("value"))
     except (TypeError, ValueError) as e:
+        log_event(
+            "WARNING", "simulation", "fault_injection.rejected", str(e),
+            mission_id=mission_id, aircraft_id=aircraft_id, failure=failure,
+        )
         raise HTTPException(status_code=400, detail=str(e))
+    # Deliberately WARNING, not INFO — this corrupts real simulation state
+    # (motor failure/GPS loss/battery drop) for a demo/test; the log trail
+    # matters most when someone forgets it was injected and something looks
+    # wrong later.
+    log_event(
+        "WARNING", "simulation", "fault_injection.applied", "A fault was injected into a live mission.",
+        mission_id=mission_id, aircraft_id=aircraft_id, failure=failure, value=payload.get("value"),
+    )
     return {
         "mission_id": mission_id,
         "aircraft_id": int(payload.get("aircraft_id", 0)),
@@ -476,6 +512,10 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
             mission_id, payload.aircraft_ids, "REFORM",
             {"formation": payload.formation}, status="FAILED",
         )
+        log_event(
+            "WARNING", "mission", "reform.rejected_by_flight_state", str(e),
+            mission_id=mission_id, client_aircraft_ids=client_ids, formation=payload.formation,
+        )
         raise HTTPException(status_code=409, detail=str(e))
     try:
         swarm.reform_remaining(payload.aircraft_ids, payload.formation)
@@ -487,11 +527,19 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
             mission_id, payload.aircraft_ids, "REFORM",
             {"formation": payload.formation}, status="FAILED",
         )
+        log_event(
+            "WARNING", "mission", "reform.rejected", str(e),
+            mission_id=mission_id, client_aircraft_ids=payload.aircraft_ids, formation=payload.formation,
+        )
         raise HTTPException(status_code=400, detail=str(e))
     flight_state.transition(client_ids, "REFORM", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "REFORM",
         {"formation": payload.formation}, status="COMPLETED",
+    )
+    log_event(
+        "INFO", "mission", "reform.completed", "Reform command completed.",
+        mission_id=mission_id, client_aircraft_ids=payload.aircraft_ids, formation=payload.formation,
     )
     return {
         "mission_id": mission_id,
@@ -520,6 +568,11 @@ async def api_immediate_dive(mission_id: str, payload: DivePayload):
             {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m": payload.terminal_altitude_m},
             status="FAILED",
         )
+        log_event(
+            "WARNING", "mission", "immediate_dive.rejected_by_flight_state", str(e),
+            mission_id=mission_id, client_aircraft_ids=client_ids,
+            dive_angle_deg=payload.dive_angle_deg, terminal_altitude_m=payload.terminal_altitude_m,
+        )
         raise HTTPException(status_code=409, detail=str(e))
     try:
         result = swarm.begin_immediate_dive(
@@ -531,12 +584,21 @@ async def api_immediate_dive(mission_id: str, payload: DivePayload):
             {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m": payload.terminal_altitude_m},
             status="FAILED",
         )
+        log_event(
+            "WARNING", "mission", "immediate_dive.rejected", str(e),
+            mission_id=mission_id, client_aircraft_ids=payload.aircraft_ids,
+            dive_angle_deg=payload.dive_angle_deg, terminal_altitude_m=payload.terminal_altitude_m,
+        )
         raise HTTPException(status_code=400, detail=str(e))
     flight_state.transition(client_ids, "IMMEDIATE_DIVE", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "IMMEDIATE_DIVE",
         {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m_by_aircraft": result["terminal_altitude_m"]},
         status="COMPLETED",
+    )
+    log_event(
+        "INFO", "mission", "immediate_dive.completed", "Immediate Dive command completed.",
+        mission_id=mission_id, client_aircraft_ids=payload.aircraft_ids, dive_angle_deg=payload.dive_angle_deg,
     )
     return {
         "mission_id": mission_id,
@@ -567,6 +629,10 @@ async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
         state.record_command(
             mission_id, payload.aircraft_ids, "LEAVE_SWARM", {}, status="FAILED",
         )
+        log_event(
+            "WARNING", "mission", "leave_swarm.rejected_by_flight_state", str(e),
+            mission_id=mission_id, client_aircraft_ids=client_ids,
+        )
         raise HTTPException(status_code=409, detail=str(e))
     try:
         result = swarm.leave_swarm(payload.aircraft_ids)
@@ -574,11 +640,20 @@ async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
         state.record_command(
             mission_id, payload.aircraft_ids, "LEAVE_SWARM", {}, status="FAILED",
         )
+        log_event(
+            "WARNING", "mission", "leave_swarm.rejected", str(e),
+            mission_id=mission_id, client_aircraft_ids=payload.aircraft_ids,
+        )
         raise HTTPException(status_code=400, detail=str(e))
     flight_state.transition(client_ids, "LEAVE_SWARM", mission_id)
     state.record_command(
         mission_id, payload.aircraft_ids, "LEAVE_SWARM",
         {"hold_centers": result["hold_centers"]}, status="COMPLETED",
+    )
+    log_event(
+        "INFO", "mission", "leave_swarm.completed", "Leave Swarm command completed.",
+        mission_id=mission_id, client_aircraft_ids=payload.aircraft_ids,
+        remaining_aircraft_ids=result["remaining_aircraft_ids"],
     )
     return {
         "mission_id": mission_id,
@@ -640,6 +715,11 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
             payload.source_mission_id, payload.aircraft_ids, "JOIN_SWARM",
             {"target_mission_id": mission_id}, status="FAILED",
         )
+        log_event(
+            "WARNING", "mission", "join_swarm.rejected_by_flight_state", str(e),
+            source_mission_id=payload.source_mission_id, target_mission_id=mission_id,
+            client_aircraft_ids=moved_client_ids,
+        )
         raise HTTPException(status_code=409, detail=str(e))
 
     incoming = []
@@ -658,6 +738,11 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
         state.record_command(
             payload.source_mission_id, payload.aircraft_ids, "JOIN_SWARM",
             {"target_mission_id": mission_id}, status="FAILED",
+        )
+        log_event(
+            "WARNING", "mission", "join_swarm.rejected", str(e),
+            source_mission_id=payload.source_mission_id, target_mission_id=mission_id,
+            client_aircraft_ids=moved_client_ids,
         )
         raise HTTPException(status_code=400, detail=str(e))
 
@@ -696,6 +781,11 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
     state.record_command(
         mission_id, new_sysids, "JOIN_SWARM",
         {"source_mission_id": payload.source_mission_id}, status="COMPLETED",
+    )
+    log_event(
+        "INFO", "mission", "join_swarm.completed", "Join Swarm command completed.",
+        source_mission_id=payload.source_mission_id, target_mission_id=mission_id,
+        target_aircraft_ids=new_sysids,
     )
     return {
         "mission_id": mission_id,

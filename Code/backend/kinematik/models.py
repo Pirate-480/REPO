@@ -26,6 +26,42 @@ COMMAND_TYPES = (
     "TAXI", "TAKEOFF", "CLIMB",
 )
 
+# Post-takeoff behavior catalog — the AUTHORITATIVE, single source of truth
+# for what MissionPayload.post_takeoff_behavior below accepts (values must
+# match that field's Literal — pydantic's Literal can't be built FROM this
+# tuple at class-definition time without extra machinery, so the two are
+# kept in sync by hand, same as this file's own COMMAND_TYPES/validation.py
+# split and CLIMB_MAX_GAMMA_DEG's cross-referenced duplication between
+# validation.py and the frontend's ClimbAltitudeModal.jsx).
+#
+# Previously this catalog (value/label/hint/whether a cruise altitude is
+# required) was hardcoded a SECOND time in the frontend
+# (TakeoffBehaviorModal.jsx's own BEHAVIORS array), manually mirroring this
+# Literal with no shared source and no fetch — see routes.py's
+# GET /takeoff/behaviors, which now serves this list directly so the
+# frontend renders whatever the backend actually supports instead of a
+# hand-copied guess that can silently drift.
+POST_TAKEOFF_BEHAVIOR_OPTIONS = (
+    {
+        "value": "LOITER",
+        "label": "Loiter at cruise altitude",
+        "hint": "Circles safely at the altitude reached after climb-out until redirected.",
+        "requires_cruise_altitude": False,
+    },
+    {
+        "value": "CONTINUE",
+        "label": "Continue straight & level",
+        "hint": "Keeps flying forward on the current heading/altitude until redirected.",
+        "requires_cruise_altitude": False,
+    },
+    {
+        "value": "CLIMB_THEN_LOITER",
+        "label": "Climb further, then loiter",
+        "hint": "Climbs out again at a shallow angle, then holds once it reaches the altitude below.",
+        "requires_cruise_altitude": True,
+    },
+)
+
 
 class GeoPoint(BaseModel):
     lat: float
@@ -158,6 +194,18 @@ class MissionPayload(BaseModel):
     # kosulu (davranis degismez). TakeoffBehaviorModal.jsx'te N>1 ucak
     # secildiginde gosterilir.
     formation_transition_altitude_m: Optional[float] = Field(
+        default=None, gt=0, allow_inf_nan=False
+    )
+    # command_type=="CLIMB" ICIN SECMELI — bu mission'a ozel V_max (bkz.
+    # physics.py#SwarmEngine.__init__'in climb_speed_mps parametresi,
+    # ground_speed_cap_mps ile AYNI desen). Verilmezse (varsayilan, geriye-
+    # donuk uyumlu) davranis degismez: airci normal seyir V_max'i (25 m/s)
+    # ile tirmanir. Frontend'in ClimbAltitudeModal.jsx'i bunu rotanin yatay
+    # mesafesi + ara nokta sayisi + gerekli tirmanis acisindan turetir (kisa/
+    # dik/cok donuslu bir tirmanis icin dusuk, uzun/sig/az donuslu bir
+    # tirmanis icin cruise'a yakin) — nihai fizibilite kontrolu (CLIMB_MAX_
+    # GAMMA_DEG) yine SADECE aciya bakar, bu alandan bagimsizdir.
+    climb_speed_mps: Optional[float] = Field(
         default=None, gt=0, allow_inf_nan=False
     )
 

@@ -119,9 +119,69 @@ export function planStartZonePlacement(coordinates, count, options = {}) {
       pattern,
     };
   }
+
+  const pool = candidates.slice(0, count);
+
+  // options.anchors: one entry per SLOT (index-aligned with the caller's
+  // own aircraft array, length === count), each either an aircraft's
+  // assigned GCS position ([lat,lng]) or null/undefined (no GCS assigned —
+  // falls back to the plain pattern-ranked slot below). Without this, an
+  // aircraft's origin inside a Staging Zone was tied ONLY to the zone's own
+  // geometry (nearest-to-zone-CENTER, with no regard for which GCS actually
+  // controls it) — a zone spanning multiple GCS coverage areas could place
+  // an aircraft on the side of the zone farthest from its own GCS. Greedy
+  // nearest-available assignment: each anchored slot claims whichever
+  // still-unclaimed position IN THE SAME safely-separated, in-boundary pool
+  // selected above is closest to its own GCS, so the result stays anchored
+  // to the zone (every candidate already satisfies boundary/separation) AND
+  // to the aircraft's GCS (whichever of those candidates is nearest it).
+  const anchors = Array.isArray(options.anchors) ? options.anchors : null;
+  if (!anchors) {
+    return {
+      ok: true,
+      positions: pool.map(candidate => candidate.coordinate),
+      requiredCount: count,
+      candidateCount: candidates.length,
+      separationMeters,
+      boundaryMarginMeters,
+      pattern,
+    };
+  }
+
+  const claimed = Array.from({ length: pool.length }, () => false);
+  const positions = Array.from({ length: count }, () => null);
+  anchors
+    .map((anchor, index) => ({ anchor, index }))
+    .filter(entry => Array.isArray(entry.anchor)
+      && Number.isFinite(Number(entry.anchor[0])) && Number.isFinite(Number(entry.anchor[1])))
+    .forEach(({ anchor, index }) => {
+      const [ax, ay] = project(anchor, origin);
+      let bestSlot = -1;
+      let bestDistance = Infinity;
+      for (let slot = 0; slot < pool.length; slot += 1) {
+        if (claimed[slot]) continue;
+        const distance = Math.hypot(pool[slot].x - ax, pool[slot].y - ay);
+        if (distance < bestDistance) { bestDistance = distance; bestSlot = slot; }
+      }
+      if (bestSlot >= 0) {
+        claimed[bestSlot] = true;
+        positions[index] = pool[bestSlot].coordinate;
+      }
+    });
+  let cursor = 0;
+  for (let index = 0; index < count; index += 1) {
+    if (positions[index]) continue;
+    while (cursor < pool.length && claimed[cursor]) cursor += 1;
+    if (cursor < pool.length) {
+      claimed[cursor] = true;
+      positions[index] = pool[cursor].coordinate;
+      cursor += 1;
+    }
+  }
+
   return {
     ok: true,
-    positions: candidates.slice(0, count).map(candidate => candidate.coordinate),
+    positions,
     requiredCount: count,
     candidateCount: candidates.length,
     separationMeters,

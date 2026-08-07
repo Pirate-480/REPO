@@ -96,16 +96,22 @@ mission_failure_geometry: dict = {}
 # çağrısı bunu bekler değil, hata verir — startup her zaman routes'tan ÖNCE
 # çalıştığı için normal akışta bu hiç olmaz.
 #
-# Varsayılan 2 (cpu_count degil): her worker _worker_init'te warm_region'ı
-# calistiriyor, ve bu ISINMIS haldeyken tek basina ~1.7GB RAM tutuyor
-# (olculdu — varsayilan bolgenin koridor/DEM onbellegi). 4 worker ~6.8GB
-# demekti, bu makinenin (15.7GB RAM) ucte birinden fazlasi SADECE planlama
-# havuzu icin — frontend'in kendi buyuk onbellekleri + tarayici + IDE ile
-# ustuste rahatsiz edici. 2 worker (~3.4GB) hala TAM SERIALIZASYONA gore
-# gercek bir kazanc (eskiden N eszamanli mission = N x tek-mission-suresi,
-# simdi en az 2 tanesi GERCEKTEN paralel) ama makul bir bellek tavaniyla.
-# Daha fazla RAM'i olan bir dagitim ortami PLANNING_POOL_WORKERS ortam
-# degiskeniyle bunu yukselte bilir.
+# Varsayilan artik sabit "2" DEGIL — config.py#_default_planning_pool_workers
+# hem cpu_count'u hem GERCEK sistem RAM'ini (psutil) hesaba katarak turetiyor.
+# Per-worker maliyet ve OS/diger-uygulamalar rezervi 2026-08-07'de GERCEKTEN
+# OLCULDU (bkz. config.py#PER_WORKER_MEMORY_BUDGET_GB/RESERVED_FOR_OTHER_
+# APPS_GB'nin uzun yorumu) — eski "~1.7GB/worker" rakami ESKI/YANLIS cikti:
+# gercek olculen deger tek-bolgeli isinmis bir worker icin ~0.5GB, iki bolge
+# onbellege alindiginde ~0.7GB. Config artik 1GB/worker butceler (olculen
+# degerin uzerinde guvenli pay) ve toplam RAM'den SABIT bir miktar (varsayilan
+# 8GB) dustukten sonra kalanı kullanir — duz "%50" kurali kucuk makinelerde
+# fazla cimri, buyuk makinelerde fazla muhafazakar kaliyordu. cpu_count ile
+# sinirlanir, 12 tavanla sinirlanir (mission planlamanin gercek fan-out'u —
+# ör. secili bir gruba Taxi/Takeoff dispatch — bunun otesinde nadiren fayda
+# gorur). Sabit "2" — makinenin cekirdek/RAM'i ne olursa olsun N=10 gibi eş
+# zamanlı bir dispatch'in cogunun 2 worker arkasinda kuyruklanip "backend
+# hepsine cevap vermiyor" hissi vermesine yol aciyordu. PLANNING_POOL_WORKERS
+# ortam degiskeniyle turetilen degeri dogrudan ezebilirsiniz.
 PLANNING_POOL_WORKERS = CONFIG.planning_pool.max_workers
 PLANNING_MAX_TASKS_PER_CHILD = CONFIG.planning_pool.max_tasks_per_child
 PLANNING_PREFETCH_MAX_PENDING = CONFIG.planning_pool.prefetch_max_pending

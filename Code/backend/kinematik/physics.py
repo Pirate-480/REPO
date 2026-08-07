@@ -860,7 +860,16 @@ class SwarmEngine:
         takeoff_ends_grounded: bool = False,
         formation_transition_altitude_m: float | None = None,
         taxi_locked_to_line_formation: bool = False,
+        climb_speed_mps: float | None = None,
+        # Logging context only (see _evaluate_alarms's alarm-transition
+        # logging below) — never read by any planning/physics decision.
+        # mission_tasks.py already has mission_id in scope at construction
+        # time; threading it through here means an alarm log line can say
+        # WHICH mission raised/cleared it instead of just an aircraft slot
+        # index with no way to correlate it back to an operator-visible mission.
+        mission_id: str | None = None,
     ):
+        self.mission_id = mission_id
         self.N = N
         self.d = d
         # V/echelon gibi "lideri referans alan" standart formasyonlar, aksi
@@ -945,6 +954,17 @@ class SwarmEngine:
             for uav in self.uavs:
                 uav.V_max = min(uav.V_max, ground_speed_cap_mps)
                 uav.roll_max = roll_max
+        # Climb (bkz. models.py#MissionPayload.climb_speed_mps'in yorumu) —
+        # ground_speed_cap_mps ile AYNI desen: SADECE climb_speed_mps
+        # verildiginde (command_type=="CLIMB" oldugunda, bkz.
+        # mission_tasks.py) filonun V_max'i bu mission'a ozel degere
+        # cekilir — asla normal seyir V_max'inin (25 m/s) UZERINE CIKMAZ
+        # (min() ile), yalnizca kisa/dik bir tirmanis icin ASAGI ayarlamaya
+        # izin verir. Diger her komut icin bu blok atlanir.
+        if climb_speed_mps is not None:
+            self.center_uav.V_max = min(self.center_uav.V_max, climb_speed_mps)
+            for uav in self.uavs:
+                uav.V_max = min(uav.V_max, climb_speed_mps)
         self.geo_transformer = Transformer.from_crs(crs, "EPSG:4326", always_xy=True)
 
         # Rüzgar — SADECE telemetri (bkz. mavlink_codec.py#encode_swarm_
@@ -1522,7 +1542,30 @@ class SwarmEngine:
         inside_mask = self._geofence_mask()
         for i, uav in enumerate(self.uavs):
             inside_geofence = True if inside_mask is None else bool(inside_mask[i])
-            self.alarm_managers[i].evaluate(self._build_telemetry_snapshot(uav, inside_geofence))
+            manager = self.alarm_managers[i]
+            # AlarmManager.evaluate() itself deliberately doesn't know which
+            # aircraft/mission it belongs to (see its own docstring) — this
+            # loop is the layer that DOES, so alarm transitions are logged
+            # here via a before/after diff of active codes, not inside
+            # AlarmManager. Runs at the simulation tick rate (30Hz+) per
+            # aircraft, but only ACTUALLY logs on a genuine transition (an
+            # alarm newly appearing/clearing), which is rare relative to the
+            # call rate — never logs on every steady-state tick.
+            before_codes = {alarm.code for alarm in manager.get_active_alarms()}
+            active_alarms = manager.evaluate(self._build_telemetry_snapshot(uav, inside_geofence))
+            after_codes = {alarm.code for alarm in active_alarms}
+            for alarm in active_alarms:
+                if alarm.code not in before_codes:
+                    log_event(
+                        "WARNING", "alarms", "alarm.raised", alarm.message,
+                        mission_id=self.mission_id, aircraft_id=i + 1,
+                        code=alarm.code.value, severity=alarm.severity.value,
+                    )
+            for code in before_codes - after_codes:
+                log_event(
+                    "INFO", "alarms", "alarm.cleared", "An alarm condition cleared.",
+                    mission_id=self.mission_id, aircraft_id=i + 1, code=code.value,
+                )
 
     def get_active_alarms(self) -> list[dict]:
         """Frontend'e /alarms/{mission_id} ile döndürülecek düz liste —

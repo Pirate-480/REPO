@@ -44,6 +44,11 @@ class GatewayConfig:
     # per read() syscall" and both currently default to the same value (4096)
     # — one tunable, not two, per the inventory's own note.
     read_chunk_size: int = 4096                    # transports/serial_transport.py + transports/tcp_transport.py
+    # gateway_resource_monitor.py — periodic CPU/RAM/thread usage logging,
+    # same pattern/env-naming as Code/backend's RESOURCE_LOG_ENABLED/
+    # RESOURCE_LOG_INTERVAL_SECONDS (see that file's own header comment).
+    resource_log_enabled: bool = True
+    resource_log_interval_s: float = 30.0
 
 
 def parse_vehicle_spec(raw: str) -> VehicleSpec:
@@ -91,4 +96,6 @@ def load_gateway_config(env: Mapping[str, str] = os.environ) -> GatewayConfig:
         frame_max_buffer_bytes=int(env.get("GATEWAY_FRAME_MAX_BUFFER_BYTES", "8192")),
         serial_read_timeout_s=float(env.get("GATEWAY_SERIAL_READ_TIMEOUT_S", "1.0")),
         read_chunk_size=int(env.get("GATEWAY_READ_CHUNK_SIZE", "4096")),
+        resource_log_enabled=env.get("RESOURCE_LOG_ENABLED", "true").strip().lower() not in ("0", "false", "no"),
+        resource_log_interval_s=float(env.get("RESOURCE_LOG_INTERVAL_SECONDS", "30.0")),
     )

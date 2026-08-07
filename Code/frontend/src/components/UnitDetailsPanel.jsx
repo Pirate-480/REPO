@@ -19,7 +19,7 @@ import { useTerrainHeight } from "../hooks/useTerrainHeight.js";
 // targets/markers: drawingStore's type==="target"/"marker" drawings — feed the
 // "Marker/Target Distance" dropdown.
 // weatherRef: the latest wind data reported by the telemetry source.
-// onCenterAircraft([lat,lng]) / onOpenSwapModal(aircraftId): actions from MapWindow.
+// onCenterAircraft(aircraft) / onOpenSwapModal(aircraftId): actions from MapWindow.
 export default function UnitDetailsPanel({
   displayData, missions = [], targets = [], markers = [],
   weatherRef, onCenterAircraft = () => {}, onOpenSwapModal = () => {},
@@ -160,7 +160,7 @@ function AircraftCard({
 
       {activeTab === "flight" && <TelemetrySection title="Primary Flight Data" compact>
         <div className="telemetry-panel__grid">
-          <Metric label="Speed"    value={ac.speed}                  unit=" km/h"/>
+          <Metric label="Speed"    value={formatTelemetryNumber(ac.speed, 1)}  unit=" km/h"/>
           <Metric
             label={datumMode === DATUM_DISPLAY_MODE.WGS84 ? "Altitude WGS84" : "Altitude MSL"}
             value={datumMode === DATUM_DISPLAY_MODE.WGS84
@@ -280,7 +280,7 @@ function AircraftCard({
         {windDeg != null ? (
           <div className="telemetry-panel__grid">
             <Metric label="Direction" value={`${Math.round(windDeg)}°`} unit={windDirLabel ? ` (${windDirLabel})` : ""} small/>
-            <Metric label="Strength" value={wind.speed} unit=" km/h"/>
+            <Metric label="Strength" value={formatTelemetryNumber(wind.speed, 1)} unit=" km/h"/>
           </div>
         ) : (
           <div className="telemetry-empty">No wind data</div>
@@ -328,7 +328,7 @@ function AircraftCard({
 
       <TelemetrySection title="Unit Actions">
         <div className="telemetry-actions">
-          <button className="cmd-btn ghost" onClick={() => onCenterAircraft(ac.currentCoords)}>
+          <button className="cmd-btn ghost" onClick={() => onCenterAircraft(ac)}>
             <Icon name="locate" size={13}/> Center
           </button>
           <button

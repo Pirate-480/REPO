@@ -24,6 +24,8 @@ import DisclosureSection from "./DisclosureSection.jsx";
 import RegionFilterPicker from "./RegionFilterPicker.jsx";
 import Icon from "./icons/Icon.jsx";
 import FleetBulkControls from "./FleetBulkControls.jsx";
+import { computeSwarmCentroid } from "../engine/swarmMath.js";
+import { getSwarmColor } from "../engine/swarmColors.js";
 
 const MEASURE_MODES = [
   { id:"LINEAR", label:"Linear", icon:"measure-linear" },
@@ -198,6 +200,7 @@ export default function SidePanel({
   expanderOpen = false,
   onToggleExpander = () => {},
   centerOfMassRef = null,
+  swarmNames = {},
   hudConfig = DEFAULT_HUD_CONFIG,
   onHudConfigChange = () => {},
   layerVisibility = DEFAULT_LAYER_VISIBILITY,
@@ -1353,7 +1356,7 @@ export default function SidePanel({
               </div>
             </div>
 
-            <CenterOfMassStat acs={acs} centerOfMassRef={centerOfMassRef}/>
+            <CenterOfMassStat acs={acs} centerOfMassRef={centerOfMassRef} swarmNames={swarmNames}/>
 
             <FleetHubSection
               acs={acs}
@@ -2910,9 +2913,19 @@ function FleetHubSubsection({ title, onCreate, createTitle, extraHeaderActions, 
   );
 }
 
-// Prefer a source-reported center of mass. When the MAVLink gateway does not
-// publish one, compute the aggregate from the current live aircraft positions.
-function CenterOfMassStat({ acs, centerOfMassRef }) {
+// Prefer a source-reported center of mass for the whole-fleet figure. When
+// the MAVLink gateway does not publish one, compute the aggregate from the
+// current live aircraft positions.
+//
+// A single fleet-wide average was the ONLY figure shown here before — with
+// two or more swarms operating apart from each other (the normal case, not
+// an edge case), averaging every aircraft's position together produces a
+// point that sits between the swarms and represents neither one, not a
+// meaningful "center of mass" for anybody. Each swarm's own centroid (same
+// engine/swarmMath.js#computeSwarmCentroid SwarmCentroidLayer.jsx already
+// draws on the map) is listed below the fleet figure, colored with that
+// swarm's own getSwarmColor so it visually matches its aircraft/map marker.
+function CenterOfMassStat({ acs, centerOfMassRef, swarmNames = {} }) {
   const live = centerOfMassRef?.current;
   let lat, lon, source;
   // Fleet-configured aircraft awaiting an initial position (fleetStore.js)
@@ -2928,6 +2941,11 @@ function CenterOfMassStat({ acs, centerOfMassRef }) {
     lon = positioned.reduce((s, a) => s + a.currentCoords[1], 0) / positioned.length;
     source = "local";
   }
+
+  const swarmIds = [...new Set(acs.filter(a => a.swarmId != null).map(a => a.swarmId))].sort((a, b) => a - b);
+  const swarmCentroids = swarmIds
+    .map(swarmId => ({ swarmId, centroid: computeSwarmCentroid(acs, swarmId) }))
+    .filter(s => s.centroid);
 
   return (
     <div className="count-selector" style={{ marginTop: 8 }}>
@@ -2945,6 +2963,21 @@ function CenterOfMassStat({ acs, centerOfMassRef }) {
         </div>
       ) : (
         <div style={{ fontSize: 11, color: "var(--c-muted)", marginTop: 4 }}>No fleet</div>
+      )}
+      {swarmCentroids.length > 0 && (
+        <div style={{ marginTop: 6, display: "flex", flexDirection: "column", gap: 3 }}>
+          {swarmCentroids.map(({ swarmId, centroid }) => (
+            <div key={swarmId} style={{ display: "flex", alignItems: "center", gap: 6, fontSize: 11 }}>
+              <span className="color-swatch" style={{ background: getSwarmColor(swarmId) }}/>
+              <span style={{ color: "var(--c-muted)", flexShrink: 0 }}>
+                {swarmNames[swarmId] || `SWARM-${swarmId}`}
+              </span>
+              <span style={{ fontFamily: "var(--font-mono)", color: "var(--c-text)" }}>
+                {centroid[0].toFixed(4)}, {centroid[1].toFixed(4)}
+              </span>
+            </div>
+          ))}
+        </div>
       )}
     </div>
   );

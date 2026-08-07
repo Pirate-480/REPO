@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 
 from config import get_backend_config
+from console_logging import log_event
 
 MAX_CLIENT_QUEUE = get_backend_config().operational.hub_max_client_queue
 
@@ -48,8 +49,20 @@ class OperationalHub:
             queue.get_nowait()
         queue.put_nowait({"kind": "resync_required", "reason": "slow_consumer"})
         self._slow_consumer_resyncs += 1
+        log_event(
+            "WARNING", "operational", "hub.slow_consumer",
+            "A subscriber's event queue filled up before it could be drained — forcing a resync.",
+            queue_capacity=self._max_queue_size, total_slow_consumer_resyncs=self._slow_consumer_resyncs,
+        )
 
     def require_resync(self, workspace_id: str, reason: str) -> None:
+        subscriber_count = len(self._queues.get(workspace_id, ()))
+        if subscriber_count > 0:
+            log_event(
+                "WARNING", "operational", "hub.resync_required",
+                "Forcing every subscriber of a workspace to resync.",
+                workspace_id=workspace_id, reason=reason, subscriber_count=subscriber_count,
+            )
         for queue in list(self._queues.get(workspace_id, ())):
             while not queue.empty():
                 queue.get_nowait()

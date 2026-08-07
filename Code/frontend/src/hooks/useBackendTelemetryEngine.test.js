@@ -1,4 +1,4 @@
-import { act, renderHook } from "@testing-library/react";
+import { act, renderHook, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MavLinkProtocolV2 } from "node-mavlink";
 import { common } from "mavlink-mappings";
@@ -150,6 +150,15 @@ function makeFetchMock({
     return jsonResponse({}, false, 404);
   });
   return { fetchMock, plannedPayloads, divePayloads, leavePayloads, joinPayloads };
+}
+
+// The hook fetches GET /takeoff/behaviors once at mount (see
+// useBackendTelemetryEngine.js's postTakeoffBehaviors effect) — unrelated
+// to any mission dispatch, but it does invoke the SAME `fetchMock`. Tests
+// asserting "no dispatch reached the backend" for a client-side-rejected
+// call must ignore that one mount-time call, not the mock's calls overall.
+function dispatchCallCount(fetchMock) {
+  return fetchMock.mock.calls.filter(([url]) => !String(url).includes("/takeoff/behaviors")).length;
 }
 
 describe("useBackendTelemetryEngine", () => {
@@ -345,7 +354,7 @@ describe("useBackendTelemetryEngine", () => {
     });
 
     expect(response.ok).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dispatchCallCount(fetchMock)).toBe(0);
     expect(result.current.alertLogRef.current.some(a => a.msg.includes("no position configured"))).toBe(true);
   });
 
@@ -540,7 +549,7 @@ describe("useBackendTelemetryEngine", () => {
     });
 
     expect(response.ok).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dispatchCallCount(fetchMock)).toBe(0);
     expect(result.current.alertLogRef.current.at(-1).msg).toContain("no assigned GCS");
   });
 
@@ -1022,7 +1031,7 @@ describe("useBackendTelemetryEngine", () => {
 
     const response = await result.current.sendTaxi([[40.9, 28.8]], new Set([1]), "NONE");
     expect(response.ok).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dispatchCallCount(fetchMock)).toBe(0);
   });
 
   it("sendTakeoff dispatches with command_type TAKEOFF and rejects fewer than two points", async () => {
@@ -1033,7 +1042,7 @@ describe("useBackendTelemetryEngine", () => {
 
     const tooFew = await result.current.sendTakeoff([[40.9, 28.8]], new Set([1]), "NONE");
     expect(tooFew.ok).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dispatchCallCount(fetchMock)).toBe(0);
 
     let response;
     await act(async () => {
@@ -1059,7 +1068,7 @@ describe("useBackendTelemetryEngine", () => {
       null, null, null, ["GROUND"],
     );
     expect(mismatched.ok).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dispatchCallCount(fetchMock)).toBe(0);
 
     let response;
     await act(async () => {
@@ -1088,7 +1097,7 @@ describe("useBackendTelemetryEngine", () => {
       null, null, null, ["GROUND", "GROUND"], true,
     );
     expect(allGround.ok).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dispatchCallCount(fetchMock)).toBe(0);
 
     let response;
     await act(async () => {
@@ -1137,7 +1146,7 @@ describe("useBackendTelemetryEngine", () => {
       [[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE", "CLIMB_THEN_LOITER",
     );
     expect(missingAltitude.ok).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dispatchCallCount(fetchMock)).toBe(0);
 
     let response;
     await act(async () => {
@@ -1453,7 +1462,7 @@ describe("useBackendTelemetryEngine", () => {
 
     const response = await result.current.sendClimb([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE", null);
     expect(response.ok).toBe(false);
-    expect(fetchMock).not.toHaveBeenCalled();
+    expect(dispatchCallCount(fetchMock)).toBe(0);
   });
 
   it("sendJoinSwarm posts source_mission_id + source-local sysids to the target mission the picked aircraft belongs to", async () => {
@@ -1544,5 +1553,48 @@ describe("useBackendTelemetryEngine", () => {
     const response = await result.current.sendJoinSwarm(new Set([1]), 999);
     expect(response.ok).toBe(false);
     expect(fetchMock).not.toHaveBeenCalledWith(expect.stringContaining("/plan/join/"), expect.anything());
+  });
+});
+
+// item 7: post-takeoff autopilot options must come from the backend
+// (GET /takeoff/behaviors), not a permanently hardcoded frontend list — see
+// TakeoffBehaviorModal.jsx's `options` prop and models.py#POST_TAKEOFF_
+// BEHAVIOR_OPTIONS.
+describe("useBackendTelemetryEngine postTakeoffBehaviors", () => {
+  it("starts with the fallback list, then swaps in whatever GET /takeoff/behaviors returns", async () => {
+    const fleetStore = makeFleetStore([]);
+    global.fetch = vi.fn((url) => {
+      if (String(url).includes("/takeoff/behaviors")) {
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({
+            post_takeoff_behaviors: [
+              { value: "LOITER", label: "Backend Loiter", hint: "From the backend.", requires_cruise_altitude: false },
+            ],
+          }),
+        });
+      }
+      return Promise.resolve({ ok: false, status: 404, json: async () => ({}) });
+    });
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    // Fallback list is present immediately (synchronous initial state).
+    expect(result.current.postTakeoffBehaviors.some(o => o.value === "CONTINUE")).toBe(true);
+
+    await waitFor(() => {
+      expect(result.current.postTakeoffBehaviors).toEqual([
+        { value: "LOITER", label: "Backend Loiter", hint: "From the backend.", requiresCruiseAltitude: false },
+      ]);
+    });
+  });
+
+  it("keeps the fallback list when the backend fetch fails", async () => {
+    const fleetStore = makeFleetStore([]);
+    global.fetch = vi.fn(() => Promise.resolve({ ok: false, status: 500, json: async () => ({}) }));
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    // Give the failed fetch a tick to settle, then confirm nothing changed.
+    await act(async () => { await Promise.resolve(); });
+    expect(result.current.postTakeoffBehaviors.map(o => o.value)).toEqual(["LOITER", "CONTINUE", "CLIMB_THEN_LOITER"]);
   });
 });

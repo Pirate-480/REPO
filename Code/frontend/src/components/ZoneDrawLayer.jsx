@@ -382,9 +382,14 @@ function ZoneDrawLayer({
         const boundaryMarginMeters = Number(z.properties?.boundarySafetyMarginMeters) || GROUND_START_ZONE_DEFAULTS.boundarySafetyMarginMeters;
         const grid = computeZoneGrid(z.coordinates, cellSideM, boundaryMarginMeters, geometryMode, enforceBoundaryRules);
         if (!grid) return [];
-        return grid.cells.map(cell => viewer.entities.add({
+        // One entity per merged row/column line run (see zoneGrid.js's
+        // gridLines), not one per cell — a real airport-sized zone can be
+        // thousands of cells, and one polyline per cell both risks the
+        // MAX_GRID_CELLS guard and is real render/perf cost for no visual
+        // difference (shared cell edges would otherwise draw twice).
+        return grid.gridLines.map(line => viewer.entities.add({
           polyline: {
-            positions: [...cell.corners, cell.corners[0]].map(p => latLngToCartesian(p)),
+            positions: [line.start, line.end].map(p => latLngToCartesian(p)),
             width: 1,
             clampToGround: true,
             arcType: GROUND_DRAWING_ARC_TYPE,

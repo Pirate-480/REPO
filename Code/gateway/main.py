@@ -15,6 +15,7 @@ from fastapi import APIRouter, FastAPI, Request, WebSocket, WebSocketDisconnect
 
 from config import GatewayConfig, load_gateway_config
 from gateway_logging import log_event, log_trace_event
+from gateway_resource_monitor import resource_monitor_loop
 from hub import BrowserHub
 from registry import VehicleRegistry
 from transports import create_transport
@@ -129,6 +130,12 @@ def create_app(config: GatewayConfig | None = None) -> FastAPI:
         app.state.registry = VehicleRegistry(vehicles)
         for vehicle in vehicles:
             vehicle.start()
+        app.state.resource_monitor_task = None
+        if cfg.resource_log_enabled:
+            app.state.resource_monitor_task = asyncio.create_task(
+                resource_monitor_loop(cfg.resource_log_interval_s, hub, vehicles),
+                name="resource-monitor",
+            )
         log_event("INFO", "startup", "gateway.started", "Gateway started.",
                   ws_host=cfg.ws_host, ws_port=cfg.ws_port,
                   vehicles=[f"{v.spec.kind}:{v.spec.label}" for v in vehicles])
@@ -137,6 +144,10 @@ def create_app(config: GatewayConfig | None = None) -> FastAPI:
     async def shutdown() -> None:
         vehicles: list[VehicleConnection] = getattr(app.state, "vehicles", [])
         await asyncio.gather(*(vehicle.stop() for vehicle in vehicles), return_exceptions=True)
+        resource_monitor_task = getattr(app.state, "resource_monitor_task", None)
+        if resource_monitor_task is not None:
+            resource_monitor_task.cancel()
+            await asyncio.gather(resource_monitor_task, return_exceptions=True)
         log_event("INFO", "startup", "gateway.stopped", "Gateway stopped.")
 
     return app

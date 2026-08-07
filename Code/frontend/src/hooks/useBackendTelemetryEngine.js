@@ -90,6 +90,7 @@ import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
   fetchMissionFollowedRoute, fetchMissionAlarms, fetchMissionTelemetryExtra,
   fetchMissionCommands, reformMission, diveMission, leaveSwarmMission, joinSwarmMission,
+  fetchTakeoffBehaviors,
   DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
 } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
@@ -186,6 +187,18 @@ const PENDING_HANDOFF_POLL_MS = 150;
 const POLL_REQUEST_CONCURRENCY = BACKEND_CONFIG.pollConcurrency;
 const STATUS_PRIORITY = [WS_STATUS.OPEN, WS_STATUS.CONNECTING, WS_STATUS.FAILED];
 const MAVLINK_SUPPORT = Object.freeze({ protocolVersions: [2], dialects: ["common"] });
+// Seed value for postTakeoffBehaviors below, used only until GET
+// /takeoff/behaviors resolves (or if it fails) — identical to
+// kinematik/models.py#POST_TAKEOFF_BEHAVIOR_OPTIONS's current values, so a
+// TakeoffBehaviorModal opened before the fetch completes still renders the
+// correct options instead of an empty list; the backend fetch is what makes
+// this genuinely backend-driven going forward (see fetchTakeoffBehaviors's
+// own header comment).
+const FALLBACK_POST_TAKEOFF_BEHAVIORS = Object.freeze([
+  Object.freeze({ value: "LOITER", label: "Loiter at cruise altitude", hint: "Circles safely at the altitude reached after climb-out until redirected.", requiresCruiseAltitude: false }),
+  Object.freeze({ value: "CONTINUE", label: "Continue straight & level", hint: "Keeps flying forward on the current heading/altitude until redirected.", requiresCruiseAltitude: false }),
+  Object.freeze({ value: "CLIMB_THEN_LOITER", label: "Climb further, then loiter", hint: "Climbs out again at a shallow angle, then holds once it reaches the altitude below.", requiresCruiseAltitude: true }),
+]);
 
 function makeBlackbox() {
   return { startTime: Date.now(), records: [], alerts: [], aircraftStats: {} };
@@ -318,6 +331,19 @@ export function useBackendTelemetryEngine(
   const [wsStatus, setWsStatus] = useState(WS_STATUS.IDLE);
   const [fleetVersion, setFleetVersion] = useState(0);
   const fleetIdsRef = useRef("");
+  // Fetched once at mount, not per-render/per-mission — this is static
+  // backend configuration (see fetchTakeoffBehaviors), not live telemetry.
+  // Stays at FALLBACK_POST_TAKEOFF_BEHAVIORS if the fetch fails, so a
+  // backend that's briefly unreachable degrades to the old hardcoded
+  // behavior instead of leaving TakeoffBehaviorModal.jsx with no options.
+  const [postTakeoffBehaviors, setPostTakeoffBehaviors] = useState(FALLBACK_POST_TAKEOFF_BEHAVIORS);
+  useEffect(() => {
+    const controller = new AbortController();
+    fetchTakeoffBehaviors(DEFAULT_API_BASE_URL, { signal: controller.signal })
+      .then(options => { if (options.length > 0) setPostTakeoffBehaviors(options); })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
 
   // rAF-coalesced notify — multiple missions can each publish telemetry at a
   // real tick rate; consumers only need "latest state", not every intermediate
@@ -813,6 +839,11 @@ export function useBackendTelemetryEngine(
     // telemetry) as the mission `start`'s altitude, instead of the AGL=0
     // default every other point uses — see startAltSpec below.
     useLiveAltitudeAsStart = false,
+    // Climb-only (bkz. sendClimb/ClimbAltitudeModal.jsx#computeClimbSpeedMps):
+    // rotanin kendi mesafesi/ara nokta sayisi/gerekli acisindan turetilen bu
+    // mission'a ozel V_max — backend/models.py#MissionPayload.climb_speed_mps.
+    // null (varsayilan) her komut gibi normal seyir V_max'ini korur.
+    climbSpeedMps = null,
   }) => {
     let effectiveMissionConstraints;
     try {
@@ -1068,6 +1099,7 @@ export function useBackendTelemetryEngine(
         takeoff_waypoint_stages: takeoffWaypointStages,
         takeoff_emergency_landing: takeoffEmergencyLanding,
         formation_transition_altitude_m: formationTransitionAltitudeM,
+        climb_speed_mps: climbSpeedMps,
         ...missionConstraintsPayload(effectiveMissionConstraints),
         ...effectiveLiveKinematics,
       }, DEFAULT_API_BASE_URL);
@@ -1370,7 +1402,7 @@ export function useBackendTelemetryEngine(
   // which is nearly always. targetAltitudeM here is already the ABSOLUTE
   // MSL goal (current altitude + the operator's climb amount — computed by
   // the caller, see ClimbAltitudeModal.jsx/handleConfirmClimb).
-  const sendClimb = useCallback((waypoints, selectedIds, formationMode, targetAltitudeM, missionConstraints = null) => {
+  const sendClimb = useCallback((waypoints, selectedIds, formationMode, targetAltitudeM, missionConstraints = null, climbSpeedMps = null) => {
     if (!Array.isArray(waypoints) || waypoints.length < 2) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "Climb requires at least two path points." });
     }
@@ -1382,6 +1414,7 @@ export function useBackendTelemetryEngine(
       goalAltitudeOverrideM: targetAltitudeM,
       suppressHoldAltitude: true,
       useLiveAltitudeAsStart: true,
+      climbSpeedMps: Number.isFinite(climbSpeedMps) ? climbSpeedMps : null,
     });
   }, [dispatchToBackend]);
 
@@ -1777,8 +1810,10 @@ export function useBackendTelemetryEngine(
     telemetryUrl: DEFAULT_WS_BASE_URL,
     commandCapabilities,
     mavlinkSupport: MAVLINK_SUPPORT,
+    postTakeoffBehaviors,
   }), [
     subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, sendImmediateDive, sendLeaveSwarm,
     sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities,
+    postTakeoffBehaviors,
   ]);
 }

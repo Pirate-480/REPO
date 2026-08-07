@@ -88,6 +88,7 @@ from operational_routes import router as operational_router
 from operational_runtime import operational_runtime_loop
 from operational_store import OperationalStore
 from operational_watch import operational_database_watch_loop
+from resource_monitor import resource_monitor_loop
 from routes import router
 from simulation import simulation_loop
 from worker_lifecycle import install_parent_death_watch
@@ -246,6 +247,11 @@ async def start_simulation():
         operational_database_watch_loop(app.state.operational_store, app.state.operational_hub),
         "operational-database-watch",
     )
+    if state.CONFIG.observability.resource_log_enabled:
+        _start_runtime_task(
+            resource_monitor_loop(state.CONFIG.observability.resource_log_interval_seconds),
+            "resource-monitor",
+        )
 
 
 @app.on_event("shutdown")

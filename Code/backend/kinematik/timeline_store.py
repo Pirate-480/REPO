@@ -20,6 +20,7 @@ from pathlib import Path
 from typing import Any
 
 from config import get_backend_config
+from console_logging import log_event
 
 _TIMELINE_CONFIG = get_backend_config().timeline
 
@@ -335,6 +336,11 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
         except Exception:
             _tasks.pop(task_id, None)
             raise
+        log_event(
+            "INFO", "timeline", "task.created", "A Timeline task was created.",
+            task_id=task_id, command_type=command_type, aircraft_ids=aircraft_ids,
+            scheduled_at=scheduled_at, status=task["status"],
+        )
         return _copy(task)
 
 
@@ -395,6 +401,10 @@ def cancel_task(task_id: str, *, now: float | None = None, path: Path | None = N
             claim_expires_at=None,
         )
         _persist(resolved)
+        log_event(
+            "INFO", "timeline", "task.cancelled", "A Timeline task was cancelled.",
+            task_id=task_id, command_type=task["command_type"], aircraft_ids=task["aircraft_ids"],
+        )
         return _copy(task)
 
 
@@ -415,6 +425,10 @@ def claim_task(task_id: str, *, now: float | None = None, path: Path | None = No
             claim_expires_at=current + CLAIM_LEASE_SECONDS,
         )
         _persist(resolved)
+        log_event(
+            "INFO", "timeline", "task.claimed", "A Timeline task was claimed for dispatch.",
+            task_id=task_id, command_type=task["command_type"], aircraft_ids=task["aircraft_ids"],
+        )
         return _copy(task)
 
 
@@ -458,6 +472,14 @@ def complete_task(
         except Exception:
             _tasks[task_id] = previous_task
             raise
+        if normalized_status in {"COMPLETED", "FAILED"}:
+            log_event(
+                "INFO" if normalized_status == "COMPLETED" else "WARNING",
+                "timeline", f"task.{normalized_status.lower()}",
+                f"A Timeline task reached a terminal state ({normalized_status}).",
+                task_id=task_id, command_type=task["command_type"], mission_id=task["mission_id"],
+                error=task["error"] or None,
+            )
         return _copy(task)
 
 

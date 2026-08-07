@@ -202,12 +202,16 @@ def _load_security_config(env: Mapping[str, str]) -> SecurityConfig:
 
 @dataclass(frozen=True)
 class PlanningPoolConfig:
-    # ProcessPoolExecutor size for /plan's graph/A* search. Default is
-    # min(2, cpu_count), NOT cpu_count — each warmed worker holds ~1.7GB RAM
-    # (measured), so the default caps the pool at ~3.4GB rather than eating
-    # a large fraction of a typical dev machine's RAM. See state.py's own
-    # long-form comment for the measurement. Raise via this env var on a
-    # deployment with more headroom.
+    # ProcessPoolExecutor size for /plan's graph/A* search. Each warmed
+    # worker holds ~1.7GB RAM (measured — see state.py's own long-form
+    # comment), so the default is derived from BOTH cpu_count and actual
+    # system RAM (see _default_planning_pool_workers below) rather than a
+    # flat min(2, cpu_count) — a hardcoded 2 meant every dispatch beyond 2
+    # simultaneous missions queued behind just 2 workers no matter how many
+    # cores/how much RAM the machine actually had ("frontend sends 10
+    # mission dispatches, backend visibly falls behind"). Raise/lower via
+    # this env var directly if the derived default is wrong for a given
+    # deployment.
     max_workers: int
     # Recycle a worker after this many tasks (leak mitigation).
     max_tasks_per_child: int
@@ -225,9 +229,60 @@ class PlanningPoolConfig:
     worker_parent_poll_seconds: float
 
 
+
+# Per-worker memory budget and the fixed OS/other-apps reserve below were
+# both RE-MEASURED against the real regional-catalog dataset (2026-08-07, on
+# the actual reference dev machine: i5-14500, 14C/20T, 15.7GB RAM) rather
+# than trusted from the old comment's figure, which turned out to be stale:
+#
+#   cold worker (spawned, never planned)  ~157 MB RSS
+#   warmed, 1 region resident             ~526 MB RSS
+#   warmed, 2 regions resident            ~697 MB RSS  (~+170MB/extra region,
+#                                          matching each region's own
+#                                          resident.bin/store_v2.db size)
+#
+# i.e. NOT "~1.7GB per worker" — a single-region working session costs
+# ~0.5GB/worker, and even a heavy multi-region session (several of this
+# catalog's 7 regions touched by one worker's LRU cache) stays well under
+# 1.7GB. PER_WORKER_MEMORY_BUDGET_GB below is set to ~1GB specifically to
+# stay safely above the measured 0.5-0.7GB range (room for a worker that
+# ends up caching 2-3 regions) without reverting to the old, disproven 1.7GB
+# assumption that made this pool needlessly small.
+#
+# RESERVED_FOR_OTHER_APPS_GB replaces the old "budget = 50% of total RAM"
+# rule with a FIXED reserve — a flat percentage scales wrong across machine
+# sizes (50% of 16GB is uncomfortably little once the frontend dev server +
+# a Cesium-heavy Chrome tab + an IDE are also running; 50% of 64GB wastes
+# obvious headroom on a bigger box). 8GB was chosen from this machine's own
+# measured idle baseline (~8.5GB already in use by Windows + background
+# processes with NOTHING dev-related open yet — verified via
+# Get-CimInstance Win32_OperatingSystem), leaving room for Chrome/Cesium +
+# the frontend dev server + an IDE on top of that baseline.
+#
+# Also bounded by cpu_count (no point spawning more CPU-bound workers than
+# cores) and by an absolute ceiling of 12 (mission planning's real-world
+# fan-out — e.g. a Taxi/Takeoff dispatch across a selected group — rarely
+# benefits from more concurrent workers than that). Never below 2 so a
+# single slow mission can't stall every other concurrent one.
+PER_WORKER_MEMORY_BUDGET_GB = 1.0
+RESERVED_FOR_OTHER_APPS_GB = 8.0
+
+
+def _default_planning_pool_workers() -> int:
+    cpu_workers = os.cpu_count() or 2
+    try:
+        import psutil
+        total_gb = psutil.virtual_memory().total / (1024 ** 3)
+        budget_gb = max(0.0, total_gb - RESERVED_FOR_OTHER_APPS_GB)
+        memory_workers = max(1, int(budget_gb // PER_WORKER_MEMORY_BUDGET_GB))
+    except Exception:
+        memory_workers = 2
+    return max(2, min(cpu_workers, memory_workers, 12))
+
+
 def _load_planning_pool_config(env: Mapping[str, str]) -> PlanningPoolConfig:
     max_workers = _parse_int(
-        env, "PLANNING_POOL_WORKERS", min(2, os.cpu_count() or 1), min_value=1,
+        env, "PLANNING_POOL_WORKERS", _default_planning_pool_workers(), min_value=1,
     )
     return PlanningPoolConfig(
         max_workers=max_workers,
@@ -707,6 +762,31 @@ def _load_alarm_thresholds_ref() -> AlarmThresholdsRef:
     )
 
 
+# --- ObservabilityConfig ------------------------------------------------------
+# kinematik/resource_monitor.py — periodic CPU/RAM/thread/disk logging for
+# this process (+ its planning-pool workers) and the system as a whole,
+# printed to the console and persisted to logs/backend/session-*/resources.log
+# same as every other subsystem (see console_logging.py). Distinct from
+# routes.py's /health `process_memory` field — that's a point-in-time snapshot
+# returned only when something polls /health; this runs unconditionally on a
+# fixed interval so resource trends show up in the logs even if nothing ever
+# calls /health.
+
+@dataclass(frozen=True)
+class ObservabilityConfig:
+    resource_log_enabled: bool
+    resource_log_interval_seconds: float
+
+
+def _load_observability_config(env: Mapping[str, str]) -> ObservabilityConfig:
+    return ObservabilityConfig(
+        resource_log_enabled=_parse_bool(env, "RESOURCE_LOG_ENABLED", True),
+        resource_log_interval_seconds=_parse_float(
+            env, "RESOURCE_LOG_INTERVAL_SECONDS", 30.0, min_value=1.0,
+        ),
+    )
+
+
 # --- Root ------------------------------------------------------------------
 
 @dataclass(frozen=True)
@@ -722,6 +802,7 @@ class BackendConfig:
     global_routing: GlobalRoutingConfig
     validation_limits: ValidationLimitsConfig
     uav_engine: UavEngineConfig
+    observability: ObservabilityConfig
     # Composed in by import, not duplicated (see class docstrings above).
     planner: PlannerConfig
     alarm_thresholds: AlarmThresholdsRef
@@ -781,6 +862,7 @@ def load_backend_config(env: Mapping[str, str] = os.environ) -> BackendConfig:
         global_routing=_load_global_routing_config(env),
         validation_limits=_load_validation_limits_config(env),
         uav_engine=_load_uav_engine_config(env),
+        observability=_load_observability_config(env),
         planner=PlannerConfig(),
         alarm_thresholds=_load_alarm_thresholds_ref(),
     )

@@ -6,3 +6,9 @@ fastapi
 uvicorn[standard]
 python-dotenv
 pyserial
+# Process/system resource stats for the periodic resource-usage logger
+# (gateway_resource_monitor.py) — same optional-at-import-time handling as
+# Code/backend/kinematik/resource_monitor.py, but listed as a real
+# dependency here (unlike the backend, which already pulls it in
+# transitively) so the logging actually works out of the box.
+psutil

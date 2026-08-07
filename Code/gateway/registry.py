@@ -18,6 +18,7 @@
 # vehicles: both receive every outbound frame, only the addressed one ACKs.
 from __future__ import annotations
 
+from gateway_logging import log_trace_event
 from vehicle import VehicleConnection
 
 
@@ -26,5 +27,14 @@ class VehicleRegistry:
         self.vehicles = vehicles
 
     def route_outbound(self, data: bytes) -> None:
+        # TRACE-tier only (see gateway_logging.py) — this runs at full
+        # browser->vehicle command rate, same reasoning as hub.py's own
+        # per-frame relay logging; every other verbosity leaves this a
+        # cheap no-op.
+        log_trace_event(
+            "registry", "outbound.fanned_out", "Fanned an outbound frame out to every configured vehicle.",
+            bytes=len(data), vehicle_count=len(self.vehicles),
+            vehicles=[v.spec.label for v in self.vehicles],
+        )
         for vehicle in self.vehicles:
             vehicle.enqueue_outbound(data)

@@ -130,6 +130,8 @@ def validate_mission_payload(payload: MissionPayload):
         raise ValueError("takeoff_emergency_landing sadece command_type=='TAKEOFF' ile birlikte gonderilebilir.")
     if payload.formation_transition_altitude_m is not None and payload.command_type != "TAKEOFF":
         raise ValueError("formation_transition_altitude_m sadece command_type=='TAKEOFF' ile birlikte gonderilebilir.")
+    if payload.climb_speed_mps is not None and payload.command_type != "CLIMB":
+        raise ValueError("climb_speed_mps sadece command_type=='CLIMB' ile birlikte gonderilebilir.")
     if payload.command_type == "TAXI":
         altitudes = [point.alt for point in _path_points(payload)]
         spread = max(altitudes) - min(altitudes)

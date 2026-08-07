@@ -19,11 +19,16 @@ import { drawingPointInPolygon } from "./drawingGeometry.js";
 
 const METERS_PER_DEGREE = 111_319.49079327357;
 
-// A staging zone is operator-drawn and small by construction; this is a
-// defensive bound only (see this repo's recurring "audit for unbounded
+// Defensive bound only (see this repo's recurring "audit for unbounded
 // growth" lesson) — a degenerate cellSideM/huge zone combination must not
-// hang the UI computing thousands of cells.
-const MAX_GRID_CELLS = 4000;
+// hang the UI computing cells. Real staging zones can legitimately be
+// airport-sized (multi-km, hundreds/thousands of aircraft-footprint cells) —
+// this only needs to guard against pathological input (e.g. a near-zero
+// cellSideM over a large zone), not cap realistic use. Safe to keep generous
+// because the visual overlay no longer allocates one entity per cell (see
+// gridLines below) — the render cost scales with row+column count, not cell
+// count.
+const MAX_GRID_CELLS = 50_000;
 
 function centerOf(points) {
   return [
@@ -109,12 +114,19 @@ export function computeZoneGrid(coordinates, cellSideM, boundaryMarginMeters = 0
 
   const cells = [];
   const cornerMap = new Map();
+  const numCols = endCol - startCol + 1;
+  const numRows = endRow - startRow + 1;
+  // active[row - startRow][col - startCol] — which cells are actually inside
+  // the (margin-eroded) polygon, used below to trace the grid overlay's
+  // outline/division lines without re-testing insidePolygon per edge.
+  const active = Array.from({ length: numRows }, () => Array.from({ length: numCols }, () => false));
 
   for (let row = startRow; row <= endRow; row++) {
     for (let col = startCol; col <= endCol; col++) {
       const cx = (col + 0.5) * side;
       const cy = (row + 0.5) * side;
       if (!insidePolygon(cx, cy)) continue;
+      active[row - startRow][col - startCol] = true;
       const corners = [
         [col * side, row * side],
         [(col + 1) * side, row * side],
@@ -139,5 +151,62 @@ export function computeZoneGrid(coordinates, cellSideM, boundaryMarginMeters = 0
     .filter(corner => insidePolygon(corner.x, corner.y))
     .map(corner => unproject([corner.x, corner.y], origin));
 
-  return { cellSideM: side, cells, intersections };
+  const isActive = (row, col) => {
+    if (row < startRow || row > endRow || col < startCol || col > endCol) return false;
+    return active[row - startRow][col - startCol];
+  };
+
+  // Visual grid overlay as ROW/COLUMN line runs instead of one polyline per
+  // cell edge (ZoneDrawLayer.jsx used to add 4 entities per cell, with every
+  // shared interior edge between two active cells drawn twice). An edge
+  // exists wherever at least one of the two cells it separates is active —
+  // that reproduces the exact same outline+interior-division look as before
+  // — but contiguous edges along the same row/column boundary are merged
+  // into a single polyline run, so a solid block of N cells costs O(rows +
+  // cols) entities instead of O(N). For a real airport-sized staging zone
+  // (thousands of cells) this is the difference between ~100 entities and
+  // ~5000+, which is what let this silently blow past MAX_GRID_CELLS before.
+  const gridLines = [];
+  for (let row = startRow; row <= endRow + 1; row++) {
+    let runStart = null;
+    for (let col = startCol; col <= endCol; col++) {
+      const edge = isActive(row - 1, col) || isActive(row, col);
+      if (edge && runStart === null) runStart = col;
+      if (!edge && runStart !== null) {
+        gridLines.push({
+          start: unproject([runStart * side, row * side], origin),
+          end: unproject([col * side, row * side], origin),
+        });
+        runStart = null;
+      }
+    }
+    if (runStart !== null) {
+      gridLines.push({
+        start: unproject([runStart * side, row * side], origin),
+        end: unproject([(endCol + 1) * side, row * side], origin),
+      });
+    }
+  }
+  for (let col = startCol; col <= endCol + 1; col++) {
+    let runStart = null;
+    for (let row = startRow; row <= endRow; row++) {
+      const edge = isActive(row, col - 1) || isActive(row, col);
+      if (edge && runStart === null) runStart = row;
+      if (!edge && runStart !== null) {
+        gridLines.push({
+          start: unproject([col * side, runStart * side], origin),
+          end: unproject([col * side, row * side], origin),
+        });
+        runStart = null;
+      }
+    }
+    if (runStart !== null) {
+      gridLines.push({
+        start: unproject([col * side, runStart * side], origin),
+        end: unproject([col * side, (endRow + 1) * side], origin),
+      });
+    }
+  }
+
+  return { cellSideM: side, cells, intersections, gridLines };
 }

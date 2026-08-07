@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MavLinkProtocolV2 } from "node-mavlink";
 import { common } from "mavlink-mappings";
-import { planMission, pollMissionStatus, waitForMissionReady, createMissionSocket, diveMission, leaveSwarmMission } from "./backendMissionClient.js";
+import { planMission, pollMissionStatus, waitForMissionReady, createMissionSocket, diveMission, leaveSwarmMission, fetchTakeoffBehaviors } from "./backendMissionClient.js";
 
 const { GlobalPositionInt } = common;
 
@@ -58,6 +58,39 @@ describe("planMission", () => {
   it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
     await expect(planMission({}, API)).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("fetchTakeoffBehaviors", () => {
+  let originalFetch;
+  beforeEach(() => { originalFetch = global.fetch; });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it("camelCases requires_cruise_altitude and returns the option list", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({
+      post_takeoff_behaviors: [
+        { value: "LOITER", label: "Loiter", hint: "Circles.", requires_cruise_altitude: false },
+        { value: "CLIMB_THEN_LOITER", label: "Climb then loiter", hint: "Climbs.", requires_cruise_altitude: true },
+      ],
+    }));
+
+    const result = await fetchTakeoffBehaviors(API);
+
+    expect(global.fetch).toHaveBeenCalledWith(`${API}/takeoff/behaviors`, expect.objectContaining({}));
+    expect(result).toEqual([
+      { value: "LOITER", label: "Loiter", hint: "Circles.", requiresCruiseAltitude: false },
+      { value: "CLIMB_THEN_LOITER", label: "Climb then loiter", hint: "Climbs.", requiresCruiseAltitude: true },
+    ]);
+  });
+
+  it("throws with the HTTP status when the request fails", async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500 });
+    await expect(fetchTakeoffBehaviors(API)).rejects.toThrow(/HTTP 500/);
+  });
+
+  it("returns an empty array when the response has no post_takeoff_behaviors field", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({}));
+    await expect(fetchTakeoffBehaviors(API)).resolves.toEqual([]);
   });
 });
 

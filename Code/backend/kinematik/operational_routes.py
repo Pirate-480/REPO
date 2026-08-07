@@ -8,6 +8,7 @@ import re
 
 from fastapi import APIRouter, HTTPException, Request, WebSocket, WebSocketDisconnect
 
+from console_logging import log_event
 from operational_contract import OperationalMutation
 from operational_store import OperationalConflictError, OperationalMutationError
 from config import get_backend_config
@@ -47,12 +48,31 @@ async def operational_mutation(request: Request, mutation: OperationalMutation):
             mutation.model_dump(mode="json"),
         )
     except OperationalConflictError as error:
+        log_event(
+            "WARNING", "operational", "mutation.conflict",
+            "An operational mutation was rejected — its expected_revision is stale.",
+            workspace_id=mutation.workspace_id, client_id=mutation.client_id,
+            command_id=str(mutation.command_id), type=mutation.type,
+            expected_revision=mutation.expected_revision, current_revision=error.current_revision,
+        )
         raise HTTPException(
             status_code=409,
             detail={"message": str(error), "currentRevision": error.current_revision},
         ) from error
     except OperationalMutationError as error:
+        log_event(
+            "WARNING", "operational", "mutation.rejected",
+            "An operational mutation failed validation.",
+            workspace_id=mutation.workspace_id, client_id=mutation.client_id,
+            command_id=str(mutation.command_id), type=mutation.type, error=str(error),
+        )
         raise HTTPException(status_code=400, detail=str(error)) from error
+    log_event(
+        "INFO", "operational", "mutation.applied",
+        "An operational mutation was applied.",
+        workspace_id=mutation.workspace_id, client_id=mutation.client_id,
+        command_id=str(mutation.command_id), type=mutation.type, revision=event.get("revision"),
+    )
     request.app.state.operational_hub.broadcast(mutation.workspace_id, event)
     return event
 
@@ -70,6 +90,11 @@ async def operational_websocket(websocket: WebSocket):
     await websocket.accept()
     hub = websocket.app.state.operational_hub
     queue = hub.subscribe(workspace_id)
+    log_event(
+        "INFO", "operational", "websocket.connected", "Operational sync WS client connected.",
+        workspace_id=workspace_id, client=str(websocket.client), since=since,
+        subscribers=hub.health()["subscribers"],
+    )
     disconnect_task = asyncio.create_task(_wait_for_websocket_disconnect(websocket))
     try:
         recovery = websocket.app.state.operational_store.recovery(workspace_id, since)
@@ -87,6 +112,12 @@ async def operational_websocket(websocket: WebSocket):
             event = event_task.result()
             await websocket.send_json(event)
             if event["kind"] == "resync_required":
+                log_event(
+                    "WARNING", "operational", "websocket.resync_forced",
+                    "Client was disconnected to force a full resync.",
+                    workspace_id=workspace_id, client=str(websocket.client),
+                    reason=event.get("reason"),
+                )
                 await websocket.close(code=1013, reason="resync_required")
                 return
     except WebSocketDisconnect:
@@ -96,6 +127,10 @@ async def operational_websocket(websocket: WebSocket):
             disconnect_task.cancel()
             await asyncio.gather(disconnect_task, return_exceptions=True)
         hub.unsubscribe(workspace_id, queue)
+        log_event(
+            "INFO", "operational", "websocket.disconnected", "Operational sync WS client disconnected.",
+            workspace_id=workspace_id, client=str(websocket.client),
+        )
 
 
 def _validate_workspace(workspace_id: str) -> None:
@@ -113,6 +148,10 @@ def _authorize_http(request: Request) -> None:
     authorization = request.headers.get("authorization", "")
     candidate = authorization[7:] if authorization.lower().startswith("bearer ") else None
     if not _valid_token(candidate):
+        log_event(
+            "WARNING", "operational", "auth.rejected", "Rejected an operational API request with an invalid/missing token.",
+            path=request.url.path, client=str(request.client) if request.client else None,
+        )
         raise HTTPException(status_code=401, detail="Invalid operational API token.")
 
 

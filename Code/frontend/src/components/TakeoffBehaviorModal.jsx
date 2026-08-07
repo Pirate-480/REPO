@@ -14,10 +14,18 @@ import { useEffect, useState } from "react";
 import { useEscapeToClose } from "../hooks/useEscapeToClose.js";
 import Icon from "./icons/Icon.jsx";
 
-const BEHAVIORS = [
-  { value: "LOITER", label: "Loiter at cruise altitude", hint: "Circles safely at the altitude reached after climb-out until redirected." },
-  { value: "CONTINUE", label: "Continue straight & level", hint: "Keeps flying forward on the current heading/altitude until redirected." },
-  { value: "CLIMB_THEN_LOITER", label: "Climb further, then loiter", hint: "Climbs out again at a shallow angle, then holds once it reaches the altitude below." },
+// Defensive fallback ONLY — used if the `options` prop is missing/empty
+// (e.g. an engine that doesn't provide postTakeoffBehaviors, an older test
+// harness). The real, backend-authoritative list normally comes from
+// useBackendTelemetryEngine.js's fetchTakeoffBehaviors (GET
+// /takeoff/behaviors), which sources kinematik/models.py#POST_TAKEOFF_
+// BEHAVIOR_OPTIONS — this modal used to hardcode its own permanent copy of
+// that list with no shared source of truth; it now just renders whatever
+// it's given.
+const FALLBACK_BEHAVIORS = [
+  { value: "LOITER", label: "Loiter at cruise altitude", hint: "Circles safely at the altitude reached after climb-out until redirected.", requiresCruiseAltitude: false },
+  { value: "CONTINUE", label: "Continue straight & level", hint: "Keeps flying forward on the current heading/altitude until redirected.", requiresCruiseAltitude: false },
+  { value: "CLIMB_THEN_LOITER", label: "Climb further, then loiter", hint: "Climbs out again at a shallow angle, then holds once it reaches the altitude below.", requiresCruiseAltitude: true },
 ];
 
 // The FIRST intermediate point can never be toggled to CLIMB — the backend
@@ -39,7 +47,8 @@ function cascadeStageToggle(stages, index) {
   return next;
 }
 
-export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfirm, onClose }) {
+export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfirm, onClose, options }) {
+  const behaviorOptions = options && options.length > 0 ? options : FALLBACK_BEHAVIORS;
   const [behavior, setBehavior] = useState("LOITER");
   const [cruiseAltitudeM, setCruiseAltitudeM] = useState("600");
   const [stages, setStages] = useState([]);
@@ -86,7 +95,8 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
   useEscapeToClose(onClose);
 
   if (!points || points.length < 2) return null;
-  const needsCruiseAltitude = !emergencyLanding && behavior === "CLIMB_THEN_LOITER";
+  const needsCruiseAltitude = !emergencyLanding
+    && Boolean(behaviorOptions.find(option => option.value === behavior)?.requiresCruiseAltitude);
   const cruiseAltitude = Number(cruiseAltitudeM);
   const aircraftCount = selectedAircraft?.length ?? 0;
   const showBatching = aircraftCount > 1;
@@ -220,7 +230,7 @@ export default function TakeoffBehaviorModal({ points, selectedAircraft, onConfi
           {!emergencyLanding && (
             <div style={{ marginTop: 12 }}>
               <div className="report-section__title">Once the aircraft reaches cruise altitude</div>
-              {BEHAVIORS.map(option => (
+              {behaviorOptions.map(option => (
                 <label key={option.value} style={{ display: "flex", gap: 8, alignItems: "flex-start", marginTop: 8, cursor: "pointer" }}>
                   <input
                     type="radio"

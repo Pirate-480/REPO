@@ -54,6 +54,7 @@ import {
   focusCameraOnGeometry as cesiumFocusCameraOnGeometry,
 } from "../engine/cesiumCamera.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
+import { aircraftDisplayHeight } from "../engine/cesiumInteraction.js";
 import { buildSwarmGroups, summarizeSwarm } from "../engine/swarmGroups.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
 import { validateFleetConfiguration } from "../engine/fleetValidation.js";
@@ -124,6 +125,14 @@ const isMarker = (d) => d.type === "marker";
 // Stable reference so disabling snap-to-geometry doesn't itself count as a
 // prop change for consumers memoized against snapCandidates' identity.
 const EMPTY_SNAP_CANDIDATES = [];
+
+// Follow-camera speed-to-zoom scaling (see the Follow effect below). Below
+// the floor (ordinary taxi/ground speeds) the shot is unchanged from today;
+// between floor and ceiling it widens linearly up to MAX_MULTIPLIER, then
+// holds — a bounded "sense of speed" pull-back, not an unbounded one.
+const FOLLOW_SPEED_RANGE_KMH_FLOOR = 30;
+const FOLLOW_SPEED_RANGE_KMH_CEIL = 150;
+const FOLLOW_SPEED_RANGE_MAX_MULTIPLIER = 1.8;
 
 function projectSynchronizedAircraft(sharedAircraft, sharedTrails, fleetEntities, selectedIds) {
   const configuredById = new Map((fleetEntities ?? []).map(entity => [String(entity.id), entity]));
@@ -669,8 +678,9 @@ export default function MapWindow() {
   const autoPlaceStartZone = async (zoneId, requestedPattern) => {
     const zone = zoneTool.items.find(candidate => candidate.id === zoneId);
     if (!zone || zoneKindOf(zone) !== ZONE_KIND.GROUND_START) return { ok: false, reason: "START_ZONE_NOT_FOUND" };
-    const assignedSwarmIds = new Set(fleetStore.entities
-      .filter(entity => entity.type === "swarm" && entity.properties?.assignedStartZoneId === zoneId)
+    const swarmEntities = fleetStore.entities.filter(entity => entity.type === "swarm");
+    const assignedSwarmIds = new Set(swarmEntities
+      .filter(entity => entity.properties?.assignedStartZoneId === zoneId)
       .map(entity => parseFleetNumericId(entity.id)));
     const assignedAircraft = engine.acRef.current.filter(aircraft =>
       aircraft.assignedStartZoneId === zoneId || assignedSwarmIds.has(Number(aircraft.swarmId)));
@@ -679,12 +689,34 @@ export default function MapWindow() {
       ...assignedAircraft.map(aircraft => Number(aircraft.minSeparationMeters) || 0),
       1,
     );
+    // Origin must be tied to BOTH the zone (hard constraint — every
+    // candidate position is already inside its boundary at safe separation)
+    // AND the aircraft's own assigned GCS (soft constraint — see
+    // startZonePlacement.js's `anchors` option): without this, placement
+    // only ever optimized for "nearest the zone's own center", with no
+    // regard for which GCS actually controls a given aircraft, so a zone
+    // spanning more than one GCS's coverage could seat an aircraft on the
+    // side farthest from its own controller. Falls back to the plain
+    // zone-center ranking (unchanged behavior) for any aircraft with no GCS
+    // assigned, directly or via its swarm (same effective-GCS resolution
+    // fleetValidation.js's GCS_RANGE/SWARM_GCS_MISMATCH checks already use).
+    const gcsPositionById = new Map(fleetStore.entities
+      .filter(entity => entity.type === "gcs")
+      .map(entity => [entity.id, entity.position]));
+    const swarmGcsById = new Map(swarmEntities.map(entity =>
+      [parseFleetNumericId(entity.id), entity.properties?.assignedGcsId ?? null]));
+    const anchors = assignedAircraft.map(aircraft => {
+      const effectiveGcsId = aircraft.assignedGcsId ?? swarmGcsById.get(Number(aircraft.swarmId)) ?? null;
+      const position = effectiveGcsId ? gcsPositionById.get(effectiveGcsId) : null;
+      return Array.isArray(position) ? position : null;
+    });
     const placementPlan = planStartZonePlacement(zone.coordinates, assignedAircraft.length, {
       separationMeters,
       boundaryMarginMeters: Number(zone.properties?.boundarySafetyMarginMeters) || 0,
       pattern: requestedPattern ?? zone.properties?.placementPattern,
       geometryMode: hudConfig.drawingGeometryMode,
       enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+      anchors: anchors.some(anchor => anchor) ? anchors : undefined,
     });
     if (!placementPlan.ok) {
       mapNotice.show(placementPlan.reason === "INSUFFICIENT_USABLE_AREA"
@@ -977,7 +1009,7 @@ export default function MapWindow() {
     previousFleetConflictsRef.current = current;
   }, [fleetStore.recordEvent, fleetValidation.conflicts]);
   const mapDivRef = useRef(null);
-  const { viewer, mapSource } = useCesiumViewer(
+  const { viewer, mapSource, gpuCapabilities } = useCesiumViewer(
     mapDivRef, hudConfig.mapMode, hudConfig.terrainRegionFilter, zonesById,
     hudConfig.zoomCeiling, hudConfig.preferRegionalTerrain,
   );
@@ -1116,7 +1148,7 @@ export default function MapWindow() {
     } else if (command.commandType === "CLIMB") {
       result = await engine.sendClimb(
         command.params.waypoints, aircraftIds, formationRef.current,
-        command.params.targetAltitudeM, commandMissionConstraints,
+        command.params.targetAltitudeM, commandMissionConstraints, command.params.climbSpeedMps ?? null,
       );
     } else {
       result = { ok: false, acknowledged: false, error: `Unsupported timeline command: ${command.commandType}` };
@@ -1227,7 +1259,7 @@ export default function MapWindow() {
 
   // Climb — ikinci asama: ClimbAltitudeModal'in onayindan sonra cagrilir
   // (bkz. climbTool'un onPathReady'si, ustteki climbPendingPoints).
-  const handleConfirmClimb = async (startAltitudeM, targetAltitudeM) => {
+  const handleConfirmClimb = async (startAltitudeM, targetAltitudeM, climbSpeedMps) => {
     if (!climbPendingPoints || selection.selectedRef.current.size === 0) {
       setClimbPendingPoints(null);
       return;
@@ -1237,12 +1269,12 @@ export default function MapWindow() {
     if (scheduledDrawRequest?.commandType === "CLIMB") {
       const request = scheduledDrawRequest;
       setScheduledDrawRequest(null);
-      const result = await queueScheduledCommand(request, { waypoints: points, targetAltitudeM });
+      const result = await queueScheduledCommand(request, { waypoints: points, targetAltitudeM, climbSpeedMps });
       if (result?.ok === false) mapNotice.show(result.error);
       selection.clearSelection();
       return;
     }
-    const result = await engine.sendClimb(points, selection.selectedRef.current, formationRef.current, targetAltitudeM, missionConstraints);
+    const result = await engine.sendClimb(points, selection.selectedRef.current, formationRef.current, targetAltitudeM, missionConstraints, climbSpeedMps);
     if (result?.ok === false) {
       mapNotice.show(result.error);
       return;
@@ -1437,7 +1469,10 @@ export default function MapWindow() {
   // 0 — düşülür).
   const focusCameraOnPoint = (coords, options = {}) => cesiumFocusCameraOnPoint(viewer, coords, options);
   const focusCameraOnGeometry = (coordinates, options = {}) => cesiumFocusCameraOnGeometry(viewer, coordinates, options);
-  const handleCenterAircraft = (coords) => focusCameraOnPoint(coords);
+  // Takes the aircraft itself (not bare coords) so it can frame the point at
+  // its REAL altitude — see cesiumCamera.js's focusCameraOnPoint header
+  // comment for why an airborne aircraft can't just use ground height.
+  const handleCenterAircraft = (ac) => focusCameraOnPoint(ac.currentCoords, { targetHeightMeters: aircraftDisplayHeight(ac, viewer) });
 
   // Resolves usePointerActions' hoveredShape ({kind, rawId}, tracked whether
   // or not the shape is selected/being edited — see hooks/usePointerActions.js)
@@ -1501,12 +1536,28 @@ export default function MapWindow() {
   // aircraft visually drifted away, then snapped back) — matching the tick
   // rate instead turns that into a continuous, smooth chase instead of discrete
   // jumps.
+  //
+  // targetHeightMeters uses the aircraft's REAL altitude (not ground level) —
+  // without it, an airborne aircraft's on-screen billboard drifted further
+  // and further from the camera's ground-level crosshair the higher it
+  // climbed, which read as "the follow camera is late/behind the plane",
+  // worst right after takeoff. rangeMultiplier widens the shot as the
+  // aircraft's own reported speed increases (clamped, and a no-op at
+  // taxi/ground speed) so a fast climb-out/cruise phase reads as visibly
+  // "keeping up" rather than holding a fixed close-in framing regardless of
+  // how fast the aircraft is actually moving.
   useEffect(() => {
     if (!followAircraftId || !viewer) return;
     return engine.subscribe(() => {
       const ac = engine.acRef.current.find(a => a?.id === followAircraftId);
       if (!ac || !ac.currentCoords) { setFollowAircraftId(null); return; }
-      focusCameraOnPoint(ac.currentCoords);
+      const speedKmh = Number.isFinite(ac.speed) ? ac.speed : 0;
+      const speedFactor = Math.min(1, Math.max(0,
+        (speedKmh - FOLLOW_SPEED_RANGE_KMH_FLOOR) / (FOLLOW_SPEED_RANGE_KMH_CEIL - FOLLOW_SPEED_RANGE_KMH_FLOOR)));
+      focusCameraOnPoint(ac.currentCoords, {
+        targetHeightMeters: aircraftDisplayHeight(ac, viewer),
+        rangeMultiplier: 1 + speedFactor * (FOLLOW_SPEED_RANGE_MAX_MULTIPLIER - 1),
+      });
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [followAircraftId, viewer, engine]);
@@ -1603,6 +1654,7 @@ export default function MapWindow() {
 
       <SidePanel
         acs={acs}
+        swarmNames={swarmNames}
         missions={missions}
         timeline={timeline}
         selCount={selCount}
@@ -2165,6 +2217,7 @@ export default function MapWindow() {
         <TakeoffBehaviorModal
           points={takeoffPendingPoints}
           selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
+          options={engine.postTakeoffBehaviors}
           onConfirm={handleConfirmTakeoff}
           onClose={() => { clearScheduledDrawRequest(); setTakeoffPendingPoints(null); }}
         />
@@ -2253,6 +2306,23 @@ export default function MapWindow() {
             TERRAIN: <span>{mapSource.terrain.global?.realElevation
               ? `${mapSource.terrain.global.delivery} GLOBAL${mapSource.terrain.regional?.availability === "CONFIGURED" ? " + REGIONAL" : ""}`
               : "UNAVAILABLE"}</span>
+          </div>
+        )}
+        {/* Cesium's rendering is always GPU-accelerated when a real GPU is
+            available — there's no separate "use CPU" mode to opt into. This
+            only surfaces the DEGRADED case (see engine/gpuCapabilities.js):
+            the browser silently fell back to a software rasterizer, which
+            reads as generic map slowness with no obvious cause otherwise.
+            Silent (no bottom-bar item at all) in the normal case — a real
+            GPU renderer name isn't operationally actionable the way a
+            software-fallback warning is. */}
+        {gpuCapabilities && (gpuCapabilities.isSoftware || !gpuCapabilities.available) && (
+          <div className="bottom-bar__item bottom-bar__item--warning" title={
+            gpuCapabilities.isSoftware
+              ? `Rendering on a software fallback (${gpuCapabilities.renderer}), not real GPU hardware — map performance will be degraded regardless of scene complexity.`
+              : "No WebGL context could be created — the map cannot use GPU rendering at all on this browser/machine."
+          }>
+            GPU: <span>{gpuCapabilities.isSoftware ? "SOFTWARE RENDERING" : "UNAVAILABLE"}</span>
           </div>
         )}
         {(() => {

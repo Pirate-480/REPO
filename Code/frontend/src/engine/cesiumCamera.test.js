@@ -109,6 +109,40 @@ describe("focusCameraOnPoint", () => {
     const [, hpr] = viewer.camera.lookAt.mock.calls[0];
     expect(hpr.range).toBe(999_999);
   });
+
+  // Regression: an airborne aircraft has no altitude in its plain [lat,lng]
+  // coords — without targetHeightMeters this always framed the GROUND point
+  // directly beneath it, so the gap between the camera's crosshair and the
+  // aircraft's own (real-altitude) billboard grew with every meter climbed.
+  it("targets the real altitude when targetHeightMeters is given, instead of ground height", () => {
+    const viewer = makeViewer({ camera: { positionCartographic: { height: 6000 } } });
+    focusCameraOnPoint(viewer, [39, 35], { targetHeightMeters: 450 });
+    const [target, hpr] = viewer.camera.lookAt.mock.calls[0];
+    expect(target).toEqual({ x: 35, y: 39, z: 450 });
+    // The range basis also uses targetHeight instead of ground height.
+    expect(hpr.range).toBeCloseTo((6000 - 450) / Math.sin(Math.PI / 4), 3);
+  });
+
+  it("falls back to ground height when targetHeightMeters is not finite", () => {
+    const viewer = makeViewer();
+    focusCameraOnPoint(viewer, [39, 35], { targetHeightMeters: null });
+    const [target] = viewer.camera.lookAt.mock.calls[0];
+    expect(target.z).toBe(0);
+  });
+
+  it("widens an auto-derived range by rangeMultiplier, then clamps", () => {
+    const viewer = makeViewer({ camera: { positionCartographic: { height: 6000 } } });
+    focusCameraOnPoint(viewer, [39, 35], { rangeMultiplier: 2 });
+    const [, hpr] = viewer.camera.lookAt.mock.calls[0];
+    expect(hpr.range).toBeCloseTo((6000 / Math.sin(Math.PI / 4)) * 2, 3);
+  });
+
+  it("never applies rangeMultiplier to an explicit range", () => {
+    const viewer = makeViewer();
+    focusCameraOnPoint(viewer, [39, 35], { range: 5000, rangeMultiplier: 3 });
+    const [, hpr] = viewer.camera.lookAt.mock.calls[0];
+    expect(hpr.range).toBe(5000);
+  });
 });
 
 describe("focusCameraOnGeometry", () => {
