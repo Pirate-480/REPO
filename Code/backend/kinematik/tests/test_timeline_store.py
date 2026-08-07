@@ -90,6 +90,30 @@ def test_overlapping_task_for_same_aircraft_waits_instead_of_being_rejected(stor
     assert non_overlapping["status"] == "QUEUED"
 
 
+def test_a_dispatched_task_does_not_block_a_later_overlapping_task_for_the_same_aircraft(store_path):
+    # Regression: PLANNED/EXECUTING used to still count as "occupying" their
+    # (often just a guessed, default-5-minute) duration window, so a
+    # follow-up command scheduled anywhere inside a just-dispatched Takeoff's
+    # window got stuck WAITING forever even though Takeoff had already
+    # dispatched fine — real ordering for an already-dispatched aircraft is
+    # flight_state.py's job now (see timeline_store.py's _SCHEDULE_CONFLICT_STATUSES
+    # comment). Only undispatched tasks (QUEUED/READY/WAITING/DISPATCHING)
+    # should still race each other for the same aircraft/time.
+    dispatched = timeline_store.create_task(_payload(scheduled_at=900.0), now=1_000.0, path=store_path)
+    timeline_store.claim_task(dispatched["id"], now=1_000.0, path=store_path)
+    timeline_store.complete_task(
+        dispatched["id"], status="PLANNED", mission_id="mission-1", now=1_001.0, path=store_path,
+    )
+
+    follow_up = timeline_store.create_task(
+        _payload(aircraft_ids=[17], scheduled_at=1_001.0),
+        now=1_002.0,
+        path=store_path,
+    )
+
+    assert follow_up["status"] == "READY"
+
+
 def test_waiting_task_recovers_to_ready_once_its_blocker_clears(store_path):
     blocker = timeline_store.create_task(_payload(scheduled_at=900.0), now=1_000.0, path=store_path)
     waiting = timeline_store.create_task(

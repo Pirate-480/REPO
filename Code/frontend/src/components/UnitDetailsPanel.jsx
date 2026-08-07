@@ -8,6 +8,7 @@ import {
   RTB_BATTERY_THRESHOLD, LOW_SIGNAL_THRESHOLD, RISK_LEVELS,
 } from "../services/TelemetryData.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import { flightPhaseLabel } from "../engine/fleetReconciliation.js";
 import { operatorMslToEllipsoidMeters } from "../engine/verticalDatum.js";
 import { barometerReading } from "../engine/barometer.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
@@ -99,11 +100,12 @@ function AircraftCard({
   const sigClass = Number.isFinite(ac.signalStrength)
     ? ac.signalStrength < LOW_SIGNAL_THRESHOLD ? "crit" : ac.signalStrength < 50 ? "warn" : "good"
     : "";
+  // flightPhaseLabel reflects the backend's real flight_state.py phase (and
+  // active command, for RTB) when available; falls back to the old moving/
+  // rtb heuristic for engines that never track a real phase (mock/MAVLink).
   const status   = ac.geofenceAlert  ? "GEOFENCE BREACH"
                  : ac.collisionAlert ? "COLLISION RISK"
-                 : ac.rtb            ? "RETURNING TO BASE"
-                 : ac.moving         ? "EN ROUTE"
-                 :                     "IDLE";
+                 : flightPhaseLabel(ac) ?? (ac.rtb ? "RETURNING TO BASE" : ac.moving ? "EN ROUTE" : "IDLE");
 
   const activeMission = missions.find(m => m.status === "ACTIVE" && m.aircraftIds.includes(ac.id));
   const activeWaypoint = activeMission?.activeWaypoint?.coordinate ?? null;
@@ -178,6 +180,12 @@ function AircraftCard({
           <Metric label="Heading" value={formatTelemetryNumber(ac.heading)} unit="°"/>
           <Metric label="Signal"  value={ac.signalStrength}          unit="" cls={sigClass}/>
           <Metric label="Origin"   value={ac.origin}                  unit="" small/>
+          {/* flightState/activeCommandType: the backend's real flight_state.py
+              phase and most recent command (GET /plan/telemetry-extra) — null
+              for engines that don't track a real phase (mock/MAVLink), so
+              these stay "Unavailable" there rather than showing a fake value. */}
+          <Metric label="Flight Phase" value={flightPhaseLabel(ac)} unit="" small/>
+          <Metric label="Active Command" value={ac.activeCommandType} unit="" small/>
         </div>
       </TelemetrySection>}
 

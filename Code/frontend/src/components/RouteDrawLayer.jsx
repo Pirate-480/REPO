@@ -226,11 +226,11 @@ function RouteDrawLayer({
       entities.push(viewer.entities.add({
         polyline: {
           positions,
-           width: 1.25,
+           width: OPEN_EDGE_WIDTH + 1.5,
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.liveLine - 1,
-           material: color.withAlpha(0.46),
+           material: color.withAlpha(0.7),
         },
       }));
       entities.push(viewer.entities.add({
@@ -240,7 +240,7 @@ function RouteDrawLayer({
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.liveLine,
-           material: dashedLineMaterial(color, 0.82),
+           material: dashedLineMaterial(color, 1),
         },
       }));
     }
@@ -312,11 +312,11 @@ function RouteDrawLayer({
         id: `${routeId}#underlay`,
         polyline: {
           positions,
-           width: 1.25,
+           width: OPEN_EDGE_WIDTH + 1.5,
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.routeUnderlay,
-           material: routeColor.withAlpha(0.42),
+           material: routeColor.withAlpha(0.7),
         },
       });
       const lineEntity = viewer.entities.add({
@@ -327,7 +327,7 @@ function RouteDrawLayer({
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.routeLine,
-           material: dashedLineMaterial(routeColor, 0.78),
+           material: dashedLineMaterial(routeColor, 1),
         },
       });
       // Invisible, much wider companion line classifying back to the same

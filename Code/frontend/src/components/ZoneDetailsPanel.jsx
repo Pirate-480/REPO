@@ -41,7 +41,7 @@ export default function ZoneDetailsPanel({
   reviewMode = false, canUndo = false, canRedo = false, onUndo = () => {}, onRedo = () => {},
   onValidationError = () => {},
   datumMode = DATUM_DISPLAY_MODE.COMBINED,
-  acs = [], fleetAircraft = [], swarmEntities = [], conflicts = [], onAssignAircraft = () => {}, onAssignSwarm = () => {},
+  acs = [], fleetAircraft = [], swarmEntities = [], conflicts = [], startZones = [], onAssignAircraft = () => {}, onAssignSwarm = () => {},
   onAutoPlace = () => {},
   wide = false,
   geometryMode,
@@ -192,7 +192,7 @@ export default function ZoneDetailsPanel({
       assignmentsSection({
         zone, acs: aircraftForAssignments, swarmEntities, assignedAircraft, assignedSwarms,
         placementPattern, onAssignAircraft, onAssignSwarm, onAutoPlace,
-        isAircraftAssignedHere,
+        isAircraftAssignedHere, startZones,
         minSeparationM, boundaryMarginM, maxAircraft, aircraftPerRow,
       }),
     ] : []),
@@ -370,8 +370,13 @@ function operationsSection({ launchHeading, setLaunchHeading, priority, setPrior
 function assignmentsSection({
   zone, acs, swarmEntities, assignedAircraft, assignedSwarms,
   placementPattern, onAssignAircraft, onAssignSwarm, onAutoPlace,
-  isAircraftAssignedHere, minSeparationM, boundaryMarginM, maxAircraft, aircraftPerRow,
+  isAircraftAssignedHere, startZones, minSeparationM, boundaryMarginM, maxAircraft, aircraftPerRow,
 }) {
+  // Lets the checklist tell an aircraft already staged at ANOTHER zone apart
+  // from one that's actually free — without this, checking it here silently
+  // reassigns it away from its current zone with no warning (reported: "I
+  // can't tell which aircraft are already tied to another zone").
+  const zoneNameById = new Map(startZones.map(z => [z.id, z.properties?.name || z.id.toUpperCase()]));
   return {
     id: "assignments",
     title: "Assignments",
@@ -381,18 +386,30 @@ function assignmentsSection({
         <FormRow className="config-grid__full" label={`Assigned Aircraft (${assignedAircraft.length})`}>
           <div className="fleet-assignment-list">
             {acs.length === 0 && <div className="flyout-empty">No aircraft in the Fleet.</div>}
-            {acs.map(aircraft => (
+            {acs.map(aircraft => {
+              const viaSwarm = aircraft.assignedStartZoneId !== zone.id && isAircraftAssignedHere(aircraft);
+              // Assigned to a DIFFERENT zone directly (not via this zone's
+              // swarm) — checking it here would silently steal it from that
+              // zone, so say which one up front instead of a bare checkbox.
+              const assignedElsewhere = !isAircraftAssignedHere(aircraft) && aircraft.assignedStartZoneId != null;
+              const subtext = viaSwarm
+                ? "via swarm"
+                : assignedElsewhere
+                  ? `Already in ${zoneNameById.get(aircraft.assignedStartZoneId) || "another zone"}`
+                  : (aircraft.fleetStatus || "UNCONFIGURED");
+              return (
               <label key={aircraft.id}>
                 <input
                   type="checkbox"
                   checked={isAircraftAssignedHere(aircraft)}
-                  disabled={aircraft.assignedStartZoneId !== zone.id && isAircraftAssignedHere(aircraft)}
-                  title={aircraft.assignedStartZoneId !== zone.id && isAircraftAssignedHere(aircraft) ? "Managed by the assigned swarm" : undefined}
+                  disabled={viaSwarm}
+                  title={viaSwarm ? "Managed by the assigned swarm" : undefined}
                   onChange={event => onAssignAircraft(aircraft.id, event.target.checked ? zone.id : null)}
                 />
-                <span>{aircraft.name}</span><small>{aircraft.assignedStartZoneId !== zone.id && isAircraftAssignedHere(aircraft) ? "via swarm" : (aircraft.fleetStatus || "UNCONFIGURED")}</small>
+                <span>{aircraft.name}</span><small>{subtext}</small>
               </label>
-            ))}
+              );
+            })}
           </div>
         </FormRow>
         <FormRow className="config-grid__full" label={`Assigned Swarms (${assignedSwarms.length})`}>

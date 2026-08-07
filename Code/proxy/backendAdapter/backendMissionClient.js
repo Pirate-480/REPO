@@ -28,29 +28,86 @@ function sleep(ms) {
   return new Promise(resolve => setTimeout(resolve, ms));
 }
 
+// TAKING_OFF/DIVING are "committed" flight_state.py phases — see that
+// file's own header comment: no command can ever be issued FROM them, they
+// only resolve on their OWN once the physics finishes (settle()). Any other
+// illegal-phase rejection (e.g. FOLLOW_ROUTE from GROUNDED) does NOT
+// self-resolve just by waiting — it needs a DIFFERENT command first — so
+// only these two states are safe to auto-retry against.
+const FLIGHT_STATE_BUSY_STATES = new Set(["TAKING_OFF", "DIVING"]);
+const FLIGHT_STATE_RETRY_INTERVAL_MS = 2000;
+// Generous ceiling — a real climb/dive can legitimately take well over a
+// minute (e.g. a 500m climb-out observed taking ~2 minutes) before
+// flight_state.py's own sweep (kinematik/simulation.py#_settle_flight_states)
+// resolves it. Past this, surface the rejection rather than retry forever.
+const FLIGHT_STATE_MAX_WAIT_MS = 180_000;
+
+// Thrown instead of a plain Error when a 409 is SPECIFICALLY because the
+// aircraft is mid-TAKEOFF/DIVE (see routes.py#_illegal_transition_detail) —
+// lets withFlightStateRetry recognize "just wait" rejections without
+// parsing a human-readable message string.
+export class FlightStateBusyError extends Error {
+  constructor(detail) {
+    super(detail?.message || "Aircraft is currently unavailable for commands.");
+    this.name = "FlightStateBusyError";
+    this.aircraftId = detail?.aircraft_id;
+    this.commandType = detail?.command_type;
+    this.currentState = detail?.current_state;
+  }
+}
+
+// Builds the Error to throw for a rejected response — a FlightStateBusyError
+// when the backend's 409 body identifies a committed-phase rejection (see
+// routes.py#_illegal_transition_detail), a plain Error (backend `detail`
+// message, or the HTTP status as a last resort) otherwise.
+async function rejectionError(res, fallbackMessage) {
+  let detail = fallbackMessage;
+  try {
+    const body = await res.json();
+    if (body?.detail) detail = body.detail;
+  } catch { /* genel HTTP mesajı kullanılır */ }
+  if (detail && typeof detail === "object") {
+    if (FLIGHT_STATE_BUSY_STATES.has(detail.current_state)) return new FlightStateBusyError(detail);
+    detail = detail.message || fallbackMessage;
+  }
+  return new Error(detail);
+}
+
+// Operator request: a command issued while an aircraft is mid-TAKEOFF/DIVE
+// should just apply once that maneuver finishes, instead of failing
+// immediately with a 409 the operator has to notice and resend by hand —
+// covers BOTH direct commands (FormationBar/map) and Timeline tasks, since
+// both dispatch through these same client functions. Any other rejection
+// (including a FlightStateBusyError past FLIGHT_STATE_MAX_WAIT_MS) still
+// fails on the very first attempt exactly as before.
+async function withFlightStateRetry(attempt) {
+  const deadline = Date.now() + FLIGHT_STATE_MAX_WAIT_MS;
+  for (;;) {
+    try {
+      return await attempt();
+    } catch (err) {
+      if (!(err instanceof FlightStateBusyError) || Date.now() >= deadline) throw err;
+      await sleep(FLIGHT_STATE_RETRY_INTERVAL_MS);
+    }
+  }
+}
+
 // payload: { start:{lat,lon,alt}, goal:{lat,lon,alt}, formation, N, restricted_areas, waypoints }
 // waypoints: [{lat,lon,alt}, ...] | null — start/goal ARASINDA sırayla
 // ziyaret edilecek ara noktalar (main.py#_plan_chained_path bunları ayrı
 // bacaklar hâlinde planlayıp tek rotada birleştirir).
 // Dönüş: { missionId, status } | 400/diğer hatada backend'in `detail` mesajını taşıyan bir Error fırlatır.
 export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  return withFlightStateRetry(async () => {
+    const res = await fetch(`${apiBaseUrl}/plan`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw await rejectionError(res, `Mission planning request rejected (HTTP ${res.status}).`);
+    const data = await res.json();
+    return { missionId: data.mission_id, status: data.status };
   });
-  if (!res.ok) {
-    let detail = `Mission planning request rejected (HTTP ${res.status}).`;
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = body.detail;
-    } catch {
-      // Gövde JSON değilse (örn. sunucu tamamen kapalıysa boş yanıt) yukarıdaki varsayılan mesaj kullanılır.
-    }
-    throw new Error(detail);
-  }
-  const data = await res.json();
-  return { missionId: data.mission_id, status: data.status };
 }
 
 // Kaynak mission'dan bir alt grup ayrıldığında kalan UAV'ları yeni, daha
@@ -58,20 +115,15 @@ export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
 // değerleridir; telemetri kimlikleri değişmez (bkz. kinematik/physics.py#
 // SwarmEngine.reform_remaining, routes.py#api_reform_remaining).
 export async function reformMission(missionId, payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/reform/${missionId}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  return withFlightStateRetry(async () => {
+    const res = await fetch(`${apiBaseUrl}/plan/reform/${missionId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw await rejectionError(res, `Mission reform request rejected (HTTP ${res.status}).`);
+    return res.json();
   });
-  if (!res.ok) {
-    let detail = `Mission reform request rejected (HTTP ${res.status}).`;
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = body.detail;
-    } catch { /* genel HTTP mesajı kullanılır */ }
-    throw new Error(detail);
-  }
-  return res.json();
 }
 
 // Stops a mission that no longer owns any aircraft in the UI (for example a
@@ -96,20 +148,15 @@ export async function cancelMission(missionId, apiBaseUrl = DEFAULT_API_BASE_URL
 // bkz. kinematik/physics.py#SwarmEngine.begin_immediate_dive,
 // routes.py#api_immediate_dive, docs/MISSION_COMMAND_CONTRACT.md #7.
 export async function diveMission(missionId, payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/dive/${missionId}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  return withFlightStateRetry(async () => {
+    const res = await fetch(`${apiBaseUrl}/plan/dive/${missionId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw await rejectionError(res, `Immediate Dive request rejected (HTTP ${res.status}).`);
+    return res.json();
   });
-  if (!res.ok) {
-    let detail = `Immediate Dive request rejected (HTTP ${res.status}).`;
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = body.detail;
-    } catch { /* genel HTTP mesajı kullanılır */ }
-    throw new Error(detail);
-  }
-  return res.json();
 }
 
 // Leave Swarm — reformMission/diveMission ile AYNI mission-ici 1-tabanli
@@ -117,20 +164,15 @@ export async function diveMission(missionId, payload, apiBaseUrl = DEFAULT_API_B
 // (holding pattern) merkezini (lat/lon+radius_m) tasir — bkz.
 // kinematik/physics.py#SwarmEngine.leave_swarm, routes.py#api_leave_swarm.
 export async function leaveSwarmMission(missionId, payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/leave/${missionId}`, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+  return withFlightStateRetry(async () => {
+    const res = await fetch(`${apiBaseUrl}/plan/leave/${missionId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw await rejectionError(res, `Leave Swarm request rejected (HTTP ${res.status}).`);
+    return res.json();
   });
-  if (!res.ok) {
-    let detail = `Leave Swarm request rejected (HTTP ${res.status}).`;
-    try {
-      const body = await res.json();
-      if (body?.detail) detail = body.detail;
-    } catch { /* genel HTTP mesajı kullanılır */ }
-    throw new Error(detail);
-  }
-  return res.json();
 }
 
 // Join Swarm — IKI canli mission'i birden adresler: missionId HEDEF
@@ -140,13 +182,31 @@ export async function leaveSwarmMission(missionId, payload, apiBaseUrl = DEFAULT
 // aldigi YENI 1-tabanli sysid'leri tasir — bkz.
 // kinematik/physics.py#SwarmEngine.absorb_aircraft, routes.py#api_join_swarm.
 export async function joinSwarmMission(missionId, payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  const res = await fetch(`${apiBaseUrl}/plan/join/${missionId}`, {
+  return withFlightStateRetry(async () => {
+    const res = await fetch(`${apiBaseUrl}/plan/join/${missionId}`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw await rejectionError(res, `Join Swarm request rejected (HTTP ${res.status}).`);
+    return res.json();
+  });
+}
+
+// Bir ucagi flight_state.py'de GROUNDED'a dondurur — mission_id GEREKMEZ
+// (flight_state mission sinirini asan, client_aircraft_id bazinda kalici bir
+// kayittir). Operator bir ucagi haritada bir staging/ground-start zone'a
+// atadiginda cagrilir (bkz. MapWindow.jsx#onAssignAircraft/saveAircraftConfig,
+// hooks/useBackendTelemetryEngine.js#markAircraftGrounded) — bkz.
+// kinematik/routes.py#api_reset_flight_state.
+export async function resetFlightState(clientAircraftIds, apiBaseUrl = DEFAULT_API_BASE_URL) {
+  const res = await fetch(`${apiBaseUrl}/plan/reset-flight-state`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(payload),
+    body: JSON.stringify({ client_aircraft_ids: clientAircraftIds }),
   });
   if (!res.ok) {
-    let detail = `Join Swarm request rejected (HTTP ${res.status}).`;
+    let detail = `Reset Flight State request rejected (HTTP ${res.status}).`;
     try {
       const body = await res.json();
       if (body?.detail) detail = body.detail;

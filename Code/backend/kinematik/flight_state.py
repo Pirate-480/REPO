@@ -54,7 +54,11 @@ _TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     "REFORM": (_AIRBORNE_LIKE, AIRBORNE),
     "JOIN_SWARM": (_AIRBORNE_LIKE, AIRBORNE),
     "LOITER": (_AIRBORNE_LIKE, LOITERING),
-    "LEAVE_SWARM": (_AIRBORNE_LIKE, LOITERING),
+    # LEAVE_SWARM digerlerinden farkli: ucak havada olmasa (GROUNDED/TAXIING)
+    # bile formasyondan ayrilabilmeli (operator talebi) — sadece TAKING_OFF/
+    # DIVING gibi KESILEMEZ (committed) fazlardan baslatilamaz, o kisitlama
+    # HICBIR komut icin kaldirilmiyor (bkz. dosya-basi yorumu).
+    "LEAVE_SWARM": (_AIRBORNE_LIKE | _GROUND_LIKE, LOITERING),
     "IMMEDIATE_DIVE": (_AIRBORNE_LIKE, DIVING),
 }
 

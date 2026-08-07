@@ -32,7 +32,7 @@ from mission_tasks import (
     submit_route_prefetch,
     submit_zone_prefetch,
 )
-from models import DivePayload, JoinSwarmPayload, LeaveSwarmPayload, MissionPayload, ReformPayload
+from models import DivePayload, JoinSwarmPayload, LeaveSwarmPayload, MissionPayload, ReformPayload, ResetFlightStatePayload
 from physics import propulsion_power_w
 import uav_adapter
 from validation import validate_mission_payload
@@ -206,6 +206,24 @@ def _resolve_client_ids(mission_id: str, sysids: list[int]) -> list:
     return [roster[sysid - 1] if 0 <= sysid - 1 < len(roster) else sysid for sysid in sysids]
 
 
+# flight_state.IllegalFlightStateTransition icin 409 gövdesi — SADECE
+# str(e) DEGIL, current_state'i de yapisal olarak tasir. Neden: frontend
+# (bkz. proxy/backendMissionClient.js#withFlightStateRetry) TAKING_OFF/
+# DIVING'den (kendi kendine cozulen, "committed" fazlar — bkz.
+# flight_state.py'nin dosya basi yorumu) kaynaklanan bir reddi baska HER
+# reddedilme turunden (GROUNDED'dan FOLLOW_ROUTE gibi, kendi kendine ASLA
+# cozulmeyen) ayirt edip SADECE o durumda otomatik yeniden denemesi
+# gerekiyor — bir string'i (yerellestirme/ifade degisebilir) ayristirmak
+# yerine sabit bir alan adina (current_state) guvenmek cok daha saglam.
+def _illegal_transition_detail(e: flight_state.IllegalFlightStateTransition) -> dict:
+    return {
+        "message": str(e),
+        "aircraft_id": e.aircraft_id,
+        "command_type": e.command_type,
+        "current_state": e.current_state,
+    }
+
+
 @router.post("/plan")
 async def api_plan(payload: MissionPayload, request: Request, bg_tasks: BackgroundTasks):
     raw_body = await request.body()
@@ -222,7 +240,7 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
         flight_state.check_command_legal(client_ids, command_type)
     except flight_state.IllegalFlightStateTransition as e:
         state.mission_statuses[mission_id] = f"REJECTED: {e}"
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=409, detail=_illegal_transition_detail(e))
     state.mission_statuses[mission_id] = "ACCEPTED"
     state.mission_client_aircraft_ids[mission_id] = client_ids
     flight_state.transition(client_ids, command_type, mission_id)
@@ -411,7 +429,7 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
             mission_id, payload.aircraft_ids, "REFORM",
             {"formation": payload.formation}, status="FAILED",
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=409, detail=_illegal_transition_detail(e))
     try:
         swarm.reform_remaining(payload.aircraft_ids, payload.formation)
     except ValueError as e:
@@ -455,7 +473,7 @@ async def api_immediate_dive(mission_id: str, payload: DivePayload):
             {"dive_angle_deg": payload.dive_angle_deg, "terminal_altitude_m": payload.terminal_altitude_m},
             status="FAILED",
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=409, detail=_illegal_transition_detail(e))
     try:
         result = swarm.begin_immediate_dive(
             payload.aircraft_ids, payload.dive_angle_deg, payload.terminal_altitude_m,
@@ -502,7 +520,7 @@ async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
         state.record_command(
             mission_id, payload.aircraft_ids, "LEAVE_SWARM", {}, status="FAILED",
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=409, detail=_illegal_transition_detail(e))
     try:
         result = swarm.leave_swarm(payload.aircraft_ids)
     except ValueError as e:
@@ -575,7 +593,7 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
             payload.source_mission_id, payload.aircraft_ids, "JOIN_SWARM",
             {"target_mission_id": mission_id}, status="FAILED",
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise HTTPException(status_code=409, detail=_illegal_transition_detail(e))
 
     incoming = []
     for idx in indices:
@@ -638,6 +656,19 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
         "aircraft_ids": new_sysids,
         "formation": target_swarm.formation_name,
     }
+
+
+@router.post("/plan/reset-flight-state")
+async def api_reset_flight_state(payload: ResetFlightStatePayload):
+    """flight_state.py'nin fazini GROUNDED'a dondurur — mission_id
+    GEREKTIRMEZ (bkz. ResetFlightStatePayload'in kendi yorumu, flight_state
+    mission sinirini asan kalici bir kayittir). check_command_legal'dan
+    GECMEZ: bu bir komut degil, operatorun "bu ucak artik yerde/park edildi"
+    gercegini dogrudan bildirmesidir — flight_state.settle() TAM OLARAK bu
+    tur dogrudan-yazma icin var (bkz. o fonksiyonun kendi yorumu)."""
+    for aircraft_id in payload.client_aircraft_ids:
+        flight_state.settle(aircraft_id, flight_state.GROUNDED)
+    return {"reset": [str(aircraft_id) for aircraft_id in payload.client_aircraft_ids], "state": flight_state.GROUNDED}
 
 
 @router.post("/plan/prefetch")
@@ -705,8 +736,30 @@ async def api_telemetry_extra(mission_id: str):
     # bkz. useBackendTelemetryEngine.js#poll) ZATEN cagirdigi bu uc noktaya
     # gomulur, yeni bir polling dongusu GEREKMEZ. Tam gecmis (50) icin
     # /plan/commands/{id}.
-    commands = list(state.mission_command_log.get(mission_id, ()))[-10:]
-    return {"mission_id": mission_id, "commands": commands, **swarm.get_derived_metrics()}
+    all_commands = state.mission_command_log.get(mission_id, ())
+    commands = list(all_commands)[-10:]
+    metrics = swarm.get_derived_metrics()
+    # Frontend'in "Airborne" sayimi/Ucus Fazi/RTB gorunurlugu ONCEDEN
+    # SADECE telemetri baglantisi var mi'ya (fleetStatus) bakiyordu — yerde
+    # duran ama baglantisi acik bir ucak yanlislikla "havada" sayiliyordu, ve
+    # RTB sadece komut TURUNE degil client-side'da her karede sifirlanan olu
+    # bir bayraga bagliydi. flight_state.py'nin GERCEK, mission_id sinirini
+    # asan fazi burada eklenerek backend TEK otorite haline getiriliyor (bkz.
+    # flight_state.py'nin dosya-basi yorumu) — flightState AIRBORNE/LOITERING
+    # gibi fazlar RTB'yi FOLLOW_ROUTE'tan AYIRT EDEMEDIGI icin (ikisi de
+    # AIRBORNE'a gecer), activeCommandType ayrica en son BASARILI (FAILED/
+    # REJECTED olmayan) komuttan turetilir.
+    roster = state.mission_client_aircraft_ids.get(mission_id, [])
+    for entry in metrics["aircraft"]:
+        sysid = entry["aircraftId"]
+        client_id = roster[sysid - 1] if 0 <= sysid - 1 < len(roster) else sysid
+        entry["flightState"] = flight_state.current_state(client_id)
+        entry["activeCommandType"] = next(
+            (cmd["command_type"] for cmd in reversed(all_commands)
+             if sysid in cmd["aircraft_ids"] and cmd["status"] not in ("FAILED", "REJECTED")),
+            None,
+        )
+    return {"mission_id": mission_id, "commands": commands, **metrics}
 
 
 @router.get("/plan/commands/{mission_id}")

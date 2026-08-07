@@ -354,6 +354,90 @@ export function getGcsIconCanvas(state = "ACTIVE", options = {}) {
   return canvas;
 }
 
+// ── Aircraft cluster icon (AircraftLayer.jsx) ───────────────────────────
+// Same plane silhouette as a real aircraft (drawAircraftIcon) — NOT a
+// circular/spherical shape (operator feedback: a ball icon read as an
+// unfamiliar, out-of-place marker on a map otherwise full of plane
+// silhouettes) — filled with a distinct cyan so it's never mistaken for a
+// single idle aircraft (idle is white). The member COUNT is deliberately
+// NOT baked into this canvas — a small number stroked onto a busy plane
+// silhouette (mostly dark keyline, little fill area) proved illegible
+// ("sayılar belli olmuyor"). AircraftLayer.jsx instead renders the count as
+// a separate small round white bubble (getClusterCountBubbleCanvas below,
+// NOT a rectangular Label background — "dıştaki beyazlık kare değil yuvarlak
+// olsun") offset to the icon's corner — see its own CLUSTER_BADGE_OFFSET.
+// Selected uses the SAME gold already used for every other "this is
+// selected" state in this file (STATE_COLORS.selected/AIRPORT_SELECTED_RING/
+// GCS_SELECTED_RING) — one consistent selection color across every marker
+// type, not a new accent.
+const CLUSTER_ICON_FILL = "#35d6e8";
+const CLUSTER_ICON_SELECTED = "#ffd166";
+
+function buildClusterIconCanvas(selected) {
+  const canvas = document.createElement("canvas");
+  canvas.width = ICON_SIZE * AIRCRAFT_SUPERSAMPLE;
+  canvas.height = ICON_SIZE * AIRCRAFT_SUPERSAMPLE;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(AIRCRAFT_SUPERSAMPLE, AIRCRAFT_SUPERSAMPLE);
+  drawAircraftIcon(ctx, selected ? CLUSTER_ICON_SELECTED : CLUSTER_ICON_FILL);
+  return canvas;
+}
+
+// Built once at module load — only 2 variants (idle/selected), same
+// precedent as AIRCRAFT_ICON_CANVASES just above.
+const CLUSTER_ICON_CANVASES = {
+  idle: buildClusterIconCanvas(false),
+  selected: buildClusterIconCanvas(true),
+};
+
+export function getClusterIconCanvas(selected = false) {
+  return selected ? CLUSTER_ICON_CANVASES.selected : CLUSTER_ICON_CANVASES.idle;
+}
+
+// Small ROUND white bubble carrying the member count, rendered as its own
+// billboard (not a Cesium Label — a Label's showBackground box is always a
+// rectangle, never a circle) offset over the cluster icon's corner. Bold
+// black text on white gives the maximum possible contrast, independent of
+// whatever's under it on the map. Cached by count (small, bounded cardinality
+// in practice) — same precedent as getAirportIconCanvas/getGcsIconCanvas.
+const CLUSTER_COUNT_BUBBLE_SIZE = 20;
+const clusterCountBubbleCanvasCache = new Map();
+
+function buildClusterCountBubbleCanvas(count) {
+  const size = CLUSTER_COUNT_BUBBLE_SIZE;
+  const c = size / 2;
+  const canvas = document.createElement("canvas");
+  canvas.width = size * SUPERSAMPLE;
+  canvas.height = size * SUPERSAMPLE;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(SUPERSAMPLE, SUPERSAMPLE);
+
+  ctx.fillStyle = "#ffffff";
+  ctx.beginPath();
+  ctx.arc(c, c, c - 1.5, 0, Math.PI * 2);
+  ctx.fill();
+  ctx.lineWidth = 1.2;
+  ctx.strokeStyle = "rgba(2,7,11,0.65)";
+  ctx.stroke();
+
+  ctx.textAlign = "center";
+  ctx.textBaseline = "middle";
+  ctx.fillStyle = "#0b0f14";
+  ctx.font = "800 11px sans-serif";
+  ctx.fillText(String(count), c, c + 0.5);
+
+  return canvas;
+}
+
+export function getClusterCountBubbleCanvas(count) {
+  let canvas = clusterCountBubbleCanvasCache.get(count);
+  if (!canvas) {
+    canvas = buildClusterCountBubbleCanvas(count);
+    clusterCountBubbleCanvasCache.set(count, canvas);
+  }
+  return canvas;
+}
+
 let markerIconCanvas = null;
 export function getMarkerIconCanvas() {
   if (markerIconCanvas) return markerIconCanvas;

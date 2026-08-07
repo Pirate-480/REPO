@@ -15,9 +15,11 @@ import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import {
   DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY, MAP_MODE, PINPOINT_CAMERA_MODE,
   DEFAULT_ZOOM_CEILING, MIN_ZOOM_CEILING_LEVEL, MAX_ZOOM_CEILING_LEVEL, clampZoomCeilingLevel,
+  DEFAULT_CLUSTER_CONFIG, MIN_CLUSTER_CELL_PX, MAX_CLUSTER_CELL_PX,
+  MIN_CLUSTER_MIN_COUNT, MAX_CLUSTER_MIN_COUNT, clampClusterCellPx, clampClusterMinCount,
 } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
-import { isAirborneAircraft } from "../engine/fleetReconciliation.js";
+import { isAirborneAircraft, flightPhaseLabel } from "../engine/fleetReconciliation.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import { UI_CONFIG } from "../config/index.js";
 import { zoomLevelScaleLabel } from "../engine/imageryPrefetch.js";
@@ -83,7 +85,7 @@ const SYSTEM_CATEGORIES = [
   { id:"FLEET",   label:"Fleet",   icon:"hash" },
 ];
 
-export const SIDEBAR_WIDTH = { expanded: 208, collapsed: 38 };
+export const SIDEBAR_WIDTH = { expanded: 208, collapsed: 70 };
 // Shared with AircraftConfigPanel.jsx/GcsDetailsPanel.jsx/ZoneDetailsPanel.jsx's
 // own `wide` prop — when one of those opens FROM Fleet Management (see
 // MapWindow.jsx's pinFleetHub/gcsEditFromFleet/zoneEditFromFleet), it's sized
@@ -1670,6 +1672,63 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
           </div>
         </HudConfigSection>
 
+        <HudConfigSection title="Aircraft Clustering">
+          <label className="hud-barometer-field">
+            <span>
+              <strong>Cluster distance</strong>
+              <small>{MIN_CLUSTER_CELL_PX}-{MAX_CLUSTER_CELL_PX}px, higher merges icons sooner (further zoomed out)</small>
+            </span>
+            <span className="hud-barometer-input-wrap">
+              <input
+                type="number"
+                min={MIN_CLUSTER_CELL_PX}
+                max={MAX_CLUSTER_CELL_PX}
+                step="1"
+                value={hudConfig.clustering?.cellPx ?? DEFAULT_CLUSTER_CONFIG.cellPx}
+                onChange={event => {
+                  const cellPx = clampClusterCellPx(event.target.value);
+                  setHudConfig(prev => ({ clustering: { ...DEFAULT_HUD_CONFIG.clustering, ...prev.clustering, cellPx } }));
+                }}
+              />
+              <span>px</span>
+            </span>
+          </label>
+          <div className="hud-zoom-ceiling__slider-row">
+            <input
+              type="range"
+              className="hud-zoom-ceiling__slider"
+              min={MIN_CLUSTER_CELL_PX}
+              max={MAX_CLUSTER_CELL_PX}
+              step="1"
+              value={hudConfig.clustering?.cellPx ?? DEFAULT_CLUSTER_CONFIG.cellPx}
+              onChange={event => {
+                const cellPx = clampClusterCellPx(event.target.value);
+                setHudConfig(prev => ({ clustering: { ...DEFAULT_HUD_CONFIG.clustering, ...prev.clustering, cellPx } }));
+              }}
+            />
+          </div>
+          <label className="hud-barometer-field">
+            <span>
+              <strong>Minimum group size</strong>
+              <small>{MIN_CLUSTER_MIN_COUNT}-{MAX_CLUSTER_MIN_COUNT} aircraft before a cluster forms</small>
+            </span>
+            <span className="hud-barometer-input-wrap">
+              <input
+                type="number"
+                min={MIN_CLUSTER_MIN_COUNT}
+                max={MAX_CLUSTER_MIN_COUNT}
+                step="1"
+                value={hudConfig.clustering?.minCount ?? DEFAULT_CLUSTER_CONFIG.minCount}
+                onChange={event => {
+                  const minCount = clampClusterMinCount(event.target.value);
+                  setHudConfig(prev => ({ clustering: { ...DEFAULT_HUD_CONFIG.clustering, ...prev.clustering, minCount } }));
+                }}
+              />
+              <span>aircraft</span>
+            </span>
+          </label>
+        </HudConfigSection>
+
         <HudConfigSection title="Barometer">
           <div className="hud-barometer-modes" role="group" aria-label="Barometer mode">
             {[
@@ -2483,7 +2542,7 @@ function FleetHubSection({
           return (
             <AssetRow key={ac.id}
               title={ac.name}
-              meta={`${meta.label}${ac.swarmId != null ? ` · SWARM-${ac.swarmId}` : ""}${ac.assignedGcsId ? " · GCS-assigned" : ""}`}
+              meta={`${meta.label}${flightPhaseLabel(ac) ? ` · ${flightPhaseLabel(ac)}` : ""}${ac.swarmId != null ? ` · SWARM-${ac.swarmId}` : ""}${ac.assignedGcsId ? " · GCS-assigned" : ""}`}
               severity={subjectSeverity(ac.fleetEntityId ?? ac.id)}
               selected={ac.fleetEntityId ? selectedForManagement("AIRCRAFT").has(ac.fleetEntityId) : false}
               onClick={() => {

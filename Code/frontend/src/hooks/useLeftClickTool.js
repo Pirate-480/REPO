@@ -39,7 +39,7 @@ const POINT_HIT_MARGIN_PX    = INTERACTION_CONFIG.pointHitMarginPx; // target cr
 const AIRPORT_ID_PREFIX = "airport-marker-";
 
 export function useLeftClickTool({
-  viewer, mode, onBoxSelectRef, onAircraftClickRef, onAirportClickRef, onSelectTargetRef,
+  viewer, mode, onBoxSelectRef, onAircraftClickRef, onClusterClickRef, onAirportClickRef, onSelectTargetRef,
   onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
   acRef, targets = [], zones = [], routes = [],
   setGcsClass, pinpointActiveRef = null,
@@ -253,6 +253,12 @@ export function useLeftClickTool({
         if (hit) handleEntityClick(hit);
       } else if (typeof picked?.id === "string" && picked.id.startsWith(AIRPORT_ID_PREFIX)) {
         onAirportClickRef?.current(picked.id.slice(AIRPORT_ID_PREFIX.length));
+      } else if (picked?.id?.type === "aircraft-cluster") {
+        // AircraftLayer.jsx'in küme rozeti — billboard.id bir obje (uçağın
+        // kendi id'si HER ZAMAN bir sayı/string olduğu için bu kontrol
+        // aşağıdaki genel aircraft-click fallback'inden ÖNCE gelmeli, aksi
+        // halde bu obje yanlışlıkla tekil uçak id'si sanılırdı.
+        onClusterClickRef?.current(picked.id.memberIds, modifierRef.current);
       } else if (picked && picked.id !== undefined) {
         onAircraftClickRef.current(picked.id, modifierRef.current); // billboard.id = uçağın kendi id'si
       }

@@ -11,8 +11,12 @@
 // categories now, used consistently everywhere:
 //   - CLOSED shapes (zone, area/circle ruler) — a boundary you don't cross.
 //     Dashed while still being drafted (nothing is committed yet), solid
-//     once finished — EXCEPT Staging Zones, which stay dashed permanently
-//     as a deliberate kind-differentiator (see ZoneDrawLayer.jsx).
+//     once finished. Zone borders (all kinds) additionally sit on a
+//     HAIRLINE-only black underlay (+0.8px, 0.5 alpha — see
+//     ZoneDrawLayer.jsx) for contrast against similarly-colored terrain,
+//     deliberately much thinner/fainter than a normal underlay so it
+//     doesn't dominate the color border at distance the way a full-strength
+//     one previously did.
 //   - OPEN paths (route, linear ruler) — a line you travel along. Dashed in
 //     both states; there's no "closed vs open" transition to signal.
 import * as Cesium from "cesium";
@@ -29,12 +33,12 @@ import * as Cesium from "cesium";
 // live-reassigning a ground-clamped entity's polyline.width on every
 // camera.changed event visibly broke GroundPolylinePrimitive's tessellation
 // into a "beaded" line instead. A fixed width has none of that risk.
-export const CLOSED_EDGE_WIDTH = 3.2;
-export const OPEN_EDGE_WIDTH = 3.5;
+export const CLOSED_EDGE_WIDTH = 4.5;
+export const OPEN_EDGE_WIDTH = 4.5;
 export const DASH_LENGTH = 16;
 // HAFF-inspired dash-dot-dot cadence: a precise, repeatable drafting pattern
 // shared by live boundaries, routes, staging zones, and ruler paths.
-export const HAFF_PRECISION_DASH_PATTERN = 0b1111000010001000;
+export const HAFF_PRECISION_DASH_PATTERN = 0b1111111111110000;
 export const CLOSE_INDICATOR_WIDTH = 2.4;
 export const CLOSE_INDICATOR_COLOR = Cesium.Color.fromCssColorString("#4ade80");
 

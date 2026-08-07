@@ -70,8 +70,10 @@ def test_flight_commands_are_illegal_for_a_tracked_grounded_or_taxiing_aircraft(
     # exactly the "logical sequence of commands" the user asked for. The
     # backward-compat exemption only ever applied to NEVER-tracked aircraft
     # (see test_never_tracked_aircraft_is_legal_for_every_command_type).
+    # LEAVE_SWARM is EXCLUDED here — see
+    # test_leave_swarm_is_legal_even_for_a_grounded_or_taxiing_aircraft.
     flight_state.transition(["ac-1"], "TAXI", "mission-a")
-    for command_type in ("GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
+    for command_type in ("GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "IMMEDIATE_DIVE"):
         with pytest.raises(flight_state.IllegalFlightStateTransition):
             flight_state.check_command_legal(["ac-1"], command_type)
 
@@ -80,6 +82,19 @@ def test_flight_commands_are_legal_once_airborne():
     flight_state.transition(["ac-1"], "GOTO_POINT", "mission-a")
     for command_type in ("GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
         flight_state.check_command_legal(["ac-1"], command_type)  # does not raise
+
+
+def test_leave_swarm_is_legal_even_for_a_grounded_or_taxiing_aircraft():
+    # Operator request: LEAVE_SWARM should work regardless of whether the
+    # aircraft ever flew — unlike every other flight command, it is not
+    # gated on being airborne. Only the committed TAKING_OFF/DIVING phases
+    # still reject it (see test_taking_off_rejects_every_command_type /
+    # test_diving_rejects_every_command_type).
+    flight_state.check_command_legal(["ac-1"], "LEAVE_SWARM")  # never tracked — legal
+    flight_state.transition(["ac-1"], "TAXI", "mission-a")
+    flight_state.check_command_legal(["ac-1"], "LEAVE_SWARM")  # TAXIING — legal
+    flight_state.transition(["ac-1"], "LEAVE_SWARM", "mission-a")
+    assert flight_state.current_state("ac-1") == flight_state.LOITERING
 
 
 def test_goto_marker_follows_the_same_rule_as_goto_point():

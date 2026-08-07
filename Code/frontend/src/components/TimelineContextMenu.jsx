@@ -85,6 +85,10 @@ export default function TimelineContextMenu({
   capabilities,
   targets = [],
   markers = [],
+  routes = [],
+  taxiRoutes = [],
+  takeoffRoutes = [],
+  climbRoutes = [],
   onQueue,
   onRequestPathDraw,
   onRequestMapTarget,
@@ -94,6 +98,7 @@ export default function TimelineContextMenu({
   const [selectedType, setSelectedType] = useState(null);
   const [error, setError] = useState("");
   const [selectedLocationId, setSelectedLocationId] = useState('');
+  const [selectedPathRouteId, setSelectedPathRouteId] = useState('');
   const [leaveConfirmed, setLeaveConfirmed] = useState(false);
   const rootRef = useRef(null);
   const members = useMemo(() => {
@@ -131,6 +136,14 @@ export default function TimelineContextMenu({
   const selectedDefinition = selectedType
     ? timelineMenuCommands().find(command => command.commandType === selectedType)
     : null;
+
+  // Which already-drawn map paths a path-draw command type may pick from —
+  // segregated by properties.commandType the same way RouteDrawLayer.jsx/
+  // useRouteTool.js keep Taxi/Takeoff/Climb paths visually and functionally
+  // distinct from a plain Follow-Route (different validation/styling).
+  const pathRoutesByType = { TAXI: taxiRoutes, TAKEOFF: takeoffRoutes, CLIMB: climbRoutes };
+  const availablePathRoutes = pathRoutesByType[selectedType] ?? [];
+  const selectedPathRoute = availablePathRoutes.find(route => String(route.id) === selectedPathRouteId);
 
   const update = (field, value) => {
     setError("");
@@ -190,14 +203,18 @@ export default function TimelineContextMenu({
     onClose();
   };
 
-  const requestDraw = () => {
+  // existingWaypoints (from a route picked in the dropdown below) skips the
+  // live map-drawing step — MapWindow.jsx's onRequestPathDraw recognizes it
+  // and feeds the route's own coordinates directly into the same pending-
+  // points/modal flow a fresh drawing would have produced.
+  const requestDraw = (existingWaypoints = null) => {
     const scheduledAt = new Date(form.dispatchAt).getTime();
     const durationMinutes = Number(form.durationMinutes);
     if (!Number.isFinite(scheduledAt) || !Number.isFinite(durationMinutes) || durationMinutes <= 0 || durationMinutes > 1440) {
       setError("Set a valid schedule time and duration before drawing.");
       return;
     }
-    onRequestPathDraw({
+    const request = {
       commandType: selectedType,
       taskTypeId: selectedDefinition.taskTypeId,
       lane,
@@ -206,7 +223,8 @@ export default function TimelineContextMenu({
       swarmId: lane.type === "swarm" ? (lane.swarmId ?? null) : null,
       dispatchAt: Math.max(Date.now() + 1000, scheduledAt),
       durationMs: durationMinutes * 60_000,
-    });
+    };
+    onRequestPathDraw(existingWaypoints ? { ...request, existingWaypoints } : request);
     onClose();
   };
 
@@ -276,28 +294,71 @@ export default function TimelineContextMenu({
           {PATH_DRAW_COMMAND_TYPES.has(selectedType) ? (
             <>
               <p>
-                {selectedDefinition.label} needs a drawn path — click below, then draw it on the
-                map. It will be scheduled for the time above, not sent immediately.
+                {selectedDefinition.label} needs a path — pick one already drawn on the map, or
+                draw a new one. It will be scheduled for the time above, not sent immediately.
               </p>
+              <label>
+                <span>Existing route on the map</span>
+                <select
+                  className="context-menu__input"
+                  value={selectedPathRouteId}
+                  onChange={event => setSelectedPathRouteId(event.target.value)}
+                >
+                  <option value="">— None, draw a new path —</option>
+                  {availablePathRoutes.map(route => (
+                    <option key={route.id} value={route.id}>
+                      {route.properties?.name || `Route ${route.id}`}
+                    </option>
+                  ))}
+                </select>
+              </label>
               {error && <div className="timeline-context-menu__error">{error}</div>}
               <div className="context-menu__form-actions">
-                <button type="button" className="btn" onClick={requestDraw}>Draw path on map…</button>
-                <button type="button" className="btn" onClick={() => setSelectedType(null)}>Back</button>
+                {selectedPathRoute ? (
+                  <button type="button" className="btn" onClick={() => requestDraw(selectedPathRoute.coordinates)}>
+                    Use selected route
+                  </button>
+                ) : (
+                  <button type="button" className="btn" onClick={() => requestDraw()}>Draw path on map…</button>
+                )}
+                <button type="button" className="btn" onClick={() => { setSelectedPathRouteId(''); setSelectedType(null); }}>Back</button>
               </div>
             </>
           ) : (
             <>
               {selectedType === "FOLLOW_ROUTE" && (
-                <label>
-                  <span>Route coordinates</span>
-                  <textarea
-                    className="context-menu__input"
-                    rows="4"
-                    placeholder={"41.0123, 29.1234\n41.0180, 29.1420"}
-                    value={form.route}
-                    onChange={event => update("route", event.target.value)}
-                  />
-                </label>
+                <>
+                  <label>
+                    <span>Existing route on the map</span>
+                    <select
+                      className="context-menu__input"
+                      value=""
+                      onChange={event => {
+                        const route = routes.find(item => String(item.id) === event.target.value);
+                        if (Array.isArray(route?.coordinates)) {
+                          update("route", route.coordinates.map(([lat, lon]) => `${lat}, ${lon}`).join("\n"));
+                        }
+                      }}
+                    >
+                      <option value="">— Pick a route drawn on the map —</option>
+                      {routes.map(route => (
+                        <option key={route.id} value={route.id}>
+                          {route.properties?.name || `Route ${route.id}`}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    <span>Route coordinates</span>
+                    <textarea
+                      className="context-menu__input"
+                      rows="4"
+                      placeholder={"41.0123, 29.1234\n41.0180, 29.1420"}
+                      value={form.route}
+                      onChange={event => update("route", event.target.value)}
+                    />
+                  </label>
+                </>
               )}
 
               {["GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "LOITER"].includes(selectedType) && (

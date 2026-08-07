@@ -230,3 +230,20 @@ class JoinSwarmPayload(BaseModel):
     source_mission_id: str
     aircraft_ids: List[int] = Field(min_length=1)
     formation: Optional[str] = None
+
+
+class ResetFlightStatePayload(BaseModel):
+    """Bir ucagin flight_state.py fazini GROUNDED'a dondurur (bkz.
+    routes.py#api_reset_flight_state) — mission_id GEREKTIRMEZ, cunku
+    flight_state_by_aircraft_id mission sinirini asan, client_aircraft_id
+    bazinda KALICI bir kayittir (bkz. flight_state.py'nin dosya basi yorumu).
+    Operator bir ucagi haritada bir staging/ground-start zone'a atadiginda
+    tetiklenir (bkz. MapWindow.jsx#onAssignAircraft/saveAircraftConfig) —
+    bunsuz, once ucmus bir ucak "park edildi" olarak isaretlense bile
+    backend'de sonsuza dek AIRBORNE/LOITERING/vb. gorunmeye devam eder ve
+    bir sonraki TAXI/TAKEOFF'u yanlislikla 409 ile reddedebilir.
+    client_aircraft_ids, MissionPayload.client_aircraft_ids ile AYNI
+    (frontend fleet id'si VEYA mission-ici sysid) tipi kullanir."""
+    client_aircraft_ids: List[int | str] = Field(
+        min_length=1, max_length=_VALIDATION_LIMITS.max_client_aircraft_ids
+    )

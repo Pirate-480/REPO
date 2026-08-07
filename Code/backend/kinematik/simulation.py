@@ -103,12 +103,24 @@ def _advance_command_log() -> None:
 
 def _settle_flight_states() -> None:
     """routes.py'nin optimistik yazdigi "meşgul" fazları (TAKING_OFF,
-    Takeoff-sonrasi otomatik CLIMBING, DIVING, TAXIING) fiziğin KENDİ
-    tamamlanma sinyaliyle nihai faza taşır — _mark_arrived_missions ile AYNI
-    idempotent/tekrar-okuma deseni (YENİ bir fizik hook'u YOK, sadece var
-    olan current_idx/total_points/hold_active/dive_active okunur;
-    flight_state.settle zaten aynı fazdaysa no-op'tur, bu yüzden burada
-    "zaten ayarlı mı" diye ayrıca kontrol etmeye gerek yok).
+    Takeoff-sonrasi otomatik CLIMBING, DIVING) fiziğin KENDİ tamamlanma
+    sinyaliyle nihai faza taşır — _mark_arrived_missions ile AYNI idempotent/
+    tekrar-okuma deseni (YENİ bir fizik hook'u YOK, sadece var olan
+    current_idx/total_points/hold_active/dive_active okunur; flight_state.settle
+    zaten aynı fazdaysa no-op'tur, bu yüzden burada "zaten ayarlı mı" diye
+    ayrıca kontrol etmeye gerek yok).
+
+    TAXIING KASITLI OLARAK burada YOK: rota bitince otomatik GROUNDED'a
+    çekmek operatör talebi üzerine kaldırıldı — "bir uçağın komutu nerede
+    bittiyse orada kalsın" (fiziksel konum zaten hep böyleydi, self.speed=0
+    ile rotanın son noktasında durur; burada kaldırılan sadece flight_state.py
+    FAZININ otomatik yeniden yazılmasıydı). Bu güvenli: TAXIING zaten hem
+    TAXI hem TAKEOFF için geçerli kaynak faz olduğundan (bkz. flight_state.py
+    _TRANSITIONS), hiçbir komutu bloklamaz — TAKING_OFF/DIVING'in kendi
+    otomatik çözülmesi ise KASITLI olarak DOKUNULMADAN kalıyor, çünkü bu
+    ikisi hiçbir komutun legal kaynağı DEĞİL (bkz. flight_state.py'nin dosya
+    başı yorumu); onları da kaldırmak bir kalkış/dalış yapan HER uçağı o
+    fazda kalıcı olarak kilitleyip hiçbir komutu kabul etmez hale getirirdi.
 
     leader_settled: lider (center_uav) rotanın bitişinden SONRA hangi nihai
     faza geçti — hold_active (Leave Swarm/Takeoff-loiter) > _post_takeoff_
@@ -137,12 +149,6 @@ def _settle_flight_states() -> None:
                 uav = swarm.uavs[idx] if idx < len(swarm.uavs) else None
                 if uav is not None and not uav.dive_active:
                     flight_state.settle(client_id, flight_state.AIRBORNE)
-            elif tracked == flight_state.TAXIING:
-                # Taxi'nin kendi runtime hold/climb makinesi YOK — rota
-                # bittiğinde tek anlamlı sonuç zemine dönmek (GROUNDED),
-                # leader_settled'ın AIRBORNE varsayılanı BURADA yanlış olur.
-                if leader_route_done:
-                    flight_state.settle(client_id, flight_state.GROUNDED)
             elif tracked in (flight_state.TAKING_OFF, flight_state.CLIMBING) and leader_settled is not None:
                 flight_state.settle(client_id, leader_settled)
 

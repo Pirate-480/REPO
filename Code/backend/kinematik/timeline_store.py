@@ -24,6 +24,20 @@ from config import get_backend_config
 _TIMELINE_CONFIG = get_backend_config().timeline
 
 ACTIVE_STATUSES = {"QUEUED", "READY", "WAITING", "DISPATCHING", "PLANNED", "EXECUTING"}
+# _overlaps' schedule-conflict check deliberately uses this NARROWER set, not
+# ACTIVE_STATUSES: once a task has actually dispatched (PLANNED/EXECUTING),
+# real command-vs-command ordering for that aircraft is already the flight_state.py
+# legality check's job (routes.py's /plan family), and the frontend's own
+# busy-retry wrapper (proxy/backendMissionClient.js#withFlightStateRetry)
+# already waits out a "committed" phase (TAKING_OFF/DIVING) precisely, using
+# the aircraft's REAL state. Treating PLANNED/EXECUTING as still "occupying"
+# their (often just-a-guess, default-5-minute) duration window meant a
+# a follow-up command scheduled anywhere inside that window got stuck WAITING
+# indefinitely even though the earlier command had already dispatched fine —
+# reported as "a Timeline command right after Takeoff never happens". Only
+# tasks that HAVEN'T dispatched yet can still race each other for the same
+# aircraft/time, so only those need to stay mutually exclusive here.
+_SCHEDULE_CONFLICT_STATUSES = {"QUEUED", "READY", "WAITING", "DISPATCHING"}
 TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED", "REJECTED"}
 # WAITING is included here (not just QUEUED/READY): a task blocked on another
 # task's schedule for the same aircraft is still just proposed scheduling —
@@ -317,7 +331,7 @@ def _check_expected_version(task: dict[str, Any], expected: Any) -> None:
 
 
 def _overlaps(left: dict[str, Any], right_start: float, right_duration: float, aircraft_ids: list[Any]) -> bool:
-    if left["status"] not in ACTIVE_STATUSES:
+    if left["status"] not in _SCHEDULE_CONFLICT_STATUSES:
         return False
     left_ids = {str(value) for value in left["aircraft_ids"]}
     if left_ids.isdisjoint(str(value) for value in aircraft_ids):

@@ -26,8 +26,11 @@
 // AircraftLayer.jsx'in kendi çağrısı da buna göre sadeleşti.
 
 // points: [{ id, x, y, ... }] — ekran pikseli koordinatları
+// maxDiameterPx: bir kümenin ekran-uzayı bounding-box köşegeni bu değeri
+// aşacaksa birleşme reddedilir (bkz. aşağıdaki union() yorumu) — varsayılan
+// 2×cellSizePx.
 // Dönüş: bucket'lar dizisi, her biri aynı kümeye giren point'lerin dizisi.
-export function groupByScreenGrid(points, cellSizePx) {
+export function groupByScreenGrid(points, cellSizePx, maxDiameterPx = cellSizePx * 2) {
   if (points.length === 0) return [];
 
   // Hızlı komşu araması için ızgara — SADECE arama alanını daraltmak için,
@@ -53,10 +56,31 @@ export function groupByScreenGrid(points, cellSizePx) {
     }
     return i;
   }
+  // Kök başına ekran-uzayı bounding box — zincirleme geçişli birleşme
+  // (A-B, B-C yakınsa üçü tek küme olur) standart marker-clustering
+  // davranışı olarak KASITLI korunuyor, ama sınırsız bırakılırsa uzun bir
+  // düz hat halinde dizilmiş uçaklar (her biri komşusuna cellSizePx içinde)
+  // tek, keyfi büyüklükte bir rozete dönüşür ("A-B-C zinciri devasa tek
+  // kümeye dönüşmemeli" — bkz. AircraftLayer.jsx'in kullanım yorumu). Her
+  // union() adayı, birleşmiş kutunun köşegeni maxDiameterPx'i aşarsa
+  // reddedilir — nokta kendi (tek üyeli veya daha küçük) kümesinde kalır.
+  const boxes = points.map(p => ({ minX: p.x, maxX: p.x, minY: p.y, maxY: p.y }));
+  function boxDiameter(box) {
+    return Math.hypot(box.maxX - box.minX, box.maxY - box.minY);
+  }
   function union(a, b) {
     const rootA = find(a);
     const rootB = find(b);
-    if (rootA !== rootB) parent[rootA] = rootB;
+    if (rootA === rootB) return;
+    const boxA = boxes[rootA];
+    const boxB = boxes[rootB];
+    const merged = {
+      minX: Math.min(boxA.minX, boxB.minX), maxX: Math.max(boxA.maxX, boxB.maxX),
+      minY: Math.min(boxA.minY, boxB.minY), maxY: Math.max(boxA.maxY, boxB.maxY),
+    };
+    if (boxDiameter(merged) > maxDiameterPx) return;
+    parent[rootA] = rootB;
+    boxes[rootB] = merged;
   }
 
   const radiusSq = cellSizePx * cellSizePx;

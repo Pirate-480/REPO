@@ -111,4 +111,34 @@ describe("TimelineContextMenu", () => {
     fireEvent.click(screen.getByRole("button", { name: "CLB Climb" }));
     expect(screen.getByRole("button", { name: /Draw path on map/ })).toBeTruthy();
   });
+
+  it("lets TAXI be scheduled from an existing map route instead of drawing one", () => {
+    const onRequestPathDraw = vi.fn();
+    const taxiRoutes = [{ id: "route-1", coordinates: [[41.0, 29.0], [41.01, 29.01]], properties: { name: "Runway A" } }];
+    renderMenu({ onRequestPathDraw, taxiRoutes });
+
+    fireEvent.click(screen.getByRole("button", { name: "TXI Taxi" }));
+    fireEvent.change(screen.getByLabelText("Existing route on the map"), { target: { value: "route-1" } });
+    fireEvent.click(screen.getByRole("button", { name: "Use selected route" }));
+
+    expect(onRequestPathDraw).toHaveBeenCalledTimes(1);
+    const request = onRequestPathDraw.mock.calls[0][0];
+    expect(request.commandType).toBe("TAXI");
+    expect(request.existingWaypoints).toBe(taxiRoutes[0].coordinates);
+  });
+
+  it("lets FOLLOW_ROUTE be filled from an existing map route", () => {
+    const onQueue = vi.fn();
+    const routes = [{ id: "route-9", coordinates: [[41.0, 29.0], [41.02, 29.03]], properties: { name: "Patrol Loop" } }];
+    renderMenu({ onQueue, routes });
+
+    fireEvent.click(screen.getByRole("button", { name: "RTE Route Following" }));
+    fireEvent.change(screen.getByLabelText("Existing route on the map"), { target: { value: "route-9" } });
+    fireEvent.click(screen.getByRole("button", { name: "Queue" }));
+
+    expect(onQueue).toHaveBeenCalledTimes(1);
+    const queued = onQueue.mock.calls[0][0];
+    expect(queued.commandType).toBe("FOLLOW_ROUTE");
+    expect(queued.params).toEqual({ waypoints: [[41.0, 29.0], [41.02, 29.03]] });
+  });
 });

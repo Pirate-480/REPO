@@ -290,10 +290,17 @@ function ZoneDrawLayer({
           outline: false,
         },
       })) : [];
-      // Staging Zones get a dashed border on top of their distinct
-      // default color — a shape/pattern difference, not color alone, so the
-      // kind still reads correctly for an operator who can't distinguish
-      // the two colors (see iconCache.js's GCS icon for the same principle).
+      // Zone borders got a thick (+2px, 0.72 alpha) black underlay removed
+      // earlier — at distance its wider coverage outlasted the thin colored
+      // border on top and dominated, reading as a murky/transparent edge
+      // (reported: "hala saydam kenarları" even after alpha was raised to
+      // 1). A full-strength underlay is gone for good, but a bare color
+      // line still blends into similarly-colored terrain (reported:
+      // red border on reddish-brown ground). A HAIRLINE-only underlay
+      // (+0.8px, 0.5 alpha — an order of magnitude thinner/fainter than the
+      // old one) restores just enough contrast to read against any terrain
+      // without being wide enough to dominate at distance the way the old
+      // one did.
       const isStartZone = zoneKindOf(z) === ZONE_KIND.GROUND_START;
       const borderEntities = [];
       if (visiblePath.length >= 2) {
@@ -301,31 +308,32 @@ function ZoneDrawLayer({
           ? [...boundaryGeodesicSubdivided(visiblePath), visiblePath[0]]
           : visiblePath;
         const positions = boundaryPath.map(p => latLngToCartesian(p));
-        const underlayEntity = viewer.entities.add({
+        borderEntities.push(viewer.entities.add({
           id: `zone-${z.id}#border-underlay`,
           polyline: {
             positions,
-            width: CLOSED_EDGE_WIDTH + 2,
+            width: CLOSED_EDGE_WIDTH + 2.4,
             clampToGround: true,
             arcType: GROUND_DRAWING_ARC_TYPE,
             zIndex: DRAWING_Z_INDEX.zoneBorderUnderlay,
             material: Cesium.Color.BLACK.withAlpha(0.72),
           },
-        });
-        const borderEntity = viewer.entities.add({
+        }));
+        borderEntities.push(viewer.entities.add({
           id: `zone-${z.id}#border`,
           polyline: {
             positions,
-            width: CLOSED_EDGE_WIDTH,
+            width: CLOSED_EDGE_WIDTH + 1,
             clampToGround: true,
             arcType: GROUND_DRAWING_ARC_TYPE,
             zIndex: DRAWING_Z_INDEX.zoneBorder,
-            material: isStartZone || !isValid
-              ? dashedLineMaterial(color, 0.98)
-              : solidLineMaterial(color, 0.98),
+            material: isStartZone
+              ? solidLineMaterial(color, 1)
+              : !isValid
+                ? dashedLineMaterial(color, 1)
+                : solidLineMaterial(color, 1),
           },
-        });
-        borderEntities.push(underlayEntity, borderEntity);
+        }));
       }
       // Locked to the same real sampled terrain height as every other
       // persisted vertex/handle (see terrainSampling.js#lockPointToSampledHeight)

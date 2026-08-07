@@ -8,9 +8,9 @@
 
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
-import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache.js";
+import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES, getClusterIconCanvas, getClusterCountBubbleCanvas } from "../engine/iconCache.js";
 import { getSwarmColorCesium } from "../engine/swarmColorsCesium.js";
-import { worldToWindowPx, aircraftDisplayHeight, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { worldToWindowPx, pickGroundLatLng, aircraftDisplayHeight, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
 import { isMapVisibleAircraft } from "../engine/fleetReconciliation.js";
 import { AIRCRAFT_LAYER_CONFIG } from "../config/index.js";
@@ -42,20 +42,33 @@ const CLUSTER_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.clusterUpdateEveryNTi
 // 3 uçaklık bir grup (tek bir sürü/staging zone için yaygın bir büyüklük) ne
 // kadar sıkışık dursa da HİÇBİR ZAMAN kümelenmiyordu ("clustering
 // gerçekleşmiyor" olarak bildirildi) — geri 3'e alındı.
-const CLUSTER_CELL_PX = AIRCRAFT_LAYER_CONFIG.clusterCellPx;
-const CLUSTER_MIN_COUNT = AIRCRAFT_LAYER_CONFIG.clusterMinCount; // 1-2'lik gruplar normal billboard olarak kalır
+// Artık sabit değil — HUD CFG'den ayarlanabilir (config/hudConfig.js#
+// DEFAULT_CLUSTER_CONFIG), bkz. bileşenin clusterCellPx/clusterMinCount
+// prop'ları. Bu ikisi sadece o prop'lar hiç geçirilmezse (ör. testlerde)
+// kullanılan varsayılan — CLUSTER_MIN_COUNT_STICKY'nin türetilme mantığı
+// (bir eksik) aşağıda AYNI şekilde clusterMinCountRef üzerinden uygulanır.
+const DEFAULT_CLUSTER_CELL_PX = AIRCRAFT_LAYER_CONFIG.clusterCellPx;
+const DEFAULT_CLUSTER_MIN_COUNT = AIRCRAFT_LAYER_CONFIG.clusterMinCount; // 1-2'lik gruplar normal billboard olarak kalır
 // Zaten kümeli bir uçak, ızgara hücre sınırında bir-iki komşusunu geçici
-// kaybetse bile kümede KALIR (CLUSTER_MIN_COUNT'a değil bu daha düşük eşiğe
+// kaybetse bile kümede KALIR (min count'a değil bu daha düşük eşiğe
 // bakılır) — Schmitt-trigger (giriş/çıkış eşiği farklı) deseni: tek bir sabit
 // eşikte grup büyüklüğü sınırda 3↔4 arasında gidip geldikçe her ~166ms'de bir
 // küme rozeti açılıp kapanıyordu ("yanıp sönme", özellikle uzaktan bakışta
 // birçok uçağın birbirine yakın düştüğü durumda belirgindi).
-const CLUSTER_MIN_COUNT_STICKY = CLUSTER_MIN_COUNT - 1;
-const CLUSTER_BADGE_OFFSET = new Cesium.Cartesian2(14, -14); // ikonun sağ-üst köşesi
-// Küme rozeti/ikonu tek bir sabit "küme rengi" kullanır — içindeki uçaklar
-// farklı sürülerden gelip farklı iz renklerine sahip olabildiği için (ekran-
-// uzayı kümeleme sürüden bağımsız), karışık renkler yerine tutarlı tek renk.
-const CLUSTER_COLOR = Cesium.Color.fromCssColorString("#000000");
+// Sticky eşiğin geçerli sayılması için, YENİ grubun ÖNCEKİ turdaki
+// kümesiyle örtüşme oranı (retention) en az bu kadar olmalı — sadece "en az
+// bir üye ortak" değil, "üyelerin ÇOĞU hâlâ aynı" (bkz. AircraftLayer.jsx'in
+// kullanım yorumu: "yeni oluşan 2 uçaklık grup asla küme olmamalı").
+const CLUSTER_RETENTION_RATIO = 0.5;
+// Küme ikonu bir uçak ikonuyla AYNI silüeti kullanır (bkz.
+// buildClusterIconCanvas, iconCache.js) ve AYNI boyutu (34px) — farklı bir
+// boyut billboard'u orantısız gererdi. Sayı bu ikonun İÇİNE gömülü DEĞİL —
+// okunaklılık için ayrı, YUVARLAK beyaz baloncuklu bir billboard (Label
+// DEĞİL — Label'ın arkaplanı her zaman dikdörtgendir, bkz.
+// getClusterCountBubbleCanvas, iconCache.js) ikonun köşesine bindirilir.
+const CLUSTER_BADGE_SIZE = 34;
+const CLUSTER_COUNT_BUBBLE_SIZE = 20;
+const CLUSTER_BADGE_OFFSET = new Cesium.Cartesian2(15, -15); // ikonun sağ-üst köşesi
 
 // Görüntülenen (ölçeklenmiş) irtifa artık engine/cesiumInteraction.js'te tek
 // kaynak (aircraftDisplayHeight) — MapLasso.jsx'in hit-test'i de AYNI
@@ -114,28 +127,6 @@ function screenHeadingRotation(viewer, heading) {
   return Cesium.Math.toRadians(-(Number(heading) || 0)) + cameraHeading;
 }
 
-function dominantClusterHeading(group) {
-  const withHeading = group.filter(member => Number.isFinite(Number(member.ac?.heading)));
-  const moving = withHeading.filter(member => member.ac?.moving);
-  const candidates = moving.length > 0 ? moving : withHeading;
-  if (candidates.length === 0) return 0;
-
-  const sectorFor = (heading) => Math.floor(((((heading % 360) + 360) % 360) + 22.5) % 360 / 45);
-  const sectorCounts = Array(8).fill(0);
-  candidates.forEach(member => {
-    sectorCounts[sectorFor(Number(member.ac.heading))] += 1;
-  });
-  const dominantSector = sectorCounts.indexOf(Math.max(...sectorCounts));
-  const dominantMembers = candidates.filter(member => sectorFor(Number(member.ac.heading)) === dominantSector);
-  const vector = dominantMembers.reduce((sum, member) => {
-    const radians = Cesium.Math.toRadians(Number(member.ac.heading));
-    sum.x += Math.sin(radians);
-    sum.y += Math.cos(radians);
-    return sum;
-  }, { x: 0, y: 0 });
-  return (Cesium.Math.toDegrees(Math.atan2(vector.x, vector.y)) + 360) % 360;
-}
-
 function hasGuidanceTarget(ac) {
   const target = ac?.mission?.activeWaypoint?.coordinate;
   return Boolean(
@@ -148,30 +139,34 @@ function hasGuidanceTarget(ac) {
   );
 }
 
-function createClusterSlot(clusterBillboards, clusterBadges) {
+// Uçak-şekilli billboard (bkz. iconCache.js#getClusterIconCanvas) + ayrı,
+// köşeye bindirilmiş YUVARLAK beyaz sayı baloncuğu (kendi de bir billboard —
+// bkz. iconCache.js#getClusterCountBubbleCanvas — bir Cesium Label'ın
+// arkaplanı her zaman dikdörtgen olduğu için buna Label kullanılmıyor).
+// `id` HER İKİSİNE de set edilir — scene.pick() ister ikonu ister sayı
+// baloncuğunu vursun, aynı "aircraft-cluster" nesnesi döner. Slot yeniden
+// kullanıldığında (bkz. çağıran döngü) memberIds/count güncellenir.
+function createClusterSlot(clusterBillboards, clusterBadges, memberIds) {
+  const id = { type: "aircraft-cluster", memberIds, count: memberIds.length };
   const billboard = clusterBillboards.add({
     position: Cesium.Cartesian3.ZERO,
-    width: 34,
-    height: 34,
-    image: AIRCRAFT_ICON_CANVASES.idle,
-    color: CLUSTER_COLOR,
+    width: CLUSTER_BADGE_SIZE,
+    height: CLUSTER_BADGE_SIZE,
     alignedAxis: Cesium.Cartesian3.ZERO,
     disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    id,
     show: false,
   });
   const badge = clusterBadges.add({
     position: Cesium.Cartesian3.ZERO,
-    text: "",
-    font: "700 12px monospace",
+    width: CLUSTER_COUNT_BUBBLE_SIZE,
+    height: CLUSTER_COUNT_BUBBLE_SIZE,
     pixelOffset: CLUSTER_BADGE_OFFSET,
-    showBackground: true,
-    backgroundColor: CLUSTER_COLOR.withAlpha(0.95),
-    backgroundPadding: new Cesium.Cartesian2(4, 2),
-    fillColor: Cesium.Color.WHITE,
     disableDepthTestDistance: Number.POSITIVE_INFINITY,
+    id,
     show: false,
   });
-  return { billboard, badge };
+  return { billboard, badge, imageKey: null, badgeCount: null };
 }
 
 // trail bazen (WS bağlantısı henüz ilk kareyi tamamlamamışken/geç gelen
@@ -218,15 +213,25 @@ export default function AircraftLayer({
   showTrails = true,
   showRouteGuidance = true,
   showClusters = true,
+  clusterCellPx = DEFAULT_CLUSTER_CELL_PX,
+  clusterMinCount = DEFAULT_CLUSTER_MIN_COUNT,
 }) {
   const billboardByIdRef = useRef(new Map());
   const polylineByIdRef  = useRef(new Map());
   const guidanceByIdRef = useRef(new Map());
   const stateKeyByIdRef  = useRef(new Map());
+  const clusterCellPxRef = useRef(clusterCellPx); clusterCellPxRef.current = clusterCellPx;
+  const clusterMinCountRef = useRef(clusterMinCount); clusterMinCountRef.current = clusterMinCount;
   const clusterBillboardsRef = useRef(null);
   const clusterBadgesRef = useRef(null);
   const clusterSlotsRef = useRef([]);
   const lastClusteredIdsRef = useRef(new Set());
+  // id -> the Set of member ids it was clustered WITH last tick — used to
+  // compute a retention ratio (Madde 5: "sadece aynı üyelerin çoğu
+  // korunuyorsa" sticky eşiği geçerli olmalı, sadece "en az bir ortak üye"
+  // değil). Every id in a given group shares the SAME Set object reference,
+  // so a later lookup can tell two members came from the same prior group.
+  const lastClusterGroupByIdRef = useRef(new Map());
   const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
   const showTrailsRef = useRef(showTrails); showTrailsRef.current = showTrails;
   const showRouteGuidanceRef = useRef(showRouteGuidance); showRouteGuidanceRef.current = showRouteGuidance;
@@ -263,10 +268,8 @@ export default function AircraftLayer({
   useEffect(() => {
     if (showClusters) return;
     lastClusteredIdsRef.current = new Set();
-    clusterSlotsRef.current.forEach(({ billboard, badge }) => {
-      billboard.show = false;
-      badge.show = false;
-    });
+    lastClusterGroupByIdRef.current = new Map();
+    clusterSlotsRef.current.forEach(({ billboard, badge }) => { billboard.show = false; badge.show = false; });
     billboardByIdRef.current.forEach(billboard => { billboard.show = true; });
   }, [showClusters]);
 
@@ -290,7 +293,7 @@ export default function AircraftLayer({
     const billboards = new Cesium.BillboardCollection({ scene: viewer.scene });
     const polylines = new Cesium.PolylineCollection();
     const clusterBillboards = new Cesium.BillboardCollection({ scene: viewer.scene });
-    const clusterBadges = new Cesium.LabelCollection({ scene: viewer.scene });
+    const clusterBadges = new Cesium.BillboardCollection({ scene: viewer.scene });
     viewer.scene.primitives.add(billboards);
     viewer.scene.primitives.add(polylines);
     viewer.scene.primitives.add(clusterBillboards);
@@ -305,6 +308,7 @@ export default function AircraftLayer({
     guidanceByIdRef.current.clear();
     stateKeyByIdRef.current.clear();
     lastClusteredIdsRef.current = new Set();
+    lastClusterGroupByIdRef.current = new Map();
     trailScratchPoolRef.current = new Map();
     guidanceScratchPoolRef.current = new Map();
     guidanceTargetHeightByIdRef.current = new Map();
@@ -422,8 +426,9 @@ export default function AircraftLayer({
       const doCluster = frame % CLUSTER_UPDATE_EVERY_N_TICKS === 0;
       const selected = selection.selectedRef.current;
 
-      // ── Ekran-uzayı kümeleme — throttled, O(n) grid bucketing. Metin etiketi
-      // DEĞİL: tek bir uçak ikonu + üzerine bindirilmiş sayı rozeti. ──
+      // ── Ekran-uzayı kümeleme — throttled, O(n) grid bucketing. Uçak-şekilli
+      // billboard + köşesine bindirilmiş beyaz sayı baloncuğu (Label) —
+      // bkz. iconCache.js#getClusterIconCanvas ve createClusterSlot. ──
       if (showClustersRef.current && doCluster && clusterBillboardsRef.current && clusterBadgesRef.current) {
         const projected = [];
         for (const ac of engine.acRef.current) {
@@ -434,9 +439,11 @@ export default function AircraftLayer({
         }
         // Artık gerçek piksel mesafesine göre kümeleniyor (bkz. clustering.js'in
         // kendi başlık yorumu) — kameranın pan/zoom'una göre değişmez, ayrıca
-        // bir "sticky hücre" hatırlama mekanizmasına ihtiyaç duymaz.
-        const groups = groupByScreenGrid(projected, CLUSTER_CELL_PX);
-        const previouslyClustered = lastClusteredIdsRef.current;
+        // bir "sticky hücre" hatırlama mekanizmasına ihtiyaç duymaz. maxDiameterPx
+        // varsayılanı (2×cellSizePx) uzun bir hat halinde dizilmiş uçakların
+        // zincirleme birleşerek TEK dev kümeye dönüşmesini engeller.
+        const groups = groupByScreenGrid(projected, clusterCellPxRef.current);
+        const previousGroupById = lastClusterGroupByIdRef.current;
 
         // ÖNEMLİ (eski hâlin "yanıp sönme" bug'ı): önceki sürüm, hangi uçakların
         // "kümeli" sayılacağına histerezis'li ayrı bir set (nextClustered) ile
@@ -451,43 +458,83 @@ export default function AircraftLayer({
         // Düzeltme: kümeli sayılma kararı VE rozet render'ı AYNI döngüde, AYNI
         // veriden yapılır — ikisi hiçbir zaman birbirinden sapamaz.
         const rawClustered = new Set();
+        const nextGroupById = new Map();
         let visibleClusterCount = 0;
         for (const g of groups) {
-          // Schmitt-trigger: yeni bir küme CLUSTER_MIN_COUNT ister, ama bir
-          // önceki turda zaten kümeli olan üyeler içeren bir grup, sınırda bir
-          // üyesini kaybetse bile CLUSTER_MIN_COUNT_STICKY ile kümeli kalır.
-          const wasClustered = g.some(m => previouslyClustered.has(m.id));
-          const isCluster = g.length >= CLUSTER_MIN_COUNT ||
-            (wasClustered && g.length >= CLUSTER_MIN_COUNT_STICKY);
+          // Schmitt-trigger: yeni bir küme CLUSTER_MIN_COUNT ister, ama
+          // ÖNCEKİ turdaki kümesinin ÇOĞUNLUĞUNU (retention >= 0.5) hâlâ
+          // taşıyan bir grup, sınırda bir üyesini kaybetse bile
+          // CLUSTER_MIN_COUNT_STICKY ile kümeli kalır — sadece "en az bir
+          // ortak üye" yeterli SAYILMAZ (bu, yeni oluşmuş bir 2'li grubun
+          // yanlışlıkla sticky sayılmasını önler).
+          let bestRetention = 0;
+          const seenPrevGroups = new Set();
+          for (const m of g) {
+            const prevGroup = previousGroupById.get(m.id);
+            if (!prevGroup || seenPrevGroups.has(prevGroup)) continue;
+            seenPrevGroups.add(prevGroup);
+            let overlap = 0;
+            for (const mm of g) if (prevGroup.has(mm.id)) overlap += 1;
+            bestRetention = Math.max(bestRetention, overlap / prevGroup.size);
+          }
+          const wasClustered = bestRetention >= CLUSTER_RETENTION_RATIO;
+          const minCount = clusterMinCountRef.current;
+          const isCluster = g.length >= minCount ||
+            (wasClustered && g.length >= minCount - 1);
           if (!isCluster) continue;
-          g.forEach(m => rawClustered.add(m.id));
+          const memberIdSet = new Set(g.map(m => m.id));
+          g.forEach(m => { rawClustered.add(m.id); nextGroupById.set(m.id, memberIdSet); });
 
-          // Tek geçişte lat/lng/height toplamı — önceden 3 ayrı .reduce()
-          // ile grubu 3 kez dolaşıyordu, tek pass ile aynı sonucu verir.
-          const totals = g.reduce((acc, m) => {
-            acc.lat += m.ac.currentCoords[0];
-            acc.lng += m.ac.currentCoords[1];
-            acc.height += displayHeight(m.ac, viewer);
+          // Madde 6: enlem/boylam ORTALAMASI YOK (antimeridyen-güvensiz) —
+          // grubun zaten hesaplanmış ekran-uzayı noktalarının merkezi
+          // (avgX/avgY) alınıp pickGroundLatLng (engine/cesiumInteraction.js)
+          // ile GERİ dünya koordinatına çevriliyor. Ekran-uzayı merkez asla
+          // "yanlış kıtaya" düşmez çünkü boylam hiç ortalanmıyor.
+          const screenTotals = g.reduce((acc, m) => {
+            acc.x += m.x; acc.y += m.y; acc.height += displayHeight(m.ac, viewer);
             return acc;
-          }, { lat: 0, lng: 0, height: 0 });
-          const avgLat = totals.lat / g.length;
-          const avgLng = totals.lng / g.length;
-          const avgHeight = totals.height / g.length;
-          const position = Cesium.Cartesian3.fromDegrees(avgLng, avgLat, avgHeight, undefined, scratchClusterPos);
+          }, { x: 0, y: 0, height: 0 });
+          const avgHeight = screenTotals.height / g.length;
+          const ground = pickGroundLatLng(viewer, { x: screenTotals.x / g.length, y: screenTotals.y / g.length });
+          let position;
+          if (ground) {
+            const [lat, lng] = ground;
+            position = Cesium.Cartesian3.fromDegrees(lng, lat, avgHeight, undefined, scratchClusterPos);
+          } else {
+            // Nadir yedek yol (arazi/elipsoid kesişimi başarısız) — kaba bir
+            // enlem/boylam ortalaması, hiç konum göstermemekten iyidir.
+            const totals = g.reduce((acc, m) => {
+              acc.lat += m.ac.currentCoords[0]; acc.lng += m.ac.currentCoords[1];
+              return acc;
+            }, { lat: 0, lng: 0 });
+            position = Cesium.Cartesian3.fromDegrees(totals.lng / g.length, totals.lat / g.length, avgHeight, undefined, scratchClusterPos);
+          }
 
           let slot = clusterSlotsRef.current[visibleClusterCount];
           if (!slot) {
-            slot = createClusterSlot(clusterBillboardsRef.current, clusterBadgesRef.current);
+            slot = createClusterSlot(clusterBillboardsRef.current, clusterBadgesRef.current, [...memberIdSet]);
             clusterSlotsRef.current[visibleClusterCount] = slot;
           }
+          const id = { type: "aircraft-cluster", memberIds: [...memberIdSet], count: g.length };
+          slot.billboard.id = id;
+          slot.badge.id = id;
+          const isSelectedCluster = g.some(m => selected.has(m.id));
+          const imageKey = isSelectedCluster ? "sel" : "idle";
+          if (slot.imageKey !== imageKey) {
+            slot.billboard.setImage(`cluster-${imageKey}`, getClusterIconCanvas(isSelectedCluster));
+            slot.imageKey = imageKey;
+          }
           slot.billboard.position = position;
-          slot.billboard.rotation = screenHeadingRotation(viewer, dominantClusterHeading(g));
           slot.billboard.show = true;
+          if (slot.badgeCount !== g.length) {
+            slot.badge.setImage(`cluster-count-${g.length}`, getClusterCountBubbleCanvas(g.length));
+            slot.badgeCount = g.length;
+          }
           slot.badge.position = position;
-          slot.badge.text = `${g.length}`;
           slot.badge.show = true;
           visibleClusterCount++;
         }
+        lastClusterGroupByIdRef.current = nextGroupById;
         for (let i = visibleClusterCount; i < clusterSlotsRef.current.length; i++) {
           clusterSlotsRef.current[i].billboard.show = false;
           clusterSlotsRef.current[i].badge.show = false;
@@ -527,10 +574,14 @@ export default function AircraftLayer({
         billboard.scale = isSel || swapPreviewIdsRef.current?.has(ac.id) ? 1.15 : 1;
 
         // Uçak başına yayılmış iz güncellemesi — bkz. TRAIL_UPDATE_EVERY_N_TICKS yorumu.
+        // Madde 8: kümedeki (ve seçili OLMAYAN) bir uçağın izi/rota rehberi
+        // gizlenir — yoğun bölgelerde görsel karmaşayı azaltır. Seçili bir
+        // üye kümeliyken bile kendi izini görmeye devam eder.
+        const clusteredUnselected = showClustersRef.current && lastClustered.has(ac.id) && !isSel;
         if (frame % TRAIL_UPDATE_EVERY_N_TICKS === updateSlot(ac.id, TRAIL_UPDATE_EVERY_N_TICKS)) {
           const line = polylineByIdRef.current.get(ac.id);
           if (line) {
-            line.show = showTrailsRef.current;
+            line.show = showTrailsRef.current && !clusteredUnselected;
             if (showTrailsRef.current) {
               line.positions = trailPositions(ac.trail, ac, viewer, trailScratchPoolRef.current, ac.id);
               line.material.uniforms.color = colorForStateSelected(ac, isSel).withAlpha(0.42);
@@ -541,7 +592,7 @@ export default function AircraftLayer({
         if (frame % GUIDANCE_UPDATE_EVERY_N_TICKS === updateSlot(ac.id, GUIDANCE_UPDATE_EVERY_N_TICKS)) {
           const guidance = guidanceByIdRef.current.get(ac.id);
           if (guidance) {
-            const shouldShow = showRouteGuidanceRef.current && hasGuidanceTarget(ac);
+            const shouldShow = showRouteGuidanceRef.current && hasGuidanceTarget(ac) && !clusteredUnselected;
             guidance.show = shouldShow;
             if (shouldShow) {
               const target = ac.mission.activeWaypoint.coordinate;

@@ -71,13 +71,13 @@ button, input, select, textarea { font-family: var(--font-ui); }
 
 /* ── Kök ── */
 .gcs-root { position: relative; width: 100vw; height: 100vh; overflow: hidden; --sidebar-w: 208px; --sidebar-right-w: 0px; }
-.gcs-root.sidebar-collapsed { --sidebar-w: 38px; }
+.gcs-root.sidebar-collapsed { --sidebar-w: 70px; }
 .gcs-root.has-right-panel { --sidebar-right-w: 280px; }
 /* ── Responsive: shrink both sidebars further on narrower/shorter windows so
    content never gets clipped and stays proportionate to the map area. ── */
 @media (max-width: 1100px) {
   .gcs-root { --sidebar-w: 200px; }
-  .gcs-root.sidebar-collapsed { --sidebar-w: 36px; }
+  .gcs-root.sidebar-collapsed { --sidebar-w: 66px; }
   .gcs-root.has-right-panel { --sidebar-right-w: 248px; }
 }
 
@@ -1027,13 +1027,33 @@ button.fleet-validation-item { cursor:pointer; }
 .side-panel--collapsed .sidebar-section__title { display:none; }
 .side-panel--collapsed .category-row { align-items:center; gap:4px; }
 .side-panel--collapsed .category-btn {
-  width:26px;
-  height:26px;
+  width:50px;
+  height:50px;
   justify-content:center;
   padding:0;
 }
 .side-panel--collapsed .category-btn__label,
 .side-panel--collapsed .category-btn__count { display:none; }
+/* Collapsed rail is icon-only, so the Select/Ruler tool buttons need to grow
+   to match the category buttons above — the base .tool-icon-btn size (26px)
+   is otherwise shared unchanged between expanded and collapsed. */
+/* .gcs-root.sidebar-collapsed (not just .side-panel--collapsed) to match
+   .gcs-root.density-comfortable .tool-icon-btn's specificity (index.css:93)
+   and win via source order — otherwise comfortable density's 32px would
+   beat this 50px override whenever both are active at once. */
+.gcs-root.sidebar-collapsed .tool-icon-btn { width:50px; height:50px; }
+.side-panel--collapsed .tool-icon-btn .icon,
+.side-panel--collapsed .category-btn .icon { width:22px; height:22px; }
+/* Collapsed-only active indicator: expanded buttons already show an active
+   state via label + box-shadow, but the collapsed icon-only buttons need a
+   clearer at-a-glance marker since the label text is hidden. */
+.side-panel--collapsed .tool-icon-btn.active,
+.side-panel--collapsed .category-btn.active { position:relative; }
+.side-panel--collapsed .tool-icon-btn.active::after,
+.side-panel--collapsed .category-btn.active::after {
+  content:""; position:absolute; left:-5px; top:6px; bottom:6px; width:3px;
+  background: var(--active-color, var(--c-accent));
+}
 
 /* ── Sidebar footer — pinned below the scrollable body (HUD CFG lives here,
    always reachable regardless of scroll position). ── */
@@ -1043,12 +1063,18 @@ button.fleet-validation-item { cursor:pointer; }
   border-top: 1px solid color-mix(in srgb, var(--c-border) 75%, transparent);
 }
 .side-panel--collapsed .side-panel__footer { padding: 5px 4px; }
-.side-panel--collapsed .side-panel__footer .category-btn { width:26px; height:26px; justify-content:center; padding:0; }
+.side-panel--collapsed .side-panel__footer .category-btn { width:50px; height:50px; justify-content:center; padding:0; }
 .side-panel--collapsed .side-panel__footer .category-btn__label { display:none; }
 /* Right sidebar's "UAV Camera" footer button — same compact/icon-only
    collapsed treatment as the left sidebar's HUD CFG footer above. */
 .side-panel-right--collapsed .side-panel__footer { padding: 5px 4px; }
-.side-panel-right--collapsed .side-panel__footer .category-btn { width:26px; height:26px; justify-content:center; padding:0; }
+.side-panel-right--collapsed .side-panel__footer .category-btn { width:50px; height:50px; justify-content:center; padding:0; }
+.side-panel-right--collapsed .category-btn { width:50px; height:50px; justify-content:center; padding:0; }
+.side-panel-right--collapsed .category-btn .icon { width:22px; height:22px; }
+.side-panel-right--collapsed .category-btn.active { position:relative; }
+.side-panel-right--collapsed .category-btn.active::after {
+  content:""; position:absolute; left:-5px; top:6px; bottom:6px; width:3px; background: var(--c-accent);
+}
 
 /* ── Toggle switch — small pill switch used by HUD CFG's visibility/filter
    rows (K2-inspired). ── */
@@ -2624,9 +2650,9 @@ button { -webkit-tap-highlight-color: transparent; }
 }
 .side-panel__footer .category-btn { width:100%; min-height:calc(var(--status-bar-h) - 1px); height:calc(var(--status-bar-h) - 1px); }
 .side-panel--collapsed .side-panel__footer { padding:0 4px; }
-.side-panel--collapsed .side-panel__footer .category-btn { width:26px; height:26px; min-height:26px; }
+.side-panel--collapsed .side-panel__footer .category-btn { width:50px; height:50px; min-height:50px; }
 .side-panel-right--collapsed .side-panel__footer { padding:0 4px; }
-.side-panel-right--collapsed .side-panel__footer .category-btn { width:26px; height:26px; min-height:26px; }
+.side-panel-right--collapsed .side-panel__footer .category-btn { width:50px; height:50px; min-height:50px; }
 
 .tool-icon-btn, .subtool-btn, .collapsed-subtool-btn, .category-btn,
 .sidebar-popup__item, .sidebar-flyout__iconbtn, .btn,
@@ -2765,7 +2791,7 @@ button { -webkit-tap-highlight-color: transparent; }
 
 @media (max-width: 680px) {
   .gcs-root { --sidebar-w: 188px; }
-  .gcs-root.sidebar-collapsed { --sidebar-w: 38px; }
+  .gcs-root.sidebar-collapsed { --sidebar-w: 66px; }
   .side-panel__title { font-size: 10.5px; }
   .sidebar-flyout {
     left: max(8px, var(--sidebar-w)) !important;
@@ -2787,7 +2813,7 @@ button { -webkit-tap-highlight-color: transparent; }
    information hierarchy as the sidebar instead of behaving like separate
    visual themes. */
 .gcs-root.has-right-panel { --sidebar-right-w: 282px; }
-.gcs-root.has-right-panel.right-sidebar-collapsed { --sidebar-right-w: 38px; }
+.gcs-root.has-right-panel.right-sidebar-collapsed { --sidebar-right-w: 70px; }
 .command-bar {
   background: #0a1015;
   border-color: var(--c-border-strong);
@@ -3324,7 +3350,7 @@ button { -webkit-tap-highlight-color: transparent; }
 
 @media (max-width: 1100px) {
   .gcs-root.has-right-panel { --sidebar-right-w: 270px; }
-  .gcs-root.has-right-panel.right-sidebar-collapsed { --sidebar-right-w: 38px; }
+  .gcs-root.has-right-panel.right-sidebar-collapsed { --sidebar-right-w: 66px; }
   .bottom-bar__hint { display:none; }
 }
 
@@ -3332,7 +3358,7 @@ button { -webkit-tap-highlight-color: transparent; }
   .gcs-root.has-right-panel { --sidebar-right-w: 0px; }
   .command-bar { right:0; }
   .side-panel-right { width:min(292px, calc(100vw - var(--sidebar-w))); }
-  .side-panel-right--collapsed { width:38px; }
+  .side-panel-right--collapsed { width:66px; }
 }
 
 @media (max-width: 680px) {
@@ -3712,4 +3738,68 @@ button { -webkit-tap-highlight-color: transparent; }
   .mission-timeline__header-stats { display:none; }
   .mission-timeline__tabs button { padding-inline:5px; }
   .mission-timeline__view-controls button:nth-last-child(-n+2) { display:none; }
+}
+
+/* Command bar redesign: keep commands named, roomy, and reachable. */
+.command-bar {
+  height: 64px;
+  padding: 0 12px;
+  background: linear-gradient(90deg, #0a1118 0%, #0c151d 62%, #091017 100%);
+  box-shadow: 0 5px 18px rgba(0, 0, 0, .2);
+}
+.has-command-bar .map-container { top: 64px; }
+.command-bar__info {
+  flex: 0 1 250px;
+  min-width: 190px;
+  height: 40px;
+  padding-right: 14px;
+}
+.command-bar__formations {
+  flex: 0 0 auto;
+  gap: 4px;
+  padding: 0 14px;
+  height: 40px;
+  overflow-x: auto;
+}
+.formation-btn, .cmd-btn {
+  min-height: 36px;
+  border-radius: 3px;
+  font-size: 10px;
+}
+.formation-btn { width: auto; gap: 5px; padding: 0 8px; }
+.formation-btn__icon { font-size: 14px; }
+.command-bar__actions {
+  flex: 1 1 0;
+  min-width: 0;
+  height: 48px;
+  gap: 6px;
+  padding-left: 14px;
+  overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: thin;
+  scrollbar-color: var(--c-border-strong) transparent;
+}
+.command-bar__actions::-webkit-scrollbar { height: 4px; }
+.command-bar__actions::-webkit-scrollbar-thumb { background: var(--c-border-strong); border-radius: 4px; }
+.command-bar__actions .cmd-btn { width: auto; padding: 0 10px; justify-content: center; }
+.command-bar__actions .cmd-btn__label { display: inline; }
+.command-bar__actions .icon { flex: 0 0 auto; }
+.command-bar__actions::before {
+  content: 'MISSION COMMANDS';
+  flex: 0 0 auto;
+  color: #71808a;
+  font: 800 8px var(--font-mono);
+  letter-spacing: .1em;
+}
+@media (max-width: 1320px) {
+  .command-bar__actions .cmd-btn { width: auto; padding: 0 10px; }
+  .command-bar__actions .cmd-btn__label { display: inline; }
+  .command-bar__hint { display: none; }
+}
+@media (max-width: 900px) {
+  .command-bar { height: 60px; padding-inline: 8px; }
+  .has-command-bar .map-container { top: 60px; }
+  .command-bar__info { flex-basis: 175px; min-width: 150px; padding-right: 8px; }
+  .command-bar__formations { padding-inline: 8px; }
+  .command-bar__actions { padding-left: 8px; }
 }

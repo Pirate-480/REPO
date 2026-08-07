@@ -48,4 +48,46 @@ describe("groupByScreenGrid", () => {
     const buckets = groupByScreenGrid(points, 20);
     expect(buckets).toHaveLength(2);
   });
+
+  it("uzun bir düz hat halinde dizilmiş uçaklar, varsayılan maxDiameterPx (2×cellSizePx) aşılınca TEK dev kümeye dönüşmez", () => {
+    // Her komşu çift 18px arayla (eşik=20 içinde) ama uçtan uca toplam
+    // mesafe 5*18=90px, varsayılan maksimum çap olan 2*20=40px'i çok aşıyor.
+    const points = [
+      { id: "a", x: 0, y: 0 },
+      { id: "b", x: 18, y: 0 },
+      { id: "c", x: 36, y: 0 },
+      { id: "d", x: 54, y: 0 },
+      { id: "e", x: 72, y: 0 },
+      { id: "f", x: 90, y: 0 },
+    ];
+    const buckets = groupByScreenGrid(points, 20);
+    expect(buckets.length).toBeGreaterThan(1);
+    expect(buckets.every(b => b.length < points.length)).toBe(true);
+  });
+
+  it("kısa bir zincir (köşegeni maxDiameterPx altında kalan) hâlâ tek küme olur", () => {
+    // A-B-C zinciri (36px uçtan uca) varsayılan maxDiameterPx=40px altında
+    // kalır — mevcut zincirleme-birleşme davranışı bu durumda korunmalı.
+    const points = [
+      { id: "a", x: 0, y: 0 },
+      { id: "b", x: 18, y: 0 },
+      { id: "c", x: 36, y: 0 },
+    ];
+    const buckets = groupByScreenGrid(points, 20);
+    expect(buckets).toHaveLength(1);
+    expect(buckets[0]).toHaveLength(3);
+  });
+
+  it("açıkça verilen maxDiameterPx parametresini varsayılanın yerine kullanır", () => {
+    const points = [
+      { id: "a", x: 0, y: 0 },
+      { id: "b", x: 18, y: 0 },
+      { id: "c", x: 36, y: 0 },
+    ];
+    // maxDiameterPx=30 verilince, A-B (18px) birleşir ama A-B-C'nin toplam
+    // köşegeni (36px) 30'u aşacağından C ayrı kalmalı.
+    const buckets = groupByScreenGrid(points, 20, 30);
+    expect(buckets).toHaveLength(2);
+    expect(buckets.map(b => b.length).sort()).toEqual([1, 2]);
+  });
 });

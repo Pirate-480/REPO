@@ -38,16 +38,49 @@
 //   fleetConfig  — the configured record's raw properties, or null.
 //   fleetEntityId — the fleetStore record id backing this aircraft, or null.
 
-// "Airborne" for ground-ops/staging-count purposes: has real live telemetry
-// behind it (CONNECTED = matched to a configured record, UNCONFIGURED = live
-// telemetry with no Fleet record at all), as opposed to a CONFIGURED/
-// AWAITING_TELEMETRY roster entry still parked/staged. Mirrors SidePanel.jsx's
-// own (previously duplicated, now centralized here) "GCS" ground-ops
-// isAirborne predicate — NOT the map-rendering filter (see isMapVisibleAircraft
-// below): a parked/staged aircraft is still shown on the map, just not
-// counted as "airborne" in the ground-ops summary.
+// Real flight phases (flight_state.py, surfaced via GET /plan/telemetry-
+// extra — see useBackendTelemetryEngine.js's poll merge) that count as
+// physically off the ground. GROUNDED/TAXIING are deliberately excluded.
+const AIRBORNE_FLIGHT_STATES = new Set(["TAKING_OFF", "AIRBORNE", "CLIMBING", "LOITERING", "DIVING"]);
+
+// "Airborne" for ground-ops/staging-count purposes. Prefers the backend's
+// real flight phase when available (a connected-but-still-GROUNDED aircraft
+// — e.g. mid-taxi, or parked with telemetry already live — must NOT count as
+// airborne here). Falls back to the old telemetry-presence heuristic
+// (CONNECTED/UNCONFIGURED) for aircraft that never get a flightState at all
+// (the mock/MAVLink engine doesn't track flight phase — see
+// hooks/useTelemetrySocket.js) — mirrors SidePanel.jsx's own (previously
+// duplicated, now centralized here) "GCS" ground-ops isAirborne predicate —
+// NOT the map-rendering filter (see isMapVisibleAircraft below): a parked/
+// staged aircraft is still shown on the map, just not counted as "airborne"
+// in the ground-ops summary.
 export function isAirborneAircraft(ac) {
+  if (ac?.flightState != null) return AIRBORNE_FLIGHT_STATES.has(ac.flightState);
   return ac?.fleetStatus === "CONNECTED" || ac?.fleetStatus === "UNCONFIGURED";
+}
+
+// Human-readable flight-phase label for aircraft detail panels/timeline task
+// text. Returns null when no real flightState is known (mock/MAVLink engine)
+// so callers can fall back to their own moving/rtb-based heuristic instead of
+// showing a phase that was never actually tracked.
+const FLIGHT_STATE_LABELS = {
+  GROUNDED: "GROUNDED",
+  TAXIING: "TAXIING",
+  TAKING_OFF: "TAKING OFF",
+  AIRBORNE: "AIRBORNE",
+  CLIMBING: "CLIMBING",
+  LOITERING: "LOITERING",
+  DIVING: "DIVING",
+};
+
+export function flightPhaseLabel(ac) {
+  // RTB is a command, not a flight_state.py phase — FOLLOW_ROUTE/GOTO_*/RTB
+  // all settle to the SAME "AIRBORNE" phase (see flight_state.py's
+  // _TRANSITIONS table), so the active command has to be checked FIRST to
+  // tell an ordinary route from an active return-to-base.
+  if (ac?.activeCommandType === "RTB") return "RETURNING TO BASE";
+  if (ac?.flightState) return FLIGHT_STATE_LABELS[ac.flightState] ?? ac.flightState;
+  return null;
 }
 
 // Map-rendering filter: every fleetStatus gets drawn at its currentCoords

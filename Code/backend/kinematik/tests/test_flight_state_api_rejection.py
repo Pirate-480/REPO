@@ -80,7 +80,7 @@ def test_api_plan_rejects_takeoff_for_an_already_airborne_aircraft():
             command_type="TAKEOFF", client_aircraft_ids=["ac-1"], waypoints=[LIFTOFF],
         ))
     assert response.status_code == 409
-    assert "TAKEOFF" in response.json()["detail"]
+    assert response.json()["detail"]["command_type"] == "TAKEOFF"
 
 
 def test_api_plan_rejects_taxi_for_a_mid_flight_aircraft():
@@ -134,6 +134,12 @@ def test_api_leave_swarm_rejects_a_diving_aircraft(tmp_path):
     state.active_missions["leave-mission"] = swarm
     state.mission_client_aircraft_ids["leave-mission"] = ["ac-1"]
     flight_state.transition(["ac-1"], "IMMEDIATE_DIVE", "some-other-mission")
+    # Match the physics flag to the faked flight_state — otherwise the real
+    # background simulation_loop's _settle_flight_states() (50 Hz, runs for
+    # the lifetime of the TestClient below) sees dive_active=False on the
+    # very next tick and immediately settles DIVING -> AIRBORNE, racing this
+    # assertion (see simulation.py#_settle_flight_states).
+    swarm.uavs[0].dive_active = True
 
     with TestClient(app) as client:
         response = client.post("/plan/leave/leave-mission", json={"aircraft_ids": [1]})
@@ -165,6 +171,7 @@ def test_api_join_swarm_rejects_a_diving_aircraft_and_never_mutates_the_target(t
     state.mission_client_aircraft_ids["join-source-mission"] = ["ac-1"]
     state.mission_client_aircraft_ids["join-target-mission"] = ["ac-2"]
     flight_state.transition(["ac-1"], "IMMEDIATE_DIVE", "join-source-mission")
+    source.uavs[0].dive_active = True  # see test_api_leave_swarm_rejects_a_diving_aircraft
     target_n_before = target.N
 
     with TestClient(app) as client:
@@ -235,7 +242,15 @@ def test_settle_flight_states_resolves_taking_off_to_grounded_for_an_emergency_l
     assert flight_state.current_state("ac-1") == flight_state.GROUNDED
 
 
-def test_settle_flight_states_resolves_taxiing_to_grounded_on_route_completion(tmp_path):
+def test_settle_flight_states_leaves_taxiing_alone_on_route_completion(tmp_path):
+    # Operator request: "bir uçağın komutu nerede bittiyse orada kalsın" —
+    # unlike TAKING_OFF/DIVING (which self-resolve because they're NOT a
+    # legal source for any command — see flight_state.py's header comment),
+    # TAXIING is ALREADY a legal source for both TAXI and TAKEOFF, so an
+    # auto-transition to GROUNDED here was never load-bearing for legality;
+    # it just overwrote the tracked phase the moment physics stopped moving
+    # the aircraft (which itself is unconditional — see physics.py#update's
+    # self.speed = 0.0 on route completion, unrelated to flight_state).
     swarm = _make_short_swarm(tmp_path, "settle-taxi")
     swarm.start_flight()
     state.active_missions["settle-taxi-mission"] = swarm
@@ -250,7 +265,13 @@ def test_settle_flight_states_resolves_taxiing_to_grounded_on_route_completion(t
 
     simulation._settle_flight_states()
 
-    assert flight_state.current_state("ac-1") == flight_state.GROUNDED
+    assert flight_state.current_state("ac-1") == flight_state.TAXIING
+    # Confirms the claim in this test's own comment: staying in TAXIING
+    # blocks nothing — both TAXI (a new taxi leg) and TAKEOFF are legal
+    # from it exactly as they are from GROUNDED (see flight_state.py's
+    # _TRANSITIONS table).
+    flight_state.check_command_legal(["ac-1"], "TAXI")  # does not raise
+    flight_state.check_command_legal(["ac-1"], "TAKEOFF")  # does not raise
 
 
 def test_settle_flight_states_resolves_diving_to_airborne_once_the_dive_completes(tmp_path):

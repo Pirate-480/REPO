@@ -72,6 +72,17 @@ export const MIN_ZOOM_CEILING_LEVEL = 2;
 export const MAX_ZOOM_CEILING_LEVEL = 20;
 export const DEFAULT_ZOOM_CEILING = Object.freeze({ enabled: false, maxLevel: 14 });
 
+// Aircraft-cluster tunables — see config/index.js's AIRCRAFT_LAYER_CONFIG
+// comment for why these were previously hardcoded AND repeatedly re-tuned
+// back and forth in response to conflicting operator feedback ("too much
+// zoom needed" vs. "clustering doesn't happen"): there is no single "right"
+// default, so the operator gets to pick one instead of another code change.
+export const MIN_CLUSTER_CELL_PX = 16;
+export const MAX_CLUSTER_CELL_PX = 120;
+export const MIN_CLUSTER_MIN_COUNT = 2;
+export const MAX_CLUSTER_MIN_COUNT = 10;
+export const DEFAULT_CLUSTER_CONFIG = Object.freeze({ cellPx: 38, minCount: 3 });
+
 export const DEFAULT_HUD_CONFIG = {
   configVersion: HUD_CONFIG_VERSION,
   density: "compact",
@@ -94,6 +105,7 @@ export const DEFAULT_HUD_CONFIG = {
   terrainRegionFilter: DEFAULT_REGION_FILTER,
   airportRegionFilter: DEFAULT_REGION_FILTER,
   zoomCeiling: DEFAULT_ZOOM_CEILING,
+  clustering: DEFAULT_CLUSTER_CONFIG,
   barometer: {
     mode: BAROMETER_MODE.AUTO_QNH,
     qnhHpa: 1013.25,
@@ -131,6 +143,27 @@ function normalizedZoomCeiling(source) {
   };
 }
 
+export function clampClusterCellPx(value) {
+  const raw = Number(value);
+  return Number.isFinite(raw)
+    ? Math.max(MIN_CLUSTER_CELL_PX, Math.min(MAX_CLUSTER_CELL_PX, Math.round(raw)))
+    : DEFAULT_CLUSTER_CONFIG.cellPx;
+}
+
+export function clampClusterMinCount(value) {
+  const raw = Number(value);
+  return Number.isFinite(raw)
+    ? Math.max(MIN_CLUSTER_MIN_COUNT, Math.min(MAX_CLUSTER_MIN_COUNT, Math.round(raw)))
+    : DEFAULT_CLUSTER_CONFIG.minCount;
+}
+
+function normalizedClustering(source) {
+  return {
+    cellPx: clampClusterCellPx(source?.cellPx),
+    minCount: clampClusterMinCount(source?.minCount),
+  };
+}
+
 function normalizedHudConfig(source = {}) {
   const defaults = DEFAULT_HUD_CONFIG;
   const storedConfigVersion = Number(source.configVersion) || 1;
@@ -156,6 +189,7 @@ function normalizedHudConfig(source = {}) {
     terrainRegionFilter: normalizedRegionFilter(source.terrainRegionFilter),
     airportRegionFilter: normalizedRegionFilter(source.airportRegionFilter),
     zoomCeiling: normalizedZoomCeiling(source.zoomCeiling),
+    clustering: normalizedClustering(source.clustering),
     alertFilter: {
       info: storedBoolean(source.alertFilter, "info", true),
       warning: storedBoolean(source.alertFilter, "warning", true),

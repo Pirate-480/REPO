@@ -120,6 +120,19 @@ export function useMapInteractions({
     }
   };
 
+  // Clicking an aircraft-cluster badge (AircraftLayer.jsx) selects ALL of
+  // its members at once — plain click REPLACES the selection (selectMany),
+  // Ctrl/Cmd/Shift ADDS/REMOVES the whole group from whatever's already
+  // selected (toggleMany), mirroring onAircraftClickRef's single-aircraft
+  // convention exactly. Opening a detail view needs no separate "cluster
+  // detail panel" — UnitDetailsPanel.jsx already renders its own multi-
+  // select summary whenever more than one aircraft is selected.
+  const onClusterClickRef = useRef(null);
+  onClusterClickRef.current = (memberIds, additive = false) => {
+    if (additive) selection.toggleMany(memberIds);
+    else selection.selectMany(memberIds);
+  };
+
   // Clicking an airport selects it (persistent tooltip — see
   // AirportLayer.jsx) — a second click on the SAME airport toggles it back
   // off, so clicking it again is how you dismiss the tooltip without having
@@ -192,7 +205,7 @@ export function useMapInteractions({
 
   return {
     mouseCoord, mouseElevation, mouseTerrainSample,
-    onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
+    onTargetRef, onBoxSelectRef, onAircraftClickRef, onClusterClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
     contextMenu, setContextMenu,

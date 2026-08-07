@@ -87,7 +87,7 @@ export default function FormationBar({
               aria-pressed={activeFormation === fm.id}
               disabled={!commandCapabilities.route}
             >
-              <span className="formation-btn__icon">{fm.icon}</span>
+              <span className="formation-btn__icon">{fm.icon}</span><span className="formation-btn__label">{fm.label}</span>
             </button>
           ))}
         </div>

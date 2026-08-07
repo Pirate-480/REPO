@@ -3,7 +3,7 @@ import { MavLinkProtocolV2 } from "node-mavlink";
 import { common } from "mavlink-mappings";
 import {
   cancelMission, planMission, pollMissionStatus, waitForMissionReady, createMissionSocket,
-  diveMission, leaveSwarmMission,
+  diveMission, leaveSwarmMission, resetFlightState, FlightStateBusyError,
 } from "./backendMissionClient.js";
 
 const { GlobalPositionInt } = common;
@@ -61,6 +61,60 @@ describe("planMission", () => {
   it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
     await expect(planMission({}, API)).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("withFlightStateRetry (planMission üzerinden)", () => {
+  let originalFetch;
+  beforeEach(() => { originalFetch = global.fetch; vi.useFakeTimers(); });
+  afterEach(() => { global.fetch = originalFetch; vi.useRealTimers(); });
+
+  it("TAKING_OFF meşguliyet hatasında otomatik yeniden dener ve sonunda başarılı olur", async () => {
+    const busyBody = {
+      detail: {
+        message: "aircraft 1 su an TAKING_OFF fazinda; GOTO_POINT bu fazdan baslatilamaz.",
+        aircraft_id: "1", command_type: "GOTO_POINT", current_state: "TAKING_OFF",
+      },
+    };
+    global.fetch = vi.fn()
+      .mockResolvedValueOnce(jsonResponse(busyBody, false, 409))
+      .mockResolvedValueOnce(jsonResponse(busyBody, false, 409))
+      .mockResolvedValueOnce(jsonResponse({ mission_id: "abc123", status: "ACCEPTED" }));
+
+    const promise = planMission({}, API);
+    await vi.advanceTimersByTimeAsync(2000);
+    await vi.advanceTimersByTimeAsync(2000);
+    const result = await promise;
+
+    expect(result).toEqual({ missionId: "abc123", status: "ACCEPTED" });
+    expect(global.fetch).toHaveBeenCalledTimes(3);
+  });
+
+  it("meşgul olmayan (self-resolve etmeyen) bir 409'da hiç yeniden denemeden hemen hata fırlatır", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({
+      detail: {
+        message: "aircraft 1 su an GROUNDED fazinda; GOTO_POINT bu fazdan baslatilamaz.",
+        aircraft_id: "1", command_type: "GOTO_POINT", current_state: "GROUNDED",
+      },
+    }, false, 409));
+
+    await expect(planMission({}, API)).rejects.toThrow(/GROUNDED/);
+    expect(global.fetch).toHaveBeenCalledTimes(1);
+  });
+
+  it("maksimum bekleme süresi aşılırsa FlightStateBusyError ile hata fırlatır", async () => {
+    const busyBody = {
+      detail: {
+        message: "aircraft 1 su an DIVING fazinda; RTB bu fazdan baslatilamaz.",
+        aircraft_id: "1", command_type: "RTB", current_state: "DIVING",
+      },
+    };
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse(busyBody, false, 409));
+
+    const promise = planMission({}, API);
+    const assertion = expect(promise).rejects.toBeInstanceOf(FlightStateBusyError);
+    await vi.advanceTimersByTimeAsync(181_000);
+    await assertion;
   });
 });
 
@@ -146,6 +200,36 @@ describe("leaveSwarmMission", () => {
   it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
     await expect(leaveSwarmMission("m1", {}, API)).rejects.toThrow(/HTTP 500/);
+  });
+});
+
+describe("resetFlightState", () => {
+  let originalFetch;
+  beforeEach(() => { originalFetch = global.fetch; });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it("başarılı yanıtta backend'in gövdesini döner ve doğru URL/gövdeyle POST atar", async () => {
+    const responseBody = { reset: ["aircraft-1"], state: "GROUNDED" };
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse(responseBody));
+
+    const result = await resetFlightState(["aircraft-1"], API);
+
+    expect(result).toEqual(responseBody);
+    expect(global.fetch).toHaveBeenCalledWith(`${API}/plan/reset-flight-state`, expect.objectContaining({
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ client_aircraft_ids: ["aircraft-1"] }),
+    }));
+  });
+
+  it("400 yanıtında backend'in `detail` mesajını taşıyan bir Error fırlatır", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ detail: "client_aircraft_ids required." }, false));
+    await expect(resetFlightState([], API)).rejects.toThrow("client_aircraft_ids required.");
+  });
+
+  it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
+    global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
+    await expect(resetFlightState(["aircraft-1"], API)).rejects.toThrow(/HTTP 500/);
   });
 });
 

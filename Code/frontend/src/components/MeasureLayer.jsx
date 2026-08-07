@@ -850,17 +850,6 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
   // Finished linear measurements keep the same amber tactical language as the
   // live preview, with permanent vertex anchors for start/end/intermediate points.
   const positions = visiblePath.map(p => latLngToCartesian(p));
-  const underlay = viewer.entities.add({
-    id: `${id}#underlay`,
-    polyline: {
-      positions,
-      width: OPEN_EDGE_WIDTH + 2,
-      clampToGround: true,
-      arcType: GROUND_DRAWING_ARC_TYPE,
-      zIndex: DRAWING_Z_INDEX.measurementBorderUnderlay,
-      material: Cesium.Color.BLACK,
-    },
-  });
   const line = viewer.entities.add({
     id,
     polyline: {
@@ -869,7 +858,7 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
       clampToGround: true,
       arcType: GROUND_DRAWING_ARC_TYPE,
       zIndex: DRAWING_Z_INDEX.measurementLine,
-      material: dashedLineMaterial(MEASURE_COLOR, 1),
+      material: solidLineMaterial(MEASURE_COLOR, 1),
     },
   });
   // Invisible wide companion line, classifying back to the same measurement
@@ -887,5 +876,5 @@ function addMeasurementEntities(viewer, m, geometryMode, enforceBoundaryRules, c
       material: Cesium.Color.WHITE.withAlpha(0.01),
     },
   });
-  return [underlay, line, hitLine, ...vertices];
+  return [line, hitLine, ...vertices];
 }

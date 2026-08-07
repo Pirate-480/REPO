@@ -90,6 +90,7 @@ import {
   planMission, waitForMissionReady, createMissionSocket, fetchMissionRoute,
   fetchMissionFollowedRoute, fetchMissionAlarms, fetchMissionTelemetryExtra,
   fetchMissionCommands, reformMission, diveMission, leaveSwarmMission, joinSwarmMission,
+  resetFlightState,
   DEFAULT_API_BASE_URL, DEFAULT_WS_BASE_URL,
 } from "@proxy/backendMissionClient.js";
 import { toBackendFormationName } from "@proxy/backendFormationMap.js";
@@ -616,7 +617,10 @@ export function useBackendTelemetryEngine(
         ? fleetStoreRef.current.getById(orig.assignedGcsId)?.position ?? null
         : null;
       ac.moving = true;
-      ac.rtb = false;
+      // ac.rtb is NOT reset here anymore — it now reflects the backend's
+      // real activeCommandType (set by the /plan/telemetry-extra poll below,
+      // ~2s cadence), which survives across these much-more-frequent WS
+      // frame merges instead of being clobbered back to false every tick.
       ac.currentTask = "EN_ROUTE";
     });
 
@@ -692,6 +696,16 @@ export function useBackendTelemetryEngine(
               ac.riskLevel = riskLevelFromScore(a.riskScore);
               ac.batteryMinutesRemaining = a.batteryMinutesRemaining;
               ac.fuelRangeKm = a.fuelRangeKm;
+              // flightState: the backend's real, mission-independent flight
+              // phase (flight_state.py — GROUNDED/TAXIING/TAKING_OFF/
+              // AIRBORNE/CLIMBING/LOITERING/DIVING). activeCommandType is the
+              // most recent non-failed command for this aircraft — needed
+              // because several command types (FOLLOW_ROUTE/GOTO_*/RTB/...)
+              // all settle to the SAME "AIRBORNE" phase, so phase alone can't
+              // tell a normal route from an active RTB.
+              ac.flightState = a.flightState ?? null;
+              ac.activeCommandType = a.activeCommandType ?? null;
+              ac.rtb = a.activeCommandType === "RTB";
             }
             const commands = mapCommandAircraftIds(meta, extra.commands ?? []);
             return {
@@ -1718,6 +1732,29 @@ export function useBackendTelemetryEngine(
     });
   }, [resolveSelectionMission, pushAlert, recombine]);
 
+  // Operator-declared "this aircraft is parked/staged now" signal — called
+  // when an aircraft is assigned to a staging/ground-start zone
+  // (MapWindow.jsx#onAssignAircraft/saveAircraftConfig). flight_state.py's
+  // phase is mission-independent and NEVER resets to GROUNDED on its own
+  // once an aircraft has flown (see flight_state.py's own header comment),
+  // so without this an aircraft the operator considers parked keeps
+  // reporting AIRBORNE/LOITERING/etc. forever (and can wrongly 409 the next
+  // TAXI/TAKEOFF). Fire-and-forget like the prefetch calls — this is a
+  // best-effort background correction, not on the critical path of the
+  // assignment itself. The local object (if still cached from a prior
+  // mission — see the "aircraft stays visible at its last known position"
+  // comment above) is updated immediately too, since it won't be polled
+  // again once no mission is open for it.
+  const markAircraftGrounded = useCallback((aircraftIds) => {
+    const ids = [...(aircraftIds ?? [])];
+    if (ids.length === 0) return;
+    resetFlightState(ids, DEFAULT_API_BASE_URL).catch(() => {});
+    for (const id of ids) {
+      const ac = missionByIdRef.current.get(id);
+      if (ac) { ac.flightState = "GROUNDED"; ac.activeCommandType = null; ac.rtb = false; }
+    }
+  }, []);
+
   // Backend command/route-planning access never needs authorization or an
   // open transport to be "available" the way the mock engine's real MAVLink
   // command channel does — POST /plan and the mission WS are always directly
@@ -1739,7 +1776,7 @@ export function useBackendTelemetryEngine(
     missionsRef: derivedMissionsRef,
     weatherRef, centerOfMassRef, missionRoutesRef, alarmsRef,
     sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, sendImmediateDive, sendLeaveSwarm,
-    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm,
+    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm, markAircraftGrounded,
     getMissionRouteForEdit,
     fleetVersion, wsStatus,
     telemetryUrl: DEFAULT_WS_BASE_URL,
@@ -1747,6 +1784,6 @@ export function useBackendTelemetryEngine(
     mavlinkSupport: MAVLINK_SUPPORT,
   }), [
     subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, sendImmediateDive, sendLeaveSwarm,
-    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities,
+    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm, markAircraftGrounded, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities,
   ]);
 }

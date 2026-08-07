@@ -483,6 +483,23 @@ export default function MapWindow() {
   };
   const handleRequestPathDraw = (request) => {
     selection.selectMany(request.lane.aircraftIds);
+    // TimelineContextMenu.jsx's "Existing route on the map" picker skips
+    // live drawing entirely and hands us the picked route's own coordinates
+    // — feed them into the exact same pending-points/modal path a fresh
+    // drawing would have produced (see handleConfirmClimb/handleConfirmTakeoff's
+    // scheduledDrawRequest branches), instead of toggling draw mode.
+    if (request.existingWaypoints) {
+      if (request.commandType === "TAXI") {
+        queueScheduledCommand(request, { waypoints: request.existingWaypoints }).then(result => {
+          if (result?.ok === false) mapNotice.show(result.error);
+        });
+        return;
+      }
+      setScheduledDrawRequest(request);
+      if (request.commandType === "TAKEOFF") setTakeoffPendingPoints(request.existingWaypoints);
+      else if (request.commandType === "CLIMB") setClimbPendingPoints(request.existingWaypoints);
+      return;
+    }
     setScheduledDrawRequest(request);
     if (request.commandType === "TAXI") taxiTool.toggleDraw();
     else if (request.commandType === "TAKEOFF") takeoffTool.toggleDraw();
@@ -573,7 +590,13 @@ export default function MapWindow() {
   const saveAircraftConfig = (id, patch) => {
     if (id === NEW_AIRCRAFT_DRAFT_ID) fleetStore.add("aircraft", patch.properties, patch.position);
     else fleetStore.update(id, patch);
-    if (patch.properties?.assignedStartZoneId) setPendingStartZonePlacementId(patch.properties.assignedStartZoneId);
+    if (patch.properties?.assignedStartZoneId) {
+      setPendingStartZonePlacementId(patch.properties.assignedStartZoneId);
+      // Operator just declared this airframe parked/staged — reset its
+      // backend flight_state.py phase so it stops reading AIRBORNE/LOITERING
+      // forever (see hooks/useBackendTelemetryEngine.js#markAircraftGrounded).
+      if (id !== NEW_AIRCRAFT_DRAFT_ID) engine.markAircraftGrounded?.([id]);
+    }
   };
   const deleteAircraftConfig = (id) => {
     if (id !== NEW_AIRCRAFT_DRAFT_ID) fleetStore.remove(id);
@@ -1028,7 +1051,7 @@ export default function MapWindow() {
   // bkz. hooks/useMapInteractions.js
   const {
     mouseCoord, mouseElevation, mouseTerrainSample,
-    onTargetRef, onBoxSelectRef, onAircraftClickRef, onAirportClickRef,
+    onTargetRef, onBoxSelectRef, onAircraftClickRef, onClusterClickRef, onAirportClickRef,
     onSelectTargetRef, onSelectZoneRef, onSelectRouteRef, onSelectMeasurementRef, onSelectGcsRef,
     onMeasurementContextRef, onCancelToolRef, onOpenContextMenuRef, onTargetHoverRef, onMarkerHoverRef, onShapeHoverRef,
     contextMenu, setContextMenu,
@@ -1902,6 +1925,7 @@ export default function MapWindow() {
               onTargetRef={onTargetRef}
               onBoxSelectRef={onBoxSelectRef}
               onAircraftClickRef={onAircraftClickRef}
+              onClusterClickRef={onClusterClickRef}
               onAirportClickRef={onAirportClickRef}
               onSelectTargetRef={onSelectTargetRef}
               onSelectZoneRef={onSelectZoneRef}
@@ -2108,6 +2132,8 @@ export default function MapWindow() {
               showTrails={layerVisibility.trails}
               showRouteGuidance={layerVisibility.routeGuidance}
               showClusters={layerVisibility.aircraftClusters}
+              clusterCellPx={hudConfig.clustering.cellPx}
+              clusterMinCount={hudConfig.clustering.minCount}
             />
 
             <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
@@ -2346,6 +2372,10 @@ export default function MapWindow() {
         missionConstraints={missionConstraints}
         targets={targetTool.items}
         markers={markers}
+        routes={renderedRoutes}
+        taxiRoutes={renderedTaxiRoutes}
+        takeoffRoutes={renderedTakeoffRoutes}
+        climbRoutes={renderedClimbRoutes}
         onDispatchCommand={handleTimelineDispatch}
         onRequestPathDraw={handleRequestPathDraw}
         onRequestMapTarget={() => {
@@ -2490,10 +2520,17 @@ export default function MapWindow() {
           fleetAircraft={fleetStore.entities.filter(entity => entity.type === "aircraft")}
           swarmEntities={fleetStore.entities.filter(entity => entity.type === "swarm")}
           conflicts={fleetValidation.conflictsBySubjectId[zoneReview.current.id] ?? []}
+          startZones={renderedZones.filter(z => zoneKindOf(z) === ZONE_KIND.GROUND_START)}
           onAssignAircraft={(aircraftId, zoneId) => {
             const result = fleetStore.update(aircraftId, { properties: { assignedStartZoneId: zoneId } });
             if (!result) return { ok: false, error: "Aircraft configuration no longer exists." };
-            if (zoneId) setPendingStartZonePlacementId(zoneId);
+            if (zoneId) {
+              setPendingStartZonePlacementId(zoneId);
+              // Operator just declared this airframe parked/staged — reset
+              // its backend flight_state.py phase (see hooks/
+              // useBackendTelemetryEngine.js#markAircraftGrounded).
+              engine.markAircraftGrounded?.([aircraftId]);
+            }
             return { ok: true };
           }}
           onAssignSwarm={(swarmId, zoneId) => {

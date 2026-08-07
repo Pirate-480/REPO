@@ -360,6 +360,10 @@ export default function MissionTimelineView({
   missionConstraints = {},
   targets = [],
   markers = [],
+  routes = [],
+  taxiRoutes = [],
+  takeoffRoutes = [],
+  climbRoutes = [],
   onDispatchCommand,
   onRequestPathDraw,
   onRequestMapTarget,
@@ -874,6 +878,10 @@ export default function MissionTimelineView({
           capabilities={commandCapabilities}
           targets={targets}
           markers={markers}
+          routes={routes}
+          taxiRoutes={taxiRoutes}
+          takeoffRoutes={takeoffRoutes}
+          climbRoutes={climbRoutes}
           onQueue={queueCommand}
           onRequestPathDraw={onRequestPathDraw}
           onRequestMapTarget={onRequestMapTarget}

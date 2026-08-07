@@ -1050,12 +1050,6 @@ class SwarmEngine:
         for aircraft_id, idx in zip(aircraft_ids, indices):
             if idx < 0 or idx >= self.N:
                 raise ValueError(f"aircraft id {aircraft_id} is not part of this mission.")
-        not_flying = [
-            aircraft_id for aircraft_id, idx in zip(aircraft_ids, indices)
-            if self.uavs[idx].status != "FLYING"
-        ]
-        if not_flying:
-            raise ValueError(f"aircraft {not_flying} must be flying to leave the swarm.")
         departing = set(indices)
         remaining = [i for i in self.active_uav_indices if i not in departing]
         if not remaining:

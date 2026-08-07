@@ -32,10 +32,14 @@ def test_leave_swarm_rejects_unknown_aircraft_id(tmp_path):
         swarm.leave_swarm([99])
 
 
-def test_leave_swarm_rejects_grounded_aircraft(tmp_path):
-    swarm = _make_swarm(tmp_path)
-    with pytest.raises(ValueError, match="must be flying"):
-        swarm.leave_swarm([1])
+def test_leave_swarm_allows_a_grounded_aircraft_to_depart(tmp_path):
+    # Operator request: an aircraft should be able to leave the swarm even
+    # if it never took off (SwarmEngine.leave_swarm no longer requires
+    # status == "FLYING" — see physics.py#leave_swarm).
+    swarm = _make_swarm(tmp_path, n=2)
+    result = swarm.leave_swarm([1])
+    assert result["remaining_aircraft_ids"] == [2]
+    assert swarm.uavs[0].hold_active is True
 
 
 def test_leave_swarm_rejects_leaving_every_aircraft(tmp_path):
