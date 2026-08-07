@@ -20,7 +20,10 @@
 // useSelection's in-place `.selected` mutation keeps working every tick.
 //
 // Configured aircraft "properties" shape (free-form, all optional):
-//   systemId              — MAVLink system id (1-255) to reconcile against.
+//   systemId              — tracking id to reconcile a live aircraft against
+//                            (see useBackendTelemetryEngine.js#findFreeSystemId
+//                            for why this isn't the real MAVLink wire sysid
+//                            and isn't capped at 1-255 for that engine).
 //                            Unset = configured-only, never expects telemetry.
 //   name, callsign, aircraftType, platformCategory, model, notes
 //   heading, safetyRadiusMeters, minSeparationMeters, maxSpeedKmh, maxAltitudeM

@@ -1,3 +1,5 @@
+import { MAX_FLEET_TRACKING_ID } from "../config/fleetSafety.js";
+
 function currentFleetEntities(fleetStore) {
   return fleetStore.entitiesRef?.current ?? fleetStore.getAll();
 }
@@ -30,14 +32,20 @@ export function allocateMissingAircraftSystemIds({ ids, fleetStore, source }) {
   const aircraft = currentFleetEntities(fleetStore).filter(entity => entity.type === "aircraft");
   const usedSystemIds = new Set(aircraft
     .map(entity => Number(entity.properties?.systemId))
-    .filter(systemId => Number.isInteger(systemId) && systemId >= 1 && systemId <= 255));
+    .filter(systemId => Number.isInteger(systemId) && systemId >= 1 && systemId <= MAX_FLEET_TRACKING_ID));
   const unassigned = aircraft.filter(entity => selectedIds.has(entity.id) && entity.properties?.systemId == null);
-  const available = Array.from({ length: 255 }, (_, index) => index + 1)
-    .filter(systemId => !usedSystemIds.has(systemId));
-  const updates = unassigned.slice(0, available.length).map((entity, index) => ({
-    id: entity.id,
-    patch: { properties: { systemId: available[index] } },
-  }));
+  // Walks the id space lazily (not a MAX_FLEET_TRACKING_ID-length array up
+  // front) — this pool is now large enough that materializing it eagerly
+  // for every bulk-assign call would be wasteful, unlike when it was
+  // genuinely bounded at 255.
+  const updates = [];
+  let candidateId = 1;
+  for (const entity of unassigned) {
+    while (usedSystemIds.has(candidateId)) candidateId += 1;
+    if (candidateId > MAX_FLEET_TRACKING_ID) break;
+    updates.push({ id: entity.id, patch: { properties: { systemId: candidateId } } });
+    usedSystemIds.add(candidateId);
+  }
   const result = fleetStore.updateMany(updates, { source });
   return { ...result, unavailableCount: unassigned.length - result.updatedCount };
 }

@@ -7,9 +7,10 @@
 //
 // holdCentersByAircraft: Map<aircraftId, {latitude, longitude, radius_m}>
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 
 const HOLD_COLOR = Cesium.Color.fromCssColorString("#7fd4ff");
 
@@ -54,16 +55,6 @@ export default function SwarmHoldLayer({ viewer, holdCentersByAircraft }) {
             outlineWidth: 1,
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
-          label: {
-            text: "HOLDING",
-            font: "600 11px sans-serif",
-            fillColor: Cesium.Color.WHITE,
-            showBackground: true,
-            backgroundColor: HOLD_COLOR.withAlpha(0.75),
-            backgroundPadding: new Cesium.Cartesian2(5, 2),
-            pixelOffset: new Cesium.Cartesian2(0, -16),
-            disableDepthTestDistance: Number.POSITIVE_INFINITY,
-          },
         });
         entitiesByIdRef.current.set(aircraftId, entity);
       } else {
@@ -86,5 +77,26 @@ export default function SwarmHoldLayer({ viewer, holdCentersByAircraft }) {
     entitiesByIdRef.current.clear();
   }, [viewer]);
 
-  return null;
+  // "HOLDING" used to be a native Cesium label entity (built alongside the
+  // ellipse/point above) — no collision avoidance against other map labels,
+  // same "stuck in old 3D code" class of issue as FleetConflictLayer.jsx's
+  // former conflict labels. Several aircraft holding near each other (a
+  // multi-aircraft Leave Swarm) piled their labels on top of each other.
+  // Routed through the shared DOM overlay instead — same declutter every
+  // other text label gets.
+  const labelItems = useMemo(() => {
+    const items = [];
+    for (const [aircraftId, center] of holdCentersByAircraft ?? new Map()) {
+      if (!center || !Number.isFinite(center.latitude) || !Number.isFinite(center.longitude)) continue;
+      items.push({
+        id: `swarm-hold-label-${aircraftId}`,
+        anchor: [center.latitude, center.longitude],
+        label: "HOLDING",
+        className: "cesium-hold-label",
+      });
+    }
+    return items;
+  }, [holdCentersByAircraft]);
+
+  return <CesiumLabelOverlay viewer={viewer} items={labelItems} />;
 }

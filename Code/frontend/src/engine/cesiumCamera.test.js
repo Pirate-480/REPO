@@ -177,7 +177,7 @@ describe("focusCameraOnGeometry", () => {
     focusCameraOnGeometry(viewer, [[39, 35], [40, 36]]);
     expect(viewer.camera.flyToBoundingSphere).toHaveBeenCalledTimes(1);
     const [, options] = viewer.camera.flyToBoundingSphere.mock.calls[0];
-    expect(options.offset.range).toBe(15_000_000); // CAMERA_CONFIG.maximumZoomDistanceMeters
+    expect(options.offset.range).toBe(16_000_000); // CAMERA_CONFIG.maximumZoomDistanceMeters
   });
 
   it("falls back to a point focus for a degenerate (zero-radius) sphere", () => {

@@ -836,8 +836,8 @@ export default function MapWindow() {
       return { ...result, ok: false, error: syncResult.error };
     }
     mapNotice.show(result.unavailableCount > 0
-      ? `Allocated ${result.updatedCount} MAVLink system ID${result.updatedCount === 1 ? "" : "s"}; ${result.unavailableCount} aircraft remain unassigned because the 1-255 range is exhausted.`
-      : `Allocated ${result.updatedCount} MAVLink system ID${result.updatedCount === 1 ? "" : "s"}.`);
+      ? `Allocated ${result.updatedCount} tracking ID${result.updatedCount === 1 ? "" : "s"}; ${result.unavailableCount} aircraft remain unassigned because the tracking id pool is exhausted.`
+      : `Allocated ${result.updatedCount} tracking ID${result.updatedCount === 1 ? "" : "s"}.`);
     return { ...result, ok: true };
   };
 

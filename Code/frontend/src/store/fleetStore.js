@@ -1,5 +1,5 @@
 // store/fleetStore.js
-import { DEFAULT_FLEET_SAFETY_RULES, normalizeFleetSafetyRules } from "../config/fleetSafety.js";
+import { DEFAULT_FLEET_SAFETY_RULES, MAX_FLEET_TRACKING_ID, normalizeFleetSafetyRules } from "../config/fleetSafety.js";
 import { AUDIT_CONFIG } from "../config/index.js";
 // Single authoritative store for Fleet-domain entities — configured aircraft,
 // swarms, and GCS (Ground Control Station) locations — mirroring
@@ -64,10 +64,10 @@ function validateEntities(entities) {
     if (entity.type !== "aircraft") continue;
     const systemId = entity.properties?.systemId;
     if (systemId != null) {
-      if (!Number.isInteger(Number(systemId)) || Number(systemId) < 1 || Number(systemId) > 255) {
-        throw new Error(`Invalid Fleet file: ${entity.id} has an invalid MAVLink system id.`);
+      if (!Number.isInteger(Number(systemId)) || Number(systemId) < 1 || Number(systemId) > MAX_FLEET_TRACKING_ID) {
+        throw new Error(`Invalid Fleet file: ${entity.id} has an invalid tracking id.`);
       }
-      if (systemIds.has(Number(systemId))) throw new Error(`Invalid Fleet file: MAVLink system id ${systemId} is duplicated.`);
+      if (systemIds.has(Number(systemId))) throw new Error(`Invalid Fleet file: tracking id ${systemId} is duplicated.`);
       systemIds.add(Number(systemId));
     }
     if (entity.properties?.swarmId != null && !swarmIds.has(Number(entity.properties.swarmId))) {

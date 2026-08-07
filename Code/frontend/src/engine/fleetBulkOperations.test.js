@@ -63,7 +63,7 @@ describe("Fleet bulk operations", () => {
     expect(fleetStore.getById(swarmId).properties.assignedStartZoneId).toBeNull();
   });
 
-  it("allocates only missing MAVLink ids from the available 1-255 range", () => {
+  it("allocates only missing tracking ids from the available pool", () => {
     const fleetStore = createFleetStore([]);
     fleetStore.add("aircraft", { systemId: 1 });
     const firstMissing = fleetStore.add("aircraft", { systemId: null });
@@ -79,7 +79,26 @@ describe("Fleet bulk operations", () => {
     expect(fleetStore.getById(secondMissing).properties.systemId).toBe(3);
   });
 
-  it("reports selected aircraft left unassigned when all MAVLink ids are occupied", () => {
+  // Regression: this used to walk a hardcoded 1-255 pool (the real
+  // MAVLink wire sysid's byte range, applied to what is actually this
+  // app's own internal fleet-tracking id — see config/fleetSafety.js#
+  // MAX_FLEET_TRACKING_ID's own comment). A fleet with more than 255
+  // aircraft exhausted that pool and left any aircraft beyond it
+  // permanently unassignable — this proves a batch well beyond the old
+  // ceiling (300) all still get a tracking id.
+  it("allocates tracking ids for a batch well beyond the old 255-id ceiling", () => {
+    const fleetStore = createFleetStore([]);
+    const missingIds = Array.from({ length: 300 }, () => fleetStore.add("aircraft", { systemId: null }));
+
+    const result = allocateMissingAircraftSystemIds({ ids: missingIds, fleetStore });
+
+    expect(result).toMatchObject({ updatedCount: 300, unavailableCount: 0 });
+    const assignedIds = missingIds.map(id => fleetStore.getById(id).properties.systemId);
+    expect(new Set(assignedIds).size).toBe(300); // all unique
+    expect(Math.max(...assignedIds)).toBeGreaterThan(255);
+  });
+
+  it("reports selected aircraft left unassigned when every id in a fully-occupied range is taken", () => {
     const fleetStore = createFleetStore([]);
     fleetStore.addMany(Array.from({ length: 255 }, (_, index) => ({
       type: "aircraft",
@@ -89,7 +108,10 @@ describe("Fleet bulk operations", () => {
 
     const result = allocateMissingAircraftSystemIds({ ids: [missingId], fleetStore });
 
-    expect(result).toMatchObject({ updatedCount: 0, unavailableCount: 1 });
-    expect(fleetStore.getById(missingId).properties.systemId).toBeNull();
+    // No longer "unavailable" — 256 is well within the new pool. Confirms
+    // the function correctly skips PAST a fully-occupied low range instead
+    // of stopping at it.
+    expect(result).toMatchObject({ updatedCount: 1, unavailableCount: 0 });
+    expect(fleetStore.getById(missingId).properties.systemId).toBe(256);
   });
 });

@@ -7,6 +7,7 @@ import SidebarPopup from "./SidebarPopup.jsx";
 import ConfigSectionPager, { DetailFormRow as FormRow } from "./ConfigSectionPager.jsx";
 import Icon from "./icons/Icon.jsx";
 import { FLEET_HUB_WIDTH, FLEET_CHILD_Z_BOOST } from "./SidePanel.jsx";
+import { MAX_FLEET_TRACKING_ID } from "../config/fleetSafety.js";
 
 const AIRCRAFT_TYPES = ["FIXED_WING", "MULTIROTOR", "VTOL", "HELICOPTER", "OTHER"];
 
@@ -63,7 +64,7 @@ export default function AircraftConfigPanel({
   const hasValidPosition = Number.isFinite(validLat) && Number.isFinite(validLng)
     && validLat >= -90 && validLat <= 90 && validLng >= -180 && validLng <= 180;
   const parsedSystemId = systemId === "" ? null : Number(systemId);
-  const systemIdInvalid = parsedSystemId != null && (!Number.isInteger(parsedSystemId) || parsedSystemId < 1 || parsedSystemId > 255);
+  const systemIdInvalid = parsedSystemId != null && (!Number.isInteger(parsedSystemId) || parsedSystemId < 1 || parsedSystemId > MAX_FLEET_TRACKING_ID);
   const systemIdDuplicate = parsedSystemId != null && existingAircraft.some(candidate =>
     candidate.id !== entity.id && Number(candidate.properties?.systemId) === parsedSystemId);
 
@@ -171,18 +172,18 @@ function identitySection({
             {AIRCRAFT_TYPES.map(type => <option key={type} value={type} style={{ background: "var(--c-bg)" }}>{type}</option>)}
           </select>
         </FormRow>
-        <FormRow label="MAVLink System ID (1-255, optional)">
-          <input type="number" min="1" max="255" value={systemId}
+        <FormRow label="Tracking ID (optional)">
+          <input type="number" min="1" max={MAX_FLEET_TRACKING_ID} value={systemId}
             onChange={event => setSystemId(event.target.value)} style={inputStyle} placeholder="Unassigned - planning only"/>
         </FormRow>
         {(systemIdInvalid || systemIdDuplicate) && (
           <div className="config-grid__full">
-            {systemIdInvalid && <div className="hud-cfg-inline-note" style={{ color: "var(--c-danger)", marginTop: 0 }}>Must be an integer 1-255.</div>}
-            {systemIdDuplicate && <div className="hud-cfg-inline-note" style={{ color: "var(--c-danger)", marginTop: 0 }}>This MAVLink system id is already assigned to another aircraft.</div>}
+            {systemIdInvalid && <div className="hud-cfg-inline-note" style={{ color: "var(--c-danger)", marginTop: 0 }}>Must be a positive integer.</div>}
+            {systemIdDuplicate && <div className="hud-cfg-inline-note" style={{ color: "var(--c-danger)", marginTop: 0 }}>This tracking id is already assigned to another aircraft.</div>}
           </div>
         )}
         <div className="hud-cfg-inline-note config-grid__full" style={{ marginTop: -4 }}>
-          Once telemetry from this system id arrives, live position/battery/etc. reconcile into this record automatically - no duplicate is created.
+          Once telemetry from this tracking id arrives, live position/battery/etc. reconcile into this record automatically - no duplicate is created.
         </div>
       </div>
     ),

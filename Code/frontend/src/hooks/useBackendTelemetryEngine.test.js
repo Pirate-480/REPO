@@ -340,6 +340,33 @@ describe("useBackendTelemetryEngine", () => {
     expect(alerts[0].msg).not.toBe("seed-0"); // oldest seed entry evicted, not the newest data
   });
 
+  // Regression: findFreeSystemId used to cap at 255 (real MAVLink's wire
+  // sysid byte range), even though this engine's own systemId is purely
+  // internal fleet-tracking (never transmitted as a wire sysid — see
+  // findFreeSystemId's own comment). A fleet with more than 255 configured
+  // aircraft hit "No free tracking id" for whichever ones didn't already
+  // have one, which showed up as dispatch randomly failing for some planes
+  // on a large fleet (reported against a 500-aircraft fleet).
+  it("assigns a tracking id beyond 255 when the fleet has more than 255 configured aircraft", async () => {
+    const manyAircraft = Array.from({ length: 255 }, (_, i) =>
+      makeAircraftEntity(`aircraft-${i + 1}`, { systemId: i + 1, position: [40.9, 28.8] }));
+    const newAircraft = makeAircraftEntity("aircraft-256", { systemId: null, position: [40.9, 28.8] });
+    const fleetStore = makeFleetStore([...manyAircraft, newAircraft]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendToTarget([41.0, 29.0], new Set(["aircraft-256"]), "NONE");
+    });
+
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].client_aircraft_ids).toEqual(["aircraft-256"]);
+    const updated = fleetStore.getById("aircraft-256");
+    expect(updated.properties.systemId).toBe(256);
+  });
+
   it("rejects dispatch for an aircraft with no configured position, without calling the backend", async () => {
     const fleetStore = makeFleetStore([{ id: "aircraft-2", type: "aircraft", updatedAt: 0, position: null, properties: { systemId: null } }]);
     const { fetchMock } = makeFetchMock();

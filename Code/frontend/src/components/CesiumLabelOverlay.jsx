@@ -19,6 +19,38 @@ import { latLngToCartesian, groundRenderHeightMeters, safeViewerCleanup } from "
 // bounded lag in vertical settle time for eliminating the per-frame jitter.
 const HEIGHT_RESAMPLE_THROTTLE_MS = 150;
 
+// Collision declutter — every consumer of this component (GcsLayer,
+// TargetLayer, MeasureLayer, ...) plots plain absolute-positioned DOM
+// labels with NO built-in collision avoidance (unlike Cesium's own
+// billboard/label entities, which have an opt-in clustering feature this
+// custom DOM overlay never had access to). Zoomed out far enough that
+// several anchors (e.g. GCS stations a few km apart) project close together
+// on screen, their labels stacked into an unreadable pile — reported as
+// "GCS icons and staging labels are a mess" on a fleet with 10 GCS stations
+// packed into one country-sized view. Approximate, not pixel-perfect (a
+// fixed per-character width estimate, not a real getBoundingClientRect()
+// measurement) — this runs on EVERY scene.postRender, so avoiding a forced
+// synchronous layout reflow per label per frame matters far more than
+// getting the box within a pixel or two; "don't stack labels on top of each
+// other" doesn't need pixel precision to look right.
+const ESTIMATED_LABEL_HEIGHT_PX = 18;
+const ESTIMATED_CHAR_WIDTH_PX = 6.2;
+
+function estimatedLabelBox(win, label) {
+  const width = Math.max(30, label.length * ESTIMATED_CHAR_WIDTH_PX + 10);
+  const height = ESTIMATED_LABEL_HEIGHT_PX;
+  // Every .cesium-*-label variant's CSS transform anchors roughly AT the
+  // point (some offset a few px to the side, some centered) — a box
+  // centered on win with modest padding approximates all of them well
+  // enough for "does this collide with that" without needing to duplicate
+  // each variant's exact transform here.
+  return { x0: win.x - width / 2, y0: win.y - height / 2, x1: win.x + width / 2, y1: win.y + height / 2 };
+}
+
+function boxesOverlap(a, b) {
+  return a.x0 < b.x1 && a.x1 > b.x0 && a.y0 < b.y1 && a.y1 > b.y0;
+}
+
 // items: [{ id, anchor:[lat,lng], label, className }]
 export default function CesiumLabelOverlay({ viewer, items }) {
   const elRefs = useRef(new Map());
@@ -32,7 +64,15 @@ export default function CesiumLabelOverlay({ viewer, items }) {
       const now = performance.now();
       const heightCache = heightCacheRef.current;
       const liveIds = new Set();
-      itemsRef.current.forEach(({ id, anchor }) => {
+      // Declutter pass state — see estimatedLabelBox's header comment.
+      // Earlier items in this frame's array win a contested spot; a later
+      // item whose estimated box overlaps an already-placed one is hidden
+      // rather than drawn on top of it. Array order is each layer's own
+      // prop order (e.g. GcsLayer's `stations`), not re-sorted by priority
+      // here — stable enough in practice (the same station keeps winning
+      // frame to frame unless the underlying list order itself changes).
+      const placedBoxes = [];
+      itemsRef.current.forEach(({ id, anchor, label }) => {
         liveIds.add(id);
         const el = elRefs.current.get(id);
         if (!el) return;
@@ -49,6 +89,12 @@ export default function CesiumLabelOverlay({ viewer, items }) {
         }
         const win = Cesium.SceneTransforms.worldToWindowCoordinates(viewer.scene, latLngToCartesian(anchor, cached.height));
         if (!win) { el.style.display = "none"; return; }
+        const box = estimatedLabelBox(win, label);
+        if (placedBoxes.some(placed => boxesOverlap(box, placed))) {
+          el.style.display = "none";
+          return;
+        }
+        placedBoxes.push(box);
         el.style.display = "block";
         el.style.left = `${win.x}px`;
         el.style.top = `${win.y}px`;

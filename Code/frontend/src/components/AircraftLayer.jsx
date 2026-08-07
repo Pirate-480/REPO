@@ -411,10 +411,11 @@ export default function AircraftLayer({
       // Was missing (bkz. bu oturumun OOM denetimi): clustering.js'in
       // stickyKeyById'si bu Map'e her kumeleme gecisinde yazar ama hicbir
       // yerde silmiyordu — bu ucak filodan tamamen ayrilsa bile (redirect/
-      // stale-eviction) burada sonsuza dek bir giris olarak kaliyordu.
-      // MAVLink systemId alani (1-255) tarafindan zaten sinirlandigi icin tek
-      // basina bir OOM nedeni degil, ama gercek bir sizinti — digerleriyle
-      // AYNI temizlik disiplinine tabi olmali.
+      // stale-eviction) burada sonsuza dek bir giris olarak kaliyordu. Bu id
+      // artik gercek bir MAVLink wire sysid degil (bkz. config/fleetSafety.js#
+      // MAX_FLEET_TRACKING_ID), yani buyuk bir filoda bu Map'in boyutu ARTIK
+      // hicbir protokol sinir tarafindan dogal olarak sinirlanmiyor — bu
+      // temizligin dogru yapilmasi simdi ONCEKINDEN daha onemli.
       clusterStickyKeyRef.current.delete(id);
     };
 
@@ -445,6 +446,15 @@ export default function AircraftLayer({
         const projected = [];
         for (const ac of engine.acRef.current) {
           if (!ac || !ac.currentCoords) continue; // geç/eksik telemetri karesi
+          // Selected aircraft never enter the clustering pool — swallowing a
+          // selected aircraft into an anonymous "N" badge silently dropped
+          // its gold selection highlight with no indication where it went
+          // (select an aircraft, zoom out, watch it vanish into a cluster).
+          // Excluding it here keeps it rendered as its own individual
+          // billboard always, same as every other clustering UI's "selection
+          // stays visible" convention — the rest of its former group still
+          // clusters normally, just one member smaller.
+          if (selected.has(ac.id)) continue;
           const p = worldToWindowPx(viewer, ac.currentCoords, displayHeight(ac, viewer));
           if (p) projected.push({ id: ac.id, x: p.x, y: p.y, ac });
         }

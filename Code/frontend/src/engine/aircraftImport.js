@@ -7,7 +7,7 @@
 // sensible defaults for the rest — mirrors AircraftConfigPanel.jsx's own
 // defaults exactly, so an aircraft created via import and one created via
 // the "New" button end up with identical property shapes.
-import { AIRCRAFT_IMPORT_DEFAULTS } from "../config/fleetSafety.js";
+import { AIRCRAFT_IMPORT_DEFAULTS, MAX_FLEET_TRACKING_ID } from "../config/fleetSafety.js";
 
 const DEFAULT_AIRCRAFT_TYPE = "FIXED_WING";
 const DEFAULT_SAFETY_RADIUS_M = AIRCRAFT_IMPORT_DEFAULTS.safetyRadiusMeters;
@@ -77,8 +77,8 @@ export function parseAircraftImportPayload(json) {
     }
     if (record.systemId != null) {
       const systemId = Number(record.systemId);
-      if (!Number.isInteger(systemId) || systemId < 1 || systemId > 255) {
-        throw new Error(`${label} (${record.name}): "systemId" must be an integer 1-255, or omitted.`);
+      if (!Number.isInteger(systemId) || systemId < 1 || systemId > MAX_FLEET_TRACKING_ID) {
+        throw new Error(`${label} (${record.name}): "systemId" must be a positive integer, or omitted.`);
       }
     }
   });

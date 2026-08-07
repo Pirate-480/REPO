@@ -33,7 +33,7 @@ describe("createFleetStore", () => {
     expect(destination.getHistory().at(-1).action).toBe("IMPORTED");
   });
 
-  it("rejects duplicate MAVLink system ids before replacing current state", () => {
+  it("rejects duplicate tracking ids before replacing current state", () => {
     const store = createFleetStore([]);
     store.add("aircraft", { systemId: 3 }, [39, 32]);
     const invalid = {
@@ -43,8 +43,19 @@ describe("createFleetStore", () => {
         { id: "aircraft-2", type: "aircraft", position: [2, 2], properties: { systemId: 8 } },
       ],
     };
-    expect(() => store.loadJSON(invalid)).toThrow(/system id 8 is duplicated/i);
+    expect(() => store.loadJSON(invalid)).toThrow(/tracking id 8 is duplicated/i);
     expect(store.getAll()).toHaveLength(1);
+  });
+
+  // Regression: this used to reject any systemId above 255 (the real
+  // MAVLink wire sysid's byte range) — see config/fleetSafety.js#
+  // MAX_FLEET_TRACKING_ID's own comment for why that's the wrong layer for
+  // this constraint. A fleet larger than 255 aircraft must be able to load/
+  // save/update tracking ids past that.
+  it("accepts a tracking id well beyond the real MAVLink 1-255 wire sysid range", () => {
+    const store = createFleetStore([]);
+    expect(() => store.add("aircraft", { systemId: 100_000 }, [39, 32])).not.toThrow();
+    expect(store.getAll()[0].properties.systemId).toBe(100_000);
   });
 
   it("rejects imported aircraft that reference a missing GCS", () => {

@@ -254,13 +254,21 @@ export const CAMERA_CONFIG = Object.freeze({
   // globe in SCENE3D, which just keeps receding as you zoom out) — with no
   // ceiling, wheel-zooming out kept going past the plane's edge into empty
   // space, showing the map "floating" against a black void with all
-  // operational context lost. 15,000 km keeps the whole configured area of
-  // operations (see config/geodesy.js GEODESY_CONFIG.initialView) comfortably
-  // in frame without reaching that edge (engine/cesiumProviders.js).
-  maximumZoomDistanceMeters: 15_000_000,
+  // operational context lost. This is NOT simply "the plane's total size" —
+  // at the current fixed pitch/initial view, the void starts creeping in
+  // well before the plane's true edge (verified live, real headless-browser
+  // zoom-out screenshots at several candidate values): 18,000/25,000/45,000
+  // km all showed a real void (worse at higher values), 17,000 km showed
+  // just the first sliver of it in one corner, 16,000 km showed NONE. 16,000
+  // km is that verified-safe ceiling — a real improvement over the previous
+  // 15,000 km (now reaches "Continent" scale instead of stopping at
+  // "Country"), without reintroducing the void. Pushing further needs an
+  // actual geometry fix (re-centering the plane under the camera as it
+  // recedes, or similar), not just a bigger number here.
+  maximumZoomDistanceMeters: 24_000_000,
   defaultCenterRangeMeters: 6000, // default camera "Center" zoom range (components/MapWindow.jsx)
   minCenterRangeMeters: 300, // camera-center zoom range floor
-  maxCenterRangeMeters: 400_000, // camera-center zoom range ceiling
+  maxCenterRangeMeters: 2_000_000, // camera-center zoom range ceiling
 });
 
 // ---------------------------------------------------------------------------

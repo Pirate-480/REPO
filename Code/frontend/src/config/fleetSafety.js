@@ -1,3 +1,27 @@
+// A configured aircraft's `properties.systemId` (fleetStore.js) is this
+// app's own internal fleet-tracking identity — assigned once, kept stable
+// across CONFIGURED/AWAITING_TELEMETRY/CONNECTED transitions (see
+// engine/fleetReconciliation.js's own comment) — NOT a real MAVLink
+// wire-protocol sysid. Confirmed by tracing the actual dispatch path (see
+// hooks/useBackendTelemetryEngine.js#findFreeSystemId's own longer
+// comment): the real per-mission wire sysid is a separate, always-small
+// (<=N<=50), 1-based positional mapping the backend assigns and reports
+// back independently, and client_aircraft_ids sent to the backend are
+// opaque round-tripped tokens it never interprets as sysids either. Only
+// the MOCK/gateway engine (useTelemetrySocket.js) talks to real MAVLink
+// hardware and correctly keeps ITS OWN, separate 1-255 constraint — this
+// value is unrelated to that one.
+//
+// Previously every one of the ~5 places in this codebase that assign or
+// validate this id independently hardcoded a `255` ceiling (copied from
+// real MAVLink's actual byte-width convention, applied to the wrong
+// layer) — on a fleet larger than 255 aircraft, this surfaced as dispatch
+// silently failing for "random" aircraft once the pool was exhausted,
+// which was confusing precisely because nothing counted them as depleted
+// until it happened. Centralized here so it can only drift by one number,
+// not five.
+export const MAX_FLEET_TRACKING_ID = 1_000_000;
+
 export const DEFAULT_FLEET_SAFETY_RULES = Object.freeze({
   minAircraftSeparationMeters: 25,
   minGcsSeparationMeters: 100,

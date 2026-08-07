@@ -58,6 +58,14 @@ export default function DiveTrajectoryLayer({ viewer, trajectoriesByAircraft }) 
             outlineWidth: 2,
             disableDepthTestDistance: Number.POSITIVE_INFINITY,
           },
+          // Deliberately a native Cesium label, NOT the DOM CesiumLabelOverlay
+          // used elsewhere — that overlay always projects at ground/terrain
+          // height (see groundRenderHeightMeters), but this terminal point is
+          // the dive's real target MSL altitude, routinely well above ground.
+          // A ground-anchored label would visually detach from the actual 3D
+          // point it's supposed to caption. Collision risk is low regardless:
+          // one label per aircraft with an ACTIVE, just-issued dive command,
+          // not a dense/static set.
           label: {
             text: `DIVE → ${terminalAltitudeText}`,
             font: "600 12px sans-serif",

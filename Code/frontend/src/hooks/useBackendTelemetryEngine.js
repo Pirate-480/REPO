@@ -25,10 +25,13 @@
 //
 //   - systemId auto-assignment. engine/fleetReconciliation.js's
 //     mergeFleetAircraft matches a live aircraft to its fleetStore record
-//     ONLY by numeric properties.systemId (1-255) — so dispatching a fleet
-//     aircraft with no systemId yet assigns and PERSISTS the next free one
-//     before planning, or the aircraft's telemetry would show up as a
-//     duplicate "UNCONFIGURED" ghost instead of merging into its record.
+//     ONLY by numeric properties.systemId — so dispatching a fleet aircraft
+//     with no systemId yet assigns and PERSISTS the next free one before
+//     planning, or the aircraft's telemetry would show up as a duplicate
+//     "UNCONFIGURED" ghost instead of merging into its record. This id is
+//     this engine's own internal fleet-tracking identity ONLY, not a real
+//     MAVLink wire sysid — see findFreeSystemId's own comment for why it
+//     isn't capped at the protocol's 1-255 byte range.
 //
 //   - Altitude unit fix. @proxy/backendAdapter/DroneStateManager.js writes
 //     ac.altitude in METERS (message.alt / 1000); this app's own reconciler
@@ -239,13 +242,31 @@ function zoneToRestrictedFeature(zone) {
   };
 }
 
+// Root cause of a real bug: this used to cap at 255 (real MAVLink's wire
+// sysid byte range), but `configured.properties.systemId` assigned here is
+// PURELY this engine's own internal fleet-tracking identity — it is NEVER
+// transmitted as a wire-protocol sysid. The backend engine's REAL sysid is
+// always a small (<=N<=50), mission-LOCAL, 1-based positional index (see
+// `meta.sysidToAircraftId = new Map(meta.originalAircraft.map((ac, idx) =>
+// [idx + 1, ac.id]))` below), decoupled from this id by that exact mapping.
+// `client_aircraft_ids` (sent to /plan) are opaque round-tripped tokens the
+// backend never interprets as sysids either (see models.py's own comment).
+// The old 255 cap meant any fleet past 255 configured aircraft hit "No free
+// MAVLink system id" for whichever ones happened not to have one yet —
+// reported as "dispatch randomly fails for some planes" on a 500-aircraft
+// fleet, when it was really a deterministic pool exhaustion. The mock/
+// gateway engine (useTelemetrySocket.js) talks to REAL MAVLink hardware and
+// correctly keeps its own, separate 1-255 constraint — this file's
+// systemId has no such requirement.
+const MAX_TRACKED_AIRCRAFT = 1_000_000;
+
 function findFreeSystemId(fleetStore) {
   const used = new Set(
     fleetStore.getByType("aircraft")
       .map(e => e.properties?.systemId)
       .filter(Number.isFinite),
   );
-  for (let id = 1; id <= 255; id++) if (!used.has(id)) return id;
+  for (let id = 1; id <= MAX_TRACKED_AIRCRAFT; id++) if (!used.has(id)) return id;
   return null;
 }
 
@@ -911,7 +932,7 @@ export function useBackendTelemetryEngine(
       let systemId = Number.isFinite(configured.properties?.systemId) ? configured.properties.systemId : null;
       if (systemId == null) {
         systemId = findFreeSystemId(fleetStoreRef.current);
-        if (systemId == null) { pushAlert("No free MAVLink system id (1-255) available to assign.", "danger"); continue; }
+        if (systemId == null) { pushAlert("No free tracking id available to assign to this aircraft.", "danger"); continue; }
         fleetStoreRef.current.update(configured.id, { properties: { systemId } });
       }
       idleSelected.push({
