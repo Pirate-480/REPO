@@ -346,6 +346,39 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.centerOfMassRef.current.lon).toBeCloseTo(29.0, 5);
   });
 
+  it("keeps missionRoutesRef reference-stable across position-only telemetry ticks", async () => {
+    // recombine() runs once per incoming WS message batch — Taxi/Takeoff/
+    // Landing dispatch each aircraft as its OWN independent mission, so a
+    // routine multi-aircraft dispatch means one WebSocket per aircraft, each
+    // streaming telemetry independently. A mission's routeWaypoints/
+    // followedRouteWaypoints/orbitCenter/entrancePoint are each set ONCE and
+    // never touched again — only position changes on every tick — so
+    // rebuilding missionRoutesRef's array+objects from scratch on every
+    // single tick was pure allocation waste. This locks in the fix: no new
+    // array reference for a tick that only moves the aircraft.
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+    });
+    const afterPlan = result.current.missionRoutesRef.current;
+
+    const socket = FakeWebSocket.instances.at(-1);
+    act(() => {
+      socket.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409500000 }), 1) });
+    });
+    expect(result.current.missionRoutesRef.current).toBe(afterPlan); // same array — nothing route-relevant changed
+
+    act(() => {
+      socket.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409600000 }), 1) });
+    });
+    expect(result.current.missionRoutesRef.current).toBe(afterPlan); // still stable on a second position-only tick
+  });
+
   it("caps blackboxRef.current.alerts instead of growing it without bound (OOM regression)", async () => {
     // Root cause: pushAlert() used to blackboxRef.current.alerts.push(entry)
     // with NO cap at all (unlike alertLogRef, already capped at

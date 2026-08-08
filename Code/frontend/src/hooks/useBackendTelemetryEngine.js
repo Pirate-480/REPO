@@ -364,6 +364,10 @@ export function useBackendTelemetryEngine(
   // swarm at THIS layer would silently use the wrong id.
   const centerOfMassRef = useRef(null);
   const missionRoutesRef = useRef([]);
+  // localKey -> { routeWaypoints, followedRouteWaypoints, orbitCenter,
+  // entrancePoint } last used to build missionRoutesRef.current — see
+  // recombine()'s own comment on why this exists.
+  const lastRouteSignatureRef = useRef(new Map());
   const alarmsRef = useRef([]);
   const fleetStoreRef = useRef(fleetStore);
   fleetStoreRef.current = fleetStore;
@@ -488,21 +492,67 @@ export function useBackendTelemetryEngine(
     centerOfMassRef.current = positionedCount > 0
       ? { lat: sumLat / positionedCount, lon: sumLon / positionedCount }
       : null;
-    missionRoutesRef.current = Array.from(missionsRef.current.values())
-      .filter(m => m.routeWaypoints)
-      .map(m => ({
-        key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints, commandType: m.commandType,
-        // Follower-model prediction (see the fetchMissionFollowedRoute fire-
-        // and-forget above) — absent until the backend's background thread
-        // finishes building it, sometimes never (best-effort).
-        followedWaypoints: m.followedRouteWaypoints ?? null,
-        // Only set for a circular loiter — the shared orbit center and the
-        // point ON the circle nearest the leader's start (the actual
-        // computed entrance, not a fixed edge convention; see
-        // dispatchToBackend). Rendered with a distinct marker/color.
-        orbitCenter: m.orbitCenter ?? null,
-        entrancePoint: m.entrancePoint ?? null,
-      }));
+    // recombine() runs once per incoming WS message batch, i.e. up to
+    // (concurrent mission count) * (per-mission telemetry rate) times/sec —
+    // Taxi/Takeoff/Landing dispatch EACH aircraft as its OWN independent
+    // mission (see dispatchToBackend's own comment), so a routine 5-9
+    // aircraft batch means 5-9 independent WebSockets each streaming at their
+    // own rate. A mission's routeWaypoints/followedRouteWaypoints/orbitCenter/
+    // entrancePoint are each set ONCE (at plan time / when the background
+    // follower-model prediction finishes) and never touched again — only
+    // POSITION changes on every telemetry tick — so rebuilding a brand new
+    // missionRoutesRef array + one new object per mission on every single
+    // tick was pure allocation waste the overwhelming majority of the time.
+    // Skip the rebuild unless something that actually feeds it changed.
+    let routesChanged = missionsRef.current.size !== lastRouteSignatureRef.current.size;
+    if (!routesChanged) {
+      for (const [key, meta] of missionsRef.current) {
+        const last = lastRouteSignatureRef.current.get(key);
+        if (!last
+          || last.routeWaypoints !== meta.routeWaypoints
+          || last.followedRouteWaypoints !== meta.followedRouteWaypoints
+          || last.orbitCenter !== meta.orbitCenter
+          || last.entrancePoint !== meta.entrancePoint) {
+          routesChanged = true;
+          break;
+        }
+      }
+    }
+    if (routesChanged) {
+      // The signature map must record EVERY mission (not just ones that pass
+      // the routeWaypoints filter below) — otherwise a mission with no route
+      // yet (the common case for the first several ticks after dispatch,
+      // before fetchMissionRoute's fire-and-forget resolves) never gets an
+      // entry, so its size never matches missionsRef.current.size and
+      // routesChanged is wrongly true on every single call, defeating this
+      // whole optimization for exactly the window it matters most in.
+      const nextSignature = new Map();
+      const nextRoutes = [];
+      for (const m of missionsRef.current.values()) {
+        nextSignature.set(m.localKey, {
+          routeWaypoints: m.routeWaypoints,
+          followedRouteWaypoints: m.followedRouteWaypoints,
+          orbitCenter: m.orbitCenter,
+          entrancePoint: m.entrancePoint,
+        });
+        if (!m.routeWaypoints) continue;
+        nextRoutes.push({
+          key: m.localKey, swarmId: m.swarmId, waypoints: m.routeWaypoints, commandType: m.commandType,
+          // Follower-model prediction (see the fetchMissionFollowedRoute fire-
+          // and-forget above) — absent until the backend's background thread
+          // finishes building it, sometimes never (best-effort).
+          followedWaypoints: m.followedRouteWaypoints ?? null,
+          // Only set for a circular loiter — the shared orbit center and the
+          // point ON the circle nearest the leader's start (the actual
+          // computed entrance, not a fixed edge convention; see
+          // dispatchToBackend). Rendered with a distinct marker/color.
+          orbitCenter: m.orbitCenter ?? null,
+          entrancePoint: m.entrancePoint ?? null,
+        });
+      }
+      missionRoutesRef.current = nextRoutes;
+      lastRouteSignatureRef.current = nextSignature;
+    }
     const ids = nextAircraft.map(ac => ac.id).sort((a, b) => String(a).localeCompare(String(b))).join(",");
     if (ids !== fleetIdsRef.current) {
       fleetIdsRef.current = ids;
