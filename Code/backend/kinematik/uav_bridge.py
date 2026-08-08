@@ -43,6 +43,10 @@ def plan(mission_id: str, payload: MissionPayload, csv_path: str, formation_enve
         # sayar (eski tek-waypoint davranisiyla AYNI).
         "takeoff_waypoint_stages": payload.takeoff_waypoint_stages,
         "takeoff_emergency_landing": payload.takeoff_emergency_landing,
+        # SADECE command_type=="LANDING" icin anlamli (bkz. models.py'nin
+        # yorumu) — None ise plan_uav_mission tum ara waypoint'leri
+        # "APPROACH" sayar (tek-bacaklik dogrudan inis davranisi).
+        "landing_waypoint_stages": payload.landing_waypoint_stages,
         **{k: v for k, v in extra.items() if v is not None},
     }
     meta = plan_uav_mission_auto(mission_id, request, csv_path)

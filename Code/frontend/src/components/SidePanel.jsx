@@ -196,6 +196,7 @@ export default function SidePanel({
   taxiTool = {},
   takeoffTool = {},
   climbTool = {},
+  landingTool = {},
   markerTool = {},
   expanderOpen = false,
   onToggleExpander = () => {},
@@ -281,6 +282,11 @@ export default function SidePanel({
     active: climbDrawActive = false, toggleDraw: onToggleClimbDraw = () => {},
     sendToSelection: onSendClimbToSelection = () => {},
   } = climbTool;
+  const {
+    items: landingRoutes = [], remove: onRemoveLanding = () => {}, edit: onEditLanding = () => {},
+    active: landingDrawActive = false, toggleDraw: onToggleLandingDraw = () => {},
+    sendToSelection: onSendLandingToSelection = () => {},
+  } = landingTool;
 
   // Zone/Route/Target/Measurement Details panels are a separate popup system
   // from this component's own openPopups (they're opened by clicking a
@@ -356,10 +362,10 @@ export default function SidePanel({
   // cancel, another tool's toggle, etc.), a still-open sub-mode row would show
   // a stale state (e.g. "Draw" sub-modes visible while no draw tool is active).
   useEffect(() => {
-    if (!zoneDrawActive && !routeDrawActive && !measureActive && !taxiDrawActive && !takeoffDrawActive && !climbDrawActive) {
+    if (!zoneDrawActive && !routeDrawActive && !measureActive && !taxiDrawActive && !takeoffDrawActive && !climbDrawActive && !landingDrawActive) {
       setOpenFlyout(null);
     }
-  }, [zoneDrawActive, routeDrawActive, measureActive, taxiDrawActive, takeoffDrawActive, climbDrawActive]);
+  }, [zoneDrawActive, routeDrawActive, measureActive, taxiDrawActive, takeoffDrawActive, climbDrawActive, landingDrawActive]);
 
   useEffect(() => {
     if (!collapsed) setCollapsedFlyoutTop(null);
@@ -438,6 +444,7 @@ export default function SidePanel({
   const handleTaxiSubClick    = () => { setOpenFlyout(null); onToggleTaxiDraw(); };
   const handleTakeoffSubClick = () => { setOpenFlyout(null); onToggleTakeoffDraw(); };
   const handleClimbSubClick   = () => { setOpenFlyout(null); onToggleClimbDraw(); };
+  const handleLandingSubClick = () => { setOpenFlyout(null); onToggleLandingDraw(); };
 
   // Opening a popup keeps any PINNED popups around and drops the rest — pin
   // is the escape hatch for "let me compare two of these side by side".
@@ -556,9 +563,9 @@ export default function SidePanel({
 
   const effectiveLayerVisibility = { ...DEFAULT_LAYER_VISIBILITY, ...layerVisibility };
   const enabledLayerCount = Object.values(effectiveLayerVisibility).filter(Boolean).length;
-  // ROUTES badge/count covers all 4 draw kinds sharing the "route"
+  // ROUTES badge/count covers all 5 draw kinds sharing the "route"
   // drawingStore type (bkz. ROUTES popup case'inin ayni gruplamasi).
-  const allRoutesCount = routes.length + taxiRoutes.length + takeoffRoutes.length + climbRoutes.length;
+  const allRoutesCount = routes.length + taxiRoutes.length + takeoffRoutes.length + climbRoutes.length + landingRoutes.length;
   const categoryCount = (id) => ({
     ZONES: zones.length, GCS: stations.length, ROUTES: allRoutesCount, TARGETS: targets.length,
     MEASUREMENTS: measurements.length, MARKERS: markers.length,
@@ -635,7 +642,7 @@ export default function SidePanel({
         </button>
         <button
           ref={drawButtonRef}
-          className={btnCls((zoneDrawActive || routeDrawActive || taxiDrawActive || takeoffDrawActive || climbDrawActive) ? "active" : "")}
+          className={btnCls((zoneDrawActive || routeDrawActive || taxiDrawActive || takeoffDrawActive || climbDrawActive || landingDrawActive) ? "active" : "")}
           data-tool={zoneDrawActive ? "zone" : "route"}
           onClick={handleDrawMainClick}
           title="Draw"
@@ -683,6 +690,14 @@ export default function SidePanel({
               title={selCount === 0 ? "Draw climb path (select aircraft first to dispatch)" : "Draw Climb Path"}
             >
               <Icon name="chart" size={12}/><SubLabel>Climb</SubLabel>
+            </button>
+            <button
+              className={subBtnCls(landingDrawActive)}
+              data-tool="landing"
+              onClick={handleLandingSubClick}
+              title={selCount === 0 ? "Draw landing approach: descent point(s), then the touchdown point (select aircraft first to dispatch)" : "Draw Landing Approach"}
+            >
+              <Icon name="route" size={12}/><SubLabel>Landing</SubLabel>
             </button>
           </div>
         )}
@@ -913,7 +928,7 @@ export default function SidePanel({
         }));
         const unassignedParkedCount = acs.filter(a => !isAirborne(a) && !a.assignedStartZoneId && a.fleetStatus !== "DISABLED").length;
         const totalStagedCount = stagingByZone.reduce((sum, z) => sum + z.count, 0) + unassignedParkedCount;
-        const GROUND_OPS_EVENT_LABEL = { TAKEOFF_ISSUED: "Takeoff", LANDED: "Landed" };
+        const GROUND_OPS_EVENT_LABEL = { TAKEOFF_ISSUED: "Takeoff", LANDING_ISSUED: "Landing", LANDED: "Landed" };
 
         // Recent Activity — search (aircraft id or event label) + type
         // filter, applied BEFORE capping to the last 15 so a search can
@@ -1070,7 +1085,7 @@ export default function SidePanel({
                       style={{ marginBottom: 6 }}
                     />
                     <div style={{ display: "flex", gap: 4, marginBottom: 6 }}>
-                      {[["ALL", "All"], ["TAKEOFF_ISSUED", "Takeoff"], ["LANDED", "Landed"]].map(([value, label]) => (
+                      {[["ALL", "All"], ["TAKEOFF_ISSUED", "Takeoff"], ["LANDING_ISSUED", "Landing"], ["LANDED", "Landed"]].map(([value, label]) => (
                         <button
                           key={value}
                           type="button"
@@ -1165,7 +1180,7 @@ export default function SidePanel({
         // Same colors as the map lines themselves (bkz.
         // engine/routeDrawStyle.js's COMMAND_TYPE_STYLE) — kept as plain CSS
         // hex here rather than importing that module, which pulls in Cesium
-        // for no other reason than these 4 strings.
+        // for no other reason than these 5 strings.
         return { title: "Routes", body: groupedAssetList([
           {
             label: "Route", icon: "route", color: "#00c2ff", items: routes,
@@ -1182,6 +1197,10 @@ export default function SidePanel({
           {
             label: "Climb", icon: "route", color: "#b388ff", items: climbRoutes,
             render: r => renderRouteRow(r, { onEdit: onEditClimb, onRemove: onRemoveClimb, onSendToSelection: onSendClimbToSelection, idPrefix: "CLIMB" }),
+          },
+          {
+            label: "Landing", icon: "route", color: "#ff6b4a", items: landingRoutes,
+            render: r => renderRouteRow(r, { onEdit: onEditLanding, onRemove: onRemoveLanding, onSendToSelection: onSendLandingToSelection, idPrefix: "LANDING" }),
           },
         ].map(g => ({ ...g, items: g.items.map(g.render) })), "No routes drawn yet.") };
       }
@@ -1474,6 +1493,15 @@ export default function SidePanel({
               aria-label="Draw Climb Path"
             >
               <Icon name="chart" size={13}/>
+            </button>
+            <button
+              className={`collapsed-subtool-btn ${landingDrawActive ? "active" : ""}`.trim()}
+              data-tool="landing"
+              onClick={handleLandingSubClick}
+              title="Draw Landing Approach"
+              aria-label="Draw Landing Approach"
+            >
+              <Icon name="route" size={13}/>
             </button>
           </>
         )}

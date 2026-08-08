@@ -183,7 +183,7 @@ entries could otherwise expire between publishes).
 | `max_restricted_areas_per_request` | `MISSION_MAX_RESTRICTED_AREAS_PER_REQUEST` | count | `100` | `10` | `100` | `1,000` | Pydantic `Field(max_length=...)` cap. |
 | `max_waypoints_per_request` | `MISSION_MAX_WAYPOINTS_PER_REQUEST` | count | `500` | `10` | `500` | `5,000` | " |
 | `max_client_aircraft_ids` | `MISSION_MAX_CLIENT_AIRCRAFT_IDS` | count | `200` | `1` | `200` | `1,000` | Should track `max_fleet_size` above. |
-| `default_checkpoint_capture_radius_m` | `MISSION_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M` | m | `250.0` | `1` | `250` | `5,000` | Default when a request omits `checkpoint_capture_radius_m`. Keep in sync with the frontend's `missionConstraints.js` `DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M` (same value today, not shared code). |
+| `default_checkpoint_capture_radius_m` | `MISSION_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M` | m | `25.0` | `1` | `25` | `5,000` | Default when a request omits `checkpoint_capture_radius_m`. Lowered 2026-08-07 from 250m (too loose — let a UAV "capture" a checkpoint from most of a leg away). Keep in sync with the frontend's `missionConstraints.js` `DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M` (same value today, not shared code). |
 | `formation_default_slot_spacing_m` | `FORMATION_DEFAULT_SLOT_SPACING_M` | m | `15.0` | must stay comfortably above `AlarmThresholdsRef.separation_min_m` (currently `8.0`, see §13) | `15.0` | `100.0` | Default inter-aircraft formation slot spacing. Too close to the alarm threshold produces false `SEPARATION_BREACH` alarms during entirely normal formation flight. |
 
 ## 11. `UavEngineConfig` — routing/terrain engine internals (`uav/` package)

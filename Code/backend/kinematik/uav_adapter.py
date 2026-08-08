@@ -1618,14 +1618,26 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
             emergency_landing = bool(request.get("takeoff_emergency_landing"))
             ground_hugging_points = [True] + [s == "GROUND" for s in takeoff_stages] + [emergency_landing]
             bypass_leg_start_points = [True] * (len(leg_points) - 1) + [False]
+        elif command_type == "LANDING":
+            # TAKEOFF'un TAM AYNASI (bkz. o dalin yorumu), ters yonde: start
+            # HER ZAMAN havada (False), goal HER ZAMAN yerde/inis noktasi
+            # (True) — TAKEOFF'ta start'in HER ZAMAN yerde/goal'un HER ZAMAN
+            # havada olmasinin tersi. bypass_leg_start_points AYNI mantikla
+            # HER bacagi A*'i bypass edip dogrudan/gamma-kirpmali kurar
+            # (kisa/sentetik bir inis manevrasi icin A* corridor aramasi
+            # yerine HER ZAMAN bu tercih edilir, TAKEOFF'ta oldugu gibi).
+            landing_stages = request.get("landing_waypoint_stages") or ["APPROACH"] * (len(leg_points) - 2)
+            ground_hugging_points = [False] + [s == "GROUND" for s in landing_stages] + [True]
+            bypass_leg_start_points = [True] * (len(leg_points) - 1) + [False]
         else:
             ground_hugging_points = [False] * len(leg_points)
             bypass_leg_start_points = ground_hugging_points
         # ground_hugging: rotanin fillet/donus-yumusatma atlanmasi gereken
-        # (asagida) genel gorev turu — TAKEOFF'ta bile True: HER gecis noktasi
-        # (yer->tirmanis VEYA tirmanis kontrol noktalari arasi) fiziksel
-        # olarak SERT bir kose olmasi BEKLENEN bir andir, yumusatma aranmaz.
-        ground_hugging = command_type in ("TAXI", "TAKEOFF")
+        # (asagida) genel gorev turu — TAKEOFF/LANDING'te bile True: HER
+        # gecis noktasi (yer<->tirmanis/alcalis VEYA kontrol noktalari arasi)
+        # fiziksel olarak SERT bir kose olmasi BEKLENEN bir andir, yumusatma
+        # aranmaz.
+        ground_hugging = command_type in ("TAXI", "TAKEOFF", "LANDING")
         coords = []
         last_i = len(leg_points) - 1
         for i, (p, (x, y, alt_req)) in enumerate(zip(leg_points, metric_pts[: len(leg_points)])):
@@ -1636,7 +1648,7 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                              ground_hugging=ground_hugging_points[i])
             coords.append((x, y, alt))
 
-        if command_type == "TAKEOFF" and len(coords) >= 2:
+        if command_type in ("TAKEOFF", "LANDING") and len(coords) >= 2:
             # HER tirmanis/alcalis bacagi (varis VEYA baslangic noktasindan
             # SADECE biri ground_hugging olan) A*'i bypass eder (bkz. asagidaki
             # bacak dongusunun yorumu — bacagin BASLANGICI bir ground_hugging
@@ -1660,7 +1672,7 @@ def plan_uav_mission(mission_id: str, request: dict, csv_path: str) -> dict:
                 dest_x, dest_y, dest_z = coords[i + 1]
                 horizontal_m = math.hypot(dest_x - via_x, dest_y - via_y)
                 if horizontal_m < 1e-6:
-                    raise NoPathError(f"Takeoff'un {i}. bacaginin yatay mesafesi sifir olamaz")
+                    raise NoPathError(f"{command_type.title()}'un {i}. bacaginin yatay mesafesi sifir olamaz")
                 if not arriving_ground:
                     # Tirmanis (GROUND/CLIMB -> CLIMB, ya da normal goal).
                     max_feasible_z = via_z + horizontal_m * math.tan(CFG.max_gamma_rad * 0.9)

@@ -19,6 +19,7 @@ import {
   prewarmImageryTilesForCamera,
 } from "../engine/imageryPrefetch.js";
 import { clearTerrainSampler } from "../engine/terrainSampling.js";
+import { safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { useCameraTiltControl } from "./useCameraTiltControl.js";
 import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
 import { MAP_CONFIG } from "../config/index.js";
@@ -26,7 +27,7 @@ import {
   COLUMBUS_SCENE_MODE, columbusMapProjection,
   applyColumbusTranslateController, logColumbusDiagnostics,
 } from "../engine/cesiumViewerOptions.js";
-import { initialColumbusView } from "../engine/cesiumCamera.js";
+import { initialColumbusView, enforceWorldPanBounds } from "../engine/cesiumCamera.js";
 import { detectGpuCapabilities } from "../engine/gpuCapabilities.js";
 
 export const GLOBE_TILE_CACHE_SIZE = FRONTEND_MEMORY_LIMITS.globeTileCache;
@@ -185,6 +186,23 @@ export function useCesiumViewer(
       setViewer(null);
     };
   }, []);
+
+  // World pan bounds — stops the camera's ground target from panning past
+  // the edge of Columbus View's finite, non-wrapping map plane (see
+  // engine/cesiumCamera.js#enforceWorldPanBounds and config/index.js's
+  // worldPanMin/MaxLongitude/LatitudeDeg comment). postRender (every frame)
+  // rather than camera.changed — changed only fires past Cesium's own
+  // internal percentage-changed threshold, too coarse to hold a firm
+  // boundary during a slow drag right at the edge. The check itself is a
+  // handful of comparisons (a no-op on every frame within bounds, the
+  // overwhelming common case), matching the same per-frame-check pattern
+  // already used by CesiumLabelOverlay.jsx.
+  useEffect(() => {
+    if (!viewer) return undefined;
+    const update = () => enforceWorldPanBounds(viewer);
+    viewer.scene.postRender.addEventListener(update);
+    return () => safeViewerCleanup(viewer, () => viewer.scene.postRender.removeEventListener(update));
+  }, [viewer]);
 
   // Loads imagery + terrain once the viewer exists, and reloads both whenever
   // the operator changes the HUD online/offline map-mode control — swapping

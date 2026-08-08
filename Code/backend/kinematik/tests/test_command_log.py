@@ -72,7 +72,7 @@ def test_new_command_is_recorded_as_planned():
     [
         ({}, {
             "checkpoint_mode": "PASS_THROUGH",
-            "checkpoint_capture_radius_m": 250.0,
+            "checkpoint_capture_radius_m": 25.0,
             "mission_ceiling_msl": None,
         }),
         ({

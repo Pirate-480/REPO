@@ -165,3 +165,53 @@ export function tiltAnchoredAtCenter(viewer, nextPitch, nextHeading) {
   );
   viewer.camera.lookAtTransform(Cesium.Matrix4.IDENTITY);
 }
+
+// Pure clamp math — kept separate from the Cesium-wiring function below so
+// it's unit-testable without a live viewer/canvas.
+export function clampWorldPanTarget(longitudeDeg, latitudeDeg, bounds = CAMERA_CONFIG) {
+  return {
+    longitude: Math.min(
+      bounds.worldPanMaxLongitudeDeg,
+      Math.max(bounds.worldPanMinLongitudeDeg, longitudeDeg),
+    ),
+    latitude: Math.min(
+      bounds.worldPanMaxLatitudeDeg,
+      Math.max(bounds.worldPanMinLatitudeDeg, latitudeDeg),
+    ),
+  };
+}
+
+// Keeps the camera's ground target from panning past the edge of Columbus
+// View's finite, non-wrapping map plane (see config/index.js's
+// worldPanMin/MaxLongitude/LatitudeDeg comment). Deliberately reads/writes
+// through camera.positionCartographic and Cartesian3.fromDegrees — both
+// already do Cesium's own internal Columbus View axis conversion (confirmed
+// by reading Cesium's own source: positionCartographic derives from
+// positionWC via a mode-aware ENU remap, not a naive x/y/z read), so this
+// never needs to know or assume Columbus View's internal (rotated) camera
+// axis convention itself. Only longitude/latitude are corrected — height,
+// heading, pitch, and roll are read back and passed through UNCHANGED, so
+// hitting a pan boundary only stops further motion in that direction
+// (a "wall"), it never resets zoom or look direction.
+//
+// Call every frame (scene.postRender) rather than only on camera.changed —
+// changed only fires once movement crosses Cesium's own internal
+// percentageChanged threshold, which is too coarse to hold a firm boundary
+// during a slow drag right at the edge.
+export function enforceWorldPanBounds(viewer) {
+  const carto = viewer.camera.positionCartographic;
+  if (!carto) return;
+  const longitudeDeg = Cesium.Math.toDegrees(carto.longitude);
+  const latitudeDeg = Cesium.Math.toDegrees(carto.latitude);
+  const clamped = clampWorldPanTarget(longitudeDeg, latitudeDeg);
+  if (clamped.longitude === longitudeDeg && clamped.latitude === latitudeDeg) return;
+
+  viewer.camera.setView({
+    destination: Cesium.Cartesian3.fromDegrees(clamped.longitude, clamped.latitude, carto.height),
+    orientation: {
+      heading: viewer.camera.heading,
+      pitch: viewer.camera.pitch,
+      roll: viewer.camera.roll,
+    },
+  });
+}

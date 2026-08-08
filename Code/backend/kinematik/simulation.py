@@ -148,7 +148,14 @@ def _settle_flight_states() -> None:
                 # da yanlış olur, o yüzden bu dal ayrı kalır.
                 if leader_route_done:
                     flight_state.settle(client_id, flight_state.TAXIED)
-            elif tracked in (flight_state.TAKING_OFF, flight_state.CLIMBING) and leader_settled is not None:
+            # LANDING added here too: a Landing mission ALWAYS carries
+            # takeoff_ends_grounded=True (see mission_tasks.py — same field,
+            # reused rather than renamed; it means "this mission's route
+            # ends in a GROUNDED settle" regardless of which command_type
+            # set it), so leader_settled resolves to GROUNDED once the route
+            # completes — this branch is what actually applies that to
+            # every LANDING-tracked aircraft in the roster.
+            elif tracked in (flight_state.TAKING_OFF, flight_state.CLIMBING, flight_state.LANDING) and leader_settled is not None:
                 flight_state.settle(client_id, leader_settled)
 
 

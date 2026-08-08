@@ -3,7 +3,12 @@ export const CHECKPOINT_MODES = Object.freeze([
 ]);
 
 export const DEFAULT_CHECKPOINT_MODE = "PASS_THROUGH";
-export const DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M = 250;
+// Was 250m — waypoints that far apart (routine for a multi-leg route) could
+// get "captured" from nearly a leg away, cutting the corner instead of
+// actually passing near the drawn point. Must stay in sync with the
+// backend's own MISSION_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M default (see
+// config/CONFIG_REFERENCE.md's row for this constant).
+export const DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M = 25;
 export const MIN_CHECKPOINT_CAPTURE_RADIUS_M = 1;
 export const MAX_CHECKPOINT_CAPTURE_RADIUS_M = 5_000;
 export const MAX_MISSION_CEILING_MSL_M = 3_048;

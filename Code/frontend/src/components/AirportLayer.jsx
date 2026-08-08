@@ -19,7 +19,7 @@ import { memo, useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, worldToWindowPx, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { getAirportIconCanvas } from "../engine/iconCache.js";
-import { loadAirportsForView } from "../engine/airportData.js";
+import { loadAirportsForView, airportLabel } from "../engine/airportData.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 import Icon from "./icons/Icon.jsx";
@@ -27,6 +27,7 @@ import { AIRPORT_LAYER_CONFIG } from "../config/index.js";
 
 const LABEL_HEIGHT_THRESHOLD_M = AIRPORT_LAYER_CONFIG.labelHeightThresholdMeters; // camera below this altitude → labels turn on
 const LABEL_HEIGHT_HYSTERESIS_M = AIRPORT_LAYER_CONFIG.labelHeightHysteresisMeters; // buffer so hovering right at the boundary doesn't flicker on/off
+const LABEL_FULL_NAME_HEIGHT_THRESHOLD_M = AIRPORT_LAYER_CONFIG.labelFullNameHeightThresholdMeters; // camera below this altitude → label grows from code-only to code + full name
 const MAX_LABELS = AIRPORT_LAYER_CONFIG.maxLabels; // hard cap regardless of zoom, see header comment
 // Structural array config (camera-height-tiered marker budget) — left as a
 // local constant rather than moved into config/index.js: its shape (an
@@ -47,11 +48,6 @@ const TYPE_LABELS = {
   large_airport: "Large Airport", medium_airport: "Medium Airport",
   small_airport: "Small Airfield", heliport: "Heliport",
 };
-
-function airportLabel(a) {
-  const code = a.iata || a.icao || a.ident;
-  return a.name ? `${code} · ${a.name}` : code;
-}
 
 function airportPriority(airport) {
   const typeScore = airport.type === "large_airport" ? 4
@@ -221,9 +217,10 @@ function AirportLayer({
         setLabelItems([]);
         return;
       }
+      const includeFullName = height <= LABEL_FULL_NAME_HEIGHT_THRESHOLD_M;
       setLabelItems(
         renderAirports.slice(0, MAX_LABELS).map(a => ({
-          id: a.id, anchor: a.coordinates, label: airportLabel(a), className: "cesium-airport-label",
+          id: a.id, anchor: a.coordinates, label: airportLabel(a, includeFullName), className: "cesium-airport-label",
         })),
       );
     };

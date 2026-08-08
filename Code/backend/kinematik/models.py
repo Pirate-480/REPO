@@ -23,7 +23,7 @@ _VALIDATION_LIMITS = get_backend_config().validation_limits
 COMMAND_TYPES = (
     "GOTO_POINT", "GOTO_TARGET", "RTB", "LOITER", "FOLLOW_ROUTE",
     "REFORM", "IMMEDIATE_DIVE", "LEAVE_SWARM", "JOIN_SWARM",
-    "TAXI", "TAKEOFF", "CLIMB",
+    "TAXI", "TAKEOFF", "CLIMB", "LANDING",
 )
 
 # Post-takeoff behavior catalog — the AUTHORITATIVE, single source of truth
@@ -207,6 +207,22 @@ class MissionPayload(BaseModel):
     # GAMMA_DEG) yine SADECE aciya bakar, bu alandan bagimsizdir.
     climb_speed_mps: Optional[float] = Field(
         default=None, gt=0, allow_inf_nan=False
+    )
+    # command_type=="LANDING" ICIN SECMELI, `waypoints` ile AYNI uzunlukta
+    # paralel dizi — takeoff_waypoint_stages'in TAM AYNASI, ama ters yonde:
+    # operatorun her CIZILEN ARA noktayi (start ve goal HARIC) "APPROACH"
+    # (hala havada, seyir/alcalma bacagi) mi yoksa "GROUND" (zaten inmis,
+    # yer-tasima bacagi) mi olarak isaretledigi asama. start HER ZAMAN
+    # havadadir (ucagin GERCEK o anki konumu — TAKEOFF'un start'inin HER
+    # ZAMAN yerde olmasinin aynasi), goal HER ZAMAN yerdedir (inisin
+    # noktasi budur — TAKEOFF'un goal'unun HER ZAMAN havada olmasinin
+    # aynasi; TAKEOFF'un aksine burada "acil inis" gibi ayri bir bayrak
+    # gerekmez, bir Landing komutunun butun amaci zaten inmektir). None
+    # (varsayilan, geriye-donuk uyumlu) validation.py tarafindan HER ara
+    # waypoint'in "APPROACH" oldugu varsayilarak doldurulur — tek-bacaklik
+    # (start->goal, dogrudan) davranisi verir.
+    landing_waypoint_stages: Optional[List[Literal["APPROACH", "GROUND"]]] = Field(
+        default=None, max_length=_VALIDATION_LIMITS.max_waypoints_per_request
     )
 
 

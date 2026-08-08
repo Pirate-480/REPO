@@ -237,7 +237,20 @@ export function validateFleetConfiguration({
       addConflict("MISSING_SWARM", "critical", `${member.name} references a deleted swarm.`, [subjectId]);
     }
 
-    const zone = startZoneById.get(assignedStartZoneId);
+    // Gated on !member.moving — this whole block validates the OPERATOR'S
+    // PRE-FLIGHT PLAN (does this aircraft's configured ground position
+    // actually sit inside the staging zone it's assigned to), not a live
+    // in-flight concern. assignedStartZoneId is never cleared when an
+    // aircraft actually departs (Taxi/Takeoff) — it's a standing "this is
+    // where it stages" assignment, not a one-time flag — so without this
+    // gate, EVERY aircraft that ever left its staging zone kept re-failing
+    // "no planned ground position" / "outside start zone" for as long as it
+    // stayed assigned, i.e. forever, showing a stale conflict label right
+    // next to an aircraft that had already flown away (reported as "an
+    // unexpected label appears near them" after departure). Once an
+    // aircraft is actually moving, whether its STATIC configured position
+    // was ever inside the zone is moot.
+    const zone = member.moving ? null : startZoneById.get(assignedStartZoneId);
     if (zone) {
       const position = aircraftConfiguredPosition(member, configuredById);
       if (!position) {

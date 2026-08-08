@@ -643,7 +643,7 @@ def _load_validation_limits_config(env: Mapping[str, str]) -> ValidationLimitsCo
         max_waypoints_per_request=_parse_int(env, "MISSION_MAX_WAYPOINTS_PER_REQUEST", 500, min_value=1),
         max_client_aircraft_ids=_parse_int(env, "MISSION_MAX_CLIENT_AIRCRAFT_IDS", 200, min_value=1),
         default_checkpoint_capture_radius_m=_parse_float(
-            env, "MISSION_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M", 250.0, min_value=0.0,
+            env, "MISSION_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M", 25.0, min_value=0.0,
         ),
         formation_default_slot_spacing_m=_parse_float(env, "FORMATION_DEFAULT_SLOT_SPACING_M", 15.0, min_value=0.0),
     )

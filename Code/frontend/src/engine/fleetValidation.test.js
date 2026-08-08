@@ -66,6 +66,31 @@ describe("validateFleetConfiguration", () => {
     expect(result.counts.critical).toBeGreaterThanOrEqual(3);
   });
 
+  it("stops flagging a staging-zone placement conflict once the aircraft has departed", () => {
+    // Regression: assignedStartZoneId is a STANDING assignment, never
+    // cleared just because the aircraft actually took off — without gating
+    // on movement, a departed (now-flying) aircraft kept re-failing "no
+    // planned ground position" forever, showing a stale conflict label next
+    // to an aircraft that had already left.
+    const zone = startZone();
+    // No position on the fleet record at all — configured-only aircraft
+    // never had a static ground position — this is what makes
+    // aircraftConfiguredPosition return null and trip PLACEMENT_UNVERIFIED.
+    const entity = aircraftEntity("aircraft-1", 1, null, { assignedStartZoneId: zone.id });
+    const parked = { ...mergedAircraft(entity), moving: false };
+    const departed = { ...mergedAircraft(entity), moving: true };
+
+    const whileParked = validateFleetConfiguration({
+      fleetEntities: [entity], aircraft: [parked], zones: [zone],
+    });
+    expect(whileParked.conflicts.map(c => c.rule)).toContain("PLACEMENT_UNVERIFIED");
+
+    const afterDeparture = validateFleetConfiguration({
+      fleetEntities: [entity], aircraft: [departed], zones: [zone],
+    });
+    expect(afterDeparture.conflicts.map(c => c.rule)).not.toContain("PLACEMENT_UNVERIFIED");
+  });
+
   it("does not flag aircraft with no systemId assigned yet as duplicates of each other", () => {
     // Number(null) === 0, and Number.isInteger(0) is true — a naive check
     // treated every unassigned aircraft as sharing a phantom systemId of 0.

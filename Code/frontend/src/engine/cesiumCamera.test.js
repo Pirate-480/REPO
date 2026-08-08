@@ -24,7 +24,7 @@ vi.mock("cesium", () => {
     HeadingPitchRange,
     BoundingSphere,
     Matrix4: { IDENTITY: "IDENTITY_TRANSFORM" },
-    Math: { toRadians: deg => deg * Math.PI / 180 },
+    Math: { toRadians: deg => deg * Math.PI / 180, toDegrees: rad => rad * 180 / Math.PI },
   };
 });
 
@@ -37,6 +37,7 @@ vi.mock("./cesiumInteraction.js", () => ({
 import * as Cesium from "cesium";
 import {
   initialColumbusView, focusCameraOnPoint, focusCameraOnGeometry, tiltAnchoredAtCenter,
+  clampWorldPanTarget, enforceWorldPanBounds,
 } from "./cesiumCamera.js";
 
 function makeViewer(overrides = {}) {
@@ -48,10 +49,12 @@ function makeViewer(overrides = {}) {
       setView: vi.fn(),
       getPickRay: vi.fn(() => "RAY"),
       pickEllipsoid: vi.fn(() => undefined),
-      positionCartographic: { height: 6000 },
+      positionCartographic: { height: 6000, longitude: 0, latitude: 0 },
       position: new Cesium.Cartesian3(1, 2, 3),
       positionWC: new Cesium.Cartesian3(0, 0, 10000),
       heading: 0.25,
+      pitch: -0.7,
+      roll: 0,
       frustum: { fovy: Math.PI / 3, aspectRatio: 800 / 600 },
       ...overrides.camera,
     },
@@ -219,5 +222,50 @@ describe("tiltAnchoredAtCenter", () => {
       destination: viewer.camera.position,
       orientation: { heading: viewer.camera.heading, pitch: -0.9, roll: 0 },
     });
+  });
+});
+
+describe("clampWorldPanTarget", () => {
+  const bounds = {
+    worldPanMinLongitudeDeg: -180, worldPanMaxLongitudeDeg: 180,
+    worldPanMinLatitudeDeg: -85, worldPanMaxLatitudeDeg: 85,
+  };
+
+  it("passes a target already inside bounds through unchanged", () => {
+    expect(clampWorldPanTarget(35, 39, bounds)).toEqual({ longitude: 35, latitude: 39 });
+  });
+
+  it("clamps longitude past the east/west edge", () => {
+    expect(clampWorldPanTarget(190, 10, bounds)).toEqual({ longitude: 180, latitude: 10 });
+    expect(clampWorldPanTarget(-190, 10, bounds)).toEqual({ longitude: -180, latitude: 10 });
+  });
+
+  it("clamps latitude past the north/south edge", () => {
+    expect(clampWorldPanTarget(35, 90, bounds)).toEqual({ longitude: 35, latitude: 85 });
+    expect(clampWorldPanTarget(35, -90, bounds)).toEqual({ longitude: 35, latitude: -85 });
+  });
+});
+
+describe("enforceWorldPanBounds", () => {
+  it("does nothing when the camera's ground target is already inside bounds", () => {
+    const viewer = makeViewer({
+      camera: { positionCartographic: { height: 6000, longitude: Cesium.Math.toRadians(35), latitude: Cesium.Math.toRadians(39) } },
+    });
+    enforceWorldPanBounds(viewer);
+    expect(viewer.camera.setView).not.toHaveBeenCalled();
+  });
+
+  it("snaps the ground target back inside bounds while preserving height/heading/pitch/roll", () => {
+    const viewer = makeViewer({
+      camera: {
+        positionCartographic: { height: 9_000_000, longitude: Cesium.Math.toRadians(190), latitude: Cesium.Math.toRadians(39) },
+        heading: 1.1, pitch: -0.8, roll: 0.05,
+      },
+    });
+    enforceWorldPanBounds(viewer);
+    expect(viewer.camera.setView).toHaveBeenCalledTimes(1);
+    const [options] = viewer.camera.setView.mock.calls[0];
+    expect(options.destination).toEqual({ x: 180, y: 39, z: 9_000_000 });
+    expect(options.orientation).toEqual({ heading: 1.1, pitch: -0.8, roll: 0.05 });
   });
 });

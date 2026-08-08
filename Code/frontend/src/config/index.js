@@ -265,10 +265,31 @@ export const CAMERA_CONFIG = Object.freeze({
   // "Country"), without reintroducing the void. Pushing further needs an
   // actual geometry fix (re-centering the plane under the camera as it
   // recedes, or similar), not just a bigger number here.
-  maximumZoomDistanceMeters: 24_000_000,
+  // NOTE 2026-08-07: was bumped to 24,000,000 by hand (untested) chasing a
+  // "show the whole world" request — reverted back to the verified-safe
+  // value above. 18,000,000+ was LIVE-CONFIRMED (headless-browser
+  // screenshots, see the paragraph above) to show a real void, worse at
+  // higher distances, so 24,000,000 almost certainly reintroduces exactly
+  // the bug this ceiling exists to prevent. True whole-world-at-max-zoom
+  // needs the pitch-flattening geometry fix mentioned above, not a bigger
+  // number — see the same note in engine/cesiumProviders.js.
+  maximumZoomDistanceMeters: 16_000_000,
   defaultCenterRangeMeters: 6000, // default camera "Center" zoom range (components/MapWindow.jsx)
   minCenterRangeMeters: 300, // camera-center zoom range floor
-  maxCenterRangeMeters: 2_000_000, // camera-center zoom range ceiling
+  maxCenterRangeMeters: 400_000, // camera-center zoom range ceiling
+  // World pan bounds (engine/cesiumCamera.js#enforceWorldPanBounds) — keeps
+  // the camera's ground target from panning off the edge of Columbus View's
+  // finite, non-wrapping map plane. Longitude uses the full valid range;
+  // latitude is held a few degrees inside the true poles (±90) — the
+  // GeographicProjection (plate carrée) this app uses doesn't blow up
+  // there the way Web Mercator would, but the polar rows are heavily
+  // distorted/near-useless map area, and stopping short of them avoids an
+  // exact-boundary edge case in the clamp (a target sitting AT precisely
+  // ±90 has no well-defined "which way is equatorward").
+  worldPanMinLongitudeDeg: -180,
+  worldPanMaxLongitudeDeg: 180,
+  worldPanMinLatitudeDeg: -85,
+  worldPanMaxLatitudeDeg: 85,
 });
 
 // ---------------------------------------------------------------------------
@@ -352,6 +373,16 @@ export const AIRPORTS_CONFIG = Object.freeze({
 export const AIRPORT_LAYER_CONFIG = Object.freeze({
   labelHeightThresholdMeters: 60_000, // camera height below which airport labels turn on
   labelHeightHysteresisMeters: 8000, // flicker-guard band around the threshold above
+  // Below labelHeightThresholdMeters but ABOVE this, a label shows the bare
+  // ICAO/IATA code only; below this it adds " · Full Airport Name". Full
+  // names routinely run 20-40+ characters — at anything wider than a close-
+  // in view they collided with neighboring GCS/zone labels into unreadable
+  // run-on text (e.g. "GCS: LTAE-GCSInternational Airport" reported as a
+  // legibility bug). Deliberately much tighter than the 60,000m "labels on
+  // at all" threshold, not the same value — code-only labels stay useful
+  // (and short enough to rarely collide) across most of that band; only the
+  // closest zoom tier can afford the full name's extra width.
+  labelFullNameHeightThresholdMeters: 15_000,
   maxLabels: 150, // hard label cap regardless of zoom
   hoverThrottleMs: 60, // airport hover pick throttle
 });

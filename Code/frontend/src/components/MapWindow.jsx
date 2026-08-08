@@ -109,6 +109,7 @@ import ImmediateDiveConfirmModal from "./ImmediateDiveConfirmModal.jsx";
 import JoinSwarmModal from "./JoinSwarmModal.jsx";
 import ClimbAltitudeModal from "./ClimbAltitudeModal.jsx";
 import TakeoffBehaviorModal from "./TakeoffBehaviorModal.jsx";
+import LandingBehaviorModal from "./LandingBehaviorModal.jsx";
 import SwarmHoldLayer from "./SwarmHoldLayer.jsx";
 import SwarmCentroidLayer from "./SwarmCentroidLayer.jsx";
 import FleetTrailLayer from "./FleetTrailLayer.jsx";
@@ -455,6 +456,7 @@ export default function MapWindow() {
   // handleConfirmClimb/handleConfirmTakeoff).
   const [climbPendingPoints, setClimbPendingPoints] = useState(null);
   const [takeoffPendingPoints, setTakeoffPendingPoints] = useState(null);
+  const [landingPendingPoints, setLandingPendingPoints] = useState(null);
   // TimelineContextMenu.jsx'in "Draw path on map…" secenegi (bkz.
   // handleRequestPathDraw) — TAXI/TAKEOFF/CLIMB icin, cizim BITTIGINDE
   // gercek dispatch YERINE bir Timeline task'i olarak kuyruklanmasi
@@ -490,6 +492,7 @@ export default function MapWindow() {
     if (request.commandType === "TAXI") taxiTool.toggleDraw();
     else if (request.commandType === "TAKEOFF") takeoffTool.toggleDraw();
     else if (request.commandType === "CLIMB") climbTool.toggleDraw();
+    else if (request.commandType === "LANDING") landingTool.toggleDraw();
   };
   // Every exit from a ground-phase draw (cancel, or the confirm modal's own
   // Cancel/close) must clear a pending scheduledDrawRequest — otherwise it
@@ -536,6 +539,15 @@ export default function MapWindow() {
     interactionModeKey: "DRAW_CLIMB",
     onPathReady: setClimbPendingPoints,
   });
+  const landingTool = useRouteTool({
+    drawingStore, interactionMode, toggle, setInteractionMode,
+    engine, selection, formationRef, notify: mapNotice.show,
+    geometryMode: hudConfig.drawingGeometryMode, enforceBoundaryRules: hudConfig.enforceDrawingBoundaryRules,
+    missionConstraints,
+    commandType: "LANDING",
+    interactionModeKey: "DRAW_LANDING",
+    onPathReady: setLandingPendingPoints,
+  });
   // Perf fix (see the perf investigation this responds to, finding #5): a
   // fresh inline arrow here defeated RouteDrawLayer.jsx's own React.memo on
   // every one of MapWindow's renders — including every 5Hz telemetry-driven
@@ -555,6 +567,10 @@ export default function MapWindow() {
     () => { clearScheduledDrawRequest(); climbTool.onCancel(); },
     [clearScheduledDrawRequest, climbTool.onCancel],
   );
+  const onCancelLandingDraw = useCallback(
+    () => { clearScheduledDrawRequest(); landingTool.onCancel(); },
+    [clearScheduledDrawRequest, landingTool.onCancel],
+  );
   // Route/Taxi/Takeoff/Climb all share the drawingStore "route" type (bkz.
   // useRouteTool.js'in commandType yorumu) — a clicked entity's OWN
   // commandType (not which tool happens to be "active") decides which
@@ -565,6 +581,7 @@ export default function MapWindow() {
     if (clickedCommandType === "TAXI") taxiTool.edit(id);
     else if (clickedCommandType === "TAKEOFF") takeoffTool.edit(id);
     else if (clickedCommandType === "CLIMB") climbTool.edit(id);
+    else if (clickedCommandType === "LANDING") landingTool.edit(id);
     else routeTool.edit(id);
   };
 
@@ -851,6 +868,7 @@ export default function MapWindow() {
   const taxiReview = useDraftEditSession(taxiTool.editing, hudConfig.editReviewMode, taxiTool.save);
   const takeoffReview = useDraftEditSession(takeoffTool.editing, hudConfig.editReviewMode, takeoffTool.save);
   const climbReview = useDraftEditSession(climbTool.editing, hudConfig.editReviewMode, climbTool.save);
+  const landingReview = useDraftEditSession(landingTool.editing, hudConfig.editReviewMode, landingTool.save);
   const zoneReview = useDraftEditSession(zoneTool.editing, hudConfig.editReviewMode, zoneTool.save);
   const measureReview = useDraftEditSession(measureTool.editing, hudConfig.editReviewMode, measureTool.save);
   // Set when a reviewed editor closes with pending draft changes — renders
@@ -920,6 +938,12 @@ export default function MapWindow() {
       ? climbTool.items.map(route => route.id === climbReview.current.id ? climbReview.current : route)
       : climbTool.items,
     [climbTool.items, climbReview.current],
+  );
+  const renderedLandingRoutes = useMemo(
+    () => landingReview.current
+      ? landingTool.items.map(route => route.id === landingReview.current.id ? landingReview.current : route)
+      : landingTool.items,
+    [landingTool.items, landingReview.current],
   );
   const renderedZones = useMemo(
     () => zoneReview.current
@@ -1359,6 +1383,62 @@ export default function MapWindow() {
       : `Takeoff issued · ${behaviorLabel}`);
   };
 
+  // Landing — handleConfirmTakeoff'un AYNI runway-batching desenini kullanan
+  // ikinci asamasi (bkz. LandingBehaviorModal'in onayindan sonra cagrilir,
+  // landingTool'un onPathReady'si, ustteki landingPendingPoints) — ama
+  // post-inis davranis/acil-inis secimleri YOK (Landing HER ZAMAN goal'da
+  // durur, HER komut gibi — bkz. sendLanding'in kendi yorumu).
+  const handleConfirmLanding = async (waypointStages, batchSize, batchIntervalS) => {
+    if (!landingPendingPoints || selection.selectedRef.current.size === 0) {
+      setLandingPendingPoints(null);
+      return;
+    }
+    const points = landingPendingPoints;
+    setLandingPendingPoints(null);
+    if (scheduledDrawRequest?.commandType === "LANDING") {
+      // Same reasoning as Takeoff's scheduled-draw branch — runway batching
+      // is immediate-dispatch-only, a scheduled Timeline task always lands
+      // its whole selection together.
+      const request = scheduledDrawRequest;
+      setScheduledDrawRequest(null);
+      const result = await queueScheduledCommand(request, { waypoints: points, waypointStages });
+      if (result?.ok === false) mapNotice.show(result.error);
+      selection.clearSelection();
+      return;
+    }
+
+    const allAircraftIds = [...selection.selectedRef.current];
+    const batches = batchSize && batchSize < allAircraftIds.length
+      ? Array.from(
+        { length: Math.ceil(allAircraftIds.length / batchSize) },
+        (_, i) => allAircraftIds.slice(i * batchSize, (i + 1) * batchSize),
+      )
+      : [allAircraftIds];
+
+    const dispatchBatch = (aircraftIds) => engine.sendLanding(
+      points, new Set(aircraftIds), formationRef.current, missionConstraints, waypointStages,
+    );
+
+    const firstResult = await dispatchBatch(batches[0]);
+    if (firstResult?.ok === false) {
+      mapNotice.show(firstResult.error);
+      return;
+    }
+    selection.clearSelection();
+    // Same "don't block on later batches" reasoning as Takeoff's identical loop.
+    batches.slice(1).forEach((aircraftIds, i) => {
+      setTimeout(async () => {
+        const result = await dispatchBatch(aircraftIds);
+        mapNotice.show(result?.ok === false
+          ? `Landing batch ${i + 2}/${batches.length} failed: ${result.error}`
+          : `Landing batch ${i + 2}/${batches.length} issued`);
+      }, (i + 1) * batchIntervalS * 1000);
+    });
+    mapNotice.show(batches.length > 1
+      ? `Landing batch 1/${batches.length} issued — ${batches.length - 1} more batch${batches.length > 2 ? "es" : ""} queued`
+      : "Landing issued");
+  };
+
   // Leave Swarm — a real flight command (SwarmHoldLayer visualizes the
   // resulting holding pattern), distinct from "Disband Swarm" above
   // (client-side fleet-grouping metadata only, see handleDisbandSwarm).
@@ -1376,6 +1456,18 @@ export default function MapWindow() {
     });
     selection.clearSelection();
     mapNotice.show("Leave Swarm issued");
+  };
+
+  // Reform — changes the selection's live formation shape in place (see
+  // useBackendTelemetryEngine.js#sendReform's own comment on why this never
+  // interrupts the active route). Selection is deliberately NOT cleared
+  // afterward (unlike Leave Swarm/RTB/dispatch actions above) — reforming
+  // doesn't end anything the operator was doing with this selection, so
+  // there's no reason to force them to re-select it for a follow-up action.
+  const handleReform = async (formationModeId) => {
+    if (selection.selectedRef.current.size === 0) return;
+    const result = await engine.sendReform(selection.selectedRef.current, formationModeId);
+    mapNotice.show(result?.ok === false ? result.error : `Reform issued — ${formationModeId.replaceAll("_", " ")}`);
   };
 
   // Join Swarm — JoinSwarmModal'in secilen HEDEF ucaginin id'sini alir;
@@ -1646,6 +1738,7 @@ export default function MapWindow() {
         onOpenImmediateDive={() => setImmediateDiveOpen(true)}
         onLeaveSwarm={handleLeaveSwarm}
         onOpenJoinSwarm={() => setJoinSwarmOpen(true)}
+        onReform={handleReform}
         showHint={hudConfig.showCommandHint}
         commandCapabilities={engine.commandCapabilities}
         missionCeilingMsl={missionCeilingMsl}
@@ -1685,6 +1778,7 @@ export default function MapWindow() {
         taxiTool={taxiTool}
         takeoffTool={takeoffTool}
         climbTool={climbTool}
+        landingTool={landingTool}
         markerTool={{ items: markers, remove: drawingStore.remove }}
         fleetStore={fleetStore}
         fleetValidation={fleetValidation}
@@ -2018,6 +2112,21 @@ export default function MapWindow() {
               color={COMMAND_TYPE_STYLE.CLIMB.color}
               label={COMMAND_TYPE_STYLE.CLIMB.label}
             />
+            <RouteDrawLayer
+              viewer={viewer}
+              routes={renderedLandingRoutes}
+              active={landingTool.active}
+              onFinish={landingTool.onFinish}
+              onCancel={onCancelLandingDraw}
+              visible={layerVisibility.routes}
+              showLabels={layerVisibility.labels}
+              snapEnabled={snapToGeometry}
+              snapCandidates={snapCandidates}
+              datumMode={hudConfig.datumMode}
+              showElevation={hudConfig.showPointElevation}
+              color={COMMAND_TYPE_STYLE.LANDING.color}
+              label={COMMAND_TYPE_STYLE.LANDING.label}
+            />
             <TargetLayer
               viewer={viewer}
               targets={targetTool.items}
@@ -2220,6 +2329,15 @@ export default function MapWindow() {
           options={engine.postTakeoffBehaviors}
           onConfirm={handleConfirmTakeoff}
           onClose={() => { clearScheduledDrawRequest(); setTakeoffPendingPoints(null); }}
+        />
+      )}
+
+      {landingPendingPoints && (
+        <LandingBehaviorModal
+          points={landingPendingPoints}
+          selectedAircraft={acs.filter(a => selection.selectedIds.has(a.id))}
+          onConfirm={handleConfirmLanding}
+          onClose={() => { clearScheduledDrawRequest(); setLandingPendingPoints(null); }}
         />
       )}
 
@@ -2433,9 +2551,9 @@ export default function MapWindow() {
       )}
 
       {(() => {
-        // Whichever of the 4 (Route/Taxi/Takeoff/Climb) tool instances
-        // currently has an editingId resolves the details panel — see
-        // selectRouteForEdit above. Only one is ever non-null at a time.
+        // Whichever of the 5 (Route/Taxi/Takeoff/Climb/Landing) tool
+        // instances currently has an editingId resolves the details panel —
+        // see selectRouteForEdit above. Only one is ever non-null at a time.
         const active = routeTool.editing
           ? { kind: "route", tool: routeTool, review: routeReview }
           : taxiTool.editing
@@ -2444,6 +2562,8 @@ export default function MapWindow() {
           ? { kind: "takeoff", tool: takeoffTool, review: takeoffReview }
           : climbTool.editing
           ? { kind: "climb", tool: climbTool, review: climbReview }
+          : landingTool.editing
+          ? { kind: "landing", tool: landingTool, review: landingReview }
           : null;
         if (!active) return null;
         return (

@@ -330,3 +330,15 @@ export async function loadAirports() {
     .finally(() => { inFlight = null; });
   return inFlight;
 }
+
+// AirportLayer.jsx's on-map label text. includeFullName is the caller's own
+// zoom-gated decision (see that file's LABEL_FULL_NAME_HEIGHT_THRESHOLD_M) —
+// full names routinely run 20-40+ characters and, shown at every zoom level
+// a bare label is visible at all, collided with neighboring GCS/zone labels
+// into unreadable run-on text ("GCS: LTAE-GCSInternational Airport").
+// Code-only at anything past a close-in view keeps labels short enough to
+// rarely collide while still identifying the airport.
+export function airportLabel(a, includeFullName) {
+  const code = a.iata || a.icao || a.ident;
+  return includeFullName && a.name ? `${code} · ${a.name}` : code;
+}

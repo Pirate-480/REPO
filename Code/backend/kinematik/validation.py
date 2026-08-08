@@ -73,6 +73,30 @@ def _resolve_takeoff_stages(payload: MissionPayload) -> list[str]:
     return stages
 
 
+def _resolve_landing_stages(payload: MissionPayload) -> list[str]:
+    """_resolve_takeoff_stages'in TAM AYNASI (bkz. o fonksiyonun yorumu) —
+    ters yonde: 'GROUND'dan sonra tekrar 'APPROACH'a donulemez (ucak yere
+    indikten sonra yeniden havalanamaz), '' varsayilan HEPSI 'APPROACH'
+    (tek-bacaklik dogrudan inis). start/goal bu listede YER ALMAZ: start
+    HER ZAMAN havada, goal HER ZAMAN yerdedir (bkz. models.py'nin
+    landing_waypoint_stages yorumu)."""
+    stages = payload.landing_waypoint_stages
+    if stages is None:
+        return ["APPROACH"] * len(payload.waypoints)
+    if len(stages) != len(payload.waypoints):
+        raise ValueError(
+            "landing_waypoint_stages, waypoints ile ayni uzunlukta olmali "
+            f"({len(stages)} != {len(payload.waypoints)})."
+        )
+    for i in range(1, len(stages)):
+        if stages[i] == "APPROACH" and stages[i - 1] == "GROUND":
+            raise ValueError(
+                "landing_waypoint_stages once 'GROUND' basladiktan sonra tekrar "
+                "'APPROACH'a donemez — ucak yere indikten sonra yeniden havalanamaz."
+            )
+    return stages
+
+
 def _count_coordinate_vertices(value) -> int:
     count = 0
     pending = [value]
@@ -132,6 +156,8 @@ def validate_mission_payload(payload: MissionPayload):
         raise ValueError("formation_transition_altitude_m sadece command_type=='TAKEOFF' ile birlikte gonderilebilir.")
     if payload.climb_speed_mps is not None and payload.command_type != "CLIMB":
         raise ValueError("climb_speed_mps sadece command_type=='CLIMB' ile birlikte gonderilebilir.")
+    if payload.landing_waypoint_stages is not None and payload.command_type != "LANDING":
+        raise ValueError("landing_waypoint_stages sadece command_type=='LANDING' ile birlikte gonderilebilir.")
     if payload.command_type == "TAXI":
         altitudes = [point.alt for point in _path_points(payload)]
         spread = max(altitudes) - min(altitudes)
@@ -195,6 +221,23 @@ def validate_mission_payload(payload: MissionPayload):
                     "takeoff_emergency_landing, post_takeoff_behavior ile birlikte gonderilemez "
                     "— inis sonrasi ucak zaten HER komut gibi oldugu yerde durur."
                 )
+    elif payload.command_type == "LANDING":
+        # start = ucagin GERCEK o anki (havadaki) konumu, waypoints =
+        # operatorun cizdigi dinamik sayida ara nokta, her biri
+        # landing_waypoint_stages'e gore "APPROACH" (hala havada) ya da
+        # "GROUND" (zaten inmis) olarak isaretli, goal = inisin gerceklestigi
+        # nokta — bkz. models.py'nin landing_waypoint_stages yorumu.
+        # TAKEOFF'un aksine burada asgari bir yer-mesafesi dogrulamasi YOK:
+        # ucak goal'da HER komut gibi zaten durur (bkz. physics.py#
+        # CoordinatedUAVEngine.update'in varsayilan donma dali) — TAKEOFF'un
+        # "asgari pist uzunlugu" kisiti kalkis HIZINA ulasmak icin gercek bir
+        # mesafe gerektirdigi icin var; inis icin simetrik bir zorunluluk yok.
+        if not payload.waypoints:
+            raise ValueError(
+                "Landing en az bir ara nokta gerektirir — start ucagin mevcut (havadaki) konumu, "
+                "ara nokta(lar) alcalma/yer asamalarini, goal inisin gerceklestigi noktadir."
+            )
+        _resolve_landing_stages(payload)
     elif payload.command_type == "CLIMB":
         points = _path_points(payload)
         horizontal_m = sum(

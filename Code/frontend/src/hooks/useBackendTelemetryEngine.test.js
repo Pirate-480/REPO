@@ -77,12 +77,13 @@ function jsonResponse(body, ok = true, status = ok ? 200 : 400) {
 // always 404 here — route polyline drawing isn't exercised by these tests).
 function makeFetchMock({
   failing = new Set(), alarmsById = {}, telemetryExtraById = {},
-  diveResponder = null, leaveResponder = null, joinResponder = null,
+  diveResponder = null, leaveResponder = null, joinResponder = null, reformResponder = null,
 } = {}) {
   const plannedPayloads = [];
   const divePayloads = [];
   const leavePayloads = [];
   const joinPayloads = [];
+  const reformPayloads = [];
   let missionCounter = 0;
   const fetchMock = vi.fn((url, options) => {
     const method = options?.method ?? "GET";
@@ -142,6 +143,14 @@ function makeFetchMock({
         aircraft_ids: newSysids, formation: "V",
       });
     }
+    const reformMatch = url.match(/\/plan\/reform\/([^/]+)$/);
+    if (reformMatch && method === "POST") {
+      const missionId = reformMatch[1];
+      const payload = JSON.parse(options.body);
+      reformPayloads.push({ missionId, payload });
+      if (reformResponder) return reformResponder(missionId, payload);
+      return jsonResponse({ mission_id: missionId, aircraft_ids: payload.aircraft_ids, formation: payload.formation });
+    }
     const alarmsMatch = url.match(/\/alarms\/([^/]+)$/);
     if (alarmsMatch) return jsonResponse({ alarms: alarmsById[alarmsMatch[1]] ?? [] });
     const extraMatch = url.match(/\/plan\/telemetry-extra\/([^/]+)$/);
@@ -149,7 +158,7 @@ function makeFetchMock({
     if (url.match(/\/plan\/path-bytes\//)) return jsonResponse({}, false, 404);
     return jsonResponse({}, false, 404);
   });
-  return { fetchMock, plannedPayloads, divePayloads, leavePayloads, joinPayloads };
+  return { fetchMock, plannedPayloads, divePayloads, leavePayloads, joinPayloads, reformPayloads };
 }
 
 // The hook fetches GET /takeoff/behaviors once at mount (see
@@ -276,7 +285,7 @@ describe("useBackendTelemetryEngine", () => {
     });
 
     expect(plannedPayloads[0].checkpoint_mode).toBe("PASS_THROUGH");
-    expect(plannedPayloads[0].checkpoint_capture_radius_m).toBe(250);
+    expect(plannedPayloads[0].checkpoint_capture_radius_m).toBe(25);
     expect(plannedPayloads[0]).not.toHaveProperty("mission_ceiling_msl");
   });
 
@@ -955,6 +964,93 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.alertLogRef.current.at(-1).msg).toContain("Leave Swarm failed");
   });
 
+  it("sendReform posts mission-local sysids and the backend formation name, without creating a new mission", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [40.9, 28.9] }),
+    ]);
+    const { fetchMock, reformPayloads, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => {
+      await result.current.sendToTarget([41.0, 29.0], new Set([1, 2]), "NONE");
+    });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => {
+      ws.onmessage({ data: Buffer.concat([
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1),
+        encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 2),
+      ]) });
+    });
+    const dispatchCountBeforeReform = plannedPayloads.length;
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendReform(new Set([1, 2]), "CRESCENT");
+    });
+
+    expect(response.ok).toBe(true);
+    expect(reformPayloads).toHaveLength(1);
+    expect(reformPayloads[0].payload).toEqual({ aircraft_ids: [1, 2], formation: "TURAN" });
+    // Reform mutates the EXISTING mission in place — it must never issue a
+    // fresh /plan call (that would be a redirect, not a reform).
+    expect(plannedPayloads.length).toBe(dispatchCountBeforeReform);
+  });
+
+  it("sendReform surfaces a backend rejection as an alert", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock } = makeFetchMock({
+      reformResponder: () => jsonResponse({ detail: "aircraft 1 su an TAXIING fazinda; REFORM bu fazdan baslatilamaz." }, false),
+    });
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE"); });
+    const ws = FakeWebSocket.instances.at(-1);
+    act(() => { ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1) }); });
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendReform(new Set([1]), "V");
+    });
+
+    expect(response.ok).toBe(false);
+    expect(response.error).toContain("REFORM bu fazdan baslatilamaz");
+    expect(result.current.alertLogRef.current.at(-1).msg).toContain("Reform failed");
+  });
+
+  it("sendReform rejects a selection spanning more than one mission", async () => {
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-a", { systemId: 1, position: [40.9, 28.8] }),
+      makeAircraftEntity("aircraft-b", { systemId: 2, position: [41.5, 29.5] }),
+    ]);
+    const { fetchMock } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    // Two SEPARATE dispatches -> two separate missions.
+    await act(async () => { await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE"); });
+    await act(async () => { await result.current.sendToTarget([42.0, 30.0], new Set([2]), "NONE"); });
+    const [ws1, ws2] = FakeWebSocket.instances;
+    act(() => { ws1.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409000000 }), 1) }); });
+    act(() => { ws2.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 415000000 }), 2) }); });
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendReform(new Set([1, 2]), "V");
+    });
+
+    expect(response.ok).toBe(false);
+    expect(response.error).toContain("single mission");
+  });
+
   it("sendTaxi sends start=the aircraft's REAL current position (not the drawn point), with the WHOLE drawn path as waypoints+goal", async () => {
     // Regression test: start used to be forced to the DRAWN first point
     // (startPositionOverride), which meant every aircraft in a multi-
@@ -1039,11 +1135,11 @@ describe("useBackendTelemetryEngine", () => {
 
     await act(async () => {
       // Simulates MapWindow.jsx always passing a fully-populated
-      // missionConstraints object with the GLOBAL 250m default already set
-      // — sendTaxi must still end up sending a tight radius, not 250.
+      // missionConstraints object with the GLOBAL 25m default already set
+      // — sendTaxi must still end up sending an even tighter radius, not 25.
       await result.current.sendTaxi(
         [[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE",
-        { checkpointMode: "PASS_THROUGH", checkpointCaptureRadiusM: 250, missionCeilingMsl: null },
+        { checkpointMode: "PASS_THROUGH", checkpointCaptureRadiusM: 25, missionCeilingMsl: null },
       );
     });
 
@@ -1242,6 +1338,88 @@ describe("useBackendTelemetryEngine", () => {
     expect(startsByClientIds).toContainEqual([["aircraft-1"], { lat: 10.0, lon: 10.0, alt: 0, alt_reference: "AGL" }]);
     expect(startsByClientIds).toContainEqual([["aircraft-2"], { lat: 20.0, lon: 20.0, alt: 0, alt_reference: "AGL" }]);
     expect(startsByClientIds).toContainEqual([["aircraft-3"], { lat: 30.0, lon: 30.0, alt: 0, alt_reference: "AGL" }]);
+  });
+
+  it("sendLanding dispatches with command_type LANDING and rejects fewer than two points", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    const tooFew = await result.current.sendLanding([[40.9, 28.8]], new Set([1]), "NONE");
+    expect(tooFew.ok).toBe(false);
+    expect(dispatchCallCount(fetchMock)).toBe(0);
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendLanding([[40.9, 28.8], [40.901, 28.801]], new Set([1]), "NONE");
+    });
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].command_type).toBe("LANDING");
+    expect(plannedPayloads[0].landing_waypoint_stages).toBeNull();
+    // useLiveAltitudeAsStart/suppressHoldAltitude — no hold_altitude_msl
+    // leaks through for a fresh (non-live-redirect) dispatch either way,
+    // but this asserts the field is genuinely absent, not just falsy.
+    expect(plannedPayloads[0]).not.toHaveProperty("hold_altitude_msl");
+  });
+
+  it("sendLanding accepts more than two drawn points and forwards landing_waypoint_stages, rejecting a length mismatch", async () => {
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    // Three drawn points: two waypoints (an approach fix, then a ground
+    // checkpoint) + goal — stages has one entry per waypoint, not per point.
+    const mismatched = await result.current.sendLanding(
+      [[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([1]), "NONE",
+      null, ["APPROACH"],
+    );
+    expect(mismatched.ok).toBe(false);
+    expect(dispatchCallCount(fetchMock)).toBe(0);
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendLanding(
+        [[40.9, 28.8], [40.901, 28.801], [40.902, 28.802]], new Set([1]), "NONE",
+        null, ["APPROACH", "GROUND"],
+      );
+    });
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].waypoints).toEqual([
+      { lat: 40.9, lon: 28.8, alt: 0, alt_reference: "AGL" },
+      { lat: 40.901, lon: 28.801, alt: 0, alt_reference: "AGL" },
+    ]);
+    expect(plannedPayloads[0].goal).toMatchObject({ lat: 40.902, lon: 28.802 });
+    expect(plannedPayloads[0].landing_waypoint_stages).toEqual(["APPROACH", "GROUND"]);
+  });
+
+  it("sendLanding dispatches EACH selected aircraft as its OWN independent N=1 mission, using its OWN real position as start", async () => {
+    // Same reasoning as the identical Takeoff regression test above —
+    // landings are sequential/individual approaches too, never a formation
+    // maintained all the way to touchdown.
+    const fleetStore = makeFleetStore([
+      makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] }),
+      makeAircraftEntity("aircraft-2", { systemId: 2, position: [20.0, 20.0] }),
+    ]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendLanding(
+        [[40.9, 28.8], [40.901, 28.801]], new Set([1, 2]), "V",
+      );
+    });
+
+    expect(response.ok).toBe(true);
+    expect(response.missionIds).toHaveLength(2);
+    expect(plannedPayloads).toHaveLength(2);
+    plannedPayloads.forEach(payload => expect(payload.N).toBe(1));
+    const startsByClientIds = plannedPayloads.map(payload => [payload.client_aircraft_ids, payload.start]);
+    expect(startsByClientIds).toContainEqual([["aircraft-1"], { lat: 10.0, lon: 10.0, alt: 0, alt_reference: "AGL" }]);
+    expect(startsByClientIds).toContainEqual([["aircraft-2"], { lat: 20.0, lon: 20.0, alt: 0, alt_reference: "AGL" }]);
   });
 
   it("a naturally-completed mission (WS closed with mission_completed) keeps its aircraft resolvable as live, so the NEXT dispatch uses its real last position, not the fleet's static spawn position", async () => {

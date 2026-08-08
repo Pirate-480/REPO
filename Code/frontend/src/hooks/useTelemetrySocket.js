@@ -315,8 +315,10 @@ export function useTelemetrySocket(active = true) {
       takeoff: false,
       climb: false,
       joinSwarm: false,
+      reform: false,
+      landing: false,
       swarmManagement: false,
-      reason: reason ?? "MAVLink does not standardize swarm membership management, an Immediate Dive, a Leave/Join Swarm, or Taxi/Takeoff/Climb commands.",
+      reason: reason ?? "MAVLink does not standardize swarm membership management, an Immediate Dive, a Reform, a Leave/Join Swarm, or Taxi/Takeoff/Climb/Landing commands.",
     });
   }, [wsStatus]);
 

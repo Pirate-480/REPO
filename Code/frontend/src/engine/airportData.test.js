@@ -1,5 +1,5 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from "vitest";
-import { airportTileKeysForBounds, airportTileZoomForCameraHeight, airportTileBounds, loadAirportsForView } from "./airportData.js";
+import { airportTileKeysForBounds, airportTileZoomForCameraHeight, airportTileBounds, loadAirportsForView, airportLabel } from "./airportData.js";
 
 describe("airport tile selection", () => {
   it("uses progressively denser real-data tiles as the camera approaches", () => {
@@ -136,5 +136,26 @@ describe("loadAirportsForView — region filter (mocked fetch, proves tiles outs
 
     expect(airports.some(a => a.ident === "LTAC")).toBe(true);
     expect(airports.some(a => a.ident === "LEMD")).toBe(false);
+  });
+});
+
+describe("airportLabel", () => {
+  const airport = { iata: "IST", icao: "LTFM", ident: "IST", name: "Istanbul Airport" };
+
+  it("returns the bare code when the full name is not included (zoomed out)", () => {
+    expect(airportLabel(airport, false)).toBe("IST");
+  });
+
+  it("appends the full name only when explicitly included (zoomed in)", () => {
+    expect(airportLabel(airport, true)).toBe("IST · Istanbul Airport");
+  });
+
+  it("falls back to ICAO, then ident, when IATA is missing", () => {
+    expect(airportLabel({ icao: "LTFM", ident: "LTFM", name: "X" }, false)).toBe("LTFM");
+    expect(airportLabel({ ident: "XX01", name: "X" }, false)).toBe("XX01");
+  });
+
+  it("never appends a name the airport doesn't have, even when included", () => {
+    expect(airportLabel({ iata: "IST" }, true)).toBe("IST");
   });
 });

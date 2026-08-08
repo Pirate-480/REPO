@@ -34,8 +34,12 @@ AIRBORNE = "AIRBORNE"
 CLIMBING = "CLIMBING"
 DIVING = "DIVING"
 LOITERING = "LOITERING"
+# TAKING_OFF'un TAM AYNASI — kisa, fiziksel olarak taahhut edilmis (committed)
+# bir inis manevrasi, kendi tamamlanma sinyaliyle (bkz.
+# simulation.py#_settle_flight_states) GROUNDED'a kendiliginden biter.
+LANDING = "LANDING"
 
-ALL_STATES = frozenset({GROUNDED, TAXIING, TAXIED, TAKING_OFF, AIRBORNE, CLIMBING, DIVING, LOITERING})
+ALL_STATES = frozenset({GROUNDED, TAXIING, TAXIED, TAKING_OFF, AIRBORNE, CLIMBING, DIVING, LOITERING, LANDING})
 _AIRBORNE_LIKE = frozenset({AIRBORNE, LOITERING, CLIMBING})
 # Taxi'nin KENDI legal source'u — GROUNDED (hic taksi yapmamis/izlenmemis),
 # TAXIING (zaten taksi halindeyken yeniden yonlendirme, mevcut davranis), ve
@@ -49,10 +53,11 @@ _GROUND_LIKE = frozenset({GROUNDED, TAXIING, TAXIED})
 # acik talebi: "A takeoff command must only be accepted if the aircraft has
 # successfully completed its assigned taxi route").
 _TAXI_COMPLETE = frozenset({TAXIED})
-# TAKING_OFF/DIVING KASITLI olarak hicbir komutun legal source kumesinde yer
-# almaz — kisa, fiziksel olarak taahhut edilmis (committed) manevralar,
-# kendi tamamlanma sinyaliyle (bkz. simulation.py#_settle_flight_states)
-# kendiliginden biter; bir komutla YARIDA KESILEMEZ.
+# TAKING_OFF/DIVING/LANDING KASITLI olarak hicbir komutun legal source
+# kumesinde yer almaz — kisa, fiziksel olarak taahhut edilmis (committed)
+# manevralar, kendi tamamlanma sinyaliyle (bkz.
+# simulation.py#_settle_flight_states) kendiliginden biter; bir komutla
+# YARIDA KESILEMEZ.
 
 # command_type -> (bu komutun legal SOURCE fazlari, basarili olursa yazilacak
 # YENI faz). Burada olmayan (None dahil) bir command_type HICBIR kisitlamaya
@@ -74,6 +79,7 @@ _TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     "LOITER": (_AIRBORNE_LIKE, LOITERING),
     "LEAVE_SWARM": (_AIRBORNE_LIKE, LOITERING),
     "IMMEDIATE_DIVE": (_AIRBORNE_LIKE, DIVING),
+    "LANDING": (_AIRBORNE_LIKE, LANDING),
 }
 # TAKEOFF is the ONE command_type that must reject even an UNTRACKED
 # aircraft — every other command_type here keeps this module's general

@@ -279,6 +279,27 @@ function resolveConfiguredAircraft(rawId, fleetStore) {
   return fleetStore.getByType("aircraft").find(e => e.properties?.systemId === numericId) ?? null;
 }
 
+// sendTaxi/sendTakeoff dispatch N selected aircraft as N INDEPENDENT
+// per-aircraft missions (see their own comments on why: one aircraft's
+// mission ending must never be gated on a formation-mate's progress).
+// Promise.all over that many concurrent dispatches has exactly one bad
+// property: the INSTANT any single one rejects, Promise.all itself rejects
+// immediately, discarding every other aircraft's already-settled result and
+// skipping the ok/failed aggregation below entirely — a single aircraft's
+// failure (even one dispatchToBackend itself fails to catch — defense in
+// depth alongside that function's own try/catch, see its "selection
+// resolution" comment) could silently take an entire large batch down with
+// it, with no error ever reported. Promise.allSettled guarantees every
+// aircraft gets its own independent outcome no matter what happens to its
+// neighbors — "reliable regardless of how many are selected" requires this,
+// not just fixing today's one known trigger.
+async function dispatchAllSettled(ids, dispatch) {
+  const settled = await Promise.allSettled(ids.map(id => dispatch(id)));
+  return settled.map(entry => entry.status === "fulfilled"
+    ? entry.value
+    : { ok: false, acknowledged: false, error: `Mission planning failed: ${entry.reason?.message ?? String(entry.reason)}` });
+}
+
 function recordBlackboxSamples(blackboxRef, lastSampleAtRef, missionByIdRef, droneStates) {
   const records = blackboxRef.current.records;
   const now = Date.now();
@@ -438,9 +459,10 @@ export function useBackendTelemetryEngine(
     return null;
   }, []);
 
-  // type: "TAKEOFF_ISSUED" | "LANDED" — see this file's ground-ops log
-  // callers (dispatchToBackend's TAKEOFF-accepted branch, handleMissionSocketClosed's
-  // completedNaturally branch) for exactly when each fires.
+  // type: "TAKEOFF_ISSUED" | "LANDING_ISSUED" | "LANDED" — see this file's
+  // ground-ops log callers (dispatchToBackend's TAKEOFF/LANDING-accepted
+  // branches, handleMissionSocketClosed's completedNaturally branch) for
+  // exactly when each fires.
   const recordGroundOpsEvent = useCallback((type, aircraftIds) => {
     groundOpsLogRef.current.push({ type, aircraftIds: [...aircraftIds], at: Date.now() });
     while (groundOpsLogRef.current.length > MAX_GROUND_OPS_LOG_ENTRIES) {
@@ -541,10 +563,12 @@ export function useBackendTelemetryEngine(
     if (completedNaturally) {
       meta.status = WS_STATUS.CLOSED;
       meta.socket = null;
-      // Ground-ops log — Taxi ALWAYS ends grounded; a Takeoff only does if
-      // it was an emergency landing (otherwise it ends at cruise altitude/
-      // loitering/continuing, never "landed" — bkz. meta.takeoffEmergencyLanding).
-      if (meta.commandType === "TAXI" || (meta.commandType === "TAKEOFF" && meta.takeoffEmergencyLanding)) {
+      // Ground-ops log — Taxi and Landing ALWAYS end grounded; a Takeoff
+      // only does if it was an emergency landing (otherwise it ends at
+      // cruise altitude/loitering/continuing, never "landed" — bkz.
+      // meta.takeoffEmergencyLanding).
+      if (meta.commandType === "TAXI" || meta.commandType === "LANDING"
+          || (meta.commandType === "TAKEOFF" && meta.takeoffEmergencyLanding)) {
         recordGroundOpsEvent("LANDED", meta.dispatchedIdSet);
       }
       terminalMissionKeysRef.current.push(localKey);
@@ -832,6 +856,12 @@ export function useBackendTelemetryEngine(
     // ise backend HER waypoint'i "GROUND" sayar (eski tek-liftoff-noktasi
     // davranisiyla AYNI).
     takeoffWaypointStages = null,
+    // Landing-only (bkz. sendLanding/LandingBehaviorModal.jsx'in per-point
+    // secici UI'i): takeoffWaypointStages'in AYNI sozlesmesi, ters yonde —
+    // backend/models.py'nin landing_waypoint_stages'iyle AYNI sozlesme,
+    // dogrudan gecirilir. null ise backend HER ara waypoint'i "APPROACH"
+    // sayar (tek-bacaklik dogrudan inis davranisi).
+    landingWaypointStages = null,
     // Takeoff-only: True ise goal ARTIK "seyir irtifasina ulasilan nokta"
     // DEGIL, "acil inisle yere donulen nokta"dir (bkz. TakeoffBehaviorModal.
     // jsx'in Emergency Landing kutucugu, backend/models.py'nin
@@ -883,10 +913,7 @@ export function useBackendTelemetryEngine(
     const idleSelected = [];
     const liveSelected = [];
     const awaitingHandoff = []; // { numericId, configured } — see waitForPendingHandoff
-    const canonicalSelectedIds = canonicalizeAircraftSelection(
-      selectedIds,
-      fleetStoreRef.current.getByType("aircraft"),
-    );
+    let canonicalSelectedIds = [];
     const addLiveSelected = (numericId, configured, liveAc, ownerMeta) => {
       liveSelected.push({
         id: numericId,
@@ -898,74 +925,103 @@ export function useBackendTelemetryEngine(
       liveRedirectSources.set(numericId, ownerMeta);
     };
 
-    for (const rawId of canonicalSelectedIds) {
-      const configured = resolveConfiguredAircraft(rawId, fleetStoreRef.current);
-      const parsedId = Number(rawId);
-      const numericId = Number.isFinite(parsedId)
-        ? parsedId
-        : configured?.properties?.systemId;
-      if (Number.isFinite(numericId) && pendingIds.has(numericId)) {
-        const ownerKey = missionOwnerRef.current.get(numericId);
-        const ownerMeta = ownerKey != null ? missionsRef.current.get(ownerKey) : null;
-        const liveAc = missionByIdRef.current.get(numericId);
-        if (!ownerMeta || !liveAc) {
-          // Owning mission hasn't handed off its first live telemetry frame
-          // yet — a brief, normal race (see waitForPendingHandoff), not
-          // necessarily unavailable. Resolved in a second pass below so one
-          // slow aircraft doesn't serialize behind the others.
-          awaitingHandoff.push({ numericId, configured });
+    // This whole selection-resolution pass — most notably
+    // fleetStoreRef.current.update() below, which re-validates the ENTIRE
+    // fleet (see fleetStore.js#update -> validateEntities), not just the one
+    // aircraft being touched — used to run with NO error handling of its
+    // own. sendTaxi/sendTakeoff dispatch N aircraft as N INDEPENDENT
+    // dispatchToBackend() calls under a single Promise.all; a synchronous
+    // throw from ANY ONE of them (e.g. tripping over a completely unrelated
+    // bad entity elsewhere in a large, long-lived, many-session fleet)
+    // becomes an unhandled promise rejection that makes Promise.all reject
+    // IMMEDIATELY — discarding every other aircraft's already-in-flight
+    // result and skipping sendTaxi's own success/failure aggregation
+    // entirely. This is how a 50-aircraft Taxi dispatch could silently
+    // deliver missions to only some of them with no error ever shown: the
+    // failure never reached anything that reports it, it just vanished.
+    // Catching it here and returning a normal {ok:false} instead means this
+    // ONE aircraft's failure can never take the rest of a batch down with
+    // it — see sendTaxi/sendTakeoff's own Promise.all, which now always
+    // gets a settled result for every aircraft.
+    try {
+      canonicalSelectedIds = canonicalizeAircraftSelection(
+        selectedIds,
+        fleetStoreRef.current.getByType("aircraft"),
+      );
+
+      for (const rawId of canonicalSelectedIds) {
+        const configured = resolveConfiguredAircraft(rawId, fleetStoreRef.current);
+        const parsedId = Number(rawId);
+        const numericId = Number.isFinite(parsedId)
+          ? parsedId
+          : configured?.properties?.systemId;
+        if (Number.isFinite(numericId) && pendingIds.has(numericId)) {
+          const ownerKey = missionOwnerRef.current.get(numericId);
+          const ownerMeta = ownerKey != null ? missionsRef.current.get(ownerKey) : null;
+          const liveAc = missionByIdRef.current.get(numericId);
+          if (!ownerMeta || !liveAc) {
+            // Owning mission hasn't handed off its first live telemetry frame
+            // yet — a brief, normal race (see waitForPendingHandoff), not
+            // necessarily unavailable. Resolved in a second pass below so one
+            // slow aircraft doesn't serialize behind the others.
+            awaitingHandoff.push({ numericId, configured });
+            continue;
+          }
+          addLiveSelected(numericId, configured, liveAc, ownerMeta);
           continue;
         }
-        addLiveSelected(numericId, configured, liveAc, ownerMeta);
-        continue;
-      }
 
-      if (!configured) { pushAlert(`Aircraft ${rawId} is not configured in the Fleet.`, "warning"); continue; }
-      if (configured.properties?.enabled === false) {
-        pushAlert(`${configured.properties?.name || rawId} is disabled.`, "warning");
-        continue;
-      }
-      if (!Array.isArray(configured.position) || !Number.isFinite(configured.position[0]) || !Number.isFinite(configured.position[1])) {
-        pushAlert(`${configured.properties?.name || rawId} has no position configured — set one before dispatch.`, "warning");
-        continue;
-      }
-      let systemId = Number.isFinite(configured.properties?.systemId) ? configured.properties.systemId : null;
-      if (systemId == null) {
-        systemId = findFreeSystemId(fleetStoreRef.current);
-        if (systemId == null) { pushAlert("No free tracking id available to assign to this aircraft.", "danger"); continue; }
-        fleetStoreRef.current.update(configured.id, { properties: { systemId } });
-      }
-      idleSelected.push({
-        id: systemId,
-        clientId: configured.id,
-        systemId,
-        name: configured.properties?.name || configured.id,
-        tailNumber: configured.properties?.callsign || configured.id,
-        assignedGcsId: configured.properties?.assignedGcsId ?? null,
-        startPosition: configured.position,
-      });
-    }
-
-    // Resolve every deferred "still connecting" aircraft in PARALLEL (not
-    // sequentially — one slow handoff must not delay the others) before this
-    // dispatch is finalized. Genuinely unresolved after the timeout gets its
-    // OWN specific alert now, instead of silently vanishing from the mission
-    // with no explanation.
-    if (awaitingHandoff.length > 0) {
-      const resolutions = await Promise.all(
-        awaitingHandoff.map(({ numericId }) => waitForPendingHandoff(numericId)),
-      );
-      awaitingHandoff.forEach(({ numericId, configured }, i) => {
-        const resolved = resolutions[i];
-        if (!resolved) {
-          pushAlert(
-            `${configured?.properties?.name || numericId} is still connecting from its previous command — try again in a moment.`,
-            "warning",
-          );
-          return;
+        if (!configured) { pushAlert(`Aircraft ${rawId} is not configured in the Fleet.`, "warning"); continue; }
+        if (configured.properties?.enabled === false) {
+          pushAlert(`${configured.properties?.name || rawId} is disabled.`, "warning");
+          continue;
         }
-        addLiveSelected(numericId, configured, resolved.liveAc, resolved.ownerMeta);
-      });
+        if (!Array.isArray(configured.position) || !Number.isFinite(configured.position[0]) || !Number.isFinite(configured.position[1])) {
+          pushAlert(`${configured.properties?.name || rawId} has no position configured — set one before dispatch.`, "warning");
+          continue;
+        }
+        let systemId = Number.isFinite(configured.properties?.systemId) ? configured.properties.systemId : null;
+        if (systemId == null) {
+          systemId = findFreeSystemId(fleetStoreRef.current);
+          if (systemId == null) { pushAlert("No free tracking id available to assign to this aircraft.", "danger"); continue; }
+          fleetStoreRef.current.update(configured.id, { properties: { systemId } });
+        }
+        idleSelected.push({
+          id: systemId,
+          clientId: configured.id,
+          systemId,
+          name: configured.properties?.name || configured.id,
+          tailNumber: configured.properties?.callsign || configured.id,
+          assignedGcsId: configured.properties?.assignedGcsId ?? null,
+          startPosition: configured.position,
+        });
+      }
+
+      // Resolve every deferred "still connecting" aircraft in PARALLEL (not
+      // sequentially — one slow handoff must not delay the others) before
+      // this dispatch is finalized. Genuinely unresolved after the timeout
+      // gets its OWN specific alert now, instead of silently vanishing from
+      // the mission with no explanation.
+      if (awaitingHandoff.length > 0) {
+        const resolutions = await Promise.all(
+          awaitingHandoff.map(({ numericId }) => waitForPendingHandoff(numericId)),
+        );
+        awaitingHandoff.forEach(({ numericId, configured }, i) => {
+          const resolved = resolutions[i];
+          if (!resolved) {
+            pushAlert(
+              `${configured?.properties?.name || numericId} is still connecting from its previous command — try again in a moment.`,
+              "warning",
+            );
+            return;
+          }
+          addLiveSelected(numericId, configured, resolved.liveAc, resolved.ownerMeta);
+        });
+      }
+    } catch (resolutionError) {
+      const error = `Aircraft selection failed: ${resolutionError.message}`;
+      pushAlert(error, "danger");
+      return { ok: false, acknowledged: false, error };
     }
 
     const selected = [...idleSelected, ...liveSelected];
@@ -1119,6 +1175,7 @@ export function useBackendTelemetryEngine(
         post_takeoff_cruise_altitude_m: postTakeoffCruiseAltitudeM,
         takeoff_waypoint_stages: takeoffWaypointStages,
         takeoff_emergency_landing: takeoffEmergencyLanding,
+        landing_waypoint_stages: landingWaypointStages,
         formation_transition_altitude_m: formationTransitionAltitudeM,
         climb_speed_mps: climbSpeedMps,
         ...missionConstraintsPayload(effectiveMissionConstraints),
@@ -1128,6 +1185,7 @@ export function useBackendTelemetryEngine(
       if (!missionsRef.current.has(localKey)) return { ok: false, acknowledged: false, error: "Dispatch canceled." };
       meta.missionId = missionId;
       if (commandType === "TAKEOFF") recordGroundOpsEvent("TAKEOFF_ISSUED", dispatchedIdSet);
+      else if (commandType === "LANDING") recordGroundOpsEvent("LANDING_ISSUED", dispatchedIdSet);
 
       await waitForMissionReady(missionId, DEFAULT_API_BASE_URL, { signal: abortController.signal });
       if (!missionsRef.current.has(localKey)) return { ok: false, acknowledged: false, error: "Dispatch canceled." };
@@ -1314,7 +1372,7 @@ export function useBackendTelemetryEngine(
     // "TAXI" branch) leg from wherever the aircraft actually is to where the
     // operator started drawing, then the rest of the drawn path unchanged.
     const ids = Array.from(selectedIds ?? []);
-    const results = await Promise.all(ids.map(id => dispatchToBackend({
+    const results = await dispatchAllSettled(ids, id => dispatchToBackend({
       points: waypoints, selectedIds: [id], formationMode, commandType: "TAXI",
       // Taxi legs are tens-to-hundreds of meters, not the km-scale flight
       // routes DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M (250m) was sized for —
@@ -1327,7 +1385,7 @@ export function useBackendTelemetryEngine(
       // merging the other way around would make this override permanently
       // dead code (the caller's explicit-but-generic 250 would always win).
       missionConstraints: { ...missionConstraints, checkpointCaptureRadiusM: TAXI_DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M },
-    })));
+    }));
     if (results.length === 0) {
       return { ok: false, acknowledged: false, error: "No dispatchable aircraft in selection." };
     }
@@ -1393,13 +1451,49 @@ export function useBackendTelemetryEngine(
     // Takeoff, which is intentional: there is no group left to keep in
     // formation once each aircraft dispatches independently.
     const ids = Array.from(selectedIds ?? []);
-    const results = await Promise.all(ids.map(id => dispatchToBackend({
+    const results = await dispatchAllSettled(ids, id => dispatchToBackend({
       points, selectedIds: [id], formationMode, commandType: "TAKEOFF", missionConstraints,
       postTakeoffBehavior, postTakeoffCruiseAltitudeM, takeoffWaypointStages: waypointStages,
       takeoffEmergencyLanding: emergencyLanding,
       formationTransitionAltitudeM,
       suppressHoldAltitude: true,
-    })));
+    }));
+    if (results.length === 0) {
+      return { ok: false, acknowledged: false, error: "No dispatchable aircraft in selection." };
+    }
+    const failed = results.filter(result => result?.ok === false);
+    return {
+      ok: failed.length === 0,
+      acknowledged: results.some(result => result?.acknowledged),
+      error: failed.length > 0 ? failed.map(result => result.error).join("; ") : undefined,
+      missionIds: results.map(result => result?.missionId).filter(Boolean),
+    };
+  }, [dispatchToBackend]);
+
+  // Landing — TakeoffBehaviorModal's exact dispatch shape (one INDEPENDENT
+  // N=1 mission per aircraft, see sendTakeoff's own comment on why: real
+  // landings are sequential/individual approaches, not a formation
+  // maintained all the way to touchdown, same reasoning as Takeoff's
+  // scattered-real-positions argument), combined with sendClimb's altitude
+  // handling (useLiveAltitudeAsStart/suppressHoldAltitude — Landing can
+  // ONLY be issued to an already-flying aircraft, so its mission `start`
+  // must reflect the REAL current cruise altitude, not an AGL=0 default,
+  // and hold_altitude_msl's "flatten the whole route to the current safe
+  // altitude" mechanism must not silently cancel the intended descent).
+  const sendLanding = useCallback(async (points, selectedIds, formationMode, missionConstraints = null, waypointStages = null) => {
+    if (!Array.isArray(points) || points.length < 2) {
+      return { ok: false, acknowledged: false, error: "Landing requires at least an approach point and a touchdown point." };
+    }
+    if (waypointStages != null && waypointStages.length !== points.length - 1) {
+      return { ok: false, acknowledged: false, error: "Landing stage count must match the drawn path's point count." };
+    }
+    const ids = Array.from(selectedIds ?? []);
+    const results = await dispatchAllSettled(ids, id => dispatchToBackend({
+      points, selectedIds: [id], formationMode, commandType: "LANDING", missionConstraints,
+      landingWaypointStages: waypointStages,
+      suppressHoldAltitude: true,
+      useLiveAltitudeAsStart: true,
+    }));
     if (results.length === 0) {
       return { ok: false, acknowledged: false, error: "No dispatchable aircraft in selection." };
     }
@@ -1484,8 +1578,10 @@ export function useBackendTelemetryEngine(
       return Promise.resolve({ ok: false, acknowledged: false, error: "No currently-flying aircraft in selection to redirect." });
     }
     // Each aircraft has a different "current position" goal — cannot be
-    // batched into a single shared-goal mission.
-    return Promise.all(liveIds.map(id => {
+    // batched into a single shared-goal mission. dispatchAllSettled (not a
+    // plain Promise.all) so one aircraft's failure can't discard the rest of
+    // the batch's already-settled results — see that helper's own comment.
+    return dispatchAllSettled(liveIds, id => {
       const ac = missionByIdRef.current.get(id);
       const ownerKey = missionOwnerRef.current.get(id);
       const ownerConstraints = missionsRef.current.get(ownerKey)?.missionConstraints ?? null;
@@ -1495,7 +1591,7 @@ export function useBackendTelemetryEngine(
         formationMode: "NONE",
         missionConstraints: ownerConstraints,
       });
-    })).then(results => {
+    }).then(results => {
       const failed = results.filter(r => r?.ok === false);
       if (failed.length > 0) return { ok: false, acknowledged: true, error: failed.map(f => f.error).join("; ") };
       return { ok: true, acknowledged: true };
@@ -1521,7 +1617,7 @@ export function useBackendTelemetryEngine(
     if (groups.size === 0) {
       return Promise.resolve({ ok: false, acknowledged: false, error: "No selected aircraft have an assigned GCS." });
     }
-    return Promise.all([...groups].map(([gcsId, ids]) => {
+    return dispatchAllSettled([...groups], ([gcsId, ids]) => {
       const gcs = fleetStoreRef.current.getById(gcsId);
       if (!Array.isArray(gcs?.position)) {
         pushAlert(`RTB: GCS ${gcsId} has no position configured.`, "warning");
@@ -1534,7 +1630,7 @@ export function useBackendTelemetryEngine(
         commandType: "RTB",
         missionConstraints,
       });
-    })).then(results => {
+    }).then(results => {
       const failed = results.filter(r => r?.ok === false);
       if (failed.length > 0) return { ok: false, acknowledged: true, error: failed.map(f => f.error).join("; ") };
       return { ok: true, acknowledged: true };
@@ -1729,6 +1825,53 @@ export function useBackendTelemetryEngine(
     });
   }, [resolveSelectionMission, pushAlert]);
 
+  // Reform — change the formation SHAPE of a currently-flying selection
+  // in place, on its OWN existing mission, WITHOUT interrupting the active
+  // route: no new mission_id, no redirect, no stop-and-restart. Same
+  // mission-local sysid extraction pattern as sendImmediateDive/
+  // sendLeaveSwarm above (resolveSelectionMission guarantees a single live
+  // mission; the real filter is the operator's own selectedIds, not the
+  // mission's whole roster, so reforming a SUBSET of a swarm while the rest
+  // keep their current shape is possible). physics.py#SwarmEngine.
+  // reform_remaining calls set_formation(..., reposition=False) — aircraft
+  // are NOT teleported into their new slots, they smoothly re-converge via
+  // the normal per-tick follow controller, exactly the "smooth transition,
+  // never interrupts the active route" behavior this command was already
+  // built for (previously only ever called internally, after a redirect,
+  // to reform whichever aircraft were left behind — this exposes the exact
+  // same backend mechanism as a general operator-initiated action).
+  const sendReform = useCallback((selectedIds, formationModeId) => {
+    const resolved = resolveSelectionMission(selectedIds);
+    if (!resolved) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Select one or more currently-flying aircraft from a single mission to reform.",
+      });
+    }
+    const requestedIds = new Set([...(selectedIds ?? [])].map(Number).filter(Number.isFinite));
+    const sysidByAircraftId = new Map(
+      resolved.meta.originalAircraft
+        .map((ac, idx) => [ac.id, idx + 1])
+        .filter(([id]) => requestedIds.has(id)),
+    );
+    if (sysidByAircraftId.size === 0) {
+      return Promise.resolve({
+        ok: false, acknowledged: false,
+        error: "Could not resolve mission-local aircraft ids for Reform.",
+      });
+    }
+    return reformMission(resolved.meta.missionId, {
+      aircraft_ids: [...sysidByAircraftId.values()],
+      formation: toBackendFormationName(formationModeId),
+    }, DEFAULT_API_BASE_URL).then(() => ({
+      ok: true, acknowledged: true, missionId: resolved.meta.missionId,
+    })).catch(err => {
+      const error = `Reform failed: ${err.message}`;
+      pushAlert(error, "danger");
+      return { ok: false, acknowledged: false, error };
+    });
+  }, [resolveSelectionMission, pushAlert]);
+
   // Join Swarm — TEK degil IKI mission'i adresler: kaynak (secilen ucaklarin
   // O ANKI mission'i, resolveSelectionMission ile) ve hedef (targetAircraftId'nin
   // ZATEN uye oldugu mission, missionOwnerRef uzerinden). Basari sonrasi
@@ -1815,7 +1958,7 @@ export function useBackendTelemetryEngine(
   // already do — these flags just mean "the command exists on this engine".
   const commandCapabilities = useMemo(() => Object.freeze({
     target: true, route: true, rtb: true, loiter: true, editRoute: true, hold: true, dive: true,
-    leaveSwarm: true, taxi: true, takeoff: true, climb: true, joinSwarm: true,
+    leaveSwarm: true, taxi: true, takeoff: true, climb: true, joinSwarm: true, reform: true, landing: true,
     swarmManagement: false, reason: "",
   }), []);
 
@@ -1825,7 +1968,7 @@ export function useBackendTelemetryEngine(
     missionsRef: derivedMissionsRef,
     weatherRef, centerOfMassRef, missionRoutesRef, alarmsRef,
     sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, sendImmediateDive, sendLeaveSwarm,
-    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm,
+    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm, sendReform, sendLanding,
     getMissionRouteForEdit,
     fleetVersion, wsStatus,
     telemetryUrl: DEFAULT_WS_BASE_URL,
@@ -1834,7 +1977,7 @@ export function useBackendTelemetryEngine(
     postTakeoffBehaviors,
   }), [
     subscribe, sendToTarget, sendRoute, sendLoiter, stopLoiter, sendRTB, sendHold, sendImmediateDive, sendLeaveSwarm,
-    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities,
+    sendTaxi, sendTakeoff, sendClimb, sendJoinSwarm, sendReform, sendLanding, getMissionRouteForEdit, fleetVersion, wsStatus, commandCapabilities,
     postTakeoffBehaviors,
   ]);
 }

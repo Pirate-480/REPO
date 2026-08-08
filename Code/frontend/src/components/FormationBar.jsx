@@ -31,12 +31,14 @@ export default function FormationBar({
   onOpenImmediateDive, // () => void — opens ImmediateDiveConfirmModal.jsx
   onLeaveSwarm,     // () => void — issues the Leave Swarm flight command
   onOpenJoinSwarm = () => {}, // () => void — opens JoinSwarmModal.jsx
+  onReform = () => {}, // (formationModeId) => void — reforms the selection's live mission in place
   showHint = true,  // HUD CFG — "Command Bar Hint" visibility toggle
   commandCapabilities = {},
   missionCeilingMsl = null,
   onMissionCeilingChange = () => {},
 }) {
   const [ceilingOpen, setCeilingOpen] = useState(false);
+  const [reformOpen, setReformOpen] = useState(false);
   const [ceilingEnabled, setCeilingEnabled] = useState(missionCeilingMsl != null);
   const [ceilingDraft, setCeilingDraft] = useState(
     missionCeilingMsl == null ? "" : String(missionCeilingMsl),
@@ -184,6 +186,35 @@ export default function FormationBar({
         >
           <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Join Swarm</span>
         </button>
+        <div className="reform-control">
+          <button
+            className={`cmd-btn ghost ${reformOpen ? "active" : ""}`}
+            type="button"
+            aria-expanded={reformOpen}
+            aria-haspopup="menu"
+            onClick={() => setReformOpen(open => !open)}
+            disabled={!commandCapabilities.reform}
+            title={commandCapabilities.reform ? "Change the selection's formation shape in flight, without interrupting its active route" : commandCapabilities.reason}
+          >
+            <Icon name="hexagon-outline" size={11}/><span className="cmd-btn__label">Reform</span>
+          </button>
+          {reformOpen && (
+            <div className="reform-popover" role="menu" aria-label="Choose a new formation">
+              {FORMATION_MODES.map(fm => (
+                <button
+                  key={fm.id}
+                  type="button"
+                  role="menuitem"
+                  className="reform-popover__option"
+                  onClick={() => { onReform(fm.id); setReformOpen(false); }}
+                >
+                  <span className="formation-btn__icon">{fm.icon}</span>
+                  <span>{fm.label}</span>
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
         <button
           className={`cmd-btn ghost ${diveEnabled ? "active" : ""}`}
           onClick={onToggleDive}

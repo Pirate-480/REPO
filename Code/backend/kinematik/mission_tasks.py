@@ -263,10 +263,18 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             post_takeoff_cruise_altitude_m=(
                 payload.post_takeoff_cruise_altitude_m if payload.command_type == "TAKEOFF" else None
             ),
-            # Acil inis (bkz. models.py#takeoff_emergency_landing) — SADECE
-            # command_type=="TAKEOFF" icin doldurulur; diger her komut icin
-            # False (davranis degismez).
-            takeoff_ends_grounded=bool(payload.takeoff_emergency_landing) if payload.command_type == "TAKEOFF" else False,
+            # Acil inis (bkz. models.py#takeoff_emergency_landing) VEYA
+            # command_type=="LANDING" (bkz. models.py#landing_waypoint_stages)
+            # — ikisi de "bu mission'in rotasi YERDE biter" demektir, ayni
+            # physics.py alani (SwarmEngine.takeoff_ends_grounded) ikisi
+            # tarafindan da paylasilir (yeniden adlandirilmadi — TAKEOFF'un
+            # zaten var olan davranisini bozma riski, saf isim kozmetigi
+            # icin degmez). Diger her komut icin False (davranis degismez).
+            takeoff_ends_grounded=(
+                bool(payload.takeoff_emergency_landing) if payload.command_type == "TAKEOFF"
+                else True if payload.command_type == "LANDING"
+                else False
+            ),
             # Formasyon-asama irtifa kapisi (bkz. models.py#
             # formation_transition_altitude_m) — SADECE command_type==
             # "TAKEOFF" icin doldurulur. Taksi ise HICBIR ZAMAN tirmanmadigi

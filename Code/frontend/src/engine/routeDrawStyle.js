@@ -13,6 +13,7 @@ export const COMMAND_TYPE_STYLE = {
   TAXI: { color: Cesium.Color.fromCssColorString("#f5a623"), label: "TAXI" },
   TAKEOFF: { color: Cesium.Color.fromCssColorString("#8bc34a"), label: "TAKEOFF" },
   CLIMB: { color: Cesium.Color.fromCssColorString("#b388ff"), label: "CLIMB" },
+  LANDING: { color: Cesium.Color.fromCssColorString("#ff6b4a"), label: "LANDING" },
 };
 
 export function colorForRoute(route) {

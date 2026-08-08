@@ -22,10 +22,33 @@ const MAX_CACHE_SIZE = 500;
 // durumla aktif bir sürü/uyarı karıştırılmaz, ama artık kolayca göze çarpar.
 const NEUTRAL_COLOR = "#64b5ff";
 
+// Every REAL telemetry-sourced swarmId (ac.swarmId, a MAVLink-swarm-
+// membership integer) is numeric, but MissionRouteLayer.jsx's synchronized-
+// session projection (MapWindow.jsx#projectSynchronizedMissionRoutes) keys
+// routes by the mission's own STRING id instead (no numeric swarm concept
+// exists in that shared-state shape) — `swarmId * GOLDEN_ANGLE` on a string
+// silently coerces to NaN, producing an invalid "hsl(NaN, ...)" CSS string.
+// Cesium.Color.fromCssColorString doesn't throw on that, it just returns
+// undefined — so the ACTUAL crash surfaced one step downstream, at every
+// caller's own `.withAlpha(...)` on that undefined result (confirmed live:
+// MissionRouteLayer.jsx's applyFrame, TypeError reading 'withAlpha', only
+// once a real synchronized session had active missions to color). Same
+// string-hash fallback already used for this exact reason in
+// AircraftLayer.jsx#updateSlot — any non-finite-number id resolves to a
+// stable numeric seed first, so this function is safe for BOTH real numeric
+// swarm ids and arbitrary string keys.
+function numericSeed(id) {
+  if (Number.isFinite(id)) return id;
+  const text = String(id ?? "");
+  let hash = 0;
+  for (let i = 0; i < text.length; i++) hash = ((hash * 31) + text.charCodeAt(i)) | 0;
+  return Math.abs(hash);
+}
+
 export function getSwarmColor(swarmId) {
   if (swarmId == null) return NEUTRAL_COLOR;
   if (colorCache.has(swarmId)) return colorCache.get(swarmId);
-  const hue = (swarmId * GOLDEN_ANGLE) % 360;
+  const hue = (numericSeed(swarmId) * GOLDEN_ANGLE) % 360;
   const color = `hsl(${hue.toFixed(1)}, 68%, 56%)`;
   if (colorCache.size >= MAX_CACHE_SIZE) {
     colorCache.delete(colorCache.keys().next().value);
