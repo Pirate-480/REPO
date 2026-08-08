@@ -108,7 +108,14 @@ describe("mission constraint controls", () => {
       checkpointCaptureRadiusM: 375,
     };
     expect(onSave).toHaveBeenCalledWith("route-1", { properties: expectedConstraints });
-    expect(onSendToSelection).toHaveBeenCalledWith(route.coordinates, expectedConstraints);
+    // Each waypoint's configured ALT MSL (route.properties.altitudesM) must
+    // travel alongside its position as [lat, lng, altitude] — previously
+    // this sent bare route.coordinates, silently discarding the configured
+    // altitude before it ever reached dispatchToBackend.
+    expect(onSendToSelection).toHaveBeenCalledWith(
+      [[40.9, 28.8, 0], [41.0, 29.0, 0]],
+      expectedConstraints,
+    );
   });
 
   it("blocks a route dispatch when capture radius is zero", () => {

@@ -215,6 +215,34 @@ describe("useBackendTelemetryEngine", () => {
     expect(result.current.acRef.current[0].id).toBe(1); // the auto-assigned systemId, not the fleetStore string id
   });
 
+  it("sendRoute sends each waypoint's own configured altitude (3rd array element) as a real MSL target instead of the AGL-0 default", async () => {
+    // RouteDetailsPanel.jsx merges route.properties.altitudesM into the
+    // waypoints array as [lat, lng, altitude] before calling sendRoute — see
+    // its handleSendToSelection. Points with no 3rd element (e.g. an
+    // un-configured drawn point) must keep the existing AGL-0 default.
+    const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+    const { fetchMock, plannedPayloads } = makeFetchMock();
+    global.fetch = fetchMock;
+    const drawingsRef = { current: [] };
+    const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, drawingsRef));
+
+    let response;
+    await act(async () => {
+      response = await result.current.sendRoute(
+        [[41.0, 29.0, 150], [41.2, 29.3], [41.4, 29.5, 250]],
+        new Set([1]),
+        "NONE",
+      );
+    });
+
+    expect(response.ok).toBe(true);
+    expect(plannedPayloads[0].waypoints).toEqual([
+      { lat: 41.0, lon: 29.0, alt: 150, alt_reference: "MSL" },
+      { lat: 41.2, lon: 29.3, alt: 0, alt_reference: "AGL" },
+    ]);
+    expect(plannedPayloads[0].goal).toEqual({ lat: 41.4, lon: 29.5, alt: 250, alt_reference: "MSL" });
+  });
+
   it("sends one planner slot when Fleet and MAVLink aliases select the same aircraft", async () => {
     const fleetStore = makeFleetStore([
       makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] }),

@@ -869,6 +869,26 @@ export default function MapWindow() {
   const takeoffReview = useDraftEditSession(takeoffTool.editing, hudConfig.editReviewMode, takeoffTool.save);
   const climbReview = useDraftEditSession(climbTool.editing, hudConfig.editReviewMode, climbTool.save);
   const landingReview = useDraftEditSession(landingTool.editing, hudConfig.editReviewMode, landingTool.save);
+  // Whichever of the 5 (Route/Taxi/Takeoff/Climb/Landing) tool instances
+  // currently has an editingId is "the" route being edited right now — only
+  // one is ever non-null at a time (selectRouteForEdit above dispatches a
+  // click to exactly one tool, by the clicked drawing's own commandType).
+  // Shared by DrawingEditHandlesLayer (waypoint drag-editing — previously
+  // hardcoded to routeReview only, so Taxi/Takeoff/Climb/Landing waypoints
+  // couldn't be dragged even though they use the exact same generic handle
+  // mechanism) and the RouteDetailsPanel render below, so both always agree
+  // on which review session is active instead of each re-deriving it.
+  const activeRouteEdit = routeTool.editing
+    ? { kind: "route", tool: routeTool, review: routeReview }
+    : taxiTool.editing
+    ? { kind: "taxi", tool: taxiTool, review: taxiReview }
+    : takeoffTool.editing
+    ? { kind: "takeoff", tool: takeoffTool, review: takeoffReview }
+    : climbTool.editing
+    ? { kind: "climb", tool: climbTool, review: climbReview }
+    : landingTool.editing
+    ? { kind: "landing", tool: landingTool, review: landingReview }
+    : null;
   const zoneReview = useDraftEditSession(zoneTool.editing, hudConfig.editReviewMode, zoneTool.save);
   const measureReview = useDraftEditSession(measureTool.editing, hudConfig.editReviewMode, measureTool.save);
   // Set when a reviewed editor closes with pending draft changes — renders
@@ -2198,10 +2218,10 @@ export default function MapWindow() {
 
             <DrawingEditHandlesLayer
               viewer={viewer}
-              route={layerVisibility.routes ? routeReview.current : null}
+              route={layerVisibility.routes ? activeRouteEdit?.review.current ?? null : null}
               zone={layerVisibility.zones ? zoneReview.current : null}
               measurement={layerVisibility.measurements ? measureReview.current : null}
-              onUpdateRoute={(id, coordinates, options) => routeReview.applyPatch(id, { coordinates }, options)}
+              onUpdateRoute={(id, coordinates, options) => activeRouteEdit?.review.applyPatch(id, { coordinates }, options)}
               onUpdateZone={(id, coordinates, options) => zoneReview.applyPatch(id, { coordinates }, options)}
               onUpdateMeasurement={(id, coordinates, options) => measureReview.applyPatch(id, { coordinates }, options)}
               snapEnabled={snapToGeometry}
@@ -2551,20 +2571,10 @@ export default function MapWindow() {
       )}
 
       {(() => {
-        // Whichever of the 5 (Route/Taxi/Takeoff/Climb/Landing) tool
-        // instances currently has an editingId resolves the details panel —
-        // see selectRouteForEdit above. Only one is ever non-null at a time.
-        const active = routeTool.editing
-          ? { kind: "route", tool: routeTool, review: routeReview }
-          : taxiTool.editing
-          ? { kind: "taxi", tool: taxiTool, review: taxiReview }
-          : takeoffTool.editing
-          ? { kind: "takeoff", tool: takeoffTool, review: takeoffReview }
-          : climbTool.editing
-          ? { kind: "climb", tool: climbTool, review: climbReview }
-          : landingTool.editing
-          ? { kind: "landing", tool: landingTool, review: landingReview }
-          : null;
+        // activeRouteEdit (above) resolves which of the 5 tool instances is
+        // being edited — see selectRouteForEdit above. Only one is ever
+        // non-null at a time.
+        const active = activeRouteEdit;
         if (!active) return null;
         return (
           <RouteDetailsPanel

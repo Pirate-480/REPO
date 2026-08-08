@@ -95,6 +95,36 @@ def test_taxi_accepts_flat_path():
     validate_mission_payload(payload)  # does not raise
 
 
+def test_taxi_accepts_mixed_alt_reference_at_same_real_ground_level():
+    # start = the aircraft's real current position, always alt_reference=
+    # "AGL" (see useBackendTelemetryEngine.js#sendTaxi's defaultAltSpec);
+    # via-points/goal now carry the operator's own configured MSL target
+    # altitude (RouteDetailsPanel.jsx -> dispatchToBackend). A large RAW
+    # numeric gap between an AGL=0 start and an MSL=300 goal is normal here —
+    # both can be "at the same real ground level" — and must not be rejected
+    # just because the two reference frames aren't resolved against real
+    # terrain by this pure/DEM-free validator.
+    payload = MissionPayload(**_payload(
+        start={**START, "alt": 0.0, "alt_reference": "AGL"},
+        goal={**GOAL, "alt": 300.0, "alt_reference": "MSL"},
+        command_type="TAXI",
+    ))
+    validate_mission_payload(payload)  # does not raise
+
+
+def test_taxi_rejects_significant_altitude_change_within_same_reference():
+    # The within-reference check must still catch a genuine spread once
+    # mixed references are no longer compared directly against each other.
+    payload = MissionPayload(**_payload(
+        start={**START, "alt": 0.0, "alt_reference": "AGL"},
+        waypoints=[{**GOAL, "alt": 300.0, "alt_reference": "MSL"}],
+        goal={**GOAL, "alt": 300.0 + TAXI_MAX_ALTITUDE_SPREAD_M + 1, "alt_reference": "MSL"},
+        command_type="TAXI",
+    ))
+    with pytest.raises(ValueError, match="irtifa farki"):
+        validate_mission_payload(payload)
+
+
 def test_takeoff_rejects_zero_waypoints():
     payload = MissionPayload(**_payload(command_type="TAKEOFF"))  # no waypoints
     with pytest.raises(ValueError, match="en az bir ara nokta"):

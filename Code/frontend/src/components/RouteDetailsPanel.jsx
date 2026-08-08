@@ -137,7 +137,14 @@ export default function RouteDetailsPanel({
     const constraintsChanged = checkpointMode !== (route.properties.checkpointMode ?? DEFAULT_CHECKPOINT_MODE)
       || Number(checkpointCaptureRadius) !== (route.properties.checkpointCaptureRadiusM ?? DEFAULT_CHECKPOINT_CAPTURE_RADIUS_M);
     if (constraintsChanged) onSave(route.id, { properties: checkpointConstraints });
-    onSendToSelection(route.coordinates, checkpointConstraints);
+    // Carry each waypoint's configured ALT MSL (points[i].altitude, already
+    // live off route.properties.altitudesM — see toPoints above) alongside
+    // its position, as [lat, lng, altitude] — dispatchToBackend's
+    // altSpecFromPoint reads index 2 as a real MSL target altitude instead
+    // of falling back to its AGL-0 default. Previously this sent bare
+    // route.coordinates, silently discarding every altitude the operator
+    // configured here (see useBackendTelemetryEngine.js's dispatchToBackend).
+    onSendToSelection(points.map(p => [p.lat, p.lng, p.altitude]), checkpointConstraints);
   };
 
   // onDelete (see MapWindow.jsx's deleteReviewed) already closes the editor

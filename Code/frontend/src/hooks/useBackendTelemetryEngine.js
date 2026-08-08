@@ -812,7 +812,9 @@ export function useBackendTelemetryEngine(
   // keeps route, recipients, formation, command semantics, and optional orbit
   // geometry together so each caller labels the backend record correctly.
   // points: array of
-  // [lat,lon] (or [lat,lon,alt], alt ignored — see MISSION_REQUEST_ALTITUDE)
+  // [lat,lon] (or [lat,lon,alt] — alt, if finite, is sent as that point's
+  // real MSL target altitude instead of the MISSION_REQUEST_ALTITUDE/AGL
+  // default; see altSpecFromPoint below)
   // waypoints, goal = last point, via-points = the rest; null when
   // orbitRadiusMeters is set (circular loiter has no drawn path). Returns
   // {ok, acknowledged, error?} so callers (useRouteTool.js's existing
@@ -1067,6 +1069,17 @@ export function useBackendTelemetryEngine(
     // models.py#GeoPoint.alt_reference). Overridden below only for an
     // explicit-altitude loiter.
     const defaultAltSpec = { alt: MISSION_REQUEST_ALTITUDE, alt_reference: "AGL" };
+    // A drawn waypoint's own configured ALT MSL — index 2 of a [lat, lon, alt]
+    // point (RouteDetailsPanel.jsx merges route.properties.altitudesM into
+    // `points` before calling sendRoute/sendTaxi/sendTakeoff/sendClimb/
+    // sendLanding, matching the [lat,lon,alt] convention
+    // services/mavlinkCommandClient.js#uploadRoute already uses) — sent as a
+    // real MSL target altitude instead of the AGL-0 default. Points with no
+    // 3rd element (sendToTarget/sendRTB/sendHold/stopLoiter's plain [lat,lon]
+    // coordinates, or a Loiter freeform path) keep today's exact behavior.
+    const altSpecFromPoint = (point) => (
+      Number.isFinite(point?.[2]) ? { alt: point[2], alt_reference: "MSL" } : defaultAltSpec
+    );
     // Climb'in start'i (ucagin GERCEK o anki konumu) icin, bilinen GERCEK
     // MSL irtifasi varsa AGL=0 varsayilanini kullanmak YERINE onu dogrudan
     // gonderir — "climb amount current irtifaya eklenir" beklentisinin
@@ -1116,9 +1129,15 @@ export function useBackendTelemetryEngine(
     } else {
       goal = pathPoints[pathPoints.length - 1];
       viaPoints = pathPoints.slice(0, -1);
-      if (goalAltitudeOverrideM != null) {
-        orbitAltSpec = { alt: goalAltitudeOverrideM, alt_reference: "MSL" };
-      }
+      // Climb's own authoritative goal altitude (current live altitude +
+      // operator's climb amount, computed by ClimbAltitudeModal) always wins
+      // over whatever the drawn route's own goal waypoint happens to carry —
+      // it's a different, more accurate source for exactly this one case.
+      // Every other command type falls through to the goal point's own
+      // configured altitude, same as any via-point.
+      orbitAltSpec = goalAltitudeOverrideM != null
+        ? { alt: goalAltitudeOverrideM, alt_reference: "MSL" }
+        : altSpecFromPoint(goal);
     }
 
     const backendFormation = toBackendFormationName(formationMode);
@@ -1163,7 +1182,7 @@ export function useBackendTelemetryEngine(
       const { missionId } = await planMission({
         start: { lat: effectiveStartPosition[0], lon: effectiveStartPosition[1], ...startAltSpec },
         goal: { lat: goal[0], lon: goal[1], ...orbitAltSpec },
-        waypoints: viaPoints.length > 0 ? viaPoints.map(([lat, lon]) => ({ lat, lon, ...defaultAltSpec })) : null,
+        waypoints: viaPoints.length > 0 ? viaPoints.map(p => ({ lat: p[0], lon: p[1], ...altSpecFromPoint(p) })) : null,
         formation: backendFormation,
         N: selected.length,
         restricted_areas: restrictedAreas,

@@ -159,13 +159,28 @@ def validate_mission_payload(payload: MissionPayload):
     if payload.landing_waypoint_stages is not None and payload.command_type != "LANDING":
         raise ValueError("landing_waypoint_stages sadece command_type=='LANDING' ile birlikte gonderilebilir.")
     if payload.command_type == "TAXI":
-        altitudes = [point.alt for point in _path_points(payload)]
-        spread = max(altitudes) - min(altitudes)
-        if spread > TAXI_MAX_ALTITUDE_SPREAD_M:
-            raise ValueError(
-                f"Taxi rotasinin ucdan uca irtifa farki ({spread:.0f}m) "
-                f"{TAXI_MAX_ALTITUDE_SPREAD_M:.0f}m'yi asamaz — taksi sabit irtifada bir yer manevrasidir."
-            )
+        # Compared PER alt_reference group, not across all points raw — this
+        # function is deliberately pure/DEM-free (see the module docstring
+        # above each test file that calls it), so it cannot resolve an AGL
+        # point to an absolute elevation the way uav_adapter.py#_clamp_alt
+        # does later with real terrain. `start` is always the aircraft's own
+        # REAL current position (AGL=0 by default — see
+        # useBackendTelemetryEngine.js#sendTaxi), while a drawn via-point/goal
+        # can now carry an operator-configured MSL target altitude — comparing
+        # those raw numbers directly (e.g. AGL 0 vs. MSL 100, both legitimately
+        # "at the same real ground level") would produce a meaningless spread
+        # and reject an otherwise-flat taxi path.
+        points = _path_points(payload)
+        for reference in ("MSL", "AGL"):
+            altitudes = [p.alt for p in points if p.alt_reference == reference]
+            if len(altitudes) < 2:
+                continue
+            spread = max(altitudes) - min(altitudes)
+            if spread > TAXI_MAX_ALTITUDE_SPREAD_M:
+                raise ValueError(
+                    f"Taxi rotasinin ucdan uca irtifa farki ({spread:.0f}m) "
+                    f"{TAXI_MAX_ALTITUDE_SPREAD_M:.0f}m'yi asamaz — taksi sabit irtifada bir yer manevrasidir."
+                )
     elif payload.command_type == "TAKEOFF":
         # start = ucagin GERCEK o anki konumu (frontend artik bunu drawn bir
         # noktayla EZMEZ, bkz. useBackendTelemetryEngine.js#sendTakeoff),
