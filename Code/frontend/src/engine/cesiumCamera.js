@@ -140,17 +140,37 @@ export function focusCameraOnGeometry(viewer, coordinates, options = {}) {
 // at slides away as pitch changes. This anchors the same way Center/Follow
 // do (lookAt + identity reset), so tilt and Center/Follow share one "what
 // stays fixed" model.
+// A Cesium pick can return a Cartesian3 that LOOKS present but carries a NaN
+// component — observed at steep pitch near the edge of loaded terrain/globe
+// data, where a near-grazing-incidence ray intersection is numerically
+// unstable. camera.lookAt below has no validation of its own: a NaN
+// groundPoint/range silently produces a NaN camera transform, which then
+// makes EVERY later Camera.computeViewRectangle call throw (GraticuleLayer/
+// imageryPrefetch/AirportLayer/AirspaceLayer all call it every frame or on
+// every camera change — see cesiumInteraction.js#safeComputeViewRectangle,
+// which guards THOSE call sites, but the real fix is to never hand lookAt a
+// broken transform in the first place). Holding the tilt key through a
+// steep angle was enough to trigger this — an uncaught, screen-flooding
+// error loop with no user action beyond normal tilting.
+function isFiniteCartesian3(c) {
+  return c != null && Number.isFinite(c.x) && Number.isFinite(c.y) && Number.isFinite(c.z);
+}
+
 export function tiltAnchoredAtCenter(viewer, nextPitch, nextHeading) {
   const canvas = viewer.scene.canvas;
   const center = new Cesium.Cartesian2(canvas.clientWidth / 2, canvas.clientHeight / 2);
   const ray = viewer.camera.getPickRay(center);
   const groundPoint = (ray && viewer.scene.globe.pick(ray, viewer.scene))
     ?? viewer.camera.pickEllipsoid(center, viewer.scene.globe.ellipsoid);
+  const range = isFiniteCartesian3(groundPoint)
+    ? Cesium.Cartesian3.distance(viewer.camera.positionWC, groundPoint)
+    : NaN;
 
-  if (!groundPoint) {
+  if (!isFiniteCartesian3(groundPoint) || !Number.isFinite(range) || range < Cesium.Math.EPSILON3) {
     // Open sky under screen-center (steep pitch over an unloaded/off-map
-    // area) — nothing to anchor to. Falls back to pivoting around the eye,
-    // matching the pre-Columbus behavior for this edge case only.
+    // area), or a pick that came back numerically degenerate (see above) —
+    // nothing usable to anchor to either way. Falls back to pivoting around
+    // the eye, matching the pre-Columbus behavior for this edge case.
     viewer.camera.setView({
       destination: viewer.camera.position,
       orientation: { heading: nextHeading ?? viewer.camera.heading, pitch: nextPitch, roll: 0 },
@@ -158,7 +178,6 @@ export function tiltAnchoredAtCenter(viewer, nextPitch, nextHeading) {
     return;
   }
 
-  const range = Cesium.Cartesian3.distance(viewer.camera.positionWC, groundPoint);
   viewer.camera.lookAt(
     groundPoint,
     new Cesium.HeadingPitchRange(nextHeading ?? viewer.camera.heading, nextPitch, range),

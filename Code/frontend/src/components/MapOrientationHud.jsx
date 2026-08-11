@@ -20,7 +20,7 @@
 import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { zoomLevelForBounds, zoomLevelScaleLabel, rectangleToDegrees } from "../engine/imageryPrefetch.js";
-import { safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { safeViewerCleanup, safeComputeViewRectangle } from "../engine/cesiumInteraction.js";
 import { MAP_CONFIG, INTERACTION_CONFIG } from "../config/index.js";
 
 export default function MapOrientationHud({ viewer }) {
@@ -43,19 +43,15 @@ export default function MapOrientationHud({ viewer }) {
       const headingDeg = Cesium.Math.toDegrees(viewer.camera.heading);
       if (dialRef.current) dialRef.current.style.transform = `rotate(${-headingDeg}deg)`;
 
-      // computeViewRectangle can throw (not just return undefined) on a
-      // transient camera/globe state — e.g. a frame or two right after the
-      // viewer mounts, before the camera has settled onto the ellipsoid —
-      // and this runs on every postRender frame from mount onward, so it
-      // WILL eventually land on one of those frames. Letting that escape
-      // took the entire map tree down with it (caught by the app's
-      // ErrorBoundary, which unmounts everything) the first time this ran.
-      let rectangle;
-      try {
-        rectangle = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
-      } catch {
-        rectangle = undefined;
-      }
+      // safeComputeViewRectangle (engine/cesiumInteraction.js) — computeViewRectangle
+      // can throw (not just return undefined) on a transient camera/globe
+      // state — e.g. a frame or two right after the viewer mounts, before
+      // the camera has settled onto the ellipsoid — and this runs on every
+      // postRender frame from mount onward, so it WILL eventually land on
+      // one of those frames. Letting that escape took the entire map tree
+      // down with it (caught by the app's ErrorBoundary, which unmounts
+      // everything) the first time this ran.
+      const rectangle = safeComputeViewRectangle(viewer);
       const canvasWidth = viewer.scene.canvas?.clientWidth || MAP_CONFIG.cameraWidthFallbackPx;
       const canvasHeight = viewer.scene.canvas?.clientHeight || 0;
       const level = rectangle

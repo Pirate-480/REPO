@@ -1,7 +1,7 @@
 import { memo, useEffect, useMemo, useState } from "react";
 import * as Cesium from "cesium";
 import { loadAirspaceData } from "../engine/airspaceData.js";
-import { latLngToCartesian, removeCesiumEntities, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, removeCesiumEntities, safeViewerCleanup, safeComputeViewRectangle } from "../engine/cesiumInteraction.js";
 import { AIRSPACE_LAYER_CONFIG } from "../config/index.js";
 
 const MAX_VISIBLE_AIRSPACES = AIRSPACE_LAYER_CONFIG.maxVisible;
@@ -48,7 +48,7 @@ function AirspaceLayer({ viewer, visible = false }) {
       return undefined;
     }
     const recompute = () => {
-      const rectangle = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
+      const rectangle = safeComputeViewRectangle(viewer);
       if (!rectangle) return;
       setVisibleAirspaces(data.airspaces.filter(item => intersectsView(item.bounds, rectangle)).slice(0, MAX_VISIBLE_AIRSPACES));
     };

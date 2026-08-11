@@ -1,6 +1,7 @@
 import * as Cesium from "cesium";
 import { FRONTEND_MEMORY_LIMITS } from "../config/memoryLimits.js";
 import { MAP_CONFIG } from "../config/index.js";
+import { safeComputeViewRectangle } from "./cesiumInteraction.js";
 
 const WEB_MERCATOR_MAX_LATITUDE = 85.05112878;
 const TILE_SIZE_PX = 256;
@@ -192,7 +193,7 @@ export function imageryTileKeysForBounds(bounds, zoom, options = {}) {
 
 export function prewarmImageryTilesForCamera(viewer, prewarmConfig, options = {}) {
   if (!viewer || !prewarmConfig?.urlTemplate) return 0;
-  const rectangle = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
+  const rectangle = safeComputeViewRectangle(viewer);
   if (!rectangle) return 0;
 
   const bounds = rectangleToDegrees(rectangle);

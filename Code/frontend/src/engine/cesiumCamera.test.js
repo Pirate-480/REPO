@@ -24,7 +24,7 @@ vi.mock("cesium", () => {
     HeadingPitchRange,
     BoundingSphere,
     Matrix4: { IDENTITY: "IDENTITY_TRANSFORM" },
-    Math: { toRadians: deg => deg * Math.PI / 180, toDegrees: rad => rad * 180 / Math.PI },
+    Math: { toRadians: deg => deg * Math.PI / 180, toDegrees: rad => rad * 180 / Math.PI, EPSILON3: 1e-3 },
   };
 });
 
@@ -222,6 +222,42 @@ describe("tiltAnchoredAtCenter", () => {
       destination: viewer.camera.position,
       orientation: { heading: viewer.camera.heading, pitch: -0.9, roll: 0 },
     });
+  });
+
+  // Regression tests: a real Cesium pick can return a Cartesian3 that LOOKS
+  // present but carries a NaN component — observed at steep pitch near the
+  // edge of loaded terrain/globe data (a near-grazing-incidence ray
+  // intersection is numerically unstable). camera.lookAt has no validation
+  // of its own, so a NaN groundPoint/range used to silently produce a NaN
+  // camera transform — corrupting the camera such that EVERY later
+  // Camera.computeViewRectangle call (GraticuleLayer, imageryPrefetch,
+  // AirportLayer, AirspaceLayer — all called every frame or on every camera
+  // change) started throwing, an uncaught error loop triggered by nothing
+  // more than holding the tilt key through a steep angle.
+  it("falls back to pivoting around the eye when the ground pick returns a NaN component", () => {
+    const nanPoint = new Cesium.Cartesian3(NaN, 0, 0);
+    const viewer = makeViewer({ scene: { globe: { pick: vi.fn(() => nanPoint) } } });
+
+    tiltAnchoredAtCenter(viewer, -0.9, 0.3);
+
+    expect(viewer.camera.lookAt).not.toHaveBeenCalled();
+    expect(viewer.camera.setView).toHaveBeenCalledWith({
+      destination: viewer.camera.position,
+      orientation: { heading: 0.3, pitch: -0.9, roll: 0 },
+    });
+  });
+
+  it("falls back to pivoting around the eye when the resulting range is degenerate (camera sitting on the ground point)", () => {
+    const groundPoint = new Cesium.Cartesian3(0, 0, 10000); // same as camera.positionWC below
+    const viewer = makeViewer({
+      camera: { positionWC: new Cesium.Cartesian3(0, 0, 10000) },
+      scene: { globe: { pick: vi.fn(() => groundPoint) } },
+    });
+
+    tiltAnchoredAtCenter(viewer, -0.9);
+
+    expect(viewer.camera.lookAt).not.toHaveBeenCalled();
+    expect(viewer.camera.setView).toHaveBeenCalled();
   });
 });
 

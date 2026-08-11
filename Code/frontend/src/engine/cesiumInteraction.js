@@ -245,6 +245,29 @@ export function safeViewerCleanup(viewer, cleanup) {
   cleanup();
 }
 
+// Camera.computeViewRectangle can THROW (not just return undefined) on a
+// transient or degenerate camera state — e.g. a frame or two right after the
+// viewer mounts before the camera has settled onto the ellipsoid, or after a
+// steep-pitch tilt lands the camera on a numerically unstable grazing-
+// incidence view. Every consumer (GraticuleLayer, imageryPrefetch,
+// AirportLayer, AirspaceLayer, MapOrientationHud) calls this every frame or
+// on every camera change, so it WILL eventually land on one of those states.
+// Letting the exception escape previously took the entire map tree down
+// with it (caught by the app's ErrorBoundary, which unmounts everything) —
+// one shared, tested helper instead of five separate inline try/catch
+// blocks (docs/COLUMBUS_VIEW_2_5D_TRANSITION_PLAN.md's own Phase 5 task:
+// "Create one tested function that obtains a usable geographic viewport
+// from the active camera... define fallback behavior for a degenerate
+// rectangle").
+export function safeComputeViewRectangle(viewer) {
+  if (!viewer) return undefined;
+  try {
+    return viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
+  } catch {
+    return undefined;
+  }
+}
+
 export function removeCesiumEntities(viewer, entities) {
   safeViewerCleanup(viewer, () => {
     entities.forEach(entity => { if (entity) viewer.entities.remove(entity); });

@@ -1,6 +1,6 @@
 import { memo, useEffect } from "react";
 import * as Cesium from "cesium";
-import { safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { safeViewerCleanup, safeComputeViewRectangle } from "../engine/cesiumInteraction.js";
 
 const GRID_COLOR = Cesium.Color.fromCssColorString("#94a3b8");
 const EQUATOR_COLOR = Cesium.Color.fromCssColorString("#22d3ee");
@@ -114,7 +114,7 @@ function gridSignature({ spacing, ranges, south, north, showLabels, labelable })
 }
 
 function computeGridSnapshot(viewer, showLabels) {
-  const rectangle = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
+  const rectangle = safeComputeViewRectangle(viewer);
   if (!rectangle) return null;
 
   const west = Cesium.Math.toDegrees(rectangle.west);

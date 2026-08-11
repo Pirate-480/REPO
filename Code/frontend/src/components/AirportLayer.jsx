@@ -17,7 +17,7 @@
 
 import { memo, useEffect, useRef, useState } from "react";
 import * as Cesium from "cesium";
-import { latLngToCartesian, worldToWindowPx, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { latLngToCartesian, worldToWindowPx, groundRenderHeightMeters, safeViewerCleanup, safeComputeViewRectangle } from "../engine/cesiumInteraction.js";
 import { getAirportIconCanvas } from "../engine/iconCache.js";
 import { loadAirportsForView, airportLabel } from "../engine/airportData.js";
 import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
@@ -88,7 +88,7 @@ function AirportLayer({
     let generation = 0;
     const recompute = async () => {
       const requestGeneration = ++generation;
-      const rectangle = viewer.camera.computeViewRectangle(viewer.scene.globe.ellipsoid);
+      const rectangle = safeComputeViewRectangle(viewer);
       if (!rectangle) return;
       const height = viewer.camera.positionCartographic?.height ?? Infinity;
       const budget = AIRPORT_RENDER_BUDGETS.find(entry => height <= entry.maxHeight) ?? AIRPORT_RENDER_BUDGETS.at(-1);
