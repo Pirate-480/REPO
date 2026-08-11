@@ -1601,6 +1601,87 @@ describe("useBackendTelemetryEngine", () => {
       expect(landedEntries).toHaveLength(1);
       expect(landedEntries[0].aircraftIds).toEqual([2]);
     });
+
+    it("caps groundOpsLogRef instead of growing it without bound (same FIFO pattern as blackboxRef.current.alerts)", async () => {
+      const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] })]);
+      const { fetchMock } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      const MAX_GROUND_OPS_LOG_ENTRIES = 200;
+      result.current.groundOpsLogRef.current = Array.from(
+        { length: MAX_GROUND_OPS_LOG_ENTRIES }, (_, i) => ({ type: "TAKEOFF_ISSUED", aircraftIds: [i], at: i }),
+      );
+
+      await act(async () => {
+        await result.current.sendTaxi([[10.0, 10.0], [40.95, 28.85]], new Set([1]), "NONE");
+      });
+      const ws = FakeWebSocket.instances.at(-1);
+      act(() => { ws.onclose({ code: 1000, reason: "mission_completed" }); });
+
+      expect(result.current.groundOpsLogRef.current).toHaveLength(MAX_GROUND_OPS_LOG_ENTRIES);
+      // Oldest entry (at: 0) was evicted to make room for the new one.
+      expect(result.current.groundOpsLogRef.current.some(e => e.at === 0)).toBe(false);
+      expect(result.current.groundOpsLogRef.current.at(-1)).toMatchObject({ type: "LANDED", aircraftIds: [1] });
+    });
+  });
+
+  describe("mission socket close is idempotent (retirement happens exactly once)", () => {
+    it("a duplicate onclose event for an already-retired mission is a no-op, not a double eviction or a throw", async () => {
+      const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [10.0, 10.0] })]);
+      const { fetchMock } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      await act(async () => {
+        await result.current.sendTaxi([[10.0, 10.0], [40.95, 28.85]], new Set([1]), "NONE");
+      });
+      const ws = FakeWebSocket.instances.at(-1);
+
+      act(() => { ws.onclose({ code: 1000, reason: "mission_completed" }); });
+      const afterFirstClose = result.current.groundOpsLogRef.current.filter(e => e.type === "LANDED");
+      expect(afterFirstClose).toHaveLength(1);
+
+      // A real WebSocket never fires onclose twice, but handleMissionSocketClosed
+      // is also reachable from other cleanup paths (unmount, redirect) — it
+      // must tolerate being invoked again for a mission it already retired
+      // (meta already removed from missionsRef.current) without throwing or
+      // recording a second LANDED entry.
+      expect(() => act(() => { ws.onclose({ code: 1000, reason: "mission_completed" }); })).not.toThrow();
+      const afterSecondClose = result.current.groundOpsLogRef.current.filter(e => e.type === "LANDED");
+      expect(afterSecondClose).toHaveLength(1);
+    });
+  });
+
+  describe("in-place aircraft mutation contract (acRef)", () => {
+    it("keeps the same aircraft object reference across telemetry-only ticks (mergeFrame mutates in place, recombine never clones it)", async () => {
+      // Regression guard for the documented telemetryReconciler.js
+      // architecture ("YERİNDE MUTASYON" — mergeFrame updates records in
+      // place instead of rebuilding the whole fleet every frame). acRef's
+      // OWN containing array is expected to be a fresh array each recombine
+      // (see recombine()'s `Array.from(missionByIdRef.current.values())`) —
+      // what must NOT be fresh is each individual aircraft object inside it,
+      // since consumers (AircraftLayer) rely on being able to read fields
+      // off a stable object identity between ticks.
+      const fleetStore = makeFleetStore([makeAircraftEntity("aircraft-1", { systemId: 1, position: [40.9, 28.8] })]);
+      const { fetchMock } = makeFetchMock();
+      global.fetch = fetchMock;
+      const { result } = renderHook(() => useBackendTelemetryEngine(true, fleetStore, { current: [] }));
+
+      await act(async () => {
+        await result.current.sendToTarget([41.0, 29.0], new Set([1]), "NONE");
+      });
+      const ws = FakeWebSocket.instances.at(-1);
+      act(() => { ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409500000 }), 1) }); });
+      const acAfterFirstTick = result.current.acRef.current.find(ac => ac.id === 1);
+      expect(acAfterFirstTick).toBeTruthy();
+
+      act(() => { ws.onmessage({ data: encodeFrame(makeGlobalPositionInt({ lat: 409600000 }), 1) }); });
+      const acAfterSecondTick = result.current.acRef.current.find(ac => ac.id === 1);
+
+      expect(acAfterSecondTick).toBe(acAfterFirstTick); // same object, mutated in place
+      expect(acAfterSecondTick.currentCoords[0]).toBeCloseTo(40.96, 2); // but its data is fresh
+    });
   });
 
   describe("dispatchToBackend waits for a still-connecting aircraft instead of silently dropping it", () => {

@@ -611,6 +611,18 @@ export function useBackendTelemetryEngine(
     const completedNaturally = closeEvent?.code === 1000 && closeEvent.reason === "mission_completed";
 
     if (completedNaturally) {
+      // A completed-naturally mission is deliberately KEPT in missionsRef
+      // (see this function's own header comment on why — route stays
+      // visible, aircraft stays resolvable as "live" for the next dispatch)
+      // instead of being deleted like the non-natural branch below. That
+      // means a SECOND close event for the SAME mission (a real WebSocket
+      // never fires onclose twice, but this function is also reachable from
+      // other cleanup paths) would otherwise still find `meta` here and
+      // re-run every one-time side effect below: a duplicate "LANDED"
+      // ground-ops entry, and a duplicate push onto terminalMissionKeysRef's
+      // eviction FIFO (which would later evict some OTHER, unrelated
+      // mission early). Guard against re-entering once already retired.
+      if (meta.status === WS_STATUS.CLOSED) return;
       meta.status = WS_STATUS.CLOSED;
       meta.socket = null;
       // Ground-ops log — Taxi and Landing ALWAYS end grounded; a Takeoff
