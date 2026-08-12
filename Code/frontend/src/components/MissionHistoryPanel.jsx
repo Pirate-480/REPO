@@ -8,10 +8,13 @@ import Icon from "./icons/Icon.jsx";
 
 const SPEEDS = [0.5, 1, 2, 4, 8];
 
+// Saturation/lightness match engine/swarmColors.js#getSwarmColor's fix
+// (was 0.75/0.56 — candy-bright "team colors" that competed visually with
+// real alarm colors; muted to stay clearly identity, not alert).
 function colorForId(id) {
   let hash = 0;
   for (const char of String(id)) hash = ((hash << 5) - hash + char.charCodeAt(0)) | 0;
-  return Cesium.Color.fromHsl(Math.abs(hash % 360) / 360, 0.75, 0.56, 1);
+  return Cesium.Color.fromHsl(Math.abs(hash % 360) / 360, 0.38, 0.50, 1);
 }
 
 function formatClock(timestamp) {

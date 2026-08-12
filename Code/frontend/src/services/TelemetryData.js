@@ -1,4 +1,5 @@
 import { TELEMETRY_CONFIG, FORMATION_CONFIG } from "../config/index.js";
+import { THEME_COLORS } from "../engine/theme.js";
 
 // Shared operational labels, thresholds, and formation geometry.
 //
@@ -70,11 +71,15 @@ export const TASK_TYPES = [
 export const IDLE_TASK = "IDLE";
 
 // "Target" tool — three priority levels, each with a default color (the user
-// can change it from the Target Details screen).
+// can change it from the Target Details screen). These colors flow into
+// TargetLayer.jsx's getTargetIconCanvas(color) — a Canvas2D fillStyle, which
+// (like Cesium) cannot resolve CSS custom properties — so Critical must stay
+// a literal value; THEME_COLORS.danger keeps it byte-identical to
+// index.css's --c-danger instead of an independently-typed near-duplicate.
 export const TARGET_IMPORTANCE_LEVELS = [
   { id:"AZ_ONEMLI", label:"Low Priority",  color:"#7fa8c9" },
   { id:"ONEMLI",    label:"Important",     color:"#f5a623" },
-  { id:"KRITIK",    label:"Critical",      color:"#ff3b55" },
+  { id:"KRITIK",    label:"Critical",      color: THEME_COLORS.danger },
 ];
 
 // Formasyon ofset dizisi → [lat, lng] çiftleri. Sabit yön kuralı: negatif dLat

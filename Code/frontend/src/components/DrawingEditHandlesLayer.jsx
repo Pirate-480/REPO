@@ -8,15 +8,8 @@ import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { createHeightLockGroup, lockPointToSampledHeight } from "../engine/terrainSampling.js";
 import GoToPointButton from "./GoToPointButton.jsx";
 import { INTERACTION_CONFIG } from "../config/index.js";
+import { getIdentityColors } from "../engine/theme.js";
 
-const ROUTE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
-const ZONE_HANDLE_COLOR = Cesium.Color.fromCssColorString("#ff8a00");
-const MEASUREMENT_HANDLE_COLOR = Cesium.Color.fromCssColorString("#ff9d00");
-// Distinct from every handle/status color already in use (route cyan, zone/
-// measurement orange-amber, drag-white, RTB amber, selection cyan) so a
-// pin-on-map target is unmistakable at a glance regardless of which drawing
-// type it belongs to — see PointCoordinateList.jsx's "Pin on Map" action.
-const PINPOINT_TARGET_COLOR = Cesium.Color.fromCssColorString("#b56cff");
 const HANDLE_TYPES = ["route", "zone", "measurement"];
 const MOVE_COMMIT_THROTTLE_MS = INTERACTION_CONFIG.moveCommitThrottleMs;
 
@@ -25,7 +18,13 @@ const MOVE_COMMIT_THROTTLE_MS = INTERACTION_CONFIG.moveCommitThrottleMs;
 // a drag isn't possible while a pinpoint capture owns the next click (see
 // useLeftClickTool.js's pinpointActiveRef guard), but if they ever did, a
 // hand actually on the point should read louder than an armed-but-idle target.
-function styleForVariant(variant, color) {
+// `pinpointColor` is passed explicitly (not a module constant) — distinct
+// from every handle/status color already in use (route/zone/measurement,
+// drag-white, RTB amber, selection cyan) so a pin-on-map target is
+// unmistakable regardless of drawing type — see PointCoordinateList.jsx's
+// "Pin on Map" action — but it's now palette-dependent (HUD CFG), so the
+// caller (a React component that can read the active palette) supplies it.
+function styleForVariant(variant, color, pinpointColor) {
   if (variant === "dragging") {
     return drawingPointStyle({
       color,
@@ -37,9 +36,9 @@ function styleForVariant(variant, color) {
   }
   if (variant === "pinpoint") {
     return drawingPointStyle({
-      color: PINPOINT_TARGET_COLOR,
-      fillColor: PINPOINT_TARGET_COLOR.withAlpha(0.62),
-      outlineColor: PINPOINT_TARGET_COLOR.withAlpha(0.95),
+      color: pinpointColor,
+      fillColor: pinpointColor.withAlpha(0.62),
+      outlineColor: pinpointColor.withAlpha(0.95),
       outlineWidth: 3,
       size: "pinpoint",
     });
@@ -53,8 +52,8 @@ function styleForVariant(variant, color) {
   });
 }
 
-function handleEntity(viewer, { id, coordinate, color, variant = "idle" }) {
-  const style = styleForVariant(variant, color);
+function handleEntity(viewer, { id, coordinate, color, variant = "idle" }, pinpointColor) {
+  const style = styleForVariant(variant, color, pinpointColor);
   return viewer.entities.add({
     id,
     position: groundPointPosition(viewer, coordinate),
@@ -65,9 +64,9 @@ function handleEntity(viewer, { id, coordinate, color, variant = "idle" }) {
 // Restyles an already-existing handle entity in place — called directly from
 // drag start/end and from the pinpoint-armed effect instead of relying on a
 // full entity rebuild to "notice" a new visual state.
-function applyHandleStyle(entry, variant) {
+function applyHandleStyle(entry, variant, pinpointColor) {
   if (!entry) return;
-  const style = styleForVariant(variant, entry.color);
+  const style = styleForVariant(variant, entry.color, pinpointColor);
   entry.entity.point.pixelSize = style.pixelSize;
   entry.entity.point.color = style.color;
   entry.entity.point.outlineColor = style.outlineColor;
@@ -165,7 +164,24 @@ export default function DrawingEditHandlesLayer({
   commandEnabled = false,
   commandUnavailableReason = "MAVLink command link unavailable",
   onCommandPoint = null,
+  colorPalette = "muted",
+  // drawingMarkerStyle.js's POINT_SIZES is a live binding kept in sync by
+  // MapWindow.jsx (see engine/drawingLineStyle.js's header comment for the
+  // pattern) — this prop's job is triggering the sync effect below to
+  // re-run and restyle already-rendered handles at the new size.
+  lineThickness = "normal",
 }) {
+  // Recomputed only when the HUD CFG palette actually changes (getIdentityColors
+  // + Cesium.Color.fromCssColorString aren't free to redo every render).
+  const identityColors = useMemo(() => {
+    const palette = getIdentityColors(colorPalette);
+    return {
+      route: Cesium.Color.fromCssColorString(palette.phaseRoute),
+      zone: Cesium.Color.fromCssColorString(palette.handleZone),
+      measurement: Cesium.Color.fromCssColorString(palette.handleMeasure),
+      pinpoint: Cesium.Color.fromCssColorString(palette.handlePinpoint),
+    };
+  }, [colorPalette]);
   const dragRef = useRef(null);
   const selectedHandleRef = useRef(null);
   const [hoveredHandleId, setHoveredHandleId] = useState(null);
@@ -186,6 +202,12 @@ export default function DrawingEditHandlesLayer({
   const snapEnabledRef = useRef(snapEnabled);
   const snapCandidatesRef = useRef(snapCandidates);
   const onInvalidZoneRef = useRef(onInvalidZone);
+  // Mirrors identityColors.pinpoint for the imperative ScreenSpaceEventHandler
+  // effect below, which deliberately does NOT depend on colorPalette (that
+  // effect owns live drag state — tearing it down/rebuilding on every
+  // palette switch would risk dropping an in-progress drag). Same
+  // ref-mirror pattern already used for onInvalidZoneRef/snapEnabledRef above.
+  const pinpointColorRef = useRef(identityColors.pinpoint);
 
   drawingRefs.route.current = route;
   drawingRefs.zone.current = zone;
@@ -196,21 +218,22 @@ export default function DrawingEditHandlesLayer({
   snapEnabledRef.current = snapEnabled;
   snapCandidatesRef.current = snapCandidates;
   onInvalidZoneRef.current = onInvalidZone;
+  pinpointColorRef.current = identityColors.pinpoint;
 
   const handleDefs = useMemo(() => {
     const defs = [];
     route?.coordinates?.forEach((coordinate, index) => {
-      defs.push({ id: `edit-route-${route.id}-${index}`, coordinate, color: ROUTE_HANDLE_COLOR, label: `Waypoint ${index + 1}` });
+      defs.push({ id: `edit-route-${route.id}-${index}`, coordinate, color: identityColors.route, label: `Waypoint ${index + 1}` });
     });
     zone?.coordinates?.forEach((coordinate, index) => {
-      defs.push({ id: `edit-zone-${zone.id}-${index}`, coordinate, color: ZONE_HANDLE_COLOR, label: `Vertex ${index + 1}` });
+      defs.push({ id: `edit-zone-${zone.id}-${index}`, coordinate, color: identityColors.zone, label: `Vertex ${index + 1}` });
     });
     measurement?.coordinates?.forEach((coordinate, index) => {
       const label = measurement.properties?.kind === "CIRCLE" ? "Center" : `Point ${index + 1}`;
-      defs.push({ id: `edit-measurement-${measurement.id}-${index}`, coordinate, color: MEASUREMENT_HANDLE_COLOR, label });
+      defs.push({ id: `edit-measurement-${measurement.id}-${index}`, coordinate, color: identityColors.measurement, label });
     });
     return defs;
-  }, [route, zone, measurement]);
+  }, [route, zone, measurement, identityColors]);
   const handleDefsById = useMemo(() => new Map(handleDefs.map(def => [def.id, def])), [handleDefs]);
 
   useEffect(() => {
@@ -238,14 +261,23 @@ export default function DrawingEditHandlesLayer({
     handleDefs.forEach(def => {
       const existing = map.get(def.id);
       let entity;
+      const variant = selectedHandleRef.current === def.id ? "dragging"
+        : pinpointHandleIdRef.current === def.id ? "pinpoint"
+        : "idle";
       if (existing) {
         entity = existing.entity;
         entity.position = groundPointPosition(viewer, def.coordinate);
+        // Unconditional restyle (not just on def.color changing): this
+        // effect only re-runs when handleDefs OR lineThickness actually
+        // change (see the dependency array below), both rare/operator-
+        // initiated, so there's no meaningful cost to always re-applying —
+        // and a thickness-only change never touches def.color, so a
+        // color-change guard here would silently skip resizing already-
+        // rendered handles until they happened to be added/removed again.
+        applyHandleStyle(existing, variant, pinpointColorRef.current);
+        existing.color = def.color;
       } else {
-        const variant = selectedHandleRef.current === def.id ? "dragging"
-          : pinpointHandleIdRef.current === def.id ? "pinpoint"
-          : "idle";
-        entity = handleEntity(viewer, { ...def, variant });
+        entity = handleEntity(viewer, { ...def, variant }, pinpointColorRef.current);
         map.set(def.id, { entity, color: def.color });
       }
       // The handle actively being dragged is driven live, per-mousemove, by
@@ -265,7 +297,7 @@ export default function DrawingEditHandlesLayer({
       cancelledRef.current = true;
       heightLocks.dispose();
     };
-  }, [viewer, handleDefs]);
+  }, [viewer, handleDefs, lineThickness]);
 
   // Pin-on-map arms a specific vertex ahead of the actual map click (see
   // PointCoordinateList.jsx's "Pin on Map" + usePinpointCapture.js) — restyle
@@ -275,12 +307,12 @@ export default function DrawingEditHandlesLayer({
     const map = entitiesByIdRef.current;
     const previousId = pinpointHandleIdRef.current;
     if (previousId && previousId !== selectedHandleRef.current) {
-      applyHandleStyle(map.get(previousId), "idle");
+      applyHandleStyle(map.get(previousId), "idle", pinpointColorRef.current);
     }
     const nextId = handleIdFor(pinpointTarget);
     pinpointHandleIdRef.current = nextId;
     if (nextId && nextId !== selectedHandleRef.current) {
-      applyHandleStyle(map.get(nextId), "pinpoint");
+      applyHandleStyle(map.get(nextId), "pinpoint", pinpointColorRef.current);
     }
   }, [pinpointTarget]);
 
@@ -375,7 +407,7 @@ export default function DrawingEditHandlesLayer({
       if (!drag) return;
       if (drag.isPinpointDrag) {
         moveHandleVisual(drag.originalPoint);
-        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "pinpoint");
+        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "pinpoint", pinpointColorRef.current);
       } else {
         if (drag.hasCommitted) {
           onUpdateRefs[drag.type].current(
@@ -385,7 +417,7 @@ export default function DrawingEditHandlesLayer({
           );
         }
         moveHandleVisual(drag.originalPoint);
-        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle");
+        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle", pinpointColorRef.current);
       }
       dragRef.current = null;
       selectedHandleRef.current = null;
@@ -447,7 +479,7 @@ export default function DrawingEditHandlesLayer({
       rejectedInvalidPoint = false;
       setHoveredHandleId(null);
       selectedHandleRef.current = `edit-${info.type}-${info.drawingId}-${info.index}`;
-      applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "dragging");
+      applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "dragging", pinpointColorRef.current);
       const controller = viewer.scene.screenSpaceCameraController;
       previousInputsEnabled = controller.enableInputs;
       controller.enableInputs = false;
@@ -531,7 +563,7 @@ export default function DrawingEditHandlesLayer({
         // applies the point via the panel's own commitPoint and cleanly
         // exits pinpoint mode (clears the armed target/highlight).
         if (lastPoint) onResolvePinpointRef.current?.(lastPoint);
-        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle");
+        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle", pinpointColorRef.current);
       } else {
         // Guarantee the committed position is exactly where the mouse was
         // released, not up-to-32ms stale from the last throttled tick.
@@ -553,7 +585,7 @@ export default function DrawingEditHandlesLayer({
             onUpdateRefs[drag.type].current(drag.drawingId, withCrossings, { historyMode: "replace" });
           }
         }
-        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle");
+        applyHandleStyle(entitiesByIdRef.current.get(selectedHandleRef.current), "idle", pinpointColorRef.current);
       }
       if (rejectedInvalidPoint) {
         onInvalidZoneRef.current(drag.type === "zone"

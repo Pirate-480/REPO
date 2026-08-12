@@ -69,6 +69,7 @@ function ZoneDrawLayer({
   enforceBoundaryRules = true,
   datumMode,
   showElevation = true,
+  lineThickness = "normal",
 }) {
   const previewColor = useMemo(() => Cesium.Color.fromCssColorString(
     (ZONE_KIND_DEFAULTS[activeKind] ?? ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED]).color,
@@ -407,7 +408,7 @@ function ZoneDrawLayer({
       heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
-  }, [viewer, zones, visible, geometryMode, enforceBoundaryRules]);
+  }, [viewer, zones, visible, geometryMode, enforceBoundaryRules, lineThickness]);
 
   // Devam eden çizim önizlemesi — rubber-band çizgi + canlı imleç noktası.
   // Kapatma mesafesindeyken çizgi hoverPoint'e değil doğrudan ilk noktaya
@@ -465,7 +466,7 @@ function ZoneDrawLayer({
       }));
     }
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points, hoverPoint, nearClose, geometryMode, previewColor]);
+  }, [viewer, active, points, hoverPoint, nearClose, geometryMode, previewColor, lineThickness]);
 
   // Already-placed corner markers — split out from the live preview above
   // so they're rebuilt only when a corner is actually added/removed/undone
@@ -506,7 +507,7 @@ function ZoneDrawLayer({
       heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
-  }, [viewer, active, points, nearClose, geometryMode, previewColor]);
+  }, [viewer, active, points, nearClose, geometryMode, previewColor, lineThickness]);
 
   // The zone's translucent fill preview — split out from the outline/points
   // effect above so it re-renders on fillHoverPoint's own coarser cadence

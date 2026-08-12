@@ -17,13 +17,45 @@
 //     both states; there's no "closed vs open" transition to signal.
 import * as Cesium from "cesium";
 
-export const CLOSED_EDGE_WIDTH = 2.2;
-export const OPEN_EDGE_WIDTH = 2.5;
+// Base (HUD CFG "Line Thickness" = Normal) values. CLOSED_EDGE_WIDTH/
+// OPEN_EDGE_WIDTH/CLOSE_INDICATOR_WIDTH below are `let`, not `const` — they
+// hold BASE_* × the operator's chosen scale, kept live by syncLineThickness
+// (called from MapWindow.jsx whenever hudConfig.lineThickness changes). ES
+// module imports are LIVE bindings, so every existing
+// `import { CLOSED_EDGE_WIDTH } from ...` across ZoneDrawLayer/
+// RouteDrawLayer/MeasureLayer keeps working unchanged — each read sees the
+// CURRENT value, not a snapshot from import time. Consuming effects still
+// need `lineThickness` in their own dependency arrays to actually REBUILD
+// already-drawn entities when the value changes (mutating the number alone
+// doesn't retrigger anything — same requirement as the color-palette work).
+const BASE_CLOSED_EDGE_WIDTH = 2.2;
+const BASE_OPEN_EDGE_WIDTH = 2.5;
+const BASE_CLOSE_INDICATOR_WIDTH = 2.4;
+export let CLOSED_EDGE_WIDTH = BASE_CLOSED_EDGE_WIDTH;
+export let OPEN_EDGE_WIDTH = BASE_OPEN_EDGE_WIDTH;
+export let CLOSE_INDICATOR_WIDTH = BASE_CLOSE_INDICATOR_WIDTH;
+
+// Thin favors a cleaner, less obtrusive map at high zone/route density;
+// Thick favors legibility on a projector/low-res display or for operators
+// who find the default hard to track. Normal (1.0) reproduces the exact
+// pre-existing pixel values, so it's a safe, zero-behavior-change default.
+export const LINE_THICKNESS_SCALES = { thin: 0.7, normal: 1.0, thick: 1.4 };
+
+export function lineThicknessScale(thicknessId) {
+  return LINE_THICKNESS_SCALES[thicknessId] ?? LINE_THICKNESS_SCALES.normal;
+}
+
+export function syncLineThickness(thicknessId) {
+  const scale = lineThicknessScale(thicknessId);
+  CLOSED_EDGE_WIDTH = BASE_CLOSED_EDGE_WIDTH * scale;
+  OPEN_EDGE_WIDTH = BASE_OPEN_EDGE_WIDTH * scale;
+  CLOSE_INDICATOR_WIDTH = BASE_CLOSE_INDICATOR_WIDTH * scale;
+}
+
 export const DASH_LENGTH = 16;
 // HAFF-inspired dash-dot-dot cadence: a precise, repeatable drafting pattern
 // shared by live boundaries, routes, staging zones, and ruler paths.
 export const HAFF_PRECISION_DASH_PATTERN = 0b1111000010001000;
-export const CLOSE_INDICATOR_WIDTH = 2.4;
 export const CLOSE_INDICATOR_COLOR = Cesium.Color.fromCssColorString("#4ade80");
 
 // Ground polygons and ground polylines drape terrain through DIFFERENT

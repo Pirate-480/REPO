@@ -152,7 +152,7 @@ export default function MissionRouteEditPanel({
           type="button"
           className="btn"
           style={dirty
-            ? { width: "100%", marginTop: 8, background: "rgba(0,230,118,.12)", borderColor: "rgba(0,230,118,.4)", color: "var(--c-success)" }
+            ? { width: "100%", marginTop: 8, background: "rgba(74,222,128,.12)", borderColor: "rgba(74,222,128,.4)", color: "var(--c-success)" }
             : { width: "100%", marginTop: 8 }}
           onClick={handleApply}
           disabled={(!dirty && !constraintsDirty) || applying || points.length === 0 || Boolean(checkpointRadiusError)}

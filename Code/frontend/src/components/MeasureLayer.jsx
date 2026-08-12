@@ -36,6 +36,7 @@ import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
 import { INTERACTION_CONFIG, MEASURE_CONFIG } from "../config/index.js";
+import { getIdentityColors } from "../engine/theme.js";
 
 // Shared verbatim with ZoneDrawLayer.jsx's identical constant — see
 // config/index.js's INTERACTION_CONFIG comment.
@@ -52,7 +53,28 @@ const CLOSE_HIT_PX = INTERACTION_CONFIG.closeHitPx;
 // existing drawingAreaIsValid gate below — reject before it ever reaches
 // onFinish instead of silently saving something the render path will hide.
 const MIN_CIRCLE_RADIUS_METERS = MEASURE_CONFIG.minCircleRadiusMeters;
-const MEASURE_COLOR = Cesium.Color.fromCssColorString("#ff9d00");
+// Same identity token as DrawingEditHandlesLayer.jsx's
+// MEASUREMENT_HANDLE_COLOR — palette-aware (HUD CFG), see
+// engine/theme.js's IDENTITY_PALETTES. Kept as a module-level MUTABLE
+// binding (not threaded as a parameter) deliberately: it's read by ~18
+// call sites across several module-level helper functions below
+// (circleEntities/measurementVertexEntity/etc.) as well as multiple
+// effects inside the component — explicit param-threading through all of
+// them would be far more invasive than this file's existing "module-level
+// helper functions read shared drawing constants" architecture already
+// assumes. `syncMeasureColor` is called once at the top of the
+// MeasureLayer component body on every render (cheap no-op unless the
+// palette actually changed) so every helper always sees the current
+// value; each effect that (directly or transitively) reads MEASURE_COLOR
+// also lists `colorPalette` in its dependency array so already-rendered
+// entities are rebuilt/restyled when the operator switches palettes.
+let currentMeasurePaletteId = "muted";
+let MEASURE_COLOR = Cesium.Color.fromCssColorString(getIdentityColors(currentMeasurePaletteId).handleMeasure);
+function syncMeasureColor(paletteId) {
+  if (paletteId === currentMeasurePaletteId) return;
+  currentMeasurePaletteId = paletteId;
+  MEASURE_COLOR = Cesium.Color.fromCssColorString(getIdentityColors(paletteId).handleMeasure);
+}
 // See the fill-preview effect and its mousemove-handler comment below — the
 // AREA fill polygon is deliberately updated slower than the ~20Hz outline.
 // Shared verbatim with ZoneDrawLayer.jsx's identical constant.
@@ -213,7 +235,16 @@ function MeasureLayer({
   onInvalid = () => {},
   datumMode,
   showElevation = true,
+  colorPalette = "muted",
+  // See RouteDrawLayer.jsx's identical prop comment — drawingLineStyle.js's
+  // CLOSED_EDGE_WIDTH/OPEN_EDGE_WIDTH/CLOSE_INDICATOR_WIDTH and
+  // drawingMarkerStyle.js's POINT_SIZES are live bindings kept in sync by
+  // MapWindow.jsx; this prop's only job is sitting in effect dependency
+  // arrays below so a HUD CFG thickness change rebuilds already-drawn
+  // measurements at the new width.
+  lineThickness = "normal",
 }) {
+  syncMeasureColor(colorPalette);
   const [points, setPoints] = useState([]);
   const pointsRef = useRef([]);
   const onInvalidRef = useRef(onInvalid);
@@ -455,7 +486,7 @@ function MeasureLayer({
       heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
-  }, [viewer, measurements, visible, geometryMode, enforceBoundaryRules]);
+  }, [viewer, measurements, visible, geometryMode, enforceBoundaryRules, colorPalette, lineThickness]);
 
   // The rubber-band "line so far + live cursor" point list — shared by the
   // preview effect below AND the live area label further down. Both used to
@@ -545,7 +576,7 @@ function MeasureLayer({
       }
     }
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, mode, points, hoverPoint, nearClose, linePoints, geometryMode]);
+  }, [viewer, active, mode, points, hoverPoint, nearClose, linePoints, geometryMode, colorPalette, lineThickness]);
 
   // Already-placed LINEAR/AREA point markers — split out from the live
   // preview above so they're rebuilt only when a point is actually added/
@@ -593,7 +624,7 @@ function MeasureLayer({
       heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
-  }, [viewer, active, mode, points, nearClose, geometryMode]);
+  }, [viewer, active, mode, points, nearClose, geometryMode, colorPalette, lineThickness]);
 
   // AREA's translucent fill preview — split out from the outline/points
   // effect above so it re-renders on fillHoverPoint's own coarser cadence
@@ -634,7 +665,7 @@ function MeasureLayer({
       cancelAnimationFrame(frame);
       removeCesiumEntities(viewer, entities);
     };
-  }, [viewer, active, mode, points, fillHoverPoint, fillPoints, geometryMode, enforceBoundaryRules]);
+  }, [viewer, active, mode, points, fillHoverPoint, fillPoints, geometryMode, enforceBoundaryRules, colorPalette, lineThickness]);
 
   // The merge indicator is isolated from the ~20Hz hover preview so its
   // CallbackProperty animation remains continuous instead of being rebuilt.

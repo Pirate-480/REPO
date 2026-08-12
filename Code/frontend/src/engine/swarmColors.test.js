@@ -18,7 +18,7 @@ describe("getSwarmColor", () => {
   });
 
   it("hsl(...) formatında bir renk string'i döner", () => {
-    expect(getSwarmColor(301)).toMatch(/^hsl\(\d+(\.\d+)?, 68%, 56%\)$/);
+    expect(getSwarmColor(301)).toMatch(/^hsl\(\d+(\.\d+)?, 38%, 50%\)$/);
   });
 
   // Regresyon: MissionRouteLayer.jsx canlı bir senkronize oturumda
@@ -32,7 +32,7 @@ describe("getSwarmColor", () => {
   // aktif mission'lar oldugunda dogrulandi.
   it("bir string swarmId (gercek mission id) icin gecerli bir hsl(...) rengi doner, NaN degil", () => {
     const color = getSwarmColor("a1b2c3d4");
-    expect(color).toMatch(/^hsl\(\d+(\.\d+)?, 68%, 56%\)$/);
+    expect(color).toMatch(/^hsl\(\d+(\.\d+)?, 38%, 50%\)$/);
     expect(color).not.toContain("NaN");
   });
 

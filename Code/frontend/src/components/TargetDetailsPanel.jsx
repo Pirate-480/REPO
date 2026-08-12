@@ -12,7 +12,13 @@ import { ellipsoidToOperatorMslMeters, operatorMslToEllipsoidMeters } from "../e
 import { DATUM_DISPLAY_MODE, HEIGHT_DATUM } from "../config/geodesy.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
 import SidebarPopup from "./SidebarPopup.jsx";
+import ColorSwatchPicker from "./ColorSwatchPicker.jsx";
 import Icon from "./icons/Icon.jsx";
+
+// Bounded to the same three colors as TARGET_IMPORTANCE_LEVELS — was
+// previously a native <input type="color"> allowing an arbitrary RGB
+// independent of the chosen importance level.
+const TARGET_COLOR_SWATCHES = TARGET_IMPORTANCE_LEVELS.map(l => ({ value: l.color, label: l.label }));
 
 export default function TargetDetailsPanel({
   target, onSave, onDelete, onClose, onGoTo = () => {}, sidebarWidth = 208,
@@ -118,10 +124,7 @@ export default function TargetDetailsPanel({
           </FormRow>
 
           <FormRow label="Color">
-            <input
-              type="color" value={color} onChange={e => setColor(e.target.value)}
-              style={{ ...inputStyle, padding: 2, height: 30, width: 60 }}
-            />
+            <ColorSwatchPicker value={color} onChange={setColor} swatches={TARGET_COLOR_SWATCHES} />
           </FormRow>
 
           <FormRow label="Importance Level">

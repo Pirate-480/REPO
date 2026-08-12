@@ -245,7 +245,7 @@ export default function RouteDetailsPanel({
             className="btn"
             style={preflight && !preflight.ok
               ? { width:"100%", marginTop:8, background:"rgba(255,59,48,.12)", borderColor:"var(--c-danger)", color:"var(--c-danger)" }
-              : { width:"100%", marginTop:8, background:"rgba(0,230,118,.12)", borderColor:"rgba(0,230,118,.4)", color:"var(--c-success)" }}
+              : { width:"100%", marginTop:8, background:"rgba(74,222,128,.12)", borderColor:"rgba(74,222,128,.4)", color:"var(--c-success)" }}
             onClick={handleSendToSelection}
             disabled={selCount === 0 || Boolean(checkpointRadiusError)}
             title={

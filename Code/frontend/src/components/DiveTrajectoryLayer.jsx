@@ -18,8 +18,9 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
+import { THEME_COLORS } from "../engine/theme.js";
 
-const COMMITTED_DIVE_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
+const COMMITTED_DIVE_COLOR = Cesium.Color.fromCssColorString(THEME_COLORS.preview);
 
 function toPositions(rows) {
   return rows.map(row => latLngToCartesian([row.latitude, row.longitude], row.altitude_msl, HEIGHT_DATUM.EGM96_MSL));

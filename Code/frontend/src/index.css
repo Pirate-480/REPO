@@ -22,6 +22,29 @@
   --c-success-dim: #1A7A43;
   --c-gold:        #FFD700; /* Hedef aracı */
 
+  /* ── Genişletilmiş palet — kimlik/kategori renkleri (bkz. engine/theme.js,
+     Cesium/canvas kodu CSS custom property çözemediği için bu değerlerin
+     BİREBİR aynısı orada da tanımlı — biri değişirse diğeri de değişmeli).
+     Aşağıdaki 9 faz/tutamaç rengi renk çemberinde 40°'ye eşit aralıklı
+     yerleştirildi (bkz. theme.js'in başlık yorumu) — ilk sürüm her rengin
+     ORİJİNAL tonunu koruyup sadece doygunluğu düşürmüştü, bu da birkaçının
+     (ör. handleZone/handleMeasure/phaseTaxi) birbirinden yalnızca 2-10°
+     uzakta kalmasına yol açmıştı: yüksek doygunlukta göz ardı edilebilir
+     bir fark, ama düşük doygunlukta TEK ayırt edici ipucu tondur. ── */
+  --c-info:            #54d6e8; /* FleetConflictLayer "info" seviyesi */
+  --c-airport:         #5b9bd5;
+  --c-preview:         #ff2e88; /* geçici önizleme katmanları (dive, swarm-swap) */
+  --c-selected:        #ffd166; /* evrensel "seçili" halkası — araç/GCS/havalimanı */
+  --c-phase-landing:    hsl(15, 50%, 52%);
+  --c-phase-taxi:       hsl(55, 50%, 46%);
+  --c-phase-takeoff:    hsl(95, 42%, 42%);
+  --c-handle-zone:      hsl(135, 42%, 44%);
+  --c-handle-measure:   hsl(175, 42%, 44%);
+  --c-phase-route:      hsl(215, 48%, 52%);
+  --c-phase-climb:      hsl(255, 46%, 60%);
+  --c-handle-pinpoint:  hsl(295, 46%, 58%);
+  --c-loiter-entry:     hsl(320, 48%, 58%);
+
   --blur:      blur(12px);
   --font-mono: 'JetBrains Mono','Courier New',monospace;
   --font-ui:   'Inter','Segoe UI',system-ui,sans-serif;
@@ -87,6 +110,62 @@ button, input, select, textarea { font-family: var(--font-ui); }
 .gcs-root.accent-amber { --c-accent: #E8A830; --c-accent-dim: #8A5C10; }
 .gcs-root.accent-green { --c-accent: #4ADE80; --c-accent-dim: #1A7A43; }
 
+/* ── HUD CFG — route/handle identity color palette override. "muted" (this
+   session's redesign) is the base :root default above, so it needs no
+   override class here, same as cyan accent. Values below MUST match
+   engine/theme.js's IDENTITY_PALETTES exactly (that module is the source
+   of truth for the Cesium-side/canvas mirror of these same tokens).
+   Targets BOTH .gcs-root AND body — several popups (Routes/Zones/etc.
+   flyouts, the HUD CFG overlay itself) render via createPortal(...,
+   document.body), making them DOM SIBLINGS of .gcs-root rather than
+   descendants; a custom property set only on .gcs-root would never reach
+   them (see MapWindow.jsx's body.classList effect that keeps body in
+   sync). ── */
+.gcs-root.palette-classic, body.palette-classic {
+  --c-phase-route:      #00c2ff;
+  --c-phase-taxi:       #f5a623;
+  --c-phase-takeoff:    #8bc34a;
+  --c-phase-climb:      #b388ff;
+  --c-phase-landing:    #ff6b4a;
+  --c-handle-zone:      #ff8a00;
+  --c-handle-measure:   #ff9d00;
+  --c-handle-pinpoint:  #b56cff;
+  --c-loiter-entry:     #ff2fd6;
+}
+.gcs-root.palette-colorblindSafe, body.palette-colorblindSafe {
+  --c-phase-route:      hsl(210, 60%, 48%);
+  --c-phase-taxi:       hsl(45, 65%, 52%);
+  --c-phase-takeoff:    hsl(160, 50%, 40%);
+  --c-phase-climb:      hsl(270, 50%, 60%);
+  --c-phase-landing:    hsl(15, 60%, 48%);
+  --c-handle-zone:      hsl(95, 45%, 40%);
+  --c-handle-measure:   hsl(320, 55%, 55%);
+  --c-handle-pinpoint:  hsl(235, 50%, 62%);
+  --c-loiter-entry:     hsl(185, 55%, 45%);
+}
+.gcs-root.palette-highContrast, body.palette-highContrast {
+  --c-phase-landing:    hsl(15, 68%, 54%);
+  --c-phase-taxi:       hsl(55, 68%, 48%);
+  --c-phase-takeoff:    hsl(95, 62%, 44%);
+  --c-handle-zone:      hsl(135, 62%, 46%);
+  --c-handle-measure:   hsl(175, 62%, 46%);
+  --c-phase-route:      hsl(215, 68%, 56%);
+  --c-phase-climb:      hsl(255, 65%, 64%);
+  --c-handle-pinpoint:  hsl(295, 65%, 62%);
+  --c-loiter-entry:     hsl(320, 68%, 60%);
+}
+.gcs-root.palette-nightOps, body.palette-nightOps {
+  --c-phase-landing:    hsl(15, 38%, 30%);
+  --c-phase-taxi:       hsl(55, 38%, 28%);
+  --c-phase-takeoff:    hsl(95, 32%, 26%);
+  --c-handle-zone:      hsl(135, 32%, 27%);
+  --c-handle-measure:   hsl(175, 32%, 27%);
+  --c-phase-route:      hsl(215, 36%, 32%);
+  --c-phase-climb:      hsl(255, 34%, 36%);
+  --c-handle-pinpoint:  hsl(295, 34%, 35%);
+  --c-loiter-entry:     hsl(320, 36%, 34%);
+}
+
 /* ── HUD CFG — display density. Compact is the default (see the sidebar's
    base sizes above); Comfortable bumps just the interactive touchpoints
    (tool/category buttons, popup menu rows) back up for easier hit-targets. ── */
@@ -147,13 +226,13 @@ button, input, select, textarea { font-family: var(--font-ui); }
    soluk/italik gösterilir. */
 .cesium-measure-label--live { transform: translate(14px, 14px); opacity: .88; font-style: italic; }
 .cesium-marker-label { transform: translate(9px, -50%); color: var(--c-success); border-color: color-mix(in srgb, var(--c-success) 45%, var(--c-border)); }
-.cesium-airport-label { transform: translate(9px, -50%); font-size: 9.5px; font-weight: 600; opacity: .88; color: #5b9bd5; border-color: color-mix(in srgb, #5b9bd5 45%, var(--c-border)); }
+.cesium-airport-label { transform: translate(9px, -50%); font-size: 9.5px; font-weight: 600; opacity: .88; color: var(--c-airport); border-color: color-mix(in srgb, var(--c-airport) 45%, var(--c-border)); }
 .cesium-hold-label { transform: translate(-50%, -50%); color: #7fd4ff; border-color: color-mix(in srgb, #7fd4ff 48%, var(--c-border)); background: rgba(5, 12, 16, .82); }
 /* Severity color mirrors FleetConflictLayer.jsx's conflictColor() exactly. */
 .cesium-conflict-label { transform: translate(-50%, -50%); }
-.cesium-conflict-label--critical { color: #ff3b30; border-color: color-mix(in srgb, #ff3b30 55%, var(--c-border)); background: rgba(14, 4, 4, .82); }
-.cesium-conflict-label--warning { color: #e8a830; border-color: color-mix(in srgb, #e8a830 48%, var(--c-border)); background: rgba(12, 8, 3, .82); }
-.cesium-conflict-label--info { color: #54d6e8; border-color: color-mix(in srgb, #54d6e8 48%, var(--c-border)); background: rgba(4, 12, 14, .82); }
+.cesium-conflict-label--critical { color: var(--c-danger); border-color: color-mix(in srgb, var(--c-danger) 55%, var(--c-border)); background: rgba(14, 4, 4, .82); }
+.cesium-conflict-label--warning { color: var(--c-warning); border-color: color-mix(in srgb, var(--c-warning) 48%, var(--c-border)); background: rgba(12, 8, 3, .82); }
+.cesium-conflict-label--info { color: var(--c-info); border-color: color-mix(in srgb, var(--c-info) 48%, var(--c-border)); background: rgba(4, 12, 14, .82); }
 
 /* Hedef üzerine hover'lanınca beliren "Hedefe Git" butonu — bkz. TargetGoToButton.jsx. */
 .target-goto-btn {
@@ -169,14 +248,14 @@ button, input, select, textarea { font-family: var(--font-ui); }
 .vertex-goto-btn {
   transform: translate(10px, calc(-100% - 10px));
   padding: 5px 9px;
-  border-color: color-mix(in srgb, #b56cff 72%, var(--c-border));
+  border-color: color-mix(in srgb, var(--c-handle-pinpoint) 72%, var(--c-border));
   background: rgba(13, 9, 22, .82);
   color: #efe4ff;
   font-size: 10.5px;
   box-shadow: 0 5px 14px rgba(0,0,0,.42);
 }
 .vertex-goto-btn:hover {
-  background: color-mix(in srgb, #b56cff 18%, rgba(13, 9, 22, .88));
+  background: color-mix(in srgb, var(--c-handle-pinpoint) 18%, rgba(13, 9, 22, .88));
 }
 .vertex-goto-btn:disabled {
   cursor: not-allowed;
@@ -193,7 +272,7 @@ button, input, select, textarea { font-family: var(--font-ui); }
   position: absolute; z-index: var(--z-goto-btn); transform: translate(12px, -50%);
   display: none; flex-direction: column; gap: 3px;
   min-width: 150px; max-width: 240px;
-  background: var(--c-panel); border: 1px solid color-mix(in srgb, #5b9bd5 45%, var(--c-border));
+  background: var(--c-panel); border: 1px solid color-mix(in srgb, var(--c-airport) 45%, var(--c-border));
   padding: 7px 9px; backdrop-filter: var(--blur); box-shadow: 0 6px 18px rgba(0,0,0,.5);
   font-family: var(--font-ui); pointer-events: none;
 }
@@ -208,7 +287,7 @@ button, input, select, textarea { font-family: var(--font-ui); }
 .airport-tooltip__close:hover { color: var(--c-text); }
 .airport-tooltip__row { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 10px; }
 .airport-tooltip__row--muted { color: var(--c-muted); }
-.airport-tooltip__codes { font-family: var(--font-mono); font-weight: 700; color: #5b9bd5; letter-spacing: .03em; }
+.airport-tooltip__codes { font-family: var(--font-mono); font-weight: 700; color: var(--c-airport); letter-spacing: .03em; }
 
 /* ── Orta çift-tık eylem menüsü ── */
 .context-menu {
@@ -1321,6 +1400,24 @@ div.hud-cfg-rules-info__note {
 .hud-accent-option__label { font-size: 9px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; color: var(--c-muted); }
 .hud-accent-option.active .hud-accent-option__label { color: var(--c-text); }
 
+/* Route/handle color PALETTE picker — same shape as .hud-accent-row above
+   but previews each option as a row of 5 phase-color chips (not one dot),
+   since "which palette" is a harder choice to preview from a single color
+   than "which accent" is. */
+.hud-palette-row { display: flex; flex-direction: column; gap: 6px; }
+.hud-palette-option {
+  display: flex; align-items: center; gap: 10px;
+  padding: 8px 10px; border: 1px solid var(--c-border); background: rgba(0,0,0,.2);
+  cursor: pointer; transition: border-color .12s, background-color .12s;
+  width: 100%; text-align: left;
+}
+.hud-palette-option:hover { border-color: color-mix(in srgb, var(--c-accent) 50%, transparent); }
+.hud-palette-option.active { border-color: var(--c-accent); background: color-mix(in srgb, var(--c-accent) 10%, transparent); }
+.hud-palette-option__swatches { display: flex; gap: 3px; flex: 0 0 auto; }
+.hud-palette-option__swatch { width: 14px; height: 14px; border-radius: 3px; }
+.hud-palette-option__label { font-size: 10.5px; font-weight: 700; color: var(--c-muted); }
+.hud-palette-option.active .hud-palette-option__label { color: var(--c-text); }
+
 .hud-toggle-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 2px; }
 .hud-toggle-row + .hud-toggle-row { border-top: 1px solid color-mix(in srgb, var(--c-border) 60%, transparent); }
 .hud-toggle-row__label { font-size: 11px; font-weight: 700; color: var(--c-text); }
@@ -2210,8 +2307,8 @@ div.hud-cfg-rules-info__note {
 .zone-draw-controls button:hover:not(:disabled) { border-color: var(--c-accent); color: var(--c-text); }
 .zone-draw-controls button:disabled { opacity: .38; cursor: not-allowed; }
 .zone-draw-controls .zone-draw-controls__close:not(:disabled) {
-  border-color: #4ade80;
-  color: #4ade80;
+  border-color: var(--c-success);
+  color: var(--c-success);
   background: rgba(74, 222, 128, .08);
 }
 .zone-draw-controls .zone-draw-controls__cancel { border-color: rgba(255, 59, 72, .55); }

@@ -13,6 +13,7 @@ import { sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSam
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import { getGcsIconCanvas } from "../engine/iconCache.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
+import { THEME_COLORS } from "../engine/theme.js";
 
 const EARTH_RADIUS_METERS = 6_378_137;
 
@@ -89,14 +90,14 @@ function GcsLayer({
           semiMinorAxis: coverageRadius,
           height: 0,
           heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-          material: Cesium.Color.fromCssColorString("#4ADE80").withAlpha(0.06),
+          material: Cesium.Color.fromCssColorString(THEME_COLORS.success).withAlpha(0.06),
           outline: false,
         };
         entity.polyline = {
           positions: coverageRing(gcs.position, coverageRadius),
           width: 1,
           clampToGround: true,
-          material: Cesium.Color.fromCssColorString("#4ADE80").withAlpha(0.55),
+          material: Cesium.Color.fromCssColorString(THEME_COLORS.success).withAlpha(0.55),
         };
       }
       return viewer.entities.add(entity);

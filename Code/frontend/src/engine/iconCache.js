@@ -5,6 +5,8 @@
 // kendi `rotation` özelliğiyle (ucuz, GPU tarafında) uygulanır — 288'lik
 // heading-bucket önbelleği (eski Leaflet divIcon yaklaşımı) burada gereksiz.
 
+import { THEME_COLORS } from "./theme.js";
+
 const ICON_SIZE = 34;
 const AIRCRAFT_SUPERSAMPLE = 3;
 const CENTER = ICON_SIZE / 2;
@@ -14,7 +16,7 @@ const CENTER = ICON_SIZE / 2;
 // own colors and focus rings.
 const STATE_COLORS = {
   idle:     { fill: "#ffffff", ring: null, dashed: false, ringWidth: 0 },
-  selected: { fill: "#ffd166", ring: "rgba(255,209,102,0.92)", dashed: true, ringWidth: 1.5 },
+  selected: { fill: THEME_COLORS.selected, ring: "rgba(255,209,102,0.92)", dashed: true, ringWidth: 1.5 },
   rtb:      { fill: "#f5a623", ring: "rgba(245,166,35,0.88)", dashed: true, ringWidth: 1.5 },
 };
 
@@ -107,10 +109,13 @@ export const AIRCRAFT_ICON_CANVASES = AIRCRAFT_ICONS;
 // Classic aeronautical-chart blue, distinct from every tool/status color
 // already in use (route/select cyan, zone/danger red, target gold, ruler
 // amber) so airport reference data never reads as an active tool or alert.
-// Selection reuses the same gold as aircraft/measurement selection states —
+// Selection reuses the same gold as aircraft/GCS selection states —
 // one consistent "this is the thing I clicked" color across the whole app.
-const AIRPORT_COLOR = "#5b9bd5";
-const AIRPORT_SELECTED_RING = "#ffd700";
+// (Previously this was "#ffd700", a DIFFERENT gold than aircraft/GCS's
+// "#ffd166" despite the comment's claim — fixed by routing both through
+// THEME_COLORS.selected.)
+const AIRPORT_COLOR = THEME_COLORS.airport;
+const AIRPORT_SELECTED_RING = THEME_COLORS.selected;
 const airportIconCanvasCache = new Map();
 
 // Each type gets a genuinely different SILHOUETTE, not just a resized copy of
@@ -251,13 +256,13 @@ export function getTargetIconCanvas(color = "#f5a623") {
 // a diagonal no-link slash, WARNING/CRITICAL get a small "!" badge, and
 // backup (vs. primary) GCS uses a hollow/outline body instead of filled.
 const GCS_STATE_COLORS = {
-  ACTIVE: "#4ADE80",
+  ACTIVE: THEME_COLORS.success,
   INACTIVE: "#8B98A3",
-  DISCONNECTED: "#FF3B30",
-  WARNING: "#E8A830",
-  CRITICAL: "#FF3B30",
+  DISCONNECTED: THEME_COLORS.danger,
+  WARNING: THEME_COLORS.warning,
+  CRITICAL: THEME_COLORS.danger,
 };
-const GCS_SELECTED_RING = "#ffd166";
+const GCS_SELECTED_RING = THEME_COLORS.selected;
 const gcsIconCanvasCache = new Map();
 
 function buildGcsCanvas(state, { selected = false, backup = false } = {}) {

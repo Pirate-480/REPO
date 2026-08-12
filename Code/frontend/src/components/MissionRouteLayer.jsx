@@ -19,11 +19,13 @@
 // missionRoutesRef, if present at all, is always empty) — safe to mount
 // unconditionally either way.
 
-import { useEffect, useRef } from "react";
+import { useEffect, useMemo, useRef } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian, removeCesiumEntities } from "../engine/cesiumInteraction.js";
 import { HEIGHT_DATUM } from "../config/geodesy.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import { getIdentityColors } from "../engine/theme.js";
+import { lineThicknessScale } from "../engine/drawingLineStyle.js";
 
 // Both the planned and predicted-followed lines used to render in one fixed
 // color (cyan/orange) for EVERY mission regardless of which aircraft/swarm
@@ -52,8 +54,9 @@ const swarmRouteColor = (swarmId) => Cesium.Color.fromCssColorString(getSwarmCol
 // visible, matching zones/saved routes.
 // Distinct from both route colors and from the ordinary aircraft palette —
 // the one thing on the map that always means "this is where the loiter
-// circle is entered", nothing else uses this color.
-const ENTRANCE_COLOR = Cesium.Color.fromCssColorString("#ff2fd6");
+// circle is entered", nothing else uses this color. Palette-aware (HUD
+// CFG) — see MissionRouteLayer's colorPalette prop below, not a module
+// constant like it used to be.
 
 // The entrance point itself carries no altitude (it's a pure lat/lon
 // computed client-side before the backend resolves a safe height) — use
@@ -111,11 +114,15 @@ function toPositions(waypoints) {
   return simplifyRoute(waypoints).map(p => latLngToCartesian(p, p[2], HEIGHT_DATUM.EGM96_MSL));
 }
 
-export default function MissionRouteLayer({ viewer, engine, visible = true, routes = null }) {
+export default function MissionRouteLayer({ viewer, engine, visible = true, routes = null, colorPalette = "muted", lineThickness = "normal" }) {
   const entitiesByKeyRef = useRef(new Map()); // localKey -> { planned: Entity[], followed: Entity[] }
   const routeOverrideRef = useRef(routes);
   const applyFrameRef = useRef(() => {});
   routeOverrideRef.current = routes;
+  const entranceColor = useMemo(
+    () => Cesium.Color.fromCssColorString(getIdentityColors(colorPalette).loiterEntry),
+    [colorPalette],
+  );
 
   useEffect(() => {
     if (!viewer) return undefined;
@@ -149,9 +156,12 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
 
         // Waypoint count is a cheap-enough signature to avoid rebuilding a
         // (possibly hundreds-of-points) polyline every tick when nothing
-        // about this mission's route has actually changed.
+        // about this mission's route has actually changed. lineThickness is
+        // folded in (like colorPalette is for entranceSignature below) so a
+        // HUD CFG thickness change forces a rebuild at the new width even
+        // though the route geometry itself hasn't changed.
         const plannedCount = route.waypoints?.length ?? 0;
-        const plannedSignature = route.routeSignature ?? plannedCount;
+        const plannedSignature = `${route.routeSignature ?? plannedCount},${lineThickness}`;
         if (plannedSignature !== group.plannedSignature) {
           removeCesiumEntities(viewer, group.planned);
           group.planned = [];
@@ -161,7 +171,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
             group.planned.push(viewer.entities.add({
               id: `missionroute-${route.key}-planned`,
               polyline: {
-                positions, width: 3, material: swarmRouteColor(route.swarmId).withAlpha(0.85),
+                positions, width: 3 * lineThicknessScale(lineThickness), material: swarmRouteColor(route.swarmId).withAlpha(0.85),
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
             }));
@@ -169,7 +179,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
         }
 
         const followedCount = route.followedWaypoints?.length ?? 0;
-        const followedSignature = route.followedRouteSignature ?? followedCount;
+        const followedSignature = `${route.followedRouteSignature ?? followedCount},${lineThickness}`;
         if (followedSignature !== group.followedSignature) {
           removeCesiumEntities(viewer, group.followed);
           group.followed = [];
@@ -179,7 +189,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
             group.followed.push(viewer.entities.add({
               id: `missionroute-${route.key}-followed`,
               polyline: {
-                positions, width: 2,
+                positions, width: 2 * lineThicknessScale(lineThickness),
                 material: new Cesium.PolylineDashMaterialProperty({ color: swarmRouteColor(route.swarmId).withAlpha(0.7), dashLength: 12 }),
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
@@ -190,7 +200,10 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
         // Entrance point to the loiter circle — only present for a circular
         // orbit mission (see dispatchToBackend). Rendered in a color used
         // for nothing else on the map.
-        const entranceSignature = route.entrancePoint ? `${route.entrancePoint[0]},${route.entrancePoint[1]}` : null;
+        // colorPalette is folded into the signature (not just entrancePoint)
+        // so a HUD CFG palette switch forces a rebuild with the new
+        // entranceColor even though the point itself hasn't moved.
+        const entranceSignature = route.entrancePoint ? `${route.entrancePoint[0]},${route.entrancePoint[1]},${colorPalette}` : null;
         if (entranceSignature !== group.entranceSignature) {
           removeCesiumEntities(viewer, group.entrance);
           group.entrance = [];
@@ -202,11 +215,11 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
               id: `missionroute-${route.key}-entrance`,
               position,
               point: {
-                pixelSize: 12, color: ENTRANCE_COLOR, outlineColor: Cesium.Color.WHITE, outlineWidth: 2,
+                pixelSize: 12, color: entranceColor, outlineColor: Cesium.Color.WHITE, outlineWidth: 2,
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
               label: {
-                text: "LOITER ENTRY", font: "600 11px sans-serif", fillColor: ENTRANCE_COLOR,
+                text: "LOITER ENTRY", font: "600 11px sans-serif", fillColor: entranceColor,
                 pixelOffset: new Cesium.Cartesian2(0, -16), disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
             }));
@@ -227,7 +240,7 @@ export default function MissionRouteLayer({ viewer, engine, visible = true, rout
       unsub();
       Array.from(entitiesByKeyRef.current.keys()).forEach(removeFor);
     };
-  }, [viewer, engine, visible]);
+  }, [viewer, engine, visible, colorPalette, entranceColor, lineThickness]);
 
   useEffect(() => {
     applyFrameRef.current();

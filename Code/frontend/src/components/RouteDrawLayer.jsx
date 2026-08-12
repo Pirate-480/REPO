@@ -30,14 +30,9 @@ import { isValidLine } from "../engine/geometry.js";
 import { formatDatumAltitude } from "../engine/formatters.js";
 import { resolveSnapPointFromScreen } from "../engine/snapGeometry.js";
 import { createHeightLockGroup, lockPointToSampledHeight, sampleTerrainHeight, TERRAIN_SAMPLE_STATUS } from "../engine/terrainSampling.js";
-import { COMMAND_TYPE_STYLE, ROUTE_COLOR, colorForRoute, labelForRoute } from "../engine/routeDrawStyle.js";
+import { routeColorFor, colorForRoute, labelForRoute } from "../engine/routeDrawStyle.js";
 import { useScreenSpaceClickHandler } from "../hooks/useScreenSpaceClickHandler.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
-
-// Re-exported so MapWindow.jsx's existing `import { COMMAND_TYPE_STYLE }
-// from "./RouteDrawLayer.jsx"` keeps working — the actual definition now
-// lives in engine/routeDrawStyle.js (see that file's header comment for why).
-export { COMMAND_TYPE_STYLE };
 
 function RouteDrawLayer({
   viewer,
@@ -51,13 +46,24 @@ function RouteDrawLayer({
   snapCandidates = [],
   datumMode,
   showElevation = true,
+  // HUD CFG's active route/handle identity palette (engine/theme.js's
+  // IDENTITY_PALETTES) — threaded through to colorForRoute/labelForRoute
+  // below so SAVED routes (which can have several command types on the map
+  // at once) each resolve the right palette-specific color.
+  colorPalette = "muted",
   // Taxi/Takeoff/Climb pass their own PHASE_STYLE-equivalent color/label for
   // the LIVE in-progress draw (only one tool is ever active at a time, so a
   // single prop is enough here — SAVED routes each resolve their own color
   // from properties.commandType via colorForRoute/labelForRoute above,
   // since several command types' routes can be on the map simultaneously).
-  color = ROUTE_COLOR,
+  color = routeColorFor(colorPalette),
   label = "ROUTE",
+  // HUD CFG's "Line Thickness" — not read directly here (see
+  // drawingLineStyle.js's OPEN_EDGE_WIDTH, a live binding kept in sync by
+  // MapWindow.jsx's syncLineThickness call); listed as a prop purely so it
+  // can sit in this file's effect dependency arrays, forcing already-drawn
+  // route lines/vertices to rebuild at the new width when it changes.
+  lineThickness = "normal",
 }) {
   const [points, setPoints] = useState([]);
   const [hoverPoint, setHoverPoint] = useState(null);
@@ -226,7 +232,10 @@ function RouteDrawLayer({
       entities.push(viewer.entities.add({
         polyline: {
           positions,
-           width: 1.25,
+           // Underlay stays half the main line's width — see the persisted-
+           // routes effect below for the same 0.5 ratio, kept as a live
+           // expression (not a separate constant) so both scale together.
+           width: OPEN_EDGE_WIDTH * 0.5,
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.liveLine - 1,
@@ -248,7 +257,7 @@ function RouteDrawLayer({
       entities.push(viewer.entities.add(previewPoint(groundPointPosition(viewer, hoverPoint))));
     }
     return () => removeCesiumEntities(viewer, entities);
-  }, [viewer, active, points, hoverPoint, color]);
+  }, [viewer, active, points, hoverPoint, color, lineThickness]);
 
   // Placed-waypoint markers — split out from the live preview above so
   // they're rebuilt only when a waypoint is actually added/removed/undone,
@@ -285,7 +294,7 @@ function RouteDrawLayer({
       heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
-  }, [viewer, active, points, color]);
+  }, [viewer, active, points, color, lineThickness]);
 
   // Kalıcı (kaydedilmiş) rotalar — mod ne olursa olsun her zaman render edilir.
   // clampToGround: true — bkz. ZoneDrawLayer.jsx'in CLAMP_TO_GROUND yorumu,
@@ -306,13 +315,13 @@ function RouteDrawLayer({
       // polyline, whichever path put it there.
       if (!isValidLine(r.coordinates)) return;
       const routeId = `route-${r.id}`;
-      const routeColor = colorForRoute(r);
+      const routeColor = colorForRoute(r, colorPalette);
       const positions = r.coordinates.map(p => latLngToCartesian(p));
       const underlayEntity = viewer.entities.add({
         id: `${routeId}#underlay`,
         polyline: {
           positions,
-           width: 1.25,
+           width: OPEN_EDGE_WIDTH * 0.5,
            clampToGround: true,
            arcType: GROUND_DRAWING_ARC_TYPE,
            zIndex: DRAWING_Z_INDEX.routeUnderlay,
@@ -377,12 +386,12 @@ function RouteDrawLayer({
       heightLocks.dispose();
       removeCesiumEntities(viewer, entities);
     };
-  }, [viewer, routes, visible]);
+  }, [viewer, routes, visible, colorPalette, lineThickness]);
 
   const labelItems = visible && showLabels ? routes.map(r => ({
     id: r.id,
     anchor: r.coordinates[0],
-    label: r.properties.name ? `${labelForRoute(r)}: ${r.properties.name}` : labelForRoute(r),
+    label: r.properties.name ? `${labelForRoute(r, colorPalette)}: ${r.properties.name}` : labelForRoute(r, colorPalette),
     className: "cesium-route-label",
   })) : [];
 

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useRef } from "react";
 import * as Cesium from "cesium";
 import { latLngToCartesian } from "../engine/cesiumInteraction.js";
 import CesiumLabelOverlay from "./CesiumLabelOverlay.jsx";
+import { THEME_COLORS } from "../engine/theme.js";
 
 const SEVERITY_RANK = { info: 1, warning: 2, critical: 3 };
 
@@ -24,10 +25,10 @@ function centroid(points) {
 
 function conflictColor(severity) {
   return severity === "critical"
-    ? Cesium.Color.fromCssColorString("#ff3b30")
+    ? Cesium.Color.fromCssColorString(THEME_COLORS.danger)
     : severity === "warning"
-      ? Cesium.Color.fromCssColorString("#e8a830")
-      : Cesium.Color.fromCssColorString("#54d6e8");
+      ? Cesium.Color.fromCssColorString(THEME_COLORS.warning)
+      : Cesium.Color.fromCssColorString(THEME_COLORS.info);
 }
 
 function subjectPosition(subjectId, fleetById, aircraftById, zoneById) {

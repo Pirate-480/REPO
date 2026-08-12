@@ -15,14 +15,15 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { computeDivePoint } from "../engine/divePrediction.js";
 import { latLngToCartesian, aircraftDisplayHeight, safeViewerCleanup } from "../engine/cesiumInteraction.js";
+import { THEME_COLORS } from "../engine/theme.js";
 
-const DIVE_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
+const DIVE_COLOR = Cesium.Color.fromCssColorString(THEME_COLORS.preview);
 
 function formatLabel(dive) {
   const km = (dive.horizontalDistanceM / 1000).toFixed(dive.horizontalDistanceM < 10000 ? 1 : 0);
   const eta = Math.round(dive.etaSeconds);
   const etaText = eta >= 60 ? `${Math.floor(eta / 60)}m ${eta % 60}s` : `${eta}s`;
-  return `⤵ ${km} km · ${etaText}`;
+  return `${km} km · ${etaText}`;
 }
 
 export default function DivePredictionLayer({ viewer, engine, selection, enabled }) {

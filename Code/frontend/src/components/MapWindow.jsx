@@ -40,6 +40,8 @@ import { collectSnapCandidates } from "../engine/snapGeometry.js";
 import { drawingAreaAnchor, drawingAreaIsValid, drawingVisiblePath } from "../engine/drawingGeometry.js";
 import { centroid } from "../engine/geometry.js";
 import { analyzeRoutePreflightWithTerrain } from "../engine/routePreflight.js";
+import { syncLineThickness } from "../engine/drawingLineStyle.js";
+import { syncPointSizes } from "../engine/drawingMarkerStyle.js";
 import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import { DEFAULT_LAYER_VISIBILITY, loadHudConfig, saveHudConfig } from "../config/hudConfig.js";
 import {
@@ -81,7 +83,7 @@ import AircraftLayer  from "./AircraftLayer.jsx";
 import MapLasso       from "./MapLasso.jsx";
 import ZoneDrawLayer  from "./ZoneDrawLayer.jsx";
 import RouteDrawLayer from "./RouteDrawLayer.jsx";
-import { COMMAND_TYPE_STYLE } from "../engine/routeDrawStyle.js";
+import { commandTypeStyleFor } from "../engine/routeDrawStyle.js";
 import MissionRouteLayer from "./MissionRouteLayer.jsx";
 import TargetLayer    from "./TargetLayer.jsx";
 import GcsLayer        from "./GcsLayer.jsx";
@@ -393,6 +395,32 @@ export default function MapWindow() {
   // directly where they're consumed below.
   const [hudConfig, setHudConfig] = useState(loadHudConfig);
   useEffect(() => saveHudConfig(hudConfig), [hudConfig]);
+  // The color-palette class ALSO has to live on <body>, not just .gcs-root:
+  // several popups (SidebarPopup's Routes/Zones/etc. flyouts, the HUD CFG
+  // overlay itself) render via createPortal(..., document.body), which
+  // makes them DOM SIBLINGS of .gcs-root, not descendants — a CSS custom
+  // property override scoped to .gcs-root.palette-* never reaches them
+  // (custom-property inheritance follows the real DOM tree, not the React
+  // tree). index.css's palette override rules target body.palette-* for
+  // exactly this reason; .gcs-root's own class (set via the template
+  // literal below) still covers non-portalled content redundantly.
+  useEffect(() => {
+    const className = `palette-${hudConfig.colorPalette}`;
+    document.body.classList.add(className);
+    return () => document.body.classList.remove(className);
+  }, [hudConfig.colorPalette]);
+  // Recomputes the live CLOSED_EDGE_WIDTH/OPEN_EDGE_WIDTH/CLOSE_INDICATOR_WIDTH
+  // bindings in drawingLineStyle.js and the POINT_SIZES values in
+  // drawingMarkerStyle.js — every ZoneDrawLayer/RouteDrawLayer/MeasureLayer/
+  // DrawingEditHandlesLayer effect that reads those (unchanged call sites,
+  // see those files) picks up the new numbers the next time IT re-runs,
+  // which is why those effects also list `lineThickness` in their own
+  // dependency arrays below — mutating the shared numbers alone doesn't
+  // retrigger anything on its own.
+  useEffect(() => {
+    syncLineThickness(hudConfig.lineThickness);
+    syncPointSizes(hudConfig.lineThickness);
+  }, [hudConfig.lineThickness]);
   // MAP | CAMERA — hangisi büyük (ana alan), hangisi köşede küçük
   const [mainView, setMainView] = useState("MAP");
   // Lifted out of CameraFeed.jsx so the right sidebar's "UAV Camera" footer
@@ -1761,7 +1789,7 @@ export default function MapWindow() {
 
   return (
     <div
-      className={`gcs-root ${selCount > 0 ? "has-command-bar" : ""} ${showSwarmMonitor ? "has-right-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${rightSidebarCollapsed ? "right-sidebar-collapsed" : ""} density-${hudConfig.density} accent-${hudConfig.accent} ${gcsClass}`}
+      className={`gcs-root ${selCount > 0 ? "has-command-bar" : ""} ${showSwarmMonitor ? "has-right-panel" : ""} ${sidebarCollapsed ? "sidebar-collapsed" : ""} ${rightSidebarCollapsed ? "right-sidebar-collapsed" : ""} density-${hudConfig.density} accent-${hudConfig.accent} palette-${hudConfig.colorPalette} ${gcsClass}`}
       onContextMenu={suppressBrowserContextMenu}
     >
 
@@ -2090,6 +2118,7 @@ export default function MapWindow() {
               enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
+              lineThickness={hudConfig.lineThickness}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -2103,12 +2132,16 @@ export default function MapWindow() {
               snapCandidates={snapCandidates}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
+              colorPalette={hudConfig.colorPalette}
+              lineThickness={hudConfig.lineThickness}
             />
             <MissionRouteLayer
               viewer={viewer}
               engine={engine}
               visible={layerVisibility.routes}
               routes={hasLocalTelemetry ? null : synchronizedMissionRoutes}
+              colorPalette={hudConfig.colorPalette}
+              lineThickness={hudConfig.lineThickness}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -2122,8 +2155,10 @@ export default function MapWindow() {
               snapCandidates={snapCandidates}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
-              color={COMMAND_TYPE_STYLE.TAXI.color}
-              label={COMMAND_TYPE_STYLE.TAXI.label}
+              colorPalette={hudConfig.colorPalette}
+              lineThickness={hudConfig.lineThickness}
+              color={commandTypeStyleFor(hudConfig.colorPalette).TAXI.color}
+              label={commandTypeStyleFor(hudConfig.colorPalette).TAXI.label}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -2137,8 +2172,10 @@ export default function MapWindow() {
               snapCandidates={snapCandidates}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
-              color={COMMAND_TYPE_STYLE.TAKEOFF.color}
-              label={COMMAND_TYPE_STYLE.TAKEOFF.label}
+              colorPalette={hudConfig.colorPalette}
+              lineThickness={hudConfig.lineThickness}
+              color={commandTypeStyleFor(hudConfig.colorPalette).TAKEOFF.color}
+              label={commandTypeStyleFor(hudConfig.colorPalette).TAKEOFF.label}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -2152,8 +2189,10 @@ export default function MapWindow() {
               snapCandidates={snapCandidates}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
-              color={COMMAND_TYPE_STYLE.CLIMB.color}
-              label={COMMAND_TYPE_STYLE.CLIMB.label}
+              colorPalette={hudConfig.colorPalette}
+              lineThickness={hudConfig.lineThickness}
+              color={commandTypeStyleFor(hudConfig.colorPalette).CLIMB.color}
+              label={commandTypeStyleFor(hudConfig.colorPalette).CLIMB.label}
             />
             <RouteDrawLayer
               viewer={viewer}
@@ -2167,8 +2206,10 @@ export default function MapWindow() {
               snapCandidates={snapCandidates}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
-              color={COMMAND_TYPE_STYLE.LANDING.color}
-              label={COMMAND_TYPE_STYLE.LANDING.label}
+              colorPalette={hudConfig.colorPalette}
+              lineThickness={hudConfig.lineThickness}
+              color={commandTypeStyleFor(hudConfig.colorPalette).LANDING.color}
+              label={commandTypeStyleFor(hudConfig.colorPalette).LANDING.label}
             />
             <TargetLayer
               viewer={viewer}
@@ -2214,6 +2255,8 @@ export default function MapWindow() {
               geometryMode={hudConfig.drawingGeometryMode}
               enforceBoundaryRules={hudConfig.enforceDrawingBoundaryRules}
               onInvalid={mapNotice.show}
+              colorPalette={hudConfig.colorPalette}
+              lineThickness={hudConfig.lineThickness}
               datumMode={hudConfig.datumMode}
               showElevation={hudConfig.showPointElevation}
             />
@@ -2261,6 +2304,8 @@ export default function MapWindow() {
               commandEnabled={engine.commandCapabilities.target}
               commandUnavailableReason={engine.commandCapabilities.reason}
               onCommandPoint={handleSendSelectedToTarget}
+              colorPalette={hudConfig.colorPalette}
+              lineThickness={hudConfig.lineThickness}
             />
 
             <AircraftLayer

@@ -127,3 +127,26 @@ describe("hudConfig — aircraft cluster tunables", () => {
     expect(config.clustering).toEqual(DEFAULT_CLUSTER_CONFIG);
   });
 });
+
+describe("hudConfig — route/handle color palette", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("defaults to classic", () => {
+    const config = loadHudConfig();
+    expect(config.colorPalette).toBe("classic");
+  });
+
+  it("round-trips every valid stored palette id", () => {
+    for (const id of ["muted", "classic", "colorblindSafe", "highContrast", "nightOps"]) {
+      saveHudConfig({ colorPalette: id });
+      expect(loadHudConfig().colorPalette).toBe(id);
+    }
+  });
+
+  it("falls back to the default for an unrecognized stored value instead of throwing", () => {
+    saveHudConfig({ colorPalette: "not-a-real-palette" });
+    expect(loadHudConfig().colorPalette).toBe("classic");
+  });
+});

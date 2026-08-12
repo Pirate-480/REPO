@@ -5,21 +5,52 @@
 // Split out from RouteDrawLayer.jsx so this tiny, Cesium-Color-only mapping
 // can be imported (and unit-tested) without pulling in that component's full
 // rendering dependency tree (terrainSampling/snapGeometry/drawingLineStyle/...).
+//
+// Palette-aware (HUD CFG's "Route/Handle Color Palette" picker, see
+// engine/theme.js's IDENTITY_PALETTES) — every lookup takes a paletteId, so
+// callers must thread the active `colorPalette` through rather than relying
+// on a fixed color computed once at module load. `styleFor` caches the
+// built Cesium.Color objects per palette id — bounded to exactly the known
+// palette count (currently 3), never grows past that regardless of what a
+// caller passes in, since unrecognized ids are normalized to "muted" before
+// being used as the cache key.
 import * as Cesium from "cesium";
+import { IDENTITY_PALETTES, getIdentityColors } from "./theme.js";
 
-export const ROUTE_COLOR = Cesium.Color.fromCssColorString("#00c2ff");
+const styleCache = new Map();
 
-export const COMMAND_TYPE_STYLE = {
-  TAXI: { color: Cesium.Color.fromCssColorString("#f5a623"), label: "TAXI" },
-  TAKEOFF: { color: Cesium.Color.fromCssColorString("#8bc34a"), label: "TAKEOFF" },
-  CLIMB: { color: Cesium.Color.fromCssColorString("#b388ff"), label: "CLIMB" },
-  LANDING: { color: Cesium.Color.fromCssColorString("#ff6b4a"), label: "LANDING" },
-};
-
-export function colorForRoute(route) {
-  return COMMAND_TYPE_STYLE[route?.properties?.commandType]?.color ?? ROUTE_COLOR;
+function buildStyle(paletteId) {
+  const palette = getIdentityColors(paletteId);
+  return {
+    routeColor: Cesium.Color.fromCssColorString(palette.phaseRoute),
+    commandTypeStyle: {
+      TAXI: { color: Cesium.Color.fromCssColorString(palette.phaseTaxi), label: "TAXI" },
+      TAKEOFF: { color: Cesium.Color.fromCssColorString(palette.phaseTakeoff), label: "TAKEOFF" },
+      CLIMB: { color: Cesium.Color.fromCssColorString(palette.phaseClimb), label: "CLIMB" },
+      LANDING: { color: Cesium.Color.fromCssColorString(palette.phaseLanding), label: "LANDING" },
+    },
+  };
 }
 
-export function labelForRoute(route) {
-  return COMMAND_TYPE_STYLE[route?.properties?.commandType]?.label ?? "ROUTE";
+function styleFor(paletteId) {
+  const key = IDENTITY_PALETTES[paletteId] ? paletteId : "muted";
+  if (!styleCache.has(key)) styleCache.set(key, buildStyle(key));
+  return styleCache.get(key);
+}
+
+export function routeColorFor(paletteId) {
+  return styleFor(paletteId).routeColor;
+}
+
+export function commandTypeStyleFor(paletteId) {
+  return styleFor(paletteId).commandTypeStyle;
+}
+
+export function colorForRoute(route, paletteId) {
+  const style = styleFor(paletteId);
+  return style.commandTypeStyle[route?.properties?.commandType]?.color ?? style.routeColor;
+}
+
+export function labelForRoute(route, paletteId) {
+  return styleFor(paletteId).commandTypeStyle[route?.properties?.commandType]?.label ?? "ROUTE";
 }

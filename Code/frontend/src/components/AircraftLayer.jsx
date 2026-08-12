@@ -10,6 +10,7 @@ import { useEffect, useRef } from "react";
 import * as Cesium from "cesium";
 import { getAircraftStateKey, AIRCRAFT_ICON_CANVASES } from "../engine/iconCache.js";
 import { getSwarmColor } from "../engine/swarmColors.js";
+import { THEME_COLORS } from "../engine/theme.js";
 import { worldToWindowPx, aircraftDisplayHeight, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
 import { AIRCRAFT_LAYER_CONFIG, SWARM_COLOR_CACHE_MAX } from "../config/index.js";
@@ -78,9 +79,12 @@ function swarmColorObj(swarmId) {
 // Sabit durum renkleri modül yüklenirken BİR KEZ parse edilir — RTB/seçili
 // rengi hiçbir zaman değişmez, her çağrıda yeniden parse etmenin anlamı yok.
 const RTB_COLOR = Cesium.Color.fromCssColorString("#f5a623");
-// Matches iconCache.js's STATE_COLORS.selected — the trail of a selected
-// aircraft should read the same gold as its icon, not a different color.
-const SELECTED_COLOR = Cesium.Color.fromCssColorString("#ffd700");
+// Matches iconCache.js's STATE_COLORS.selected/GCS_SELECTED_RING (both
+// THEME_COLORS.selected) — the trail of a selected aircraft reads the same
+// gold as its icon, not a different color. (Previously this was "#ffd700",
+// which did NOT actually match iconCache.js's "#ffd166" despite the old
+// comment's claim — fixed by routing both through the same constant.)
+const SELECTED_COLOR = Cesium.Color.fromCssColorString(THEME_COLORS.selected);
 const OWN_UNIT_COLOR = Cesium.Color.fromCssColorString("#64b5ff");
 
 // Not: geofence/çarpışma alarmı artık uçağı/izini kırmızıya boyamıyor —
@@ -214,7 +218,7 @@ function trailPositions(trail, aircraft, viewer, scratchPool, aircraftId) {
 // Sürüler arası yer değiştirme (SwarmSwapModal.jsx) sırasında önizlemedeki
 // iki uçağı vurgulamak için — idle/selected/rtb tint mantığını EZER (en
 // yüksek öncelik), yeni bir ikon canvas'ı GEREKMEZ, sadece renk override.
-const SWAP_PREVIEW_COLOR = Cesium.Color.fromCssColorString("#ff2e88");
+const SWAP_PREVIEW_COLOR = Cesium.Color.fromCssColorString(THEME_COLORS.preview);
 
 export default function AircraftLayer({
   viewer,

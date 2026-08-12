@@ -9,19 +9,46 @@ import { drawingAreaIsValid, drawingAreaMeters } from "../engine/drawingGeometry
 import { formatAreaM2 } from "../engine/formatters.js";
 import { estimateZoneCapacity, DEFAULT_AIRCRAFT_FOOTPRINT_METERS } from "../engine/zoneCapacity.js";
 import { useConfirmAction } from "../hooks/useConfirmAction.js";
-import { ZONE_KIND, zoneKindOf } from "../config/zoneKinds.js";
+import { ZONE_KIND, ZONE_KIND_DEFAULTS, zoneKindOf } from "../config/zoneKinds.js";
 import SidebarPopup from "./SidebarPopup.jsx";
 import ConfigSectionPager, { DetailFormRow as FormRow } from "./ConfigSectionPager.jsx";
 import PointCoordinateList from "./PointCoordinateList.jsx";
 import EditReviewControls from "./EditReviewControls.jsx";
+import ColorSwatchPicker from "./ColorSwatchPicker.jsx";
 import Icon from "./icons/Icon.jsx";
 import { FLEET_HUB_WIDTH, FLEET_CHILD_Z_BOOST } from "./SidePanel.jsx";
+import { getIdentityColors } from "../engine/theme.js";
 
 // components/icons/Icon.jsx names (see paths.js's "Zone type palette"
 // section) — was raw platform emoji before (docs/IMPLEMENTATION_PROGRESS_AUDIT.md
 // #29's flagged inconsistency: every other icon in the app already followed
 // the tactical stroke-icon language).
 const ZONE_ICONS = ["zone-restricted", "warning", "zone-hard-stop", "zone-hazard", "zone-maritime", "zone-industrial"];
+
+// Bounded palette for ColorSwatchPicker below — was previously a native
+// <input type="color"> that let ANY zone, including a no-fly/hazard zone,
+// be painted an arbitrary RGB with zero semantic meaning. The two doctrine
+// colors (from ZONE_KIND_DEFAULTS) come first; the rest are muted neutrals
+// for zones that are neither strictly restricted nor a staging area — hand-
+// picked from THEME_COLORS' 40°-spaced hue wheel (not just "the first 4
+// tokens") so the 6 swatches shown together stay mutually distinct: the
+// doctrine pair is red(~353°)/blue(~209°), so these 4 deliberately land far
+// from both AND from each other (taxi 55°, takeoff 95°, climb 255°,
+// pinpoint 295° — all ≥40° apart), avoiding two near-identical greens or
+// two near-identical blues sitting side by side in the same row.
+// Sourced from the "muted" identity palette specifically (not whichever
+// route/handle palette the operator has active in HUD CFG) — this is a
+// fixed curated PICK LIST for zone properties, not a live rendering of the
+// active theme, so it stays stable regardless of that setting.
+const IDENTITY_MUTED = getIdentityColors("muted");
+const ZONE_COLOR_SWATCHES = [
+  { value: ZONE_KIND_DEFAULTS[ZONE_KIND.RESTRICTED].color, label: "No-Fly Zone (default)" },
+  { value: ZONE_KIND_DEFAULTS[ZONE_KIND.GROUND_START].color, label: "Staging Zone (default)" },
+  { value: IDENTITY_MUTED.phaseTaxi, label: "Olive" },
+  { value: IDENTITY_MUTED.phaseTakeoff, label: "Green" },
+  { value: IDENTITY_MUTED.phaseClimb, label: "Violet" },
+  { value: IDENTITY_MUTED.handlePinpoint, label: "Magenta" },
+];
 
 function toPoints(zone) {
   const alts = zone.properties.altitudesM || [];
@@ -234,10 +261,7 @@ function identitySection({ name, setName, icon, setIcon, color, setColor, hatch,
           </div>
         </FormRow>
         <FormRow label="Color">
-          <input
-            type="color" value={color} onChange={event => setColor(event.target.value)}
-            style={{ ...inputStyle, padding: 2, height: 30, width: 60 }}
-          />
+          <ColorSwatchPicker value={color} onChange={setColor} swatches={ZONE_COLOR_SWATCHES} />
         </FormRow>
         <FormRow label="Appearance">
           <div style={{ display: "flex", gap: 6 }}>

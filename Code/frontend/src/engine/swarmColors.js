@@ -45,11 +45,29 @@ function numericSeed(id) {
   return Math.abs(hash);
 }
 
+// 68%/56% (the old values) read as candy-bright "team colors" — the kind of
+// fully-saturated rainbow-per-faction scheme a strategy game uses. Real
+// instrument/tactical displays reserve high saturation exclusively for
+// things that need attention (--c-danger/--c-warning/--c-success below are
+// all considerably more vivid than this) and use only muted, desaturated
+// hues for plain categorical identity — so a swarm's color reads as "this
+// is Alpha" rather than competing with an actual alarm for visual weight.
+// Concretely: at the old 68% saturation, swarm id 1 (hue 137.5°) was nearly
+// indistinguishable in hue from --c-success (#4ade80, hue ~142°), and swarm
+// id 8 (hue ~20°) sat right between --c-danger (~4°) and --c-warning (~40°)
+// — a swarm's own identity color could be misread as a status alarm.
+// Dropping saturation (and lightness slightly, for more visual weight/less
+// pastel) keeps every swarm clearly distinguishable from every OTHER swarm
+// (golden-angle hue spacing is unchanged) while keeping all of them clearly
+// LESS vivid than any real alert, so the alert palette stays unambiguous.
+const SWARM_SATURATION = 38;
+const SWARM_LIGHTNESS = 50;
+
 export function getSwarmColor(swarmId) {
   if (swarmId == null) return NEUTRAL_COLOR;
   if (colorCache.has(swarmId)) return colorCache.get(swarmId);
   const hue = (numericSeed(swarmId) * GOLDEN_ANGLE) % 360;
-  const color = `hsl(${hue.toFixed(1)}, 68%, 56%)`;
+  const color = `hsl(${hue.toFixed(1)}, ${SWARM_SATURATION}%, ${SWARM_LIGHTNESS}%)`;
   if (colorCache.size >= MAX_CACHE_SIZE) {
     colorCache.delete(colorCache.keys().next().value);
   }

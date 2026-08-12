@@ -15,6 +15,10 @@ vi.mock("cesium", () => {
       WHITE: color,
       fromCssColorString: () => color,
     },
+    // Pulled in transitively via engine/drawingLineStyle.js's
+    // GROUND_DRAWING_ARC_TYPE (module-load-time `Cesium.ArcType.GEODESIC`),
+    // itself imported for lineThicknessScale (HUD CFG "Line Thickness").
+    ArcType: { GEODESIC: "GEODESIC" },
     PolylineDashMaterialProperty: class PolylineDashMaterialProperty {
       constructor(options) {
         this.options = options;

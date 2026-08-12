@@ -5,9 +5,13 @@ import { DATUM_DISPLAY_MODE } from "./geodesy.js";
 const STORAGE_KEY = "gcs.hud-config.v1";
 const DENSITIES = new Set(["compact", "comfortable"]);
 const ACCENTS = new Set(["cyan", "amber", "green"]);
+// Keys must match engine/theme.js's IDENTITY_PALETTES exactly.
+const COLOR_PALETTES = new Set(["muted", "classic", "colorblindSafe", "highContrast", "nightOps"]);
+// Keys must match engine/drawingLineStyle.js's LINE_THICKNESS_SCALES exactly.
+const LINE_THICKNESSES = new Set(["thin", "normal", "thick"]);
 const DATUM_MODES = new Set(Object.values(DATUM_DISPLAY_MODE));
 const BAROMETER_MODES = new Set(Object.values(BAROMETER_MODE));
-const HUD_CONFIG_VERSION = 7;
+const HUD_CONFIG_VERSION = 8;
 
 export const PINPOINT_CAMERA_MODE = Object.freeze({
   CONTEXT: "context",
@@ -93,6 +97,18 @@ export const DEFAULT_HUD_CONFIG = {
   configVersion: HUD_CONFIG_VERSION,
   density: "compact",
   accent: "cyan",
+  // Route/drawing-handle identity color scheme — see engine/theme.js's
+  // IDENTITY_PALETTES. Independent of `accent` above (accent only ever
+  // touched --c-accent/DOM chrome; this also drives Cesium-drawn map
+  // colors, see the components that accept a `colorPalette` prop).
+  // "classic" (the exact original pre-professionalization-pass colors) is
+  // the default per explicit operator preference — "muted" remains
+  // available as an option, just not the out-of-the-box choice.
+  colorPalette: "classic",
+  // Route/zone/measurement line + vertex thickness — see
+  // engine/drawingLineStyle.js's LINE_THICKNESS_SCALES. "normal" reproduces
+  // the exact pre-existing pixel widths.
+  lineThickness: "normal",
   showSwarmSummary: true,
   showCommandHint: true,
   showBottomHint: true,
@@ -180,6 +196,8 @@ function normalizedHudConfig(source = {}) {
     configVersion: HUD_CONFIG_VERSION,
     density: DENSITIES.has(source.density) ? source.density : defaults.density,
     accent: ACCENTS.has(source.accent) ? source.accent : defaults.accent,
+    colorPalette: COLOR_PALETTES.has(source.colorPalette) ? source.colorPalette : defaults.colorPalette,
+    lineThickness: LINE_THICKNESSES.has(source.lineThickness) ? source.lineThickness : defaults.lineThickness,
     showSwarmSummary: storedBoolean(source, "showSwarmSummary", defaults.showSwarmSummary),
     showCommandHint: storedBoolean(source, "showCommandHint", defaults.showCommandHint),
     showBottomHint: storedBoolean(source, "showBottomHint", defaults.showBottomHint),

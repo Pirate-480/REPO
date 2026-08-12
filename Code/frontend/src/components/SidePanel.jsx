@@ -18,6 +18,7 @@ import {
   DEFAULT_CLUSTER_CONFIG, MIN_CLUSTER_CELL_PX, MAX_CLUSTER_CELL_PX,
   MIN_CLUSTER_MIN_COUNT, MAX_CLUSTER_MIN_COUNT, clampClusterCellPx, clampClusterMinCount,
 } from "../config/hudConfig.js";
+import { IDENTITY_PALETTES } from "../engine/theme.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
 import { UI_CONFIG } from "../config/index.js";
@@ -56,6 +57,36 @@ const ACCENT_OPTIONS = [
   { id:"cyan",  color:"#00CCE0" },
   { id:"amber", color:"#E8A830" },
   { id:"green", color:"#4ADE80" },
+];
+
+// Route/handle color palette picker — previews each option's 5 phase
+// colors (Route/Taxi/Takeoff/Climb/Landing) as a row of mini swatches.
+// Derived straight from IDENTITY_PALETTES (engine/theme.js) rather than
+// re-typed here, so this list can never drift out of sync with the actual
+// colors a palette switch applies.
+const PALETTE_OPTIONS = [
+  { id: "classic", label: "Classic (default)" },
+  { id: "muted", label: "Muted" },
+  { id: "highContrast", label: "High-Contrast" },
+  { id: "colorblindSafe", label: "Colorblind-Safe" },
+  { id: "nightOps", label: "Night Ops" },
+].map(o => ({
+  ...o,
+  swatchColors: [
+    IDENTITY_PALETTES[o.id].phaseRoute,
+    IDENTITY_PALETTES[o.id].phaseTaxi,
+    IDENTITY_PALETTES[o.id].phaseTakeoff,
+    IDENTITY_PALETTES[o.id].phaseClimb,
+    IDENTITY_PALETTES[o.id].phaseLanding,
+  ],
+}));
+
+// Route/zone/measurement line + vertex thickness — see
+// engine/drawingLineStyle.js's LINE_THICKNESS_SCALES.
+const LINE_THICKNESS_OPTIONS = [
+  { id: "thin", label: "Thin" },
+  { id: "normal", label: "Normal" },
+  { id: "thick", label: "Thick" },
 ];
 
 // Category buttons under the "Assets" section — each opens a portal popup
@@ -1180,28 +1211,29 @@ export default function SidePanel({
           );
         };
         // Same colors as the map lines themselves (bkz.
-        // engine/routeDrawStyle.js's COMMAND_TYPE_STYLE) — kept as plain CSS
-        // hex here rather than importing that module, which pulls in Cesium
-        // for no other reason than these 5 strings.
+        // engine/routeDrawStyle.js's COMMAND_TYPE_STYLE) — routed through the
+        // matching CSS custom property instead of a locally re-typed hex
+        // literal, so this swatch can't drift out of sync with the map line
+        // it represents.
         return { title: "Routes", body: groupedAssetList([
           {
-            label: "Route", icon: "route", color: "#00c2ff", items: routes,
+            label: "Route", icon: "route", color: "var(--c-phase-route)", items: routes,
             render: r => renderRouteRow(r, { onEdit: onEditRoute, onRemove: onRemoveRoute, onSendToSelection: onSendRouteToSelection, idPrefix: "ROUTE" }),
           },
           {
-            label: "Taxi", icon: "route", color: "#f5a623", items: taxiRoutes,
+            label: "Taxi", icon: "route", color: "var(--c-phase-taxi)", items: taxiRoutes,
             render: r => renderRouteRow(r, { onEdit: onEditTaxi, onRemove: onRemoveTaxi, onSendToSelection: onSendTaxiToSelection, idPrefix: "TAXI" }),
           },
           {
-            label: "Takeoff", icon: "route", color: "#8bc34a", items: takeoffRoutes,
+            label: "Takeoff", icon: "route", color: "var(--c-phase-takeoff)", items: takeoffRoutes,
             render: r => renderRouteRow(r, { onEdit: onEditTakeoff, onRemove: onRemoveTakeoff, onSendToSelection: onSendTakeoffToSelection, idPrefix: "TAKEOFF" }),
           },
           {
-            label: "Climb", icon: "route", color: "#b388ff", items: climbRoutes,
+            label: "Climb", icon: "route", color: "var(--c-phase-climb)", items: climbRoutes,
             render: r => renderRouteRow(r, { onEdit: onEditClimb, onRemove: onRemoveClimb, onSendToSelection: onSendClimbToSelection, idPrefix: "CLIMB" }),
           },
           {
-            label: "Landing", icon: "route", color: "#ff6b4a", items: landingRoutes,
+            label: "Landing", icon: "route", color: "var(--c-phase-landing)", items: landingRoutes,
             render: r => renderRouteRow(r, { onEdit: onEditLanding, onRemove: onRemoveLanding, onSendToSelection: onSendLandingToSelection, idPrefix: "LANDING" }),
           },
         ].map(g => ({ ...g, items: g.items.map(g.render) })), "No routes drawn yet.") };
@@ -1763,6 +1795,37 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
               >
                 <span className="hud-accent-option__swatch" style={{ "--swatch-color": o.color }}/>
                 <span className="hud-accent-option__label">{o.id}</span>
+              </button>
+            ))}
+          </div>
+        </HudConfigSection>
+
+        <HudConfigSection title="Route/Handle Color Palette">
+          <div className="hud-palette-row">
+            {PALETTE_OPTIONS.map(o => (
+              <button key={o.id} type="button"
+                className={`hud-palette-option ${hudConfig.colorPalette === o.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ colorPalette: o.id })}
+              >
+                <span className="hud-palette-option__swatches">
+                  {o.swatchColors.map((color, index) => (
+                    <span key={index} className="hud-palette-option__swatch" style={{ background: color }}/>
+                  ))}
+                </span>
+                <span className="hud-palette-option__label">{o.label}</span>
+              </button>
+            ))}
+          </div>
+        </HudConfigSection>
+
+        <HudConfigSection title="Line Thickness">
+          <div className="hud-barometer-modes" role="group" aria-label="Route/zone/measurement line thickness">
+            {LINE_THICKNESS_OPTIONS.map(o => (
+              <button key={o.id} type="button"
+                className={`hud-barometer-mode ${hudConfig.lineThickness === o.id ? "active" : ""}`}
+                onClick={() => setHudConfig({ lineThickness: o.id })}
+              >
+                {o.label}
               </button>
             ))}
           </div>

@@ -3,6 +3,7 @@ import * as Cesium from "cesium";
 import { loadAirspaceData } from "../engine/airspaceData.js";
 import { latLngToCartesian, removeCesiumEntities, safeViewerCleanup, safeComputeViewRectangle } from "../engine/cesiumInteraction.js";
 import { AIRSPACE_LAYER_CONFIG } from "../config/index.js";
+import { THEME_COLORS } from "../engine/theme.js";
 
 const MAX_VISIBLE_AIRSPACES = AIRSPACE_LAYER_CONFIG.maxVisible;
 
@@ -15,11 +16,14 @@ function intersectsView(bounds, rectangle) {
   return (bounds.east >= west || bounds.west <= east) && bounds.south <= north && bounds.north >= south;
 }
 
+// Previously a near-but-not-identical palette (#ff453a/#ff9f0a/#64d2ff) —
+// now the actual danger/warning/accent tokens, so an airspace polygon's
+// color always means the same thing every other alert/selection does.
 function airspaceColor(type) {
   const normalized = type.toUpperCase();
-  if (normalized.includes("PROHIB") || normalized.includes("RESTRICT")) return Cesium.Color.fromCssColorString("#ff453a");
-  if (normalized.includes("DANGER") || normalized.includes("WARNING")) return Cesium.Color.fromCssColorString("#ff9f0a");
-  return Cesium.Color.fromCssColorString("#64d2ff");
+  if (normalized.includes("PROHIB") || normalized.includes("RESTRICT")) return Cesium.Color.fromCssColorString(THEME_COLORS.danger);
+  if (normalized.includes("DANGER") || normalized.includes("WARNING")) return Cesium.Color.fromCssColorString(THEME_COLORS.warning);
+  return Cesium.Color.fromCssColorString(THEME_COLORS.accent);
 }
 
 function ringPositions(ring) {
