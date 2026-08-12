@@ -205,6 +205,12 @@ async def simulation_loop():
                         uav.last_ok_update_ts = now_mono
             continue
         dt_sim = elapsed * state.sim_clock["scale"]
+        # Authoritative sim clock (see state.py's own sim_clock comment) —
+        # advances by the EXACT same dt_sim physics uses this tick, so it can
+        # never drift from what the simulation itself actually integrated.
+        # Only reached when not paused (see the early `continue` above),
+        # which is exactly "frozen while paused".
+        state.sim_clock["time"] += dt_sim
         steps = max(1, math.ceil(dt_sim / SIM_MAX_SUBSTEP_S))
         h = dt_sim / steps
         # Aktif olan tüm sürüler için zamanı akıt. SwarmEngine.update() artık

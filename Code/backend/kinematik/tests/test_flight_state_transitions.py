@@ -84,14 +84,14 @@ def test_flight_commands_are_illegal_for_a_tracked_grounded_or_taxiing_aircraft(
     # backward-compat exemption only ever applied to NEVER-tracked aircraft
     # (see test_never_tracked_aircraft_is_legal_for_every_command_type).
     flight_state.transition(["ac-1"], "TAXI", "mission-a")
-    for command_type in ("GOTO_POINT", "GOTO_TARGET", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
+    for command_type in ("GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
         with pytest.raises(flight_state.IllegalFlightStateTransition):
             flight_state.check_command_legal(["ac-1"], command_type)
 
 
 def test_flight_commands_are_legal_once_airborne():
     flight_state.transition(["ac-1"], "GOTO_POINT", "mission-a")
-    for command_type in ("GOTO_POINT", "GOTO_TARGET", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
+    for command_type in ("GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "FOLLOW_ROUTE", "RTB", "REFORM", "JOIN_SWARM", "LOITER", "LEAVE_SWARM", "IMMEDIATE_DIVE"):
         flight_state.check_command_legal(["ac-1"], command_type)  # does not raise
 
 
@@ -148,6 +148,45 @@ def test_settle_is_a_noop_when_already_in_the_target_state():
     flight_state.settle("ac-1", flight_state.AIRBORNE)
     after = state.flight_state_by_aircraft_id["ac-1"]["updated_at"]
     assert before == after
+
+
+# ── current_command_type (telemetry-extra activeCommandType's source) ─────
+
+def test_current_command_type_is_none_for_a_never_tracked_aircraft():
+    assert flight_state.current_command_type("never-seen-3") is None
+
+
+def test_transition_records_the_command_type_that_drove_it():
+    flight_state.transition(["ac-1"], "GOTO_POINT", "mission-a")
+    assert flight_state.current_command_type("ac-1") == "GOTO_POINT"
+
+    flight_state.transition(["ac-1"], "LOITER", "mission-a")
+    assert flight_state.current_command_type("ac-1") == "LOITER"
+
+
+def test_settle_preserves_the_command_type_that_produced_the_settling_phase():
+    # settle() is physics-driven (a route completing), not a new command —
+    # "what's actively driving this aircraft" is still the same TAKEOFF that
+    # started the phase being settled out of.
+    flight_state.transition(["ac-1"], "TAKEOFF", "mission-a")
+    assert flight_state.current_command_type("ac-1") == "TAKEOFF"
+    flight_state.settle("ac-1", flight_state.AIRBORNE)
+    assert flight_state.current_command_type("ac-1") == "TAKEOFF"
+
+
+def test_revert_on_failure_clears_the_command_type():
+    flight_state.transition(["ac-1"], "GOTO_POINT", "mission-a")
+    assert flight_state.current_command_type("ac-1") == "GOTO_POINT"
+    flight_state.revert_on_failure(["ac-1"], "mission-a")
+    # Reverted — nothing is actively driving this aircraft anymore.
+    assert flight_state.current_command_type("ac-1") is None
+
+
+def test_reset_clears_the_command_type_along_with_the_state():
+    flight_state.transition(["ac-1"], "GOTO_POINT", "mission-a")
+    flight_state.reset("ac-1")
+    assert flight_state.current_state("ac-1") is None
+    assert flight_state.current_command_type("ac-1") is None
 
 
 def test_flight_state_by_aircraft_id_is_capped():

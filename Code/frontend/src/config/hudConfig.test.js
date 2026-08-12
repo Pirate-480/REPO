@@ -2,6 +2,8 @@ import { describe, it, expect, beforeEach } from "vitest";
 import {
   loadHudConfig, saveHudConfig, DEFAULT_REGION_FILTER, DEFAULT_ZOOM_CEILING,
   MIN_ZOOM_CEILING_LEVEL, MAX_ZOOM_CEILING_LEVEL,
+  DEFAULT_CLUSTER_CONFIG, MIN_CLUSTER_CELL_PX, MAX_CLUSTER_CELL_PX,
+  MIN_CLUSTER_MIN_COUNT, MAX_CLUSTER_MIN_COUNT, clampClusterCellPx, clampClusterMinCount,
 } from "./hudConfig.js";
 
 // Only covers the new region-filter fields — pre-existing hudConfig
@@ -81,5 +83,47 @@ describe("hudConfig — terrain preference and zoom ceiling fields", () => {
     saveHudConfig({ zoomCeiling: "not-an-object" });
     const config = loadHudConfig();
     expect(config.zoomCeiling).toEqual(DEFAULT_ZOOM_CEILING);
+  });
+});
+
+describe("hudConfig — aircraft cluster tunables", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+  });
+
+  it("defaults to the same values AIRCRAFT_LAYER_CONFIG previously hardcoded", () => {
+    const config = loadHudConfig();
+    expect(config.clustering).toEqual(DEFAULT_CLUSTER_CONFIG);
+    expect(DEFAULT_CLUSTER_CONFIG).toEqual({ cellPx: 34, minCount: 4 });
+  });
+
+  it("round-trips a stored cellPx/minCount within range", () => {
+    saveHudConfig({ clustering: { cellPx: 50, minCount: 6 } });
+    const config = loadHudConfig();
+    expect(config.clustering).toEqual({ cellPx: 50, minCount: 6 });
+  });
+
+  it("clamps cellPx to [MIN_CLUSTER_CELL_PX, MAX_CLUSTER_CELL_PX]", () => {
+    expect(clampClusterCellPx(0)).toBe(MIN_CLUSTER_CELL_PX);
+    expect(clampClusterCellPx(9999)).toBe(MAX_CLUSTER_CELL_PX);
+    expect(clampClusterCellPx(60)).toBe(60);
+  });
+
+  it("clamps minCount to [MIN_CLUSTER_MIN_COUNT, MAX_CLUSTER_MIN_COUNT]", () => {
+    expect(clampClusterMinCount(0)).toBe(MIN_CLUSTER_MIN_COUNT);
+    expect(clampClusterMinCount(9999)).toBe(MAX_CLUSTER_MIN_COUNT);
+    expect(clampClusterMinCount(7)).toBe(7);
+  });
+
+  it("falls back to defaults for a non-finite stored value instead of throwing", () => {
+    saveHudConfig({ clustering: { cellPx: "not-a-number", minCount: undefined } });
+    const config = loadHudConfig();
+    expect(config.clustering).toEqual(DEFAULT_CLUSTER_CONFIG);
+  });
+
+  it("falls back to defaults when the stored clustering config is malformed", () => {
+    saveHudConfig({ clustering: "not-an-object" });
+    const config = loadHudConfig();
+    expect(config.clustering).toEqual(DEFAULT_CLUSTER_CONFIG);
   });
 });

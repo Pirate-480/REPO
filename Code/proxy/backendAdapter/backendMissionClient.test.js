@@ -1,7 +1,10 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import { MavLinkProtocolV2 } from "node-mavlink";
 import { common } from "mavlink-mappings";
-import { planMission, pollMissionStatus, waitForMissionReady, createMissionSocket, diveMission, leaveSwarmMission, fetchTakeoffBehaviors } from "./backendMissionClient.js";
+import {
+  planMission, pollMissionStatus, waitForMissionReady, createMissionSocket, diveMission, leaveSwarmMission, fetchTakeoffBehaviors,
+  cancelTimelineTask, claimTimelineTask, updateTimelineTask,
+} from "./backendMissionClient.js";
 
 const { GlobalPositionInt } = common;
 
@@ -58,6 +61,55 @@ describe("planMission", () => {
   it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {
     global.fetch = vi.fn().mockResolvedValue({ ok: false, status: 500, json: async () => { throw new Error("not json"); } });
     await expect(planMission({}, API)).rejects.toThrow(/HTTP 500/);
+  });
+
+  it("409 flight-state rejection'ında structured detail'in message alanını taşıyan bir Error fırlatır (routes.py#_flight_state_http_error)", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({
+      detail: {
+        message: "aircraft ac-1 su an AIRBORNE fazinda; TAKEOFF bu fazdan baslatilamaz.",
+        aircraft_id: "ac-1", command_type: "TAKEOFF", current_state: "AIRBORNE",
+      },
+    }, false, 409));
+    await expect(planMission({}, API)).rejects.toThrow("aircraft ac-1 su an AIRBORNE fazinda; TAKEOFF bu fazdan baslatilamaz.");
+  });
+});
+
+describe("timeline task optimistic concurrency wiring", () => {
+  let originalFetch;
+  beforeEach(() => { originalFetch = global.fetch; });
+  afterEach(() => { global.fetch = originalFetch; });
+
+  it("cancelTimelineTask omits expected_state_version entirely when not given", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ id: "task-1", status: "CANCELLED" }));
+    await cancelTimelineTask("task-1", API);
+    expect(global.fetch).toHaveBeenCalledWith(`${API}/timeline/tasks/task-1`, expect.objectContaining({ method: "DELETE" }));
+  });
+
+  it("cancelTimelineTask carries expected_state_version as a query param when given", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ id: "task-1", status: "CANCELLED" }));
+    await cancelTimelineTask("task-1", API, { expectedStateVersion: 3 });
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API}/timeline/tasks/task-1?expected_state_version=3`,
+      expect.objectContaining({ method: "DELETE" }),
+    );
+  });
+
+  it("claimTimelineTask carries expected_state_version as a query param when given", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ id: "task-1", status: "DISPATCHING" }));
+    await claimTimelineTask("task-1", API, { expectedStateVersion: 2 });
+    expect(global.fetch).toHaveBeenCalledWith(
+      `${API}/timeline/tasks/task-1/claim?expected_state_version=2`,
+      expect.objectContaining({ method: "POST" }),
+    );
+  });
+
+  it("updateTimelineTask sends expected_state_version inside the PATCH body, not the URL", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({ id: "task-1", status: "QUEUED" }));
+    await updateTimelineTask("task-1", { scheduled_at: 123, expected_state_version: 5 }, API);
+    expect(global.fetch).toHaveBeenCalledWith(`${API}/timeline/tasks/task-1`, expect.objectContaining({
+      method: "PATCH",
+      body: JSON.stringify({ scheduled_at: 123, expected_state_version: 5 }),
+    }));
   });
 });
 
@@ -123,6 +175,16 @@ describe("diveMission", () => {
   it("400 yanıtında backend'in `detail` mesajını taşıyan bir Error fırlatır", async () => {
     global.fetch = vi.fn().mockResolvedValue(jsonResponse({ detail: "dive_angle_deg must be between 20.0 and 80.0 degrees." }, false));
     await expect(diveMission("m1", {}, API)).rejects.toThrow("dive_angle_deg must be between 20.0 and 80.0 degrees.");
+  });
+
+  it("409 flight-state rejection'ında structured detail'in message alanını taşıyan bir Error fırlatır", async () => {
+    global.fetch = vi.fn().mockResolvedValue(jsonResponse({
+      detail: {
+        message: "aircraft ac-1 su an TAXIING fazinda; IMMEDIATE_DIVE bu fazdan baslatilamaz.",
+        aircraft_id: "ac-1", command_type: "IMMEDIATE_DIVE", current_state: "TAXIING",
+      },
+    }, false, 409));
+    await expect(diveMission("m1", {}, API)).rejects.toThrow("aircraft ac-1 su an TAXIING fazinda; IMMEDIATE_DIVE bu fazdan baslatilamaz.");
   });
 
   it("gövde JSON değilse genel bir HTTP durum mesajına düşer", async () => {

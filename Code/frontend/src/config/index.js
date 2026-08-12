@@ -334,12 +334,10 @@ export const AIRCRAFT_LAYER_CONFIG = Object.freeze({
   trailUpdateEveryNTicks: 6, // per-aircraft trail update stride (ticks)
   guidanceUpdateEveryNTicks: 3, // route-guidance overlay update stride
   clusterUpdateEveryNTicks: 5, // clustering recompute stride
-  clusterCellPx: 34, // screen-space cluster cell size, tied to billboard icon width
-  clusterMinCount: 4, // min group size to cluster
-  // clusterMinCountSticky is NOT a separate config value — AircraftLayer.jsx
-  // derives it as `clusterMinCount - 1` (a Schmitt-trigger hysteresis pair
-  // that must always stay exactly 1 apart) rather than risk the two
-  // drifting out of sync if only one were edited here.
+  // Cluster cell size/min count are NOT here — they're an operator-adjustable
+  // HUD CFG setting now (config/hudConfig.js#DEFAULT_CLUSTER_CONFIG), not a
+  // fixed constant. clusterMinCountSticky (Schmitt-trigger hysteresis pair)
+  // is derived in AircraftLayer.jsx as `clusterMinCount - 1` at read time.
 });
 
 // Previously hardcoded independently (both at 500 entries) in BOTH

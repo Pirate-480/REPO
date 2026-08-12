@@ -80,7 +80,9 @@ def test_api_plan_rejects_takeoff_for_an_already_airborne_aircraft():
             command_type="TAKEOFF", client_aircraft_ids=["ac-1"], waypoints=[LIFTOFF],
         ))
     assert response.status_code == 409
-    assert "TAKEOFF" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "TAKEOFF" in detail["message"]
+    assert detail["command_type"] == "TAKEOFF"
 
 
 def test_api_plan_rejects_taxi_for_a_mid_flight_aircraft():
@@ -102,7 +104,10 @@ def test_api_plan_rejects_takeoff_for_a_never_tracked_aircraft_no_completed_taxi
             command_type="TAKEOFF", client_aircraft_ids=["ac-fresh"], waypoints=[LIFTOFF],
         ))
     assert response.status_code == 409
-    assert "TAKEOFF" in response.json()["detail"]
+    detail = response.json()["detail"]
+    assert "TAKEOFF" in detail["message"]
+    assert detail["command_type"] == "TAKEOFF"
+    assert detail["aircraft_id"] == "ac-fresh"
     assert flight_state.current_state("ac-fresh") is None  # rejected — no state written
 
 
@@ -142,6 +147,11 @@ def test_api_dive_rejects_a_grounded_aircraft(tmp_path):
     with TestClient(app) as client:
         response = client.post("/plan/dive/dive-mission", json={"aircraft_ids": [1], "dive_angle_deg": 45.0})
     assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["aircraft_id"] == "ac-1"
+    assert detail["command_type"] == "IMMEDIATE_DIVE"
+    assert detail["current_state"] == flight_state.TAXIING
+    assert isinstance(detail["message"], str) and detail["message"]
     assert swarm.uavs[0].dive_active is False  # never actually applied
 
 
@@ -155,6 +165,10 @@ def test_api_leave_swarm_rejects_a_diving_aircraft(tmp_path):
     with TestClient(app) as client:
         response = client.post("/plan/leave/leave-mission", json={"aircraft_ids": [1]})
     assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["aircraft_id"] == "ac-1"
+    assert detail["command_type"] == "LEAVE_SWARM"
+    assert detail["current_state"] == flight_state.DIVING
     assert 0 in swarm.active_uav_indices  # never actually removed
 
 
@@ -168,6 +182,10 @@ def test_api_reform_rejects_a_taking_off_aircraft(tmp_path):
     with TestClient(app) as client:
         response = client.post("/plan/reform/reform-mission", json={"aircraft_ids": [1, 2], "formation": "V"})
     assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["aircraft_id"] == "ac-1"
+    assert detail["command_type"] == "REFORM"
+    assert detail["current_state"] == flight_state.TAKING_OFF
 
 
 # ── /plan/join (two missions) ──────────────────────────────────────────────
@@ -189,6 +207,10 @@ def test_api_join_swarm_rejects_a_diving_aircraft_and_never_mutates_the_target(t
             "source_mission_id": "join-source-mission", "aircraft_ids": [1],
         })
     assert response.status_code == 409
+    detail = response.json()["detail"]
+    assert detail["aircraft_id"] == "ac-1"
+    assert detail["command_type"] == "JOIN_SWARM"
+    assert detail["current_state"] == flight_state.DIVING
     assert target.N == target_n_before  # absorb_aircraft never ran
     assert source.uavs[0].status == "FLYING"  # source untouched too
 
@@ -209,6 +231,60 @@ def test_api_join_swarm_succeeds_and_tracks_the_moved_aircraft_as_airborne(tmp_p
         })
     assert response.status_code == 200
     assert flight_state.current_state("ac-1") == flight_state.AIRBORNE
+
+
+# ── /plan/reset-flight-state (ops/recovery escape hatch) ──────────────────
+
+def test_reset_flight_state_clears_a_tracked_state_and_reports_the_previous_one():
+    flight_state.transition(["ac-1"], "GOTO_POINT", "prior-mission")
+    assert flight_state.current_state("ac-1") == flight_state.AIRBORNE
+
+    with TestClient(app) as client:
+        response = client.post("/plan/reset-flight-state", json={"aircraft_ids": ["ac-1"]})
+
+    assert response.status_code == 200
+    assert response.json() == {"reset": {"ac-1": flight_state.AIRBORNE}}
+    assert flight_state.current_state("ac-1") is None
+
+
+def test_reset_flight_state_recovers_an_aircraft_stuck_in_a_committed_phase():
+    # TAKING_OFF is deliberately excluded from every command's legal source
+    # (see flight_state.py's _TRANSITIONS comment) — an aircraft abnormally
+    # left there (crash, manual intervention) can never leave it through the
+    # normal command flow. Reset is the only way out.
+    flight_state.transition(["ac-1"], "TAKEOFF", "stale-mission")
+    assert flight_state.current_state("ac-1") == flight_state.TAKING_OFF
+
+    with pytest.raises(flight_state.IllegalFlightStateTransition):
+        flight_state.check_command_legal(["ac-1"], "GOTO_POINT")
+
+    with TestClient(app) as client:
+        response = client.post("/plan/reset-flight-state", json={"aircraft_ids": ["ac-1"]})
+    assert response.status_code == 200
+
+    flight_state.check_command_legal(["ac-1"], "GOTO_POINT")  # no longer raises
+
+
+def test_reset_flight_state_handles_multiple_aircraft_and_never_tracked_ones():
+    flight_state.transition(["ac-1"], "GOTO_POINT", "m1")
+    flight_state.transition(["ac-2"], "TAXI", "m2")
+    # "ac-3" was never tracked at all.
+
+    with TestClient(app) as client:
+        response = client.post("/plan/reset-flight-state", json={"aircraft_ids": ["ac-1", "ac-2", "ac-3"]})
+
+    assert response.status_code == 200
+    assert response.json() == {"reset": {
+        "ac-1": flight_state.AIRBORNE, "ac-2": flight_state.TAXIING, "ac-3": None,
+    }}
+    for aircraft_id in ("ac-1", "ac-2", "ac-3"):
+        assert flight_state.current_state(aircraft_id) is None
+
+
+def test_reset_flight_state_rejects_an_empty_aircraft_ids_list():
+    with TestClient(app) as client:
+        response = client.post("/plan/reset-flight-state", json={"aircraft_ids": []})
+    assert response.status_code == 422  # pydantic min_length=1
 
 
 # ── simulation.py#_settle_flight_states ────────────────────────────────────

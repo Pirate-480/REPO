@@ -291,6 +291,10 @@ async def plan_mission_task(mission_id: str, payload: MissionPayload):
             # command_type=="CLIMB" icin doldurulur; diger her komut icin
             # None (davranis degismez, normal seyir V_max'i kullanilir).
             climb_speed_mps=payload.climb_speed_mps if payload.command_type == "CLIMB" else None,
+            # Independent of climb_speed_mps above (see models.py#
+            # MissionPayload.climb_rate_limit_mps) — not command_type-gated,
+            # so passed through unconditionally for every command.
+            climb_rate_limit_mps=payload.climb_rate_limit_mps,
             # Logging context only — see physics.py#SwarmEngine.__init__'s
             # mission_id comment.
             mission_id=mission_id,

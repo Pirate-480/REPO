@@ -15,6 +15,8 @@ import { DATUM_DISPLAY_MODE } from "../config/geodesy.js";
 import {
   DEFAULT_HUD_CONFIG, DEFAULT_LAYER_VISIBILITY, MAP_MODE, PINPOINT_CAMERA_MODE,
   DEFAULT_ZOOM_CEILING, MIN_ZOOM_CEILING_LEVEL, MAX_ZOOM_CEILING_LEVEL, clampZoomCeilingLevel,
+  DEFAULT_CLUSTER_CONFIG, MIN_CLUSTER_CELL_PX, MAX_CLUSTER_CELL_PX,
+  MIN_CLUSTER_MIN_COUNT, MAX_CLUSTER_MIN_COUNT, clampClusterCellPx, clampClusterMinCount,
 } from "../config/hudConfig.js";
 import { parseFleetNumericId } from "../hooks/useFleetAwareEngine.js";
 import { ZONE_KIND, ZONE_KIND_DEFAULTS, ZONE_KIND_LABELS, zoneKindOf } from "../config/zoneKinds.js";
@@ -1969,6 +1971,76 @@ function HudConfigOverlay({ hudConfig, setHudConfig, onClose }) {
               ≈ {zoomLevelScaleLabel(hudConfig.zoomCeiling?.maxLevel ?? DEFAULT_ZOOM_CEILING.maxLevel)} scale
             </span>
           </div>
+        </HudConfigSection>
+
+        <HudConfigSection title="Aircraft Clustering">
+          <div className="hud-cfg-inline-note">
+            Controls when nearby aircraft merge into a single "N aircraft" badge instead of overlapping individual icons — see the Traffic Clusters layer toggle (Layers popup) to turn clustering on/off entirely. There's no single right default: a larger cell size clusters more eagerly (fewer individual icons visible when zoomed out), a higher minimum count keeps small groups as individual icons longer.
+          </div>
+          <label className="hud-barometer-field">
+            <span>
+              <strong>Cluster cell size</strong>
+              <small>{MIN_CLUSTER_CELL_PX}-{MAX_CLUSTER_CELL_PX}px, larger clusters more eagerly</small>
+            </span>
+            <span className="hud-barometer-input-wrap">
+              <input
+                type="number"
+                min={MIN_CLUSTER_CELL_PX}
+                max={MAX_CLUSTER_CELL_PX}
+                step="1"
+                value={hudConfig.clustering?.cellPx ?? DEFAULT_CLUSTER_CONFIG.cellPx}
+                onChange={event => {
+                  const cellPx = clampClusterCellPx(event.target.value);
+                  setHudConfig(prev => ({ clustering: { ...DEFAULT_CLUSTER_CONFIG, ...prev.clustering, cellPx } }));
+                }}
+              />
+              <span>px</span>
+            </span>
+          </label>
+          <input
+            type="range"
+            className="hud-zoom-ceiling__slider"
+            min={MIN_CLUSTER_CELL_PX}
+            max={MAX_CLUSTER_CELL_PX}
+            step="1"
+            value={hudConfig.clustering?.cellPx ?? DEFAULT_CLUSTER_CONFIG.cellPx}
+            onChange={event => {
+              const cellPx = clampClusterCellPx(event.target.value);
+              setHudConfig(prev => ({ clustering: { ...DEFAULT_CLUSTER_CONFIG, ...prev.clustering, cellPx } }));
+            }}
+          />
+          <label className="hud-barometer-field">
+            <span>
+              <strong>Minimum aircraft to cluster</strong>
+              <small>{MIN_CLUSTER_MIN_COUNT}-{MAX_CLUSTER_MIN_COUNT} aircraft</small>
+            </span>
+            <span className="hud-barometer-input-wrap">
+              <input
+                type="number"
+                min={MIN_CLUSTER_MIN_COUNT}
+                max={MAX_CLUSTER_MIN_COUNT}
+                step="1"
+                value={hudConfig.clustering?.minCount ?? DEFAULT_CLUSTER_CONFIG.minCount}
+                onChange={event => {
+                  const minCount = clampClusterMinCount(event.target.value);
+                  setHudConfig(prev => ({ clustering: { ...DEFAULT_CLUSTER_CONFIG, ...prev.clustering, minCount } }));
+                }}
+              />
+              <span>aircraft</span>
+            </span>
+          </label>
+          <input
+            type="range"
+            className="hud-zoom-ceiling__slider"
+            min={MIN_CLUSTER_MIN_COUNT}
+            max={MAX_CLUSTER_MIN_COUNT}
+            step="1"
+            value={hudConfig.clustering?.minCount ?? DEFAULT_CLUSTER_CONFIG.minCount}
+            onChange={event => {
+              const minCount = clampClusterMinCount(event.target.value);
+              setHudConfig(prev => ({ clustering: { ...DEFAULT_CLUSTER_CONFIG, ...prev.clustering, minCount } }));
+            }}
+          />
         </HudConfigSection>
 
         <HudConfigSection title="Barometer">

@@ -10,6 +10,7 @@ import zlib
 from collections import deque
 from uuid import uuid4
 
+import flight_state
 import state
 from console_logging import log_event
 from operational_store import OperationalConflictError, OperationalMutationError
@@ -115,6 +116,12 @@ def runtime_snapshot(trails: dict[str, deque]) -> dict:
                 "speedMps": float(row[6]),
                 "status": state.mission_statuses.get(mission_id, "READY"),
                 "updatedAt": time.time(),
+                # Telemetry-extra (additive) — flight_state.py's tracked
+                # phase/driving-command for this aircraft, both None if it
+                # was never flight-state-tracked (see flight_state.py's own
+                # backward-compat header comment).
+                "flightState": flight_state.current_state(aircraft_id),
+                "activeCommandType": flight_state.current_command_type(aircraft_id),
             }
         route_waypoints, route_signature = _cached_route_projection(
             mission_id,

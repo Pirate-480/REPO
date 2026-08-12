@@ -13,6 +13,7 @@ import { getSwarmColor } from "../engine/swarmColors.js";
 import { worldToWindowPx, aircraftDisplayHeight, groundRenderHeightMeters, safeViewerCleanup } from "../engine/cesiumInteraction.js";
 import { groupByScreenGrid } from "../engine/clustering.js";
 import { AIRCRAFT_LAYER_CONFIG, SWARM_COLOR_CACHE_MAX } from "../config/index.js";
+import { DEFAULT_CLUSTER_CONFIG } from "../config/hudConfig.js";
 
 // İz her tick'te (33ms) değil, uçak başına ~200ms'de bir güncellenir — bir iz
 // çizgisinin göze çarpır şekilde her karede değişmesi gerekmiyor. YAYILMIŞ:
@@ -30,20 +31,12 @@ const GUIDANCE_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.guidanceUpdateEveryN
 // Throttle edilir (~6/sn @33ms tick) — worldToWindowPx her uçak için matris
 // dönüşümü gerektirir, her karede koşulsuz çağırmak gereksiz maliyet olurdu.
 const CLUSTER_UPDATE_EVERY_N_TICKS = AIRCRAFT_LAYER_CONFIG.clusterUpdateEveryNTicks;
-// Hücre boyutu billboard genişliğine (34px) yakın tutulur — daha büyük bir
-// hücre, ikonlar ekranda birbirine henüz DEĞMEDEN kümelemeyi tetikliyordu
-// ("kümeleme çok erken oluyor" şikayeti). CLUSTER_MIN_COUNT de 3'ten 4'e
-// çıkarıldı — 3 uçaklık küçük gruplar artık kümeye düşmeden kendi
-// ikonlarıyla görünür kalır, kümeleme sadece gerçekten kalabalık noktalarda devreye girer.
-const CLUSTER_CELL_PX = AIRCRAFT_LAYER_CONFIG.clusterCellPx;
-const CLUSTER_MIN_COUNT = AIRCRAFT_LAYER_CONFIG.clusterMinCount; // 1-3'lük gruplar normal billboard olarak kalır
-// Zaten kümeli bir uçak, ızgara hücre sınırında bir-iki komşusunu geçici
-// kaybetse bile kümede KALIR (CLUSTER_MIN_COUNT'a değil bu daha düşük eşiğe
-// bakılır) — Schmitt-trigger (giriş/çıkış eşiği farklı) deseni: tek bir sabit
-// eşikte grup büyüklüğü sınırda 3↔4 arasında gidip geldikçe her ~166ms'de bir
-// küme rozeti açılıp kapanıyordu ("yanıp sönme", özellikle uzaktan bakışta
-// birçok uçağın birbirine yakın düştüğü durumda belirgindi).
-const CLUSTER_MIN_COUNT_STICKY = CLUSTER_MIN_COUNT - 1;
+// cellPx/minCount are now an operator-adjustable HUD CFG setting (see
+// config/hudConfig.js#DEFAULT_CLUSTER_CONFIG) instead of fixed constants —
+// read live from clusterConfigRef below every recompute rather than once at
+// module load. Defaults still match the previous fixed values (cell size
+// tied to billboard width, min count high enough that small 1-3 groups stay
+// as individual icons — clustering only kicks in for genuinely dense spots).
 const CLUSTER_BADGE_OFFSET = new Cesium.Cartesian2(14, -14); // ikonun sağ-üst köşesi
 // Küme rozeti/ikonu tek bir sabit "küme rengi" kullanır — içindeki uçaklar
 // farklı sürülerden gelip farklı iz renklerine sahip olabildiği için (ekran-
@@ -231,6 +224,7 @@ export default function AircraftLayer({
   showTrails = true,
   showRouteGuidance = true,
   showClusters = true,
+  clusterConfig = DEFAULT_CLUSTER_CONFIG,
 }) {
   const billboardByIdRef = useRef(new Map());
   const polylineByIdRef  = useRef(new Map());
@@ -240,11 +234,11 @@ export default function AircraftLayer({
   const clusterBadgesRef = useRef(null);
   const clusterSlotsRef = useRef([]);
   const lastClusteredIdsRef = useRef(new Set());
-  const clusterStickyKeyRef = useRef(new Map()); // bkz. clustering.js'in stickyKeyById yorumu
   const swapPreviewIdsRef = useRef(swapPreviewIds); swapPreviewIdsRef.current = swapPreviewIds;
   const showTrailsRef = useRef(showTrails); showTrailsRef.current = showTrails;
   const showRouteGuidanceRef = useRef(showRouteGuidance); showRouteGuidanceRef.current = showRouteGuidance;
   const showClustersRef = useRef(showClusters); showClustersRef.current = showClusters;
+  const clusterConfigRef = useRef(clusterConfig); clusterConfigRef.current = clusterConfig;
   const trailScratchPoolRef = useRef(new Map());
   const guidanceScratchPoolRef = useRef(new Map());
   // aircraftId -> last successfully-sampled guidance-line target height
@@ -319,7 +313,6 @@ export default function AircraftLayer({
     guidanceByIdRef.current.clear();
     stateKeyByIdRef.current.clear();
     lastClusteredIdsRef.current = new Set();
-    clusterStickyKeyRef.current = new Map();
     trailScratchPoolRef.current = new Map();
     guidanceScratchPoolRef.current = new Map();
     guidanceTargetHeightByIdRef.current = new Map();
@@ -408,15 +401,6 @@ export default function AircraftLayer({
       trailScratchPoolRef.current.delete(id);
       guidanceScratchPoolRef.current.delete(id);
       guidanceTargetHeightByIdRef.current.delete(id);
-      // Was missing (bkz. bu oturumun OOM denetimi): clustering.js'in
-      // stickyKeyById'si bu Map'e her kumeleme gecisinde yazar ama hicbir
-      // yerde silmiyordu — bu ucak filodan tamamen ayrilsa bile (redirect/
-      // stale-eviction) burada sonsuza dek bir giris olarak kaliyordu. Bu id
-      // artik gercek bir MAVLink wire sysid degil (bkz. config/fleetSafety.js#
-      // MAX_FLEET_TRACKING_ID), yani buyuk bir filoda bu Map'in boyutu ARTIK
-      // hicbir protokol sinir tarafindan dogal olarak sinirlanmiyor — bu
-      // temizligin dogru yapilmasi simdi ONCEKINDEN daha onemli.
-      clusterStickyKeyRef.current.delete(id);
     };
 
     const applyFrame = () => {
@@ -458,15 +442,14 @@ export default function AircraftLayer({
           const p = worldToWindowPx(viewer, ac.currentCoords, displayHeight(ac, viewer));
           if (p) projected.push({ id: ac.id, x: p.x, y: p.y, ac });
         }
-        // marginPx: hücre sınırına yakın duran bir uçağın, kendisi hiç
-        // hareket etmese bile kamera/render kaynaklı bir-iki piksellik
-        // oynamayla farklı bir bucket'a atlayıp küme rozetinin konumunu
-        // kaydırmasını önler (bkz. clustering.js'in stickyKeyById yorumu).
-        const CLUSTER_STICKY_MARGIN_PX = 6;
-        const groups = groupByScreenGrid(projected, CLUSTER_CELL_PX, {
-          stickyKeyById: clusterStickyKeyRef.current,
-          marginPx: CLUSTER_STICKY_MARGIN_PX,
-        });
+        // Distance-based (not screen-cell-based) clustering — see
+        // clustering.js's own header comment: membership now depends only on
+        // aircraft's actual pixel distance to each other, so panning the
+        // camera can never change clustering on its own the way the old
+        // screen-anchored grid could. cellPx is read live (HUD CFG setting,
+        // see clusterConfigRef below) rather than a fixed constant.
+        const { cellPx: clusterCellPx, minCount: clusterMinCount } = clusterConfigRef.current;
+        const groups = groupByScreenGrid(projected, clusterCellPx);
         const previouslyClustered = lastClusteredIdsRef.current;
 
         // ÖNEMLİ (eski hâlin "yanıp sönme" bug'ı): önceki sürüm, hangi uçakların
@@ -483,13 +466,19 @@ export default function AircraftLayer({
         // veriden yapılır — ikisi hiçbir zaman birbirinden sapamaz.
         const rawClustered = new Set();
         let visibleClusterCount = 0;
+        // Zaten kümeli bir uçak, sınırda bir-iki komşusunu geçici kaybetse
+        // bile kümede KALIR (clusterMinCount'a değil bir eksiğine bakılır) —
+        // Schmitt-trigger (giriş/çıkış eşiği farklı) deseni: tek bir sabit
+        // eşikte grup büyüklüğü sınırda gidip geldikçe küme rozeti sürekli
+        // açılıp kapanırdı ("yanıp sönme").
+        const clusterMinCountSticky = clusterMinCount - 1;
         for (const g of groups) {
-          // Schmitt-trigger: yeni bir küme CLUSTER_MIN_COUNT ister, ama bir
+          // Schmitt-trigger: yeni bir küme clusterMinCount ister, ama bir
           // önceki turda zaten kümeli olan üyeler içeren bir grup, sınırda bir
-          // üyesini kaybetse bile CLUSTER_MIN_COUNT_STICKY ile kümeli kalır.
+          // üyesini kaybetse bile clusterMinCountSticky ile kümeli kalır.
           const wasClustered = g.some(m => previouslyClustered.has(m.id));
-          const isCluster = g.length >= CLUSTER_MIN_COUNT ||
-            (wasClustered && g.length >= CLUSTER_MIN_COUNT_STICKY);
+          const isCluster = g.length >= clusterMinCount ||
+            (wasClustered && g.length >= clusterMinCountSticky);
           if (!isCluster) continue;
           g.forEach(m => rawClustered.add(m.id));
 

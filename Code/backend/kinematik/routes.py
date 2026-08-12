@@ -39,6 +39,7 @@ from models import (
     LeaveSwarmPayload,
     MissionPayload,
     ReformPayload,
+    ResetFlightStatePayload,
 )
 from physics import propulsion_power_w
 import uav_adapter
@@ -55,6 +56,19 @@ def _timeline_http_error(error: Exception) -> HTTPException:
     return HTTPException(status_code=400, detail=str(error))
 
 
+def _flight_state_http_error(error: flight_state.IllegalFlightStateTransition) -> HTTPException:
+    # Structured body (not just detail=str(error)) — a frontend catch block
+    # needs aircraft_id/command_type/current_state as DATA to build its own
+    # UI (which aircraft, what was rejected, why), not just a pre-formatted
+    # Turkish sentence it would have to parse back apart.
+    return HTTPException(status_code=409, detail={
+        "message": str(error),
+        "aircraft_id": error.aircraft_id,
+        "command_type": error.command_type,
+        "current_state": error.current_state,
+    })
+
+
 def _reconcile_timeline_tasks() -> None:
     """Copy authoritative simulator lifecycle state into durable timeline rows."""
     for task in timeline_store.list_tasks():
@@ -66,8 +80,9 @@ def _reconcile_timeline_tasks() -> None:
         if entry is None:
             mission_status = state.mission_statuses.get(mission_id, "")
             if isinstance(mission_status, str) and mission_status.startswith(("FAILED", "REJECTED")):
+                terminal_status = "REJECTED" if mission_status.startswith("REJECTED") else "FAILED"
                 timeline_store.complete_task(
-                    task["id"], status="FAILED", mission_id=mission_id,
+                    task["id"], status=terminal_status, mission_id=mission_id,
                     error=mission_status.split(":", 1)[-1].strip(),
                 )
             continue
@@ -97,23 +112,26 @@ async def api_timeline_task_create(payload: dict):
 @router.patch("/timeline/tasks/{task_id}")
 async def api_timeline_task_update(task_id: str, payload: dict):
     try:
-        return timeline_store.update_task(task_id, payload)
+        patch = {key: value for key, value in payload.items() if key != "expected_state_version"}
+        return timeline_store.update_task(
+            task_id, patch, expected_state_version=payload.get("expected_state_version"),
+        )
     except (timeline_store.TimelineTaskError, KeyError) as error:
         raise _timeline_http_error(error)
 
 
 @router.delete("/timeline/tasks/{task_id}")
-async def api_timeline_task_cancel(task_id: str):
+async def api_timeline_task_cancel(task_id: str, expected_state_version: int | None = None):
     try:
-        return timeline_store.cancel_task(task_id)
+        return timeline_store.cancel_task(task_id, expected_state_version=expected_state_version)
     except (timeline_store.TimelineTaskError, KeyError) as error:
         raise _timeline_http_error(error)
 
 
 @router.post("/timeline/tasks/{task_id}/claim")
-async def api_timeline_task_claim(task_id: str):
+async def api_timeline_task_claim(task_id: str, expected_state_version: int | None = None):
     try:
-        return timeline_store.claim_task(task_id)
+        return timeline_store.claim_task(task_id, expected_state_version=expected_state_version)
     except (timeline_store.TimelineTaskError, KeyError) as error:
         raise _timeline_http_error(error)
 
@@ -127,6 +145,7 @@ async def api_timeline_task_complete(task_id: str, payload: dict):
             mission_id=payload.get("mission_id"),
             error=payload.get("error", ""),
             result=payload.get("result"),
+            expected_state_version=payload.get("expected_state_version"),
         )
     except (timeline_store.TimelineTaskError, KeyError) as error:
         raise _timeline_http_error(error)
@@ -245,7 +264,7 @@ async def api_plan(payload: MissionPayload, request: Request, bg_tasks: Backgrou
             "WARNING", "mission", "plan.rejected_by_flight_state", str(e),
             mission_id=mission_id, client_aircraft_ids=client_ids, command_type=command_type,
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise _flight_state_http_error(e)
     state.mission_statuses[mission_id] = "ACCEPTED"
     state.mission_client_aircraft_ids[mission_id] = client_ids
     flight_state.transition(client_ids, command_type, mission_id)
@@ -516,7 +535,7 @@ async def api_reform_remaining(mission_id: str, payload: ReformPayload):
             "WARNING", "mission", "reform.rejected_by_flight_state", str(e),
             mission_id=mission_id, client_aircraft_ids=client_ids, formation=payload.formation,
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise _flight_state_http_error(e)
     try:
         swarm.reform_remaining(payload.aircraft_ids, payload.formation)
     except ValueError as e:
@@ -573,7 +592,7 @@ async def api_immediate_dive(mission_id: str, payload: DivePayload):
             mission_id=mission_id, client_aircraft_ids=client_ids,
             dive_angle_deg=payload.dive_angle_deg, terminal_altitude_m=payload.terminal_altitude_m,
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise _flight_state_http_error(e)
     try:
         result = swarm.begin_immediate_dive(
             payload.aircraft_ids, payload.dive_angle_deg, payload.terminal_altitude_m,
@@ -633,7 +652,7 @@ async def api_leave_swarm(mission_id: str, payload: LeaveSwarmPayload):
             "WARNING", "mission", "leave_swarm.rejected_by_flight_state", str(e),
             mission_id=mission_id, client_aircraft_ids=client_ids,
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise _flight_state_http_error(e)
     try:
         result = swarm.leave_swarm(payload.aircraft_ids)
     except ValueError as e:
@@ -720,7 +739,7 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
             source_mission_id=payload.source_mission_id, target_mission_id=mission_id,
             client_aircraft_ids=moved_client_ids,
         )
-        raise HTTPException(status_code=409, detail=str(e))
+        raise _flight_state_http_error(e)
 
     incoming = []
     for idx in indices:
@@ -793,6 +812,25 @@ async def api_join_swarm(mission_id: str, payload: JoinSwarmPayload):
         "aircraft_ids": new_sysids,
         "formation": target_swarm.formation_name,
     }
+
+
+@router.post("/plan/reset-flight-state")
+async def api_reset_flight_state(payload: ResetFlightStatePayload):
+    """Ops/kurtarma escape hatch (bkz. flight_state.py#reset) — bir ucagin
+    tracked fazini, TAKING_OFF/DIVING/LANDING gibi hicbir komutun legal
+    source'unda olmayan bir fazda ANORMAL bicimde takili kalmasi (crash,
+    manuel mudahale) durumunda "hic izlenmedi" durumuna dondurur. Kismi
+    basari YOK: her aircraft_id icin ayri ayri, atlanmadan calisir."""
+    previous_states = {}
+    for aircraft_id in payload.aircraft_ids:
+        previous_states[str(aircraft_id)] = flight_state.current_state(aircraft_id)
+        flight_state.reset(aircraft_id)
+    log_event(
+        "WARNING", "mission", "flight_state.manually_reset",
+        f"Flight state manually reset for {len(payload.aircraft_ids)} aircraft.",
+        client_aircraft_ids=payload.aircraft_ids, previous_states=previous_states,
+    )
+    return {"reset": previous_states}
 
 
 @router.post("/plan/prefetch")

@@ -3418,14 +3418,23 @@ button { -webkit-tap-highlight-color: transparent; }
 
 .mission-timeline {
   --timeline-label-w:176px;
+  --mission-timeline-default-h:calc(100dvh - 50px - var(--status-bar-h));
   position:absolute;
-  top:50px;
   right:var(--sidebar-right-w, 0px);
   bottom:var(--status-bar-h);
   left:var(--sidebar-w);
   z-index:var(--z-mission-timeline, 1100);
   min-width:620px;
-  min-height:430px;
+  /* Bottom-anchored (no `top`) so the resize handle at the panel's OWN top
+     edge can grow/shrink height without the panel visually jumping — the
+     default (--mission-timeline-height unset) exactly reproduces the old
+     fixed top:50px/bottom:status-bar-h sizing. The clamp's max bound is
+     DELIBERATELY more generous than that default (100dvh - 64px, matching
+     MissionTimelineView.jsx's own JS-side maxHeight cap) — using the
+     default itself as the max would silently cap every drag right back
+     down to the default, making the handle only ever able to shrink.
+  */
+  height:clamp(430px, var(--mission-timeline-height, var(--mission-timeline-default-h)), calc(100dvh - 64px));
   display:flex;
   flex-direction:column;
   overflow:hidden;
@@ -3435,6 +3444,29 @@ button { -webkit-tap-highlight-color: transparent; }
   color:var(--c-text);
   transition:left .22s ease, right .22s ease;
 }
+
+.mission-timeline__vertical-resize {
+  position:absolute;
+  z-index:3;
+  top:0;
+  right:0;
+  left:0;
+  height:10px;
+  cursor:ns-resize;
+  touch-action:none;
+}
+.mission-timeline__vertical-resize::after {
+  position:absolute;
+  top:3px;
+  left:50%;
+  width:34px;
+  height:2px;
+  border-radius:99px;
+  background:var(--c-border-strong);
+  content:"";
+  transform:translateX(-50%);
+}
+.mission-timeline__vertical-resize:hover::after { background:#7edee8; }
 
 .mission-timeline__header {
   min-height:46px;
@@ -3633,11 +3665,19 @@ button { -webkit-tap-highlight-color: transparent; }
   color:#f0ce83;
   cursor:move;
 }
+.mission-timeline__block.is-waiting {
+  border-style:dashed;
+  border-color:#7a5cc4;
+  background:rgba(74,50,138,.3);
+  color:#cbb8f0;
+  cursor:move;
+}
 .mission-timeline__block.is-planned { border-color:#39728b; background:#102937; color:#9fcbdc; }
 .mission-timeline__block.is-executing,
 .mission-timeline__block.is-dispatching { border-color:#308d68; background:#123c2e; color:#a7dfc5; }
 .mission-timeline__block.is-completed { border-color:#426e89; background:#152b38; color:#9fb8c7; opacity:.84; }
 .mission-timeline__block.is-failed { border-color:#8d3838; background:#351619; color:#e9a2a2; }
+.mission-timeline__block.is-rejected { border-color:#8d6a38; background:#352a16; color:#e0c088; opacity:.84; }
 .mission-timeline__block.is-cancelled { border-color:#4d555b; background:#161b1f; color:#7d898f; opacity:.7; }
 .mission-timeline__block.is-selected { outline:1px solid #d8edf4; outline-offset:1px; z-index:5; }
 .mission-timeline__block .mission-timeline__resize-handle {
@@ -3695,7 +3735,9 @@ button { -webkit-tap-highlight-color: transparent; }
 .command-detail__status strong { color:#9fcbdc; font:800 8px var(--font-mono); }
 .command-detail__status.is-executing strong { color:var(--c-success); }
 .command-detail__status.is-queued strong { color:var(--c-warning); }
-.command-detail__status.is-failed strong { color:var(--c-danger); }
+.command-detail__status.is-waiting strong { color:#cbb8f0; }
+.command-detail__status.is-failed strong,
+.command-detail__status.is-rejected strong { color:var(--c-danger); }
 .command-detail__facts { display:flex; flex-direction:column; }
 .command-detail__facts > div { padding:7px 0; border-bottom:1px solid rgba(73,88,101,.32); }
 .command-detail__facts dt { margin-bottom:3px; color:var(--c-muted); font:700 7px var(--font-mono); letter-spacing:.06em; text-transform:uppercase; }
@@ -3730,6 +3772,8 @@ button { -webkit-tap-highlight-color: transparent; }
 .timeline-context-menu__form p { color:#75838d; font:7px/1.4 var(--font-mono); }
 .timeline-context-menu__coordinates { display:grid; grid-template-columns:1fr 1fr; gap:6px; }
 .timeline-context-menu__error { padding:6px; border:1px solid rgba(255,59,48,.4); color:#e69a95; font:7.5px/1.4 var(--font-mono); }
+.timeline-context-menu__form label.timeline-context-menu__confirm { flex-direction:row; align-items:center; gap:6px; text-transform:none; color:var(--c-text); font:8px/1.4 var(--font-ui); }
+.timeline-context-menu__confirm input { flex:0 0 auto; }
 
 @media (max-width: 1120px) {
   .mission-timeline { --timeline-label-w:148px; right:0; }

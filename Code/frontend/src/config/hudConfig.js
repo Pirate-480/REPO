@@ -73,6 +73,22 @@ export const MIN_ZOOM_CEILING_LEVEL = 2;
 export const MAX_ZOOM_CEILING_LEVEL = 20;
 export const DEFAULT_ZOOM_CEILING = Object.freeze({ enabled: false, maxLevel: 14 });
 
+// Aircraft-cluster tunables — see engine/clustering.js's own header comment
+// for the distance-based algorithm these feed (AircraftLayer.jsx reads them
+// per-frame instead of the fixed config/index.js#AIRCRAFT_LAYER_CONFIG
+// constants they used to be). There is no single "right" default: cellPx/
+// minCount have been re-tuned before in response to conflicting operator
+// feedback ("too much zoom needed to see individual aircraft" vs.
+// "clustering doesn't kick in soon enough") — an operator control lets each
+// pick their own instead of forcing another code change. Defaults match
+// config/index.js#AIRCRAFT_LAYER_CONFIG's previous fixed values exactly, so
+// turning this into a setting doesn't change anyone's existing behavior.
+export const MIN_CLUSTER_CELL_PX = 16;
+export const MAX_CLUSTER_CELL_PX = 120;
+export const MIN_CLUSTER_MIN_COUNT = 2;
+export const MAX_CLUSTER_MIN_COUNT = 10;
+export const DEFAULT_CLUSTER_CONFIG = Object.freeze({ cellPx: 34, minCount: 4 });
+
 export const DEFAULT_HUD_CONFIG = {
   configVersion: HUD_CONFIG_VERSION,
   density: "compact",
@@ -96,6 +112,7 @@ export const DEFAULT_HUD_CONFIG = {
   terrainRegionFilter: DEFAULT_REGION_FILTER,
   airportRegionFilter: DEFAULT_REGION_FILTER,
   zoomCeiling: DEFAULT_ZOOM_CEILING,
+  clustering: DEFAULT_CLUSTER_CONFIG,
   barometer: {
     mode: BAROMETER_MODE.AUTO_QNH,
     qnhHpa: 1013.25,
@@ -133,6 +150,27 @@ function normalizedZoomCeiling(source) {
   };
 }
 
+export function clampClusterCellPx(value) {
+  const raw = Number(value);
+  return Number.isFinite(raw)
+    ? Math.max(MIN_CLUSTER_CELL_PX, Math.min(MAX_CLUSTER_CELL_PX, Math.round(raw)))
+    : DEFAULT_CLUSTER_CONFIG.cellPx;
+}
+
+export function clampClusterMinCount(value) {
+  const raw = Number(value);
+  return Number.isFinite(raw)
+    ? Math.max(MIN_CLUSTER_MIN_COUNT, Math.min(MAX_CLUSTER_MIN_COUNT, Math.round(raw)))
+    : DEFAULT_CLUSTER_CONFIG.minCount;
+}
+
+function normalizedClustering(source) {
+  return {
+    cellPx: clampClusterCellPx(source?.cellPx),
+    minCount: clampClusterMinCount(source?.minCount),
+  };
+}
+
 function normalizedHudConfig(source = {}) {
   const defaults = DEFAULT_HUD_CONFIG;
   const storedConfigVersion = Number(source.configVersion) || 1;
@@ -159,6 +197,7 @@ function normalizedHudConfig(source = {}) {
     terrainRegionFilter: normalizedRegionFilter(source.terrainRegionFilter),
     airportRegionFilter: normalizedRegionFilter(source.airportRegionFilter),
     zoomCeiling: normalizedZoomCeiling(source.zoomCeiling),
+    clustering: normalizedClustering(source.clustering),
     alertFilter: {
       info: storedBoolean(source.alertFilter, "info", true),
       warning: storedBoolean(source.alertFilter, "warning", true),

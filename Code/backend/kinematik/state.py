@@ -178,9 +178,15 @@ DEBUG_PACKET_CAPTURE_ENABLED = CONFIG.simulation.debug_packet_capture_enabled
 # görevleri hızlı izlemek (20x) veya bir anı yavaşlatıp incelemek (0.5x) için.
 # paused: True iken sim zamanı akmaz ama WS telemetri akışı sürer (uçaklar
 # havada asılı görünür) — bağlantı kopmuş gibi olmaz.
+# time: yetkili (authoritative) simülasyon saati — process başlarken gerçek
+# duvar-saati epoch'unda başlar, simulation_loop'un HER tick'inde (fizikle
+# AYNI dt_sim = gerçek-gecen-sure * scale ile) ilerler; paused iken (fizik
+# gibi) TAMAMEN durur. Client'lar KENDİ Date.now()'larına güvenmek yerine bu
+# alanı okuyarak scale/pause'dan bağımsız TEK bir tutarlı zaman kaynağına
+# sahip olur.
 SIM_TIME_SCALE_MIN = CONFIG.simulation.time_scale_min
 SIM_TIME_SCALE_MAX = CONFIG.simulation.time_scale_max
-sim_clock: dict = {"scale": 1.0, "paused": False}
+sim_clock: dict = {"scale": 1.0, "paused": False, "time": time.time()}
 
 # ── Mission komut geçmişi (Timeline swim-lane görünümü için) ────────────────
 # /plan (yeni mission) ve /plan/reform/{id} (mevcut mission'ı yeniden
@@ -221,15 +227,21 @@ FLIGHT_STATE_MAX_AIRCRAFT = 5000
 flight_state_by_aircraft_id: dict = {}
 
 
-def record_flight_state(aircraft_id, new_state: str, previous_state: str, mission_id: str | None) -> dict:
+def record_flight_state(
+    aircraft_id, new_state: str, previous_state: str, mission_id: str | None,
+    command_type: str | None = None,
+) -> dict:
     """flight_state.py#transition/settle/revert_on_failure'in TEK yazma
     noktası — doğrudan flight_state_by_aircraft_id'ye yazılmaz, bu fonksiyon
     üzerinden geçilir (record_command'ın record_flight_state ile aynı ruhu:
-    tek yerden yazma + kırpma)."""
+    tek yerden yazma + kırpma). command_type: bu fazi ureten komut (bkz.
+    flight_state.py#current_command_type) — operational_runtime.py'nin
+    telemetry-extra activeCommandType alani buradan okunur."""
     entry = {
         "state": new_state,
         "previous_state": previous_state,
         "mission_id": mission_id,
+        "command_type": command_type,
         "updated_at": time.time(),
     }
     flight_state_by_aircraft_id[str(aircraft_id)] = entry

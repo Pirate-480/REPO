@@ -243,4 +243,7 @@ def test_landing_rejected_from_grounded_with_a_clear_message():
     with TestClient(app) as client:
         response = client.post("/plan", json=_payload(command_type="LANDING", waypoints=[APPROACH_FIX]))
         assert response.status_code == 409
-        assert "LANDING" in response.json()["detail"]
+        detail = response.json()["detail"]
+        assert "LANDING" in detail["message"]
+        assert detail["command_type"] == "LANDING"
+        assert detail["current_state"] == flight_state.GROUNDED

@@ -21,7 +21,13 @@ _VALIDATION_LIMITS = get_backend_config().validation_limits
 # /plan/leave|join/{mission_id} uzerinden calisir — bkz.
 # docs/MISSION_COMMAND_CONTRACT.md.
 COMMAND_TYPES = (
-    "GOTO_POINT", "GOTO_TARGET", "RTB", "LOITER", "FOLLOW_ROUTE",
+    # GOTO_MARKER: reuses GOTO_POINT's execution semantics exactly (see
+    # uav_adapter.py — neither GOTO_POINT nor GOTO_TARGET is ever branched on
+    # there; both are just start/goal planning, differentiated only for
+    # Timeline swim-lane display and validation/flight_state bookkeeping).
+    # GOTO_MARKER is the same: a plain goal coordinate picked from a map
+    # marker instead of typed/drawn fresh.
+    "GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER", "RTB", "LOITER", "FOLLOW_ROUTE",
     "REFORM", "IMMEDIATE_DIVE", "LEAVE_SWARM", "JOIN_SWARM",
     "TAXI", "TAKEOFF", "CLIMB", "LANDING",
 )
@@ -208,6 +214,19 @@ class MissionPayload(BaseModel):
     climb_speed_mps: Optional[float] = Field(
         default=None, gt=0, allow_inf_nan=False
     )
+    # Independent of climb_speed_mps above — that one caps HORIZONTAL cruise
+    # speed (V_max) during a climb; this one caps the resulting VERTICAL rate
+    # directly. physics.py#CoordinatedUAVEngine.update applies it as a
+    # dynamic flight-path-angle ceiling (asin(rate/speed)) that only ever
+    # TIGHTENS, never replaces or loosens, the aircraft's fixed gamma_max.
+    # Unlike climb_speed_mps this is not restricted to command_type=="CLIMB":
+    # update()'s gamma clamp runs for every route-following command, so an
+    # operator can rate-limit a normal altitude change too. None (default,
+    # backward-compatible) = unchanged behavior, only gamma_max bounds
+    # vertical rate.
+    climb_rate_limit_mps: Optional[float] = Field(
+        default=None, gt=0, le=30, allow_inf_nan=False
+    )
     # command_type=="LANDING" ICIN SECMELI, `waypoints` ile AYNI uzunlukta
     # paralel dizi — takeoff_waypoint_stages'in TAM AYNASI, ama ters yonde:
     # operatorun her CIZILEN ARA noktayi (start ve goal HARIC) "APPROACH"
@@ -268,3 +287,14 @@ class JoinSwarmPayload(BaseModel):
     source_mission_id: str
     aircraft_ids: List[int] = Field(min_length=1)
     formation: Optional[str] = None
+
+
+class ResetFlightStatePayload(BaseModel):
+    """/plan/reset-flight-state (bkz. routes.py#api_reset_flight_state,
+    flight_state.py#reset) — bir kurtarma/ops komutu: bir veya daha fazla
+    ucagin tracked flight-state kaydini TAMAMEN siler. Yukaridaki DIGER
+    payload'lardan farkli olarak MISSION-KAPSAMLI DEGILDIR — mission-ici
+    1-tabanli sysid degil, frontend'in KENDI kararli client aircraft id'lerini
+    (bkz. client_aircraft_ids alaninin yukaridaki yorumu) dogrudan
+    flight_state.py'nin global deposunda arar."""
+    aircraft_ids: List[int | str] = Field(min_length=1)

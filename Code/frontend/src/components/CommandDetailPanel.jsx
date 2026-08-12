@@ -79,7 +79,7 @@ export default function CommandDetailPanel({
     );
   }
 
-  const editableTask = command.origin === "task" && ["QUEUED", "READY"].includes(command.status);
+  const editableTask = command.origin === "task" && ["QUEUED", "READY", "WAITING"].includes(command.status);
   return (
     <aside className="command-detail">
       <div className="command-detail__header">
@@ -127,6 +127,12 @@ export default function CommandDetailPanel({
           <div>
             <dt>Mission</dt>
             <dd>{command.missionId}</dd>
+          </div>
+        )}
+        {command.status === "WAITING" && command.waitReason && (
+          <div>
+            <dt>Waiting on</dt>
+            <dd>{command.waitReason}</dd>
           </div>
         )}
       </dl>

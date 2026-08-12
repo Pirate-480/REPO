@@ -1,5 +1,6 @@
 from collections import deque
 
+import flight_state
 import state
 from mavlink_codec import encode_route_packet
 from operational_runtime import (
@@ -54,6 +55,46 @@ def test_runtime_snapshot_preserves_client_aircraft_ids_and_bounds_trails():
         assert snapshot["missions"][0]["aircraftIds"] == ["aircraft-7", "aircraft-9"]
         assert len(snapshot["trails"]["aircraft-7"]) == TRAIL_POINTS_PER_AIRCRAFT
         assert "stale-aircraft" not in snapshot["trails"]
+    finally:
+        state.active_missions.clear()
+        state.active_missions.update(saved_missions)
+        state.mission_statuses.clear()
+        state.mission_statuses.update(saved_statuses)
+        state.mission_client_aircraft_ids.clear()
+        state.mission_client_aircraft_ids.update(saved_ids)
+        state.mission_command_log.clear()
+        state.mission_command_log.update(saved_commands)
+
+
+def test_runtime_snapshot_carries_flight_state_and_active_command_type_additively():
+    # Telemetry-extra (see flight_state.py#current_state/current_command_type)
+    # — additive fields on the existing per-aircraft record, sourced
+    # entirely from flight_state.py's own tracked store.
+    saved_missions = dict(state.active_missions)
+    saved_statuses = dict(state.mission_statuses)
+    saved_ids = dict(state.mission_client_aircraft_ids)
+    saved_commands = dict(state.mission_command_log)
+    try:
+        state.active_missions.clear()
+        state.mission_statuses.clear()
+        state.mission_client_aircraft_ids.clear()
+        state.mission_command_log.clear()
+        state.active_missions["mission-a"] = FakeSwarm([
+            [1, "V", 41.0, 29.0, 100.0, 90.0, 20.0],
+            [2, "V", 41.1, 29.1, 110.0, 91.0, 21.0],
+        ])
+        state.mission_statuses["mission-a"] = "READY"
+        state.mission_client_aircraft_ids["mission-a"] = ["aircraft-tracked", "aircraft-untracked"]
+        flight_state.transition(["aircraft-tracked"], "GOTO_POINT", "mission-a")
+        # "aircraft-untracked" is deliberately left with no tracked state.
+
+        snapshot = runtime_snapshot({})
+
+        by_id = {aircraft["id"]: aircraft for aircraft in snapshot["aircraft"]}
+        assert by_id["aircraft-tracked"]["flightState"] == flight_state.AIRBORNE
+        assert by_id["aircraft-tracked"]["activeCommandType"] == "GOTO_POINT"
+        assert by_id["aircraft-untracked"]["flightState"] is None
+        assert by_id["aircraft-untracked"]["activeCommandType"] is None
     finally:
         state.active_missions.clear()
         state.active_missions.update(saved_missions)

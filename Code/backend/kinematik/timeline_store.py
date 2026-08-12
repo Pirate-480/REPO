@@ -24,12 +24,22 @@ from console_logging import log_event
 
 _TIMELINE_CONFIG = get_backend_config().timeline
 
-ACTIVE_STATUSES = {"QUEUED", "READY", "DISPATCHING", "PLANNED", "EXECUTING"}
-TERMINAL_STATUSES = {"COMPLETED", "FAILED", "CANCELLED"}
-EDITABLE_STATUSES = {"QUEUED", "READY"}
+ACTIVE_STATUSES = {"QUEUED", "READY", "WAITING", "DISPATCHING", "PLANNED", "EXECUTING"}
+# Deliberately narrower than ACTIVE_STATUSES for schedule-conflict purposes:
+# a PLANNED/EXECUTING task's duration_seconds was only ever an ESTIMATE made
+# at scheduling time — once the command is actually flying, continuing to
+# treat that guessed window as still occupying its aircraft's schedule slot
+# is overly conservative and can block/park a genuinely fine follow-up
+# command right after (e.g. a Timeline command scheduled right after Takeoff
+# never getting a chance to run because Takeoff's own generous duration
+# estimate was still "in the future"). QUEUED/READY/WAITING/DISPATCHING are
+# all still pre-flight or not-yet-confirmed-flying, so they still count.
+_SCHEDULE_CONFLICT_STATUSES = ACTIVE_STATUSES - {"PLANNED", "EXECUTING"}
+TERMINAL_STATUSES = {"COMPLETED", "FAILED", "REJECTED", "CANCELLED"}
+EDITABLE_STATUSES = {"QUEUED", "READY", "WAITING"}
 VALID_COMMAND_TYPES = {
     "TAXI", "TAKEOFF", "CLIMB", "LANDING", "FOLLOW_ROUTE", "LOITER",
-    "JOIN_SWARM", "LEAVE_SWARM", "GOTO_POINT", "GOTO_TARGET",
+    "JOIN_SWARM", "LEAVE_SWARM", "GOTO_POINT", "GOTO_TARGET", "GOTO_MARKER",
     "IMMEDIATE_DIVE", "RTB", "REFORM",
 }
 MAX_TASKS = _TIMELINE_CONFIG.max_tasks
@@ -47,6 +57,19 @@ class TimelineTaskError(ValueError):
 
 
 class TimelineTaskConflict(TimelineTaskError):
+    pass
+
+
+class TimelineTaskVersionConflict(TimelineTaskConflict):
+    """Raised when expected_state_version doesn't match the task's current
+    state_version — the task moved (claimed, auto-transitioned, edited by
+    another client) between the caller reading it and acting on it. A
+    subclass of TimelineTaskConflict specifically so the EXISTING
+    routes.py#_timeline_http_error mapping (isinstance check on
+    TimelineTaskConflict -> HTTP 409) already covers this without needing
+    its own special case — a version conflict is semantically the same kind
+    of "you're acting on stale state" 409 as a scheduling conflict.
+    """
     pass
 
 
@@ -220,6 +243,23 @@ def _make_room_for_task() -> None:
         )
 
 
+def _bump_version(task: dict[str, Any], now: float) -> None:
+    task["state_version"] = int(task.get("state_version") or 0) + 1
+    task["updated_at"] = now
+
+
+def _check_expected_version(task: dict[str, Any], expected_state_version: int | None) -> None:
+    if expected_state_version is None:
+        return
+    current_version = int(task.get("state_version") or 0)
+    if int(expected_state_version) != current_version:
+        raise TimelineTaskVersionConflict(
+            f"Task {task['id']} has moved to state_version {current_version} "
+            f"(expected {expected_state_version}) — it changed since you last read it. "
+            "Refresh and retry."
+        )
+
+
 def _refresh_due(now: float) -> bool:
     changed = False
     for task in _tasks.values():
@@ -228,12 +268,26 @@ def _refresh_due(now: float) -> bool:
             task["started_at"] = None
             task["claim_expires_at"] = None
             task["error"] = "Previous dispatcher lease expired; task is ready to retry."
-            task["updated_at"] = now
+            _bump_version(task, now)
             changed = True
         if task["status"] == "QUEUED" and task["scheduled_at"] <= now:
             task["status"] = "READY"
-            task["updated_at"] = now
+            _bump_version(task, now)
             changed = True
+        if task["status"] == "WAITING":
+            status, wait_reason = _resolve_status_for_schedule(
+                task["scheduled_at"], task["duration_seconds"], task["aircraft_ids"], now,
+                exclude_id=task["id"],
+            )
+            if status != "WAITING":
+                task["status"] = status
+                task["wait_reason"] = None
+                _bump_version(task, now)
+                changed = True
+            elif wait_reason != task.get("wait_reason"):
+                task["wait_reason"] = wait_reason
+                _bump_version(task, now)
+                changed = True
     return changed
 
 
@@ -242,8 +296,9 @@ def _copy(task: dict[str, Any]) -> dict[str, Any]:
 
 
 def _overlaps(left: dict[str, Any], right_start: float, right_duration: float, aircraft_ids: list[Any]) -> bool:
-    if left["status"] not in ACTIVE_STATUSES:
-        return False
+    # Pure geometry/aircraft-id overlap test — status eligibility is the
+    # CALLER's concern (see _conflicting_task_id's `statuses` filter) so this
+    # can be reused against any status subset, not just ACTIVE_STATUSES.
     left_ids = {str(value) for value in left["aircraft_ids"]}
     if left_ids.isdisjoint(str(value) for value in aircraft_ids):
         return False
@@ -253,23 +308,44 @@ def _overlaps(left: dict[str, Any], right_start: float, right_duration: float, a
     return left_start < right_end and right_start < left_end
 
 
-def _assert_no_conflict(
+def _conflicting_task_id(
     scheduled_at: float,
     duration_seconds: float,
     aircraft_ids: list[Any],
     *,
     exclude_id: str | None = None,
-) -> None:
-    conflicts = [
-        task["id"]
-        for task in _tasks.values()
-        if task["id"] != exclude_id and _overlaps(task, scheduled_at, duration_seconds, aircraft_ids)
-    ]
-    if conflicts:
-        raise TimelineTaskConflict(
-            "The task overlaps another active task for one or more assigned UAVs: "
-            + ", ".join(conflicts[:5])
-        )
+    statuses: set[str],
+) -> str | None:
+    for task in _tasks.values():
+        if task["id"] == exclude_id or task["status"] not in statuses:
+            continue
+        if _overlaps(task, scheduled_at, duration_seconds, aircraft_ids):
+            return task["id"]
+    return None
+
+
+def _resolve_status_for_schedule(
+    scheduled_at: float,
+    duration_seconds: float,
+    aircraft_ids: list[Any],
+    current: float,
+    *,
+    exclude_id: str | None = None,
+) -> tuple[str, str | None]:
+    """Returns (status, wait_reason) for a task being created/rescheduled
+    with this schedule. A task whose aircraft/time window overlaps another
+    still-pending task (see _SCHEDULE_CONFLICT_STATUSES) is parked WAITING
+    with a human-readable wait_reason instead of the operation being
+    rejected outright — _refresh_due re-resolves every WAITING task on each
+    subsequent read, promoting it to READY/QUEUED once the blocker clears.
+    """
+    blocker_id = _conflicting_task_id(
+        scheduled_at, duration_seconds, aircraft_ids,
+        exclude_id=exclude_id, statuses=_SCHEDULE_CONFLICT_STATUSES,
+    )
+    if blocker_id:
+        return "WAITING", f"Waiting for task {blocker_id}, which schedules an overlapping command for one or more of the same UAVs."
+    return ("READY" if scheduled_at <= current else "QUEUED"), None
 
 
 def list_tasks(*, now: float | None = None, path: Path | None = None) -> list[dict[str, Any]]:
@@ -292,6 +368,19 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
     with _lock:
         resolved = _ensure_loaded(path)
         current = time.time() if now is None else now
+        # Idempotency: a dropped response to an earlier accepted create (a
+        # network blip, or a double-click before the caller's own button
+        # disables) must replay the SAME task, not mint a duplicate — a
+        # client_command_id match short-circuits everything else, including
+        # validation of the rest of the payload, since this is a REPLAY of an
+        # already-accepted request, not a new one to (re-)validate.
+        client_command_id = payload.get("client_command_id")
+        if client_command_id:
+            client_command_id = str(client_command_id)
+            _assert_json_budget(client_command_id, "client_command_id")
+            for existing in _tasks.values():
+                if existing.get("client_command_id") == client_command_id:
+                    return _copy(existing)
         command_type = str(payload.get("command_type", "")).upper()
         if command_type not in VALID_COMMAND_TYPES:
             raise TimelineTaskError(f"Unsupported timeline command_type: {command_type or '(blank)'}.")
@@ -308,7 +397,7 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
             raise TimelineTaskError("params must be an object.")
         _assert_json_budget(params, "params")
         _refresh_due(current)
-        _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids)
+        status, wait_reason = _resolve_status_for_schedule(scheduled_at, duration_seconds, aircraft_ids, current)
         _make_room_for_task()
         task_id = uuid.uuid4().hex
         task = {
@@ -318,7 +407,8 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
             "aircraft_ids": aircraft_ids,
             "swarm_id": payload.get("swarm_id"),
             "params": params,
-            "status": "READY" if scheduled_at <= current else "QUEUED",
+            "status": status,
+            "wait_reason": wait_reason,
             "scheduled_at": scheduled_at,
             "duration_seconds": duration_seconds,
             "created_at": current,
@@ -329,6 +419,8 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
             "error": "",
             "result": None,
             "claim_expires_at": None,
+            "client_command_id": client_command_id or None,
+            "state_version": 1,
         }
         _tasks[task_id] = task
         try:
@@ -344,7 +436,14 @@ def create_task(payload: dict[str, Any], *, now: float | None = None, path: Path
         return _copy(task)
 
 
-def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None, path: Path | None = None) -> dict[str, Any]:
+def update_task(
+    task_id: str,
+    patch: dict[str, Any],
+    *,
+    now: float | None = None,
+    path: Path | None = None,
+    expected_state_version: int | None = None,
+) -> dict[str, Any]:
     with _lock:
         resolved = _ensure_loaded(path)
         current = time.time() if now is None else now
@@ -352,6 +451,7 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
         task = _tasks.get(task_id)
         if task is None:
             raise KeyError(task_id)
+        _check_expected_version(task, expected_state_version)
         if task["status"] not in EDITABLE_STATUSES:
             raise TimelineTaskError(f"Task {task_id} cannot be edited while {task['status']}.")
         scheduled_at = _finite_number(patch.get("scheduled_at", task["scheduled_at"]), "scheduled_at")
@@ -366,18 +466,23 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
         if not isinstance(params, dict):
             raise TimelineTaskError("params must be an object.")
         _assert_json_budget(params, "params")
-        _assert_no_conflict(scheduled_at, duration_seconds, aircraft_ids, exclude_id=task_id)
+        status, wait_reason = _resolve_status_for_schedule(
+            scheduled_at, duration_seconds, aircraft_ids, current, exclude_id=task_id,
+        )
         previous_task = _copy(task)
+        next_version = int(task.get("state_version") or 0) + 1
         task.update({
             "scheduled_at": scheduled_at,
             "duration_seconds": duration_seconds,
             "aircraft_ids": aircraft_ids,
             "swarm_id": patch.get("swarm_id", task["swarm_id"]),
             "params": params,
-            "status": "READY" if scheduled_at <= current else "QUEUED",
+            "status": status,
+            "wait_reason": wait_reason,
             "updated_at": current,
             "error": "",
             "claim_expires_at": None,
+            "state_version": next_version,
         })
         try:
             _persist(resolved)
@@ -387,18 +492,26 @@ def update_task(task_id: str, patch: dict[str, Any], *, now: float | None = None
         return _copy(task)
 
 
-def cancel_task(task_id: str, *, now: float | None = None, path: Path | None = None) -> dict[str, Any]:
+def cancel_task(
+    task_id: str,
+    *,
+    now: float | None = None,
+    path: Path | None = None,
+    expected_state_version: int | None = None,
+) -> dict[str, Any]:
     with _lock:
         resolved = _ensure_loaded(path)
         current = time.time() if now is None else now
         task = _tasks.get(task_id)
         if task is None:
             raise KeyError(task_id)
+        _check_expected_version(task, expected_state_version)
         if task["status"] not in EDITABLE_STATUSES:
             raise TimelineTaskError(f"Task {task_id} cannot be cancelled while {task['status']}.")
+        next_version = int(task.get("state_version") or 0) + 1
         task.update(
             status="CANCELLED", completed_at=current, updated_at=current,
-            claim_expires_at=None,
+            claim_expires_at=None, wait_reason=None, state_version=next_version,
         )
         _persist(resolved)
         log_event(
@@ -408,7 +521,13 @@ def cancel_task(task_id: str, *, now: float | None = None, path: Path | None = N
         return _copy(task)
 
 
-def claim_task(task_id: str, *, now: float | None = None, path: Path | None = None) -> dict[str, Any]:
+def claim_task(
+    task_id: str,
+    *,
+    now: float | None = None,
+    path: Path | None = None,
+    expected_state_version: int | None = None,
+) -> dict[str, Any]:
     with _lock:
         resolved = _ensure_loaded(path)
         current = time.time() if now is None else now
@@ -416,13 +535,16 @@ def claim_task(task_id: str, *, now: float | None = None, path: Path | None = No
         task = _tasks.get(task_id)
         if task is None:
             raise KeyError(task_id)
+        _check_expected_version(task, expected_state_version)
         if task["status"] != "READY":
             raise TimelineTaskError(f"Task {task_id} is {task['status']}, not READY.")
+        next_version = int(task.get("state_version") or 0) + 1
         task.update(
             status="DISPATCHING",
             started_at=current,
             updated_at=current,
             claim_expires_at=current + CLAIM_LEASE_SECONDS,
+            state_version=next_version,
         )
         _persist(resolved)
         log_event(
@@ -441,9 +563,10 @@ def complete_task(
     result: Any = None,
     now: float | None = None,
     path: Path | None = None,
+    expected_state_version: int | None = None,
 ) -> dict[str, Any]:
     normalized_status = str(status).upper()
-    if normalized_status not in {"PLANNED", "EXECUTING", "COMPLETED", "FAILED"}:
+    if normalized_status not in {"PLANNED", "EXECUTING", "COMPLETED", "FAILED", "REJECTED"}:
         raise TimelineTaskError(f"Unsupported completion status: {normalized_status}.")
     _assert_json_budget(result, "result")
     with _lock:
@@ -452,9 +575,11 @@ def complete_task(
         task = _tasks.get(task_id)
         if task is None:
             raise KeyError(task_id)
+        _check_expected_version(task, expected_state_version)
         if task["status"] in TERMINAL_STATUSES and task["status"] != normalized_status:
             raise TimelineTaskError(f"Task {task_id} is already {task['status']}.")
         previous_task = _copy(task)
+        next_version = int(task.get("state_version") or 0) + 1
         task.update({
             "status": normalized_status,
             "mission_id": mission_id or task["mission_id"],
@@ -462,17 +587,18 @@ def complete_task(
             "result": result,
             "updated_at": current,
             "claim_expires_at": None,
+            "state_version": next_version,
         })
         if normalized_status == "EXECUTING" and task["started_at"] is None:
             task["started_at"] = current
-        if normalized_status in {"COMPLETED", "FAILED"}:
+        if normalized_status in {"COMPLETED", "FAILED", "REJECTED"}:
             task["completed_at"] = current
         try:
             _persist(resolved)
         except Exception:
             _tasks[task_id] = previous_task
             raise
-        if normalized_status in {"COMPLETED", "FAILED"}:
+        if normalized_status in {"COMPLETED", "FAILED", "REJECTED"}:
             log_event(
                 "INFO" if normalized_status == "COMPLETED" else "WARNING",
                 "timeline", f"task.{normalized_status.lower()}",

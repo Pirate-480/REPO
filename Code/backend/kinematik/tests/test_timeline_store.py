@@ -67,22 +67,70 @@ def test_expired_dispatch_lease_returns_task_to_ready(store_path):
     assert "lease expired" in recovered["error"]
 
 
-def test_overlapping_task_for_same_aircraft_is_rejected(store_path):
-    timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+def test_overlapping_task_for_same_aircraft_is_parked_waiting_not_rejected(store_path):
+    # Was: raised TimelineTaskConflict outright. Now: parked WAITING with a
+    # wait_reason naming the blocking task, so the operator can still see
+    # and manage it (cancel/reschedule) instead of the schedule attempt just
+    # failing — see timeline_store.py#_resolve_status_for_schedule.
+    blocking = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    assert blocking["status"] == "QUEUED"
 
-    with pytest.raises(timeline_store.TimelineTaskConflict):
-        timeline_store.create_task(
-            _payload(aircraft_ids=[18], scheduled_at=2_100.0),
-            now=1_000.0,
-            path=store_path,
-        )
+    waiting = timeline_store.create_task(
+        _payload(aircraft_ids=[18], scheduled_at=2_100.0),
+        now=1_000.0,
+        path=store_path,
+    )
+    assert waiting["status"] == "WAITING"
+    assert blocking["id"] in waiting["wait_reason"]
 
+    # Past BOTH prior windows now — [2000,2300) and the waiting task's own
+    # [2100,2400) — not just the first one.
     non_overlapping = timeline_store.create_task(
-        _payload(aircraft_ids=[18], scheduled_at=2_301.0),
+        _payload(aircraft_ids=[18], scheduled_at=2_401.0),
         now=1_000.0,
         path=store_path,
     )
     assert non_overlapping["status"] == "QUEUED"
+
+
+def test_waiting_task_resolves_once_its_blocker_clears(store_path):
+    blocking = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    waiting = timeline_store.create_task(
+        _payload(aircraft_ids=[18], scheduled_at=2_100.0),
+        now=1_000.0,
+        path=store_path,
+    )
+    assert waiting["status"] == "WAITING"
+
+    timeline_store.cancel_task(blocking["id"], now=1_050.0, path=store_path)
+    [resolved] = [
+        row for row in timeline_store.list_tasks(now=1_100.0, path=store_path)
+        if row["id"] == waiting["id"]
+    ]
+
+    assert resolved["status"] == "QUEUED"
+    assert resolved["wait_reason"] is None
+
+
+def test_a_dispatched_task_no_longer_blocks_new_scheduling_on_its_duration_estimate(store_path):
+    # _SCHEDULE_CONFLICT_STATUSES deliberately excludes PLANNED/EXECUTING —
+    # once a command is actually flying, its duration_seconds was only ever
+    # a scheduling ESTIMATE, so it should no longer be treated as occupying
+    # its aircraft's schedule slot for new-task conflict purposes.
+    task = timeline_store.create_task(_payload(scheduled_at=900.0), now=1_000.0, path=store_path)
+    timeline_store.claim_task(task["id"], now=1_000.0, path=store_path)
+    timeline_store.complete_task(
+        task["id"], status="EXECUTING", mission_id="mission-1", now=1_000.0, path=store_path,
+    )
+
+    # Same aircraft, well within the original task's [900, 900+300] estimated window.
+    follow_up = timeline_store.create_task(
+        _payload(aircraft_ids=[17], scheduled_at=1_050.0),
+        now=1_000.0,
+        path=store_path,
+    )
+
+    assert follow_up["status"] != "WAITING"
 
 
 def test_reschedule_reassign_and_cancel_are_durable(store_path):
@@ -174,6 +222,107 @@ def test_params_and_results_have_serialized_size_limits(store_path, monkeypatch)
             now=1_100.0,
             path=store_path,
         )
+
+
+def test_duplicate_client_command_id_returns_the_existing_task_instead_of_creating_another(store_path):
+    first = timeline_store.create_task(
+        _payload(client_command_id="cmd-1"), now=1_000.0, path=store_path,
+    )
+    replay = timeline_store.create_task(
+        # A retried request need not even be byte-identical (a network
+        # blip means the CALLER doesn't know whether the first attempt was
+        # accepted) — the id match alone must short-circuit to the original.
+        _payload(client_command_id="cmd-1", aircraft_ids=[99]), now=1_050.0, path=store_path,
+    )
+
+    assert replay["id"] == first["id"]
+    assert replay["aircraft_ids"] == [17, 18]  # the ORIGINAL task, not a new one
+    assert len(timeline_store.list_tasks(path=store_path)) == 1
+
+
+def test_missing_client_command_id_never_dedupes(store_path):
+    first = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    second = timeline_store.create_task(
+        _payload(aircraft_ids=[99]), now=1_000.0, path=store_path,
+    )
+
+    assert first["id"] != second["id"]
+    assert len(timeline_store.list_tasks(path=store_path)) == 2
+
+
+def test_stale_expected_state_version_is_rejected_with_a_version_conflict(store_path):
+    task = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+    assert task["state_version"] == 1
+
+    timeline_store.update_task(
+        task["id"], {"duration_seconds": 400}, now=1_010.0, path=store_path,
+        expected_state_version=1,
+    )
+
+    with pytest.raises(timeline_store.TimelineTaskVersionConflict):
+        timeline_store.update_task(
+            task["id"], {"duration_seconds": 500}, now=1_020.0, path=store_path,
+            expected_state_version=1,  # stale — the update above already bumped it to 2
+        )
+
+    # A version conflict is a TimelineTaskConflict subclass, so it maps to
+    # the SAME HTTP 409 as any other conflict without routes.py needing a
+    # special case.
+    assert isinstance(
+        _expect_version_conflict(store_path, task["id"]), timeline_store.TimelineTaskConflict,
+    )
+
+
+def _expect_version_conflict(store_path, task_id):
+    try:
+        timeline_store.cancel_task(task_id, path=store_path, expected_state_version=999)
+    except timeline_store.TimelineTaskVersionConflict as exc:
+        return exc
+    raise AssertionError("expected a TimelineTaskVersionConflict")
+
+
+def test_expected_state_version_is_optional_and_bypasses_the_check_when_omitted(store_path):
+    task = timeline_store.create_task(_payload(), now=1_000.0, path=store_path)
+
+    updated = timeline_store.update_task(
+        task["id"], {"duration_seconds": 400}, now=1_010.0, path=store_path,
+    )
+
+    assert updated["duration_seconds"] == 400
+    assert updated["state_version"] == 2
+
+
+def test_state_version_advances_on_claim_and_complete_too(store_path):
+    task = timeline_store.create_task(_payload(scheduled_at=900.0), now=1_000.0, path=store_path)
+    assert task["state_version"] == 1
+
+    claimed = timeline_store.claim_task(task["id"], now=1_000.0, path=store_path)
+    assert claimed["state_version"] == 2
+
+    completed = timeline_store.complete_task(
+        claimed["id"], status="COMPLETED", now=1_100.0, path=store_path,
+        expected_state_version=2,
+    )
+    assert completed["state_version"] == 3
+
+
+def test_rejected_is_a_distinct_terminal_status_from_failed(store_path):
+    task = timeline_store.create_task(_payload(scheduled_at=900.0), now=1_000.0, path=store_path)
+    timeline_store.claim_task(task["id"], now=1_000.0, path=store_path)
+
+    rejected = timeline_store.complete_task(
+        task["id"], status="REJECTED", mission_id="mission-9",
+        error="Illegal flight-state transition.", now=1_010.0, path=store_path,
+    )
+
+    assert rejected["status"] == "REJECTED"
+    assert rejected["status"] != "FAILED"
+    assert rejected["completed_at"] == 1_010.0
+    assert "REJECTED" in timeline_store.TERMINAL_STATUSES
+
+    # Terminal, same as FAILED/COMPLETED — cannot be re-completed as something else.
+    with pytest.raises(timeline_store.TimelineTaskError, match="already REJECTED"):
+        timeline_store.complete_task(task["id"], status="FAILED", now=1_020.0, path=store_path)
 
 
 def test_reload_caps_legacy_store_that_exceeds_capacity(store_path, monkeypatch):

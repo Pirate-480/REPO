@@ -472,7 +472,11 @@ export default function MapWindow() {
         task_type_id: request.taskTypeId,
         command_type: request.commandType,
         aircraft_ids: request.lane.aircraftIds,
-        swarm_id: null,
+        // Scope follows the lane the draw was requested from — swarm-wide
+        // only from the swarm's own parent lane, never leaked from a nested
+        // individual aircraft lane (see TimelineContextMenu.jsx's submit()
+        // for the same rule applied to the non-path-draw command types).
+        swarm_id: request.lane.type === "swarm" ? (request.lane.swarmId ?? null) : null,
         params: { ...missionConstraintsRecord(missionConstraints), ...params },
         scheduled_at: request.dispatchAt / 1000,
         duration_seconds: request.durationMs / 1000,
@@ -486,8 +490,27 @@ export default function MapWindow() {
       };
     }
   };
-  const handleRequestPathDraw = (request) => {
+  const handleRequestPathDraw = async (request) => {
     selection.selectMany(request.lane.aircraftIds);
+    // TimelineContextMenu.jsx's "Use selected route" — an already-drawn
+    // route's own points, skipping the live map-drawing step entirely.
+    // Taxi dispatches straight through queueScheduledCommand, same as its
+    // dispatchOverride does once a live drawing finishes. Takeoff/Climb feed
+    // the points directly into their existing pending-points state, which is
+    // exactly what their own onPathReady (setTakeoffPendingPoints/
+    // setClimbPendingPoints) does after a live drawing — opening the SAME
+    // confirmation modal, just without a draw in between.
+    if (request.existingWaypoints) {
+      if (request.commandType === "TAXI") {
+        const result = await queueScheduledCommand(request, { waypoints: request.existingWaypoints });
+        if (result?.ok === false) mapNotice.show(result.error);
+        return;
+      }
+      setScheduledDrawRequest(request);
+      if (request.commandType === "TAKEOFF") setTakeoffPendingPoints(request.existingWaypoints);
+      else if (request.commandType === "CLIMB") setClimbPendingPoints(request.existingWaypoints);
+      return;
+    }
     setScheduledDrawRequest(request);
     if (request.commandType === "TAXI") taxiTool.toggleDraw();
     else if (request.commandType === "TAKEOFF") takeoffTool.toggleDraw();
@@ -1151,7 +1174,7 @@ export default function MapWindow() {
       missionConstraints,
     );
     let result;
-    if (command.commandType === "GOTO_POINT" || command.commandType === "GOTO_TARGET") {
+    if (command.commandType === "GOTO_POINT" || command.commandType === "GOTO_TARGET" || command.commandType === "GOTO_MARKER") {
       result = await engine.sendToTarget(
         command.params.coordinate,
         aircraftIds,
@@ -2248,6 +2271,7 @@ export default function MapWindow() {
               showTrails={layerVisibility.trails}
               showRouteGuidance={layerVisibility.routeGuidance}
               showClusters={layerVisibility.aircraftClusters}
+              clusterConfig={hudConfig.clustering}
             />
 
             <DivePredictionLayer viewer={viewer} engine={engine} selection={selection} enabled={diveEnabled}/>
@@ -2510,8 +2534,15 @@ export default function MapWindow() {
         selectedIds={selection.selectedIds}
         commandCapabilities={engine.commandCapabilities}
         missionConstraints={missionConstraints}
+        targets={targetTool.items}
+        markers={markers}
+        routes={routeTool.items}
+        taxiRoutes={taxiTool.items}
+        takeoffRoutes={takeoffTool.items}
+        climbRoutes={climbTool.items}
         onDispatchCommand={handleTimelineDispatch}
         onRequestPathDraw={handleRequestPathDraw}
+        onRequestMapTarget={targetTool.toggleDraw}
         onClose={() => setMissionTimelineOpen(false)}
       />
 

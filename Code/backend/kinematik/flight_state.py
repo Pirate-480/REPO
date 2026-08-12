@@ -73,6 +73,7 @@ _TRANSITIONS: dict[str, tuple[frozenset[str], str]] = {
     "FOLLOW_ROUTE": (_AIRBORNE_LIKE, AIRBORNE),
     "GOTO_POINT": (_AIRBORNE_LIKE, AIRBORNE),
     "GOTO_TARGET": (_AIRBORNE_LIKE, AIRBORNE),
+    "GOTO_MARKER": (_AIRBORNE_LIKE, AIRBORNE),
     "RTB": (_AIRBORNE_LIKE, AIRBORNE),
     "REFORM": (_AIRBORNE_LIKE, AIRBORNE),
     "JOIN_SWARM": (_AIRBORNE_LIKE, AIRBORNE),
@@ -115,6 +116,17 @@ def current_state(aircraft_id) -> str | None:
     return entry["state"] if entry is not None else None
 
 
+def current_command_type(aircraft_id) -> str | None:
+    """Bu ucagin GUNCEL tracked fazini ureten command_type — current_state
+    ile AYNI kayittan okunur (bkz. transition/settle'in command_type'i
+    NASIL yazdigi/korudugu). None: hic izlenmedi, VEYA son yazi
+    revert_on_failure'dan geldi (basarisiz bir plan geri alindi — su an
+    hicbir sey bu ucagi aktif olarak surmuyor). operational_runtime.py'nin
+    telemetry-extra activeCommandType alaninin TEK kaynagi."""
+    entry = state.flight_state_by_aircraft_id.get(str(aircraft_id))
+    return entry.get("command_type") if entry is not None else None
+
+
 def check_command_legal(client_ids: list, command_type: str) -> None:
     """client_ids'teki HERHANGI bir ucak icin command_type su anki fazindan
     baslatilamiyorsa IllegalFlightStateTransition yukseltir (ILK ihlalde
@@ -144,7 +156,7 @@ def transition(client_ids: list, command_type: str, mission_id: str | None) -> N
     _, new_state = transition_rule
     for aircraft_id in client_ids:
         previous = current_state(aircraft_id) or GROUNDED
-        state.record_flight_state(aircraft_id, new_state, previous, mission_id)
+        state.record_flight_state(aircraft_id, new_state, previous, mission_id, command_type=command_type)
 
 
 def revert_on_failure(client_ids: list, mission_id: str) -> None:
@@ -161,15 +173,34 @@ def revert_on_failure(client_ids: list, mission_id: str) -> None:
         state.record_flight_state(aircraft_id, entry["previous_state"], entry["previous_state"], None)
 
 
+def reset(aircraft_id) -> None:
+    """routes.py#api_reset_flight_state'in TEK yazma noktasi — bir ucagin
+    tracked fazini TAMAMEN siler, "hic izlenmedi" durumuna (current_state()
+    None doner) dondurur. Dosya-basi geriye-donuk-uyumluluk kuralinin AYNISI
+    o andan itibaren gecerli olur: TAKEOFF haric her komut tekrar serbesttir.
+    Kurtarma amaclidir — TAKING_OFF/DIVING/LANDING (bkz. _TRANSITIONS'in
+    dosya-ici yorumu) KASITLI olarak hicbir komutun legal source'unda yer
+    almaz; bunlardan biri ANORMAL bicimde biten bir mission'dan (crash,
+    manuel mudahale) sonra takili KALIRSA, o ucak icin normal komut akisinda
+    ORADAN CIKACAK hicbir yol yoktur — bu fonksiyon o kilidi acar."""
+    state.flight_state_by_aircraft_id.pop(str(aircraft_id), None)
+
+
 def settle(client_id, new_state: str) -> None:
     """simulation.py#_settle_flight_states'in TEK yazma noktasi — fizigin
     KENDI tamamlanma sinyalinden (orn. TAKING_OFF -> AIRBORNE, rota
     current_idx >= total_points oldugunda) sonra cagrilir. transition()'dan
     farkli olarak bir command_type'a degil DOGRUDAN hedef faza gore yazar,
-    ve zaten o fazdaysa (no-op) gereksiz updated_at churn'unu atlar."""
+    ve zaten o fazdaysa (no-op) gereksiz updated_at churn'unu atlar.
+    command_type kaydi (bkz. current_command_type) DEGISMEDEN korunur — bu
+    fizigin KENDI tamamlanma sinyali, YENI bir komut degil, o yuzden "bu
+    fazi ureten komut" hala GECERLI bir cevap."""
     previous = current_state(client_id)
     if previous == new_state:
         return
     entry = state.flight_state_by_aircraft_id.get(str(client_id))
     owning_mission_id = entry.get("mission_id") if entry is not None else None
-    state.record_flight_state(client_id, new_state, previous or GROUNDED, owning_mission_id)
+    owning_command_type = entry.get("command_type") if entry is not None else None
+    state.record_flight_state(
+        client_id, new_state, previous or GROUNDED, owning_mission_id, command_type=owning_command_type,
+    )

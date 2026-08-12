@@ -12,6 +12,7 @@ export const TIMELINE_COMMANDS = [
   { taskTypeId: "SURUDEN_AYRIL", code: "LEV", commandType: "LEAVE_SWARM", phase: 1 },
   { taskTypeId: "NOKTAYA_GIT", code: "GTP", commandType: "GOTO_POINT", phase: 1 },
   { taskTypeId: "HEDEFE_GIT", code: "GTT", commandType: "GOTO_TARGET", phase: 1 },
+  { taskTypeId: "ISARETE_GIT", code: "GTM", commandType: "GOTO_MARKER", phase: 1 },
   { taskTypeId: "HEMEN_DAL", code: "DVE", commandType: "IMMEDIATE_DIVE", phase: 1 },
   { taskTypeId: "PISTE_DON", code: "RTB", commandType: "RTB", phase: 1 },
 ];
@@ -115,6 +116,16 @@ export function normalizeTimelineTasks(tasks = []) {
       origin: "task",
       error: task.error ?? "",
       result: task.result ?? null,
+      // Optimistic concurrency (timeline_store.py's state_version) — sent
+      // back as expected_state_version on the next mutation of this SAME
+      // task (update/cancel/claim/complete), so a mutation based on stale
+      // data (the task moved under the operator — claimed by the READY
+      // poll, auto-transitioned, edited elsewhere) is refused with a clear
+      // 409 instead of silently clobbering whatever it became.
+      stateVersion: task.state_version ?? null,
+      // Only meaningful while status is WAITING — see timeline_store.py's
+      // _resolve_status_for_schedule.
+      waitReason: task.wait_reason ?? null,
     };
   }).sort((left, right) => left.issuedAt - right.issuedAt);
 }

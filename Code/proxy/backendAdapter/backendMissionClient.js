@@ -67,7 +67,12 @@ export async function planMission(payload, apiBaseUrl = DEFAULT_API_BASE_URL) {
     let detail = `Mission planning request rejected (HTTP ${res.status}).`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = body.detail;
+      // A flight-state rejection (409) carries a structured detail
+      // ({message, aircraft_id, command_type, current_state} — see
+      // routes.py#_flight_state_http_error) instead of a plain string;
+      // every other rejection still sends a plain string.
+      if (typeof body?.detail === "string") detail = body.detail;
+      else if (body?.detail?.message) detail = body.detail.message;
     } catch {
       // Gövde JSON değilse (örn. sunucu tamamen kapalıysa boş yanıt) yukarıdaki varsayılan mesaj kullanılır.
     }
@@ -99,7 +104,10 @@ export async function reformMission(missionId, payload, apiBaseUrl = DEFAULT_API
     let detail = `Mission reform request rejected (HTTP ${res.status}).`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = body.detail;
+      // See planMission's identical comment — a flight-state 409 carries a
+      // structured detail object instead of a plain string.
+      if (typeof body?.detail === "string") detail = body.detail;
+      else if (body?.detail?.message) detail = body.detail.message;
     } catch { /* genel HTTP mesajı kullanılır */ }
     throw new Error(detail);
   }
@@ -121,7 +129,10 @@ export async function diveMission(missionId, payload, apiBaseUrl = DEFAULT_API_B
     let detail = `Immediate Dive request rejected (HTTP ${res.status}).`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = body.detail;
+      // See planMission's identical comment — a flight-state 409 carries a
+      // structured detail object instead of a plain string.
+      if (typeof body?.detail === "string") detail = body.detail;
+      else if (body?.detail?.message) detail = body.detail.message;
     } catch { /* genel HTTP mesajı kullanılır */ }
     throw new Error(detail);
   }
@@ -142,7 +153,10 @@ export async function leaveSwarmMission(missionId, payload, apiBaseUrl = DEFAULT
     let detail = `Leave Swarm request rejected (HTTP ${res.status}).`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = body.detail;
+      // See planMission's identical comment — a flight-state 409 carries a
+      // structured detail object instead of a plain string.
+      if (typeof body?.detail === "string") detail = body.detail;
+      else if (body?.detail?.message) detail = body.detail.message;
     } catch { /* genel HTTP mesajı kullanılır */ }
     throw new Error(detail);
   }
@@ -165,7 +179,10 @@ export async function joinSwarmMission(missionId, payload, apiBaseUrl = DEFAULT_
     let detail = `Join Swarm request rejected (HTTP ${res.status}).`;
     try {
       const body = await res.json();
-      if (body?.detail) detail = body.detail;
+      // See planMission's identical comment — a flight-state 409 carries a
+      // structured detail object instead of a plain string.
+      if (typeof body?.detail === "string") detail = body.detail;
+      else if (body?.detail?.message) detail = body.detail.message;
     } catch { /* genel HTTP mesajı kullanılır */ }
     throw new Error(detail);
   }
@@ -466,14 +483,26 @@ export function updateTimelineTask(taskId, patch, apiBaseUrl = DEFAULT_API_BASE_
   }, apiBaseUrl);
 }
 
-export function cancelTimelineTask(taskId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  return timelineRequest(`/timeline/tasks/${encodeURIComponent(taskId)}`, {
+// expected_state_version (optimistic concurrency — see timeline_store.py's
+// TimelineTaskVersionConflict): DELETE/claim carry no body, so this rides as
+// a query param instead, matching routes.py's endpoint signatures. Omitted
+// entirely (not even `?expected_state_version=`) when not given, so an
+// existing caller that never passes it keeps today's exact behavior — the
+// backend treats a missing param as "skip the version check."
+function withExpectedVersion(path, expectedStateVersion) {
+  return expectedStateVersion == null
+    ? path
+    : `${path}?expected_state_version=${encodeURIComponent(expectedStateVersion)}`;
+}
+
+export function cancelTimelineTask(taskId, apiBaseUrl = DEFAULT_API_BASE_URL, { expectedStateVersion } = {}) {
+  return timelineRequest(withExpectedVersion(`/timeline/tasks/${encodeURIComponent(taskId)}`, expectedStateVersion), {
     method: "DELETE",
   }, apiBaseUrl);
 }
 
-export function claimTimelineTask(taskId, apiBaseUrl = DEFAULT_API_BASE_URL) {
-  return timelineRequest(`/timeline/tasks/${encodeURIComponent(taskId)}/claim`, {
+export function claimTimelineTask(taskId, apiBaseUrl = DEFAULT_API_BASE_URL, { expectedStateVersion } = {}) {
+  return timelineRequest(withExpectedVersion(`/timeline/tasks/${encodeURIComponent(taskId)}/claim`, expectedStateVersion), {
     method: "POST",
   }, apiBaseUrl);
 }

@@ -34,9 +34,22 @@ const TICK_INTERVALS_MS = [
 ];
 
 const STATUS_FILTERS = [
-  "ALL", "QUEUED", "READY", "DISPATCHING", "PLANNED",
-  "EXECUTING", "COMPLETED", "FAILED", "CANCELLED",
+  "ALL", "QUEUED", "READY", "WAITING", "DISPATCHING", "PLANNED",
+  "EXECUTING", "COMPLETED", "FAILED", "REJECTED", "CANCELLED",
 ];
+
+// A fresh id per Timeline task CREATION attempt (not per page load) —
+// generated once by queueCommand and re-sent verbatim on every retry of the
+// SAME logical create, so a dropped response (network blip, double-click
+// before the Queue button disables) replays into the same backend task
+// instead of minting a duplicate (see timeline_store.py's client_command_id
+// dedup). crypto.randomUUID with a fallback, matching
+// useResourceUsageLogger.js's identical pattern for the rare case crypto
+// isn't available.
+function createClientCommandId() {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") return crypto.randomUUID();
+  return `timeline-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+}
 
 function selectedAircraft(aircraft, selectedIds) {
   const selected = new Set([...selectedIds].map(String));
@@ -160,7 +173,7 @@ function TimelineCommandBlock({
       };
   const style = visibleBlockStyle(previewCommand, view, plotWidth, now);
   if (!style) return null;
-  const editable = command.origin === "task" && ["QUEUED", "READY"].includes(command.status);
+  const editable = command.origin === "task" && ["QUEUED", "READY", "WAITING"].includes(command.status);
 
   const beginDrag = event => {
     if (!editable || resizeRef.current) return;
@@ -185,7 +198,14 @@ function TimelineCommandBlock({
     const aircraftIds = dropLane?.dataset.aircraftIds
       ? JSON.parse(dropLane.dataset.aircraftIds)
       : command.aircraftIds;
-    onMove(command, previewIssuedAt ?? command.issuedAt, aircraftIds);
+    // A dropped command's scope must follow the lane it's dropped onto, or
+    // it keeps a stale swarm-wide scope even after visually narrowing to one
+    // aircraft. Falls back to the command's own current swarmId when dropped
+    // outside any lane, matching aircraftIds' fallback just above.
+    const swarmId = dropLane?.dataset.swarmScopeId !== undefined
+      ? JSON.parse(dropLane.dataset.swarmScopeId)
+      : command.swarmId;
+    onMove(command, previewIssuedAt ?? command.issuedAt, aircraftIds, swarmId);
     setPreviewIssuedAt(null);
   };
 
@@ -222,7 +242,7 @@ function TimelineCommandBlock({
       type="button"
       className={`mission-timeline__block is-${command.status.toLowerCase()} ${selected ? "is-selected" : ""}`}
       style={style}
-      title={`${command.label} / ${command.status}${editable ? " / drag to reschedule or reassign" : ""}`}
+      title={`${command.label} / ${command.status}${command.status === "WAITING" && command.waitReason ? ` (${command.waitReason})` : ""}${editable ? " / drag to reschedule or reassign" : ""}`}
       aria-label={`${command.code} ${command.label} ${command.status}`}
       onClick={event => {
         event.stopPropagation();
@@ -270,6 +290,11 @@ function TimelineLane({
       className={`mission-timeline__lane is-${lane.type}`}
       style={{ top, height: LANE_HEIGHT }}
       data-aircraft-ids={JSON.stringify(lane.aircraftIds)}
+      // Same swarm-scope rule as TimelineContextMenu.jsx's submit() — only
+      // the swarm's own parent lane carries a real scope; a nested
+      // individual aircraft lane's data-swarm-scope-id is always "null", so
+      // a command dragged onto it is correctly narrowed to that one aircraft.
+      data-swarm-scope-id={JSON.stringify(lane.type === "swarm" ? (lane.swarmId ?? null) : null)}
     >
       <button
         type="button"
@@ -317,8 +342,15 @@ export default function MissionTimelineView({
   selectedIds = new Set(),
   commandCapabilities,
   missionConstraints = {},
+  targets = [],
+  markers = [],
+  routes = [],
+  taxiRoutes = [],
+  takeoffRoutes = [],
+  climbRoutes = [],
   onDispatchCommand,
   onRequestPathDraw,
+  onRequestMapTarget,
   onClose,
 }) {
   const initialNow = Date.now();
@@ -327,6 +359,7 @@ export default function MissionTimelineView({
   const scrollRef = useRef(null);
   const dispatchingRef = useRef(new Set());
   const panRef = useRef(null);
+  const verticalResizeRef = useRef(null);
   const [now, setNow] = useState(initialNow);
   const [view, setView] = useState({
     start: initialNow - TIMELINE_VIEW_CONFIG.initialWindowBeforeMs,
@@ -342,6 +375,10 @@ export default function MissionTimelineView({
   const [plotWidth, setPlotWidth] = useState(1);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(400);
+  // Session-only (no persistence — a fresh page load always starts back at
+  // the CSS default height, see index.css's clamp(...) fallback below) —
+  // null until the operator drags the resize handle at least once.
+  const [timelineHeight, setTimelineHeight] = useState(null);
 
   const groups = useMemo(() => buildAircraftGroups(aircraft), [aircraft]);
   const selectedMembers = useMemo(() => selectedAircraft(aircraft, selectedIds), [aircraft, selectedIds]);
@@ -434,7 +471,7 @@ export default function MissionTimelineView({
     if (!command.taskId || dispatchingRef.current.has(command.taskId)) return;
     dispatchingRef.current.add(command.taskId);
     try {
-      const claimed = await claimTimelineTask(command.taskId);
+      const claimed = await claimTimelineTask(command.taskId, undefined, { expectedStateVersion: command.stateVersion });
       const claimedCommand = normalizeTimelineTasks([claimed])[0];
       setTaskCommands(current => current.map(candidate =>
         candidate.taskId === command.taskId ? claimedCommand : candidate));
@@ -456,6 +493,7 @@ export default function MissionTimelineView({
           ok: response?.ok !== false,
           acknowledged: response?.acknowledged === true,
         },
+        expected_state_version: claimedCommand.stateVersion,
       });
     } catch (error) {
       if (error?.status !== 400) {
@@ -490,6 +528,13 @@ export default function MissionTimelineView({
         },
         scheduled_at: input.dispatchAt / 1000,
         duration_seconds: (input.durationMs ?? DEFAULT_COMMAND_DURATION_MS) / 1000,
+        // Idempotency — a dropped response to THIS call replays into the
+        // same backend task instead of creating a duplicate (see
+        // createClientCommandId's own comment). Generated once here, not
+        // reused across genuinely separate queueCommand calls (including
+        // duplicateCommand below, which is a deliberate NEW command, not a
+        // retry of an old one).
+        client_command_id: input.clientCommandId ?? createClientCommandId(),
       });
       const command = normalizeTimelineTasks([task])[0];
       setTaskCommands(current => [...current, command]);
@@ -515,7 +560,7 @@ export default function MissionTimelineView({
   const deleteCommand = useCallback(async command => {
     if (command.origin !== "task" || !command.taskId) return;
     try {
-      await cancelTimelineTask(command.taskId);
+      await cancelTimelineTask(command.taskId, undefined, { expectedStateVersion: command.stateVersion });
       setSelectedCommandId(current => current === command.timelineId ? null : current);
       await refreshTasks({ quiet: true });
     } catch (error) {
@@ -526,7 +571,7 @@ export default function MissionTimelineView({
   const updateTaskCommand = useCallback(async (command, patch) => {
     if (command.origin !== "task" || !command.taskId) return;
     try {
-      await updateTimelineTask(command.taskId, patch);
+      await updateTimelineTask(command.taskId, { ...patch, expected_state_version: command.stateVersion });
       await refreshTasks({ quiet: true });
     } catch (error) {
       setTimelineError(error instanceof Error ? error.message : "Could not update Timeline task.");
@@ -534,10 +579,11 @@ export default function MissionTimelineView({
     }
   }, [refreshTasks]);
 
-  const moveCommand = useCallback((command, issuedAt, aircraftIds) => {
+  const moveCommand = useCallback((command, issuedAt, aircraftIds, swarmId) => {
     updateTaskCommand(command, {
       scheduled_at: issuedAt / 1000,
       aircraft_ids: aircraftIds,
+      swarm_id: swarmId ?? null,
     });
   }, [updateTaskCommand]);
 
@@ -609,6 +655,29 @@ export default function MissionTimelineView({
     panRef.current = null;
   };
 
+  const beginVerticalResize = event => {
+    if (event.button !== 0 || !rootRef.current) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    verticalResizeRef.current = { y: event.clientY, height: rootRef.current.clientHeight };
+  };
+
+  const moveVerticalResize = event => {
+    const resizing = verticalResizeRef.current;
+    if (!resizing) return;
+    // Dragging the top edge UP (negative clientY delta) grows the panel —
+    // the panel's bottom stays pinned to the status bar (see index.css),
+    // so height grows by exactly how far the drag moved against gravity.
+    const maxHeight = Math.max(430, window.innerHeight - 64);
+    setTimelineHeight(Math.max(430, Math.min(maxHeight, resizing.height + resizing.y - event.clientY)));
+  };
+
+  const endVerticalResize = event => {
+    if (!verticalResizeRef.current) return;
+    event.currentTarget.releasePointerCapture(event.pointerId);
+    verticalResizeRef.current = null;
+  };
+
   const openContextMenu = (event, lane) => {
     event.preventDefault();
     const rootBounds = rootRef.current.getBoundingClientRect();
@@ -632,7 +701,22 @@ export default function MissionTimelineView({
   if (!open) return null;
 
   return (
-    <section ref={rootRef} className="mission-timeline" aria-label="Mission timeline">
+    <section
+      ref={rootRef}
+      className="mission-timeline"
+      style={timelineHeight == null ? undefined : { "--mission-timeline-height": `${timelineHeight}px` }}
+      aria-label="Mission timeline"
+    >
+      <div
+        className="mission-timeline__vertical-resize"
+        role="separator"
+        aria-label="Resize timeline height"
+        aria-orientation="horizontal"
+        onPointerDown={beginVerticalResize}
+        onPointerMove={moveVerticalResize}
+        onPointerUp={endVerticalResize}
+        onPointerCancel={endVerticalResize}
+      />
       <header className="mission-timeline__header">
         <div className="mission-timeline__title">
           <Icon name="expander" size={15}/>
@@ -646,6 +730,7 @@ export default function MissionTimelineView({
           <span><b>{aircraft.length}</b> UAVs</span>
           <span><b>{backendCommands.length}</b> records</span>
           <span><b>{taskCommands.filter(command => ["QUEUED", "READY"].includes(command.status)).length}</b> queued</span>
+          <span><b>{taskCommands.filter(command => command.status === "WAITING").length}</b> waiting</span>
         </div>
         <button type="button" className="mission-timeline__close" onClick={onClose} title="Close full timeline">
           <Icon name="close" size={14}/>
@@ -775,8 +860,15 @@ export default function MissionTimelineView({
           {...contextMenu}
           aircraft={aircraft}
           capabilities={commandCapabilities}
+          targets={targets}
+          markers={markers}
+          routes={routes}
+          taxiRoutes={taxiRoutes}
+          takeoffRoutes={takeoffRoutes}
+          climbRoutes={climbRoutes}
           onQueue={queueCommand}
           onRequestPathDraw={onRequestPathDraw}
+          onRequestMapTarget={onRequestMapTarget}
           onClose={() => setContextMenu(null)}
         />
       )}

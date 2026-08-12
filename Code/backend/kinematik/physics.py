@@ -229,7 +229,11 @@ class CoordinatedUAVEngine:
         post_takeoff_behavior: str | None = None,
         post_takeoff_cruise_altitude_m: float | None = None,
         takeoff_ends_grounded: bool = False,
+        # See models.py#MissionPayload.climb_rate_limit_mps — read by
+        # update()'s gamma clamp only, never modified elsewhere.
+        climb_rate_limit_mps: float | None = None,
     ):
+        self.climb_rate_limit_mps = climb_rate_limit_mps
         self.route_xyz, self.remaining_xy_m = shared_route or _load_shared_route(utm_csv_path)
         self.total_points = len(self.route_xyz)
         self.orbit_loop_start_idx = orbit_loop_start_idx
@@ -763,6 +767,16 @@ class CoordinatedUAVEngine:
         actual_gamma = math.atan2(dz, horizontal_distance) if self.speed > 0 else 0.0
         if abs(actual_gamma) > self.gamma_max:
             actual_gamma = math.copysign(self.gamma_max, actual_gamma)
+        # climb_rate_limit_mps (independent of gamma_max/climb_speed_mps —
+        # see models.py#MissionPayload.climb_rate_limit_mps): only TIGHTENS
+        # the angle further when the resulting vertical rate would otherwise
+        # exceed it, never loosens the gamma_max clamp above. min(1.0, ...)
+        # keeps asin's domain valid — a limit at or above what the current
+        # speed could ever produce at 90 degrees imposes no extra restriction.
+        if self.climb_rate_limit_mps is not None and self.speed > 0:
+            rate_gamma_max = math.asin(min(1.0, self.climb_rate_limit_mps / self.speed))
+            if abs(actual_gamma) > rate_gamma_max:
+                actual_gamma = math.copysign(rate_gamma_max, actual_gamma)
         v_xy_mag = self.speed * math.cos(actual_gamma)
         vx = v_xy_mag * math.cos(self.yaw)
         vy = v_xy_mag * math.sin(self.yaw)
@@ -861,6 +875,11 @@ class SwarmEngine:
         formation_transition_altitude_m: float | None = None,
         taxi_locked_to_line_formation: bool = False,
         climb_speed_mps: float | None = None,
+        # See models.py#MissionPayload.climb_rate_limit_mps — passed ONLY to
+        # center_uav below, not to the follower uavs: only the leader ever
+        # calls .update() (see this class's own header comment), so setting
+        # it on a follower would be dead/unused.
+        climb_rate_limit_mps: float | None = None,
         # Logging context only (see _evaluate_alarms's alarm-transition
         # logging below) — never read by any planning/physics decision.
         # mission_tasks.py already has mission_id in scope at construction
@@ -921,6 +940,7 @@ class SwarmEngine:
             post_takeoff_behavior=post_takeoff_behavior,
             post_takeoff_cruise_altitude_m=post_takeoff_cruise_altitude_m,
             takeoff_ends_grounded=takeoff_ends_grounded,
+            climb_rate_limit_mps=climb_rate_limit_mps,
         )
         self.uavs = [
             CoordinatedUAVEngine(utm_csv_path, shared_route=shared_route)

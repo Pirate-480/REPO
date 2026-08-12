@@ -360,6 +360,38 @@ def test_climb_mission_without_a_climb_speed_keeps_default_cruise_v_max():
         assert swarm.center_uav.V_max == pytest.approx(25.0)
 
 
+# ── climb_rate_limit_mps (independent of gamma_max/climb_speed_mps) ────────
+# See models.py#MissionPayload.climb_rate_limit_mps and physics.py#
+# CoordinatedUAVEngine.update's dynamic-gamma-ceiling comment. Unlike
+# climb_speed_mps (V_max override, CLIMB-only), this caps the resulting
+# vertical rate directly and applies to any command_type. Pure-physics
+# coverage (no real /plan round trip, no routing-data dependency) lives in
+# test_climb_rate_limit.py instead — this module is skipped whenever DEM/
+# routing deployment data isn't installed (see ROUTING_DATA_AVAILABLE
+# above), which would silently skip physics-only assertions that don't
+# actually need any of that data.
+
+def test_climb_mission_applies_a_climb_rate_limit_independent_of_command_type():
+    # Not gated to command_type=="CLIMB" (unlike climb_speed_mps) — a plain
+    # FOLLOW_ROUTE mission with a real altitude change picks it up too.
+    with TestClient(app) as client:
+        response = client.post("/plan", json=_payload(
+            command_type="FOLLOW_ROUTE", goal={**GOAL, "alt": START["alt"] + 100.0}, N=1,
+            climb_rate_limit_mps=1.5,
+        ))
+        assert response.status_code == 200
+        mission_id = response.json()["mission_id"]
+
+        status = _wait_for_status(client, mission_id)
+        assert status == "READY", f"Mission did not become READY: {status}"
+
+        swarm = state.active_missions[mission_id]
+        assert swarm.center_uav.climb_rate_limit_mps == pytest.approx(1.5)
+        # gamma_max itself is untouched — climb_rate_limit_mps only tightens
+        # actual_gamma at runtime, it never overwrites the fixed ceiling.
+        assert swarm.center_uav.gamma_max == pytest.approx(math.radians(15))
+
+
 def test_taxi_mission_stays_near_the_ground_not_at_flight_altitude():
     # Regression test for a real bug: /plan's shared altitude-safety clamp
     # (uav_adapter.py#_clamp_alt) adds PlannerConfig.vertical_clearance_m
