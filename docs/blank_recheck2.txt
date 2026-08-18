@@ -1,0 +1,6 @@
+warning: The `fitz` API is deprecated and will be removed in future. Use `import pymupdf` instead.
+forensic-audit-report.pdf -> total pages: 62 | near-empty pages: 0
+uav-platform-architecture-research.pdf -> total pages: 148 | near-empty pages: 3
+   page 37 '?UAV Platform Architecture Research Study'
+   page 130 '?UAV Platform Architecture Research Study 48. Risk Register'
+   page 134 '?UAV Platform Architecture Research Study'

@@ -70,7 +70,20 @@ def _flight_state_http_error(error: flight_state.IllegalFlightStateTransition) -
 
 
 def _reconcile_timeline_tasks() -> None:
-    """Copy authoritative simulator lifecycle state into durable timeline rows."""
+    """Copy authoritative simulator lifecycle state into durable timeline rows.
+
+    Synchronous (calls timeline_store's blocking file I/O directly) — every
+    caller MUST run this via `await asyncio.to_thread(_reconcile_timeline_tasks)`,
+    never call it directly from an `async def` route body. See timeline_store.py's
+    `_persist` for why: on this OneDrive-synced deployment, `os.replace` can
+    retry up to `_REPLACE_RETRY_ATTEMPTS` times with a synchronous `time.sleep`
+    between attempts — up to ~3s where, if run inline on the event loop, EVERY
+    WebSocket telemetry tick and HTTP request across ALL connected clients
+    would freeze, not just this one request. Offloading to a worker thread
+    keeps the event loop free while timeline_store's own `threading.RLock`
+    still correctly serializes concurrent calls (it's thread-safe by design,
+    unaffected by which thread each call happens to run on).
+    """
     for task in timeline_store.list_tasks():
         mission_id = task.get("mission_id")
         if not mission_id or task["status"] in timeline_store.TERMINAL_STATUSES:
@@ -97,14 +110,18 @@ def _reconcile_timeline_tasks() -> None:
 
 @router.get("/timeline/tasks")
 async def api_timeline_tasks():
-    _reconcile_timeline_tasks()
-    return {"tasks": timeline_store.list_tasks()}
+    # See _reconcile_timeline_tasks's own docstring — this endpoint is polled
+    # by the frontend (per docs/SELECTIVE_FEATURE_PORT_MIGRATION_REPORT.md),
+    # so an inline blocking persist here would periodically freeze every
+    # other client's telemetry too, not just this poller's own response.
+    await asyncio.to_thread(_reconcile_timeline_tasks)
+    return {"tasks": await asyncio.to_thread(timeline_store.list_tasks)}
 
 
 @router.post("/timeline/tasks")
 async def api_timeline_task_create(payload: dict):
     try:
-        return timeline_store.create_task(payload)
+        return await asyncio.to_thread(timeline_store.create_task, payload)
     except (timeline_store.TimelineTaskError, KeyError) as error:
         raise _timeline_http_error(error)
 
@@ -113,7 +130,8 @@ async def api_timeline_task_create(payload: dict):
 async def api_timeline_task_update(task_id: str, payload: dict):
     try:
         patch = {key: value for key, value in payload.items() if key != "expected_state_version"}
-        return timeline_store.update_task(
+        return await asyncio.to_thread(
+            timeline_store.update_task,
             task_id, patch, expected_state_version=payload.get("expected_state_version"),
         )
     except (timeline_store.TimelineTaskError, KeyError) as error:
@@ -123,7 +141,9 @@ async def api_timeline_task_update(task_id: str, payload: dict):
 @router.delete("/timeline/tasks/{task_id}")
 async def api_timeline_task_cancel(task_id: str, expected_state_version: int | None = None):
     try:
-        return timeline_store.cancel_task(task_id, expected_state_version=expected_state_version)
+        return await asyncio.to_thread(
+            timeline_store.cancel_task, task_id, expected_state_version=expected_state_version,
+        )
     except (timeline_store.TimelineTaskError, KeyError) as error:
         raise _timeline_http_error(error)
 
@@ -131,7 +151,9 @@ async def api_timeline_task_cancel(task_id: str, expected_state_version: int | N
 @router.post("/timeline/tasks/{task_id}/claim")
 async def api_timeline_task_claim(task_id: str, expected_state_version: int | None = None):
     try:
-        return timeline_store.claim_task(task_id, expected_state_version=expected_state_version)
+        return await asyncio.to_thread(
+            timeline_store.claim_task, task_id, expected_state_version=expected_state_version,
+        )
     except (timeline_store.TimelineTaskError, KeyError) as error:
         raise _timeline_http_error(error)
 
@@ -139,7 +161,8 @@ async def api_timeline_task_claim(task_id: str, expected_state_version: int | No
 @router.post("/timeline/tasks/{task_id}/complete")
 async def api_timeline_task_complete(task_id: str, payload: dict):
     try:
-        return timeline_store.complete_task(
+        return await asyncio.to_thread(
+            timeline_store.complete_task,
             task_id,
             status=payload.get("status", ""),
             mission_id=payload.get("mission_id"),

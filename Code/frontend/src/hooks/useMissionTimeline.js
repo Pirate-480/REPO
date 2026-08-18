@@ -532,6 +532,20 @@ export function useMissionTimeline({ aircraft = [], missions = [], alertLogRef, 
       previousAircraftStateRef.current.set(member.id, { status: nextStatus, groupId: member.swarmId ?? null });
     }
 
+    // previousAircraftStateRef only ever grew via .set() above, for every
+    // distinct aircraft id ever seen across the whole session — with ids
+    // allocated up to MAX_TRACKED_AIRCRAFT and real fleet churn (missions
+    // ending/redirecting spawning new ids), that's an unbounded leak, unlike
+    // this file's own seenAlertsRef/seenOperationalEventsRef (see
+    // addBounded's comment). A FIFO cap isn't the right fix here though — an
+    // entry for an id no longer in `aircraft` will NEVER be read again (its
+    // whole purpose is comparing THIS tick's status to the SAME id's status
+    // next tick), so prune it outright using aircraftById, already built
+    // above from this tick's real aircraft set.
+    for (const id of Array.from(previousAircraftStateRef.current.keys())) {
+      if (!aircraftById.has(id)) previousAircraftStateRef.current.delete(id);
+    }
+
     for (const operationalEvent of operationalEventsRef?.current ?? []) {
       const eventId = operationalEvent.id
         ?? `${operationalEvent.type}:${operationalEvent.receivedAt ?? operationalEvent.timestamp}:${operationalEvent.aircraftId ?? ""}`;

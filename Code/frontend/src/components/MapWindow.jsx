@@ -50,7 +50,7 @@ import {
   missionConstraintsFromRecord,
   missionConstraintsRecord,
 } from "../config/missionConstraints.js";
-import { UI_CONFIG } from "../config/index.js";
+import { UI_CONFIG, COMMAND_TRACE_CACHE_MAX } from "../config/index.js";
 import {
   focusCameraOnPoint as cesiumFocusCameraOnPoint,
   focusCameraOnGeometry as cesiumFocusCameraOnGeometry,
@@ -191,6 +191,25 @@ function projectSynchronizedMissionRoutes(sharedMissions) {
       orbitCenter: null,
       entrancePoint: null,
     }));
+}
+
+// Shared by diveTrajectoriesByAircraft/holdCentersByAircraft — both are
+// aircraftId-keyed Maps of a frozen post-command trace that previously only
+// ever grew via plain `.set()`, never evicted, for the whole session (a
+// confirmed leak: both the JS heap and the live Cesium entities
+// DiveTrajectoryLayer.jsx/SwarmHoldLayer.jsx render from them, since neither
+// layer's own per-render cleanup can remove an id that's still present in a
+// map that never shrinks). FIFO eviction — same idiom as
+// engine/swarmColors.js's colorCache — once over maxSize, same reasoning as
+// COMMAND_TRACE_CACHE_MAX's own comment in config/index.js.
+function boundedAircraftMapSet(current, entries, maxSize) {
+  const next = new Map(current);
+  for (const [aircraftId, value] of entries ?? []) {
+    next.delete(aircraftId); // re-insert at the end so a repeat command refreshes recency, not just its value
+    next.set(aircraftId, value);
+    if (next.size > maxSize) next.delete(next.keys().next().value);
+  }
+  return next;
 }
 
 function nextPopupSlot(popups) {
@@ -1344,11 +1363,8 @@ export default function MapWindow() {
       return;
     }
     setImmediateDiveOpen(false);
-    setDiveTrajectoriesByAircraft(current => {
-      const next = new Map(current);
-      for (const [aircraftId, rows] of result.trajectoriesByAircraft ?? []) next.set(aircraftId, rows);
-      return next;
-    });
+    setDiveTrajectoriesByAircraft(current =>
+      boundedAircraftMapSet(current, result.trajectoriesByAircraft, COMMAND_TRACE_CACHE_MAX));
     mapNotice.show(`Immediate Dive issued · ${diveAngleDeg}°`);
   };
 
@@ -1520,11 +1536,8 @@ export default function MapWindow() {
       mapNotice.show(result.error);
       return;
     }
-    setHoldCentersByAircraft(current => {
-      const next = new Map(current);
-      for (const [aircraftId, center] of result.holdCentersByAircraft ?? []) next.set(aircraftId, center);
-      return next;
-    });
+    setHoldCentersByAircraft(current =>
+      boundedAircraftMapSet(current, result.holdCentersByAircraft, COMMAND_TRACE_CACHE_MAX));
     selection.clearSelection();
     mapNotice.show("Leave Swarm issued");
   };

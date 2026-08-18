@@ -347,6 +347,19 @@ export const AIRCRAFT_LAYER_CONFIG = Object.freeze({
 // the merge rule.
 export const SWARM_COLOR_CACHE_MAX = 500;
 
+// Bounds MapWindow.jsx's diveTrajectoriesByAircraft/holdCentersByAircraft —
+// both are aircraftId-keyed Maps of a FROZEN post-command trace (dive
+// trajectory rows / hold center+radius) that previously only ever grew via
+// .set(), never evicted, across an entire session (confirmed real leak: both
+// the JS heap AND the live Cesium entities DiveTrajectoryLayer.jsx/
+// SwarmHoldLayer.jsx render from them, since neither layer's own cleanup can
+// remove an id that's still present in a map that never shrinks). Lower than
+// SWARM_COLOR_CACHE_MAX on purpose — each entry here holds an array of
+// trajectory points (or a hold center+radius), not a single color string, so
+// per-entry memory is much higher; this many aircraft plausibly having a
+// still-relevant frozen dive/hold trace in one session is already generous.
+export const COMMAND_TRACE_CACHE_MAX = 100;
+
 export const FLEET_TRAIL_LAYER_CONFIG = Object.freeze({
   pushEveryNTicks: 60, // swarm-trail push stride (ticks)
   resetJumpMeters: 5000, // centroid-jump threshold treated as "new mission"

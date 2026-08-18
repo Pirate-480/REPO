@@ -161,6 +161,29 @@ export default function FleetTrailLayer({ viewer, engine, visible = false }) {
       const width = FLEET_TRAIL_NEAR_WIDTH + (FLEET_TRAIL_FAR_WIDTH - FLEET_TRAIL_NEAR_WIDTH) * t;
       const alpha = FLEET_TRAIL_NEAR_ALPHA + (FLEET_TRAIL_FAR_ALPHA - FLEET_TRAIL_NEAR_ALPHA) * t;
 
+      const pushThisTick = frame % FLEET_TRAIL_PUSH_EVERY_N_TICKS === 0;
+
+      // The full-fleet scan below (building per-swarm centroid sums from up
+      // to 500 aircraft, then pushing/materializing trail buffers) only
+      // needs to happen at the same ~2s cadence the trail content itself
+      // updates at (pushThisTick) — it was previously running on EVERY rAF
+      // tick regardless, allocating a fresh Map and touching every aircraft
+      // up to 60x/sec purely to support this pass, even on the ~29 out of
+      // 30 ticks where nothing about it would end up used. The one thing
+      // that DOES need real per-tick precision — the continuous camera-
+      // height LOD blend (width/alpha) and re-showing lines after the
+      // layer toggles back visible — is O(swarm count), not O(fleet count),
+      // so it stays unconditional but only touches existing lines, never
+      // engine.acRef.current.
+      if (!pushThisTick) {
+        polylineBySwarmRef.current.forEach((line, swarmId) => {
+          line.show = true;
+          line.width = width;
+          line.material.uniforms.color = swarmColorObj(swarmId).withAlpha(alpha);
+        });
+        return;
+      }
+
       // Single pass: per-swarm running sums (swarmId==null aircraft don't
       // belong to a real swarm, see engine/swarmMath.js's own rule) — O(n)
       // regardless of swarm count, not O(n * swarms) like calling
@@ -176,8 +199,6 @@ export default function FleetTrailLayer({ viewer, engine, visible = false }) {
         s.count++;
       }
 
-      const pushThisTick = frame % FLEET_TRAIL_PUSH_EVERY_N_TICKS === 0;
-
       sums.forEach((s, swarmId) => {
         const centroid = [s.lat / s.count, s.lon / s.count, s.alt / s.count];
 
@@ -187,15 +208,13 @@ export default function FleetTrailLayer({ viewer, engine, visible = false }) {
           buffersBySwarmRef.current.set(swarmId, entry);
         }
 
-        if (pushThisTick) {
-          if (entry.lastPoint && haversineMeters(entry.lastPoint, centroid) > FLEET_TRAIL_RESET_JUMP_METERS) {
-            // See FLEET_TRAIL_RESET_JUMP_METERS's comment — this swarm id is
-            // effectively flying a new/unrelated mission now.
-            resetFleetTrailBuffer(entry.buffer);
-          }
-          pushFleetTrailPoint(entry.buffer, centroid);
-          entry.lastPoint = centroid;
+        if (entry.lastPoint && haversineMeters(entry.lastPoint, centroid) > FLEET_TRAIL_RESET_JUMP_METERS) {
+          // See FLEET_TRAIL_RESET_JUMP_METERS's comment — this swarm id is
+          // effectively flying a new/unrelated mission now.
+          resetFleetTrailBuffer(entry.buffer);
         }
+        pushFleetTrailPoint(entry.buffer, centroid);
+        entry.lastPoint = centroid;
 
         const points = materializeFleetTrail(entry.buffer);
         let scratchPool = scratchPoolBySwarmRef.current.get(swarmId);
@@ -215,7 +234,7 @@ export default function FleetTrailLayer({ viewer, engine, visible = false }) {
           line.show = true;
           line.width = width;
           line.material.uniforms.color = swarmColorObj(swarmId).withAlpha(alpha);
-          if (pushThisTick) line.positions = trailToPositions(points, viewer, scratchPool);
+          line.positions = trailToPositions(points, viewer, scratchPool);
         }
       });
 
