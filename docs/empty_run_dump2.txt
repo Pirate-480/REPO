@@ -1,0 +1,10 @@
+314 P text='Each principle below is stated with the failure mode it prev' hasBorder=False
+315 P text='' hasBorder=False
+316 P text='(table continues in landscape orientation)(table continues i' hasBorder=False
+317 tbl
+318 P text='' hasBorder=False
+319 P text='' hasBorder=True
+320 P text='' hasBorder=False
+321 P text='8. System Context and Actors8. System Context and Actors8. S' hasBorder=False
+322 P text='8.1 Actors8.1 Actors8.1 Actors' hasBorder=False
+323 P text='? DIAGRAM ? Mermaid source (renders visually in the Markdown' hasBorder=True

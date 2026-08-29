@@ -1,0 +1,13 @@
+{
+  "source": "https://s2maps-tiles.eu/wmts/1.0.0",
+  "layer": "s2cloudless-2023_3857",
+  "provider": "EOX IT Services GmbH — Sentinel-2 cloudless (https://s2maps.eu)",
+  "license": "Attribution required; commercial use requires EOX's separate Attribution-RestrictedUse 1.2 license; defense/restricted-network use not explicitly addressed — confirm with EOX before production rollout.",
+  "attribution": "EOxCloudless https://cloudless.eox.at by EOX IT Services GmbH (Contains modified Copernicus Sentinel data)",
+  "resolution": "10m (native Sentinel-2 ground sample distance)",
+  "projection": "EPSG:3857 (Web Mercator)",
+  "tileFormat": "{z}/{x}/{y}.jpg",
+  "maxZoom": 5,
+  "tileCount": 1365,
+  "mirroredAt": "2026-07-16T06:41:26.619Z"
+}

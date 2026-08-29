@@ -1,0 +1,58 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "45be6c54532046a99e37b375504c0c2f",
+      "task_type_id": "NOKTAYA_GIT",
+      "command_type": "GOTO_POINT",
+      "aircraft_ids": [
+        17,
+        18
+      ],
+      "swarm_id": null,
+      "params": {
+        "coordinate": [
+          41.0,
+          29.0
+        ]
+      },
+      "status": "QUEUED",
+      "scheduled_at": 2000.0,
+      "duration_seconds": 300.0,
+      "created_at": 1000.0,
+      "updated_at": 1000.0,
+      "started_at": null,
+      "completed_at": null,
+      "mission_id": null,
+      "error": "",
+      "result": null,
+      "claim_expires_at": null
+    },
+    {
+      "id": "fefdfd16b7e742f3a9765cb4173b90c4",
+      "task_type_id": "NOKTAYA_GIT",
+      "command_type": "GOTO_POINT",
+      "aircraft_ids": [
+        18
+      ],
+      "swarm_id": null,
+      "params": {
+        "coordinate": [
+          41.0,
+          29.0
+        ]
+      },
+      "status": "QUEUED",
+      "scheduled_at": 2301.0,
+      "duration_seconds": 300.0,
+      "created_at": 1000.0,
+      "updated_at": 1000.0,
+      "started_at": null,
+      "completed_at": null,
+      "mission_id": null,
+      "error": "",
+      "result": null,
+      "claim_expires_at": null
+    }
+  ]
+}

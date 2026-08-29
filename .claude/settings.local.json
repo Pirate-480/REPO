@@ -1,0 +1,36 @@
+{
+  "permissions": {
+    "allow": [
+      "PowerShell($env:PATH = \"C:\\\\Users\\\\PC_4238\\\\Desktop\\\\node-v24.18.0-win-x64;\" + $env:PATH; npm ls -g --depth=0 2>&1; node -e \"try{require.resolve\\('playwright'\\);console.log\\('found'\\)}catch\\(e\\){console.log\\('not found'\\)}\")",
+      "PowerShell($env:PATH = \"C:\\\\Users\\\\PC_4238\\\\Desktop\\\\node-v24.18.0-win-x64;\" + $env:PATH; $scratch = \"C:\\\\Users\\\\PC_4238\\\\AppData\\\\Local\\\\Temp\\\\claude\\\\c--Users-PC-4238-Desktop-yedek-kodlar-sim-lasyon\\\\4b97ec8b-278a-4326-9944-d5e5fb44a985\\\\scratchpad\"; New-Item -ItemType Directory -Force -Path \"$scratch\\\\pw-test\" | Out-Null; cd \"$scratch\\\\pw-test\"; npm init -y 2>&1 | Out-Null; npm install playwright-core --no-save 2>&1 | Select-Object -Last 30)",
+      "PowerShell($env:PATH = \"C:\\\\Users\\\\PC_4238\\\\Desktop\\\\node-v24.18.0-win-x64;\" + $env:PATH; cd \"C:\\\\Users\\\\PC_4238\\\\Desktop\\\\yedek kodlar\\\\simülasyon\"; npm run dev 2>&1)",
+      "PowerShell(Get-Command node -ErrorAction SilentlyContinue)",
+      "PowerShell(Get-Command npm -ErrorAction SilentlyContinue)",
+      "PowerShell(Get-ChildItem -Path \"C:\\\\Program Files\\\\nodejs\",\"C:\\\\Program Files \\(x86\\)\\\\nodejs\",\"$env:APPDATA\\\\npm\",\"$env:LOCALAPPDATA\\\\Programs\" -Filter \"node.exe\" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 5 FullName)",
+      "Bash(curl -s -o /dev/null -w \"%{http_code}\\\\n\" https://registry.npmjs.org/vite-plugin-cesium-engine)",
+      "Bash(curl -s https://registry.npmjs.org/vite-plugin-cesium-engine)",
+      "PowerShell(npx playwright --version 2>&1)",
+      "PowerShell(npx playwright install chromium 2>&1)",
+      "PowerShell(npx --yes playwright install chromium --with-deps 2>&1)",
+      "Skill(run)",
+      "Skill(run:*)",
+      "PowerShell(npx vitest run src/engine/simulationEngine.test.js 2>&1)",
+      "PowerShell(Get-ChildItem -Path \"$env:USERPROFILE\\\\Downloads\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime; Write-Host \"---Desktop---\"; Get-ChildItem -Path \"$env:USERPROFILE\\\\Desktop\" -Directory -ErrorAction SilentlyContinue | Select-Object Name, LastWriteTime)",
+      "Bash(powershell -NoProfile -Command \"Get-ChildItem -Recurse 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\middleware\\\\' | Select-Object FullName\")",
+      "Bash(powershell -NoProfile -Command \"Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\engine\\\\telemetryConstants.js'; Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\services\\\\TelemetryData.js'; Get-ChildItem 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\engine\\\\' | Select-Object Name\")",
+      "Bash(powershell -NoProfile -Command \"Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\engine\\\\telemetryConstants.js'; Test-Path 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\services\\\\TelemetryData.js'; Get-ChildItem 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\' -Directory | Select-Object Name\")",
+      "Bash(powershell -NoProfile -Command \"Compare-Object \\(Get-Content 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc\\\\Code\\\\frontend\\\\src\\\\services\\\\TelemetryData.js'\\) \\(Get-Content 'C:\\\\Users\\\\PC_9667\\\\Desktop\\\\suru_cc-proto-1.1.2\\\\src\\\\services\\\\TelemetryData.js'\\)\")",
+      "Bash(grep -iE \"^httpx$|^httpx-\")",
+      "Bash(./.venv/Scripts/python.exe -m pip show httpx httpx2)",
+      "Bash(.venv/Scripts/python.exe -c ' *)",
+      "Bash(python3 -c \"import sys; print\\(sys.version_info\\)\")",
+      "Bash(Code/backend/.venv/Scripts/python.exe -c \"import sys; print\\(sys.version\\)\")",
+      "Bash(Code/gateway/.venv/Scripts/python.exe -c \"import sys; print\\(sys.version\\)\")",
+      "Bash(git rm *)",
+      "Bash(curl -s -o /dev/null http://127.0.0.1:8000/health)",
+      "Bash(break)",
+      "Bash(../.venv/Scripts/python.exe -c \"import py_compile; py_compile.compile\\('main.py', doraise=True\\); print\\('OK'\\)\")",
+      "Bash(../.venv/Scripts/python.exe -c ' *)"
+    ]
+  }
+}

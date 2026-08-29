@@ -1,0 +1,31 @@
+{
+  "version": 1,
+  "tasks": [
+    {
+      "id": "8241deb9700a4bae91abfc4d0de10c2a",
+      "task_type_id": "NOKTAYA_GIT",
+      "command_type": "GOTO_POINT",
+      "aircraft_ids": [
+        21
+      ],
+      "swarm_id": null,
+      "params": {
+        "coordinate": [
+          41.0,
+          29.0
+        ]
+      },
+      "status": "CANCELLED",
+      "scheduled_at": 2500.0,
+      "duration_seconds": 600.0,
+      "created_at": 1000.0,
+      "updated_at": 1200.0,
+      "started_at": null,
+      "completed_at": 1200.0,
+      "mission_id": null,
+      "error": "",
+      "result": null,
+      "claim_expires_at": null
+    }
+  ]
+}

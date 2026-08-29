@@ -26,6 +26,15 @@ Desktop.ini
 .idea/
 *.iml
 
+# Other IDE / editor files
+*.suo
+*.ntvs*
+*.njsproj
+*.sln
+*.sw?
+*.swp
+*.swo
+
 # ============================================================
 # Environment / Secrets
 # ============================================================
@@ -41,7 +50,6 @@ Desktop.ini
 *.p12
 *.pfx
 
-# Local credentials / secrets
 secrets/
 credentials/
 .local/
@@ -54,14 +62,12 @@ __pycache__/
 *.py[cod]
 *$py.class
 
-# Python build/package files
 *.egg
 *.egg-info/
 dist/
 build/
 wheels/
 
-# Virtual environments
 .venv/
 venv/
 env/
@@ -69,7 +75,6 @@ ENV/
 env.bak/
 venv.bak/
 
-# Python tooling
 .pytest_cache/
 .mypy_cache/
 .ruff_cache/
@@ -81,7 +86,6 @@ htmlcov/
 .tox/
 .nox/
 
-# Jupyter
 .ipynb_checkpoints/
 
 # ============================================================
@@ -94,23 +98,30 @@ yarn-debug.log*
 yarn-error.log*
 pnpm-debug.log*
 bun-debug.log*
+lerna-debug.log*
 
+*.tsbuildinfo
+
+# Package manager state
+.npm/
+.yarn/
+.pnpm-store/
+
+# ============================================================
 # Build outputs
+# ============================================================
+
 .next/
 .nuxt/
 .nitro/
 dist/
+dist-ssr/
 build/
 out/
 coverage/
 .turbo/
 .cache/
-
-# Vite
 .vite/
-
-# TypeScript
-*.tsbuildinfo
 
 # ============================================================
 # Frontend generated/local files
@@ -122,7 +133,6 @@ Code/frontend/dist/
 Code/frontend/build/
 Code/frontend/coverage/
 
-# Local frontend environment files
 Code/frontend/.env
 Code/frontend/.env.*
 !Code/frontend/.env.example
@@ -136,25 +146,30 @@ Code/backend/__pycache__/
 Code/backend/.pytest_cache/
 Code/backend/.mypy_cache/
 Code/backend/.ruff_cache/
-Code/backend/database/
 
-# Local backend environments
 Code/backend/.venv/
 Code/backend/venv/
+
+Code/backend/database/
+
+# Backend runtime
+Code/backend/kinematik/.env
+Code/backend/kinematik/missions/
+Code/backend/kinematik/runtime/*
+Code/backend/kinematik/.test-tmp/
 
 # ============================================================
 # Logs
 # ============================================================
 
 logs/
-*.log
-*.log.*
 log/
 Log/
 LOG/
 
-# Keep log directory structure if needed
-# !logs/.gitkeep
+*.log
+*.log.*
+*.pid
 
 # ============================================================
 # Databases / Runtime State
@@ -173,29 +188,25 @@ LOG/
 *.db.bak
 *.sqlite.backup
 
+# Generic database directories
+database/
+
 # ============================================================
 # Generated / Large Data
 # ============================================================
 
-# NumPy / generated scientific data
 *.npy
 *.npz
-
-# Binary/generated data
 *.bin
-
-# Serialized Python objects
 *.pkl
 *.pickle
 
-# Large datasets
 datasets/
 dataset/
 data/
+
 tmp/
 temp/
-
-# Generated caches
 cache/
 .cache/
 
@@ -203,32 +214,50 @@ cache/
 # UAV / Simulation Generated Data
 # ============================================================
 
-# Simulation/runtime output
 simulation_output/
 simulation_outputs/
 sim_output/
 sim_outputs/
 
-# Telemetry/logging exports
 telemetry/
 telemetry_logs/
 
-# Mission/session runtime data
 sessions/
 runtime/
 runtime_data/
 
-# Generated maps/terrain/cache data
 terrain_cache/
 map_cache/
 tiles/
 tile_cache/
 
+# Simulation / kinematik generated files
+kinematik/path_*.csv
+kinematik/roadmap_*.pkl
+kinematik/restricted_*.geojson
+kinematik/missions/
+
+# ============================================================
+# Terrain / DEM Data
+# ============================================================
+
+# Large Copernicus GLO-30 raw DEM processing input
+simülasyon-backend/dem_turkey_raw/
+
+# Local Python environments
+simülasyon-backend/venv/
+kinematik/venv/
+
+# Global quantized-mesh terrain deployment dataset
+public/assets/terrain-global/
+
+# Cesium local/generated data
+cesium
+
 # ============================================================
 # Archives / Large Generated Bundles
 # ============================================================
 
-# Ignore generated archives
 *.zip
 *.tar
 *.tar.gz
@@ -237,73 +266,31 @@ tile_cache/
 *.rar
 
 # ============================================================
-# Temporary / Backup Files
+# Temporary / Backup / Recovery Files
 # ============================================================
 
 *.tmp
 *.temp
-*.swp
-*.swo
 *.bak
 *.backup
 *.old
 *.orig
-
-# Merge/recovery files
 *.rej
 *.patch
 
 # ============================================================
-# Claude / AI Local Files
+# AI / Agent Local Files
 # ============================================================
 
-# Local Claude settings/state
 .claude/
-
-# If you want to keep selected project documentation,
-# explicitly force-add those files with:
-# git add -f .claude/<file>
+.agents/
+.codex/
 
 # ============================================================
 # Miscellaneous
 # ============================================================
 
-*.pid
 *.seed
 *.lock
 
-# Local package manager state
-.npm/
-.yarn/
-.pnpm-store/
-
-# OS temporary folders
-tmp/
-temp/
-
-# Environment / secrets
-.env
-.env.*
-!.env.example
-
-# Python
-__pycache__/
-*.py[cod]
-.pytest_cache/
-.venv/
-venv/
-
-# Runtime / generated data
-runtime/
 .test-tmp/
-*.db
-*.db-shm
-*.db-wal
-*.log
-
-# Frontend build
-dist/
-node_modules/
-
-# Test artifacts
-.pytest_cache/

@@ -1,0 +1,37 @@
+{
+  "name": "vite-react-starter",
+  "private": true,
+  "version": "0.0.0",
+  "type": "module",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build && node scripts/copy-public-assets.mjs",
+    "lint": "oxlint",
+    "preview": "vite preview",
+    "start": "vite preview",
+    "test": "vitest run",
+    "test:watch": "vitest",
+    "terrain:mirror-global": "node scripts/mirror_global_terrain.mjs",
+    "terrain:download-global-base": "node scripts/mirror_global_terrain.mjs --max-zoom=5 --max-bytes=2000000000 --accept-license",
+    "imagery:mirror-global": "node scripts/mirror_global_imagery.mjs",
+    "airports:tile": "node scripts/tile_airports.mjs"
+  },
+  "dependencies": {
+    "cesium": "^1.143.0",
+    "mavlink-mappings": "1.0.21-20250824-0",
+    "react": "^19.2.7",
+    "react-dom": "^19.2.7"
+  },
+  "devDependencies": {
+    "@testing-library/react": "^16.3.2",
+    "@types/react": "^19.2.17",
+    "@types/react-dom": "^19.2.3",
+    "@vitejs/plugin-react": "^6.0.3",
+    "jsdom": "^29.1.1",
+    "node-mavlink": "^2.0.3",
+    "oxlint": "^1.71.0",
+    "vite": "^8.1.0",
+    "vite-plugin-static-copy": "^4.1.1",
+    "vitest": "^4.1.9"
+  }
+}

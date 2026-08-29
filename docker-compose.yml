@@ -1,0 +1,71 @@
+# docker-compose.yml — two isolated kinematik backend instances, for the
+# case where a genuine separate process per fleet is actually needed (a
+# crash/OOM/hang in one fleet's backend must not affect another's active
+# missions, or CPU/RAM needs to be partitioned per fleet).
+#
+# If the real goal is just "plan missions for two fleets at the same time",
+# that already works within a SINGLE instance's ProcessPoolExecutor worker
+# pool (see Code/backend/kinematik/state.py's PLANNING_POOL_WORKERS, default
+# 2) — raising that env var costs zero extra processes/containers and is
+# worth trying first.
+#
+# Both services share the read-only regional routing bundles under
+# Code/backend/database/skypath_data. Each worker memory-maps the relevant
+# regional artifacts; no service writes to those stores.
+#
+# Usage:
+#   docker compose up --build
+#   Backend A: http://127.0.0.1:8000/health
+#   Backend B: http://127.0.0.1:8001/health
+# Point a fleet's frontend build at whichever port it should isolate to —
+# see Code/frontend/.env.local's VITE_BACKEND_API_URL/VITE_BACKEND_WS_URL
+# (today one frontend build talks to exactly one backend base URL; per-fleet
+# routing in the frontend itself is a separate, larger follow-up, not
+# something this compose file attempts).
+services:
+  backend-a:
+    build:
+      context: ./Code/backend
+    ports:
+      - "8000:8000"
+    environment:
+      PORT: "8000"
+      PLANNING_POOL_WORKERS: "2"
+      PLANNING_MAX_TASKS_PER_CHILD: "8"
+      DEBUG_PACKET_CAPTURE: "0"
+      UAV_PROFILE: "global"
+      UAV_ARTIFACT_DIR: "/app/database/skypath_data"
+      UAV_REGION_POOL_MAX_OPEN: "1"
+      OPERATIONAL_STORE_PATH: "/app/runtime/operational_state.db"
+      OPERATIONAL_INSTANCE_ID: "backend-a"
+    mem_limit: 5g
+    pids_limit: 64
+    volumes:
+      - ./Code/backend/database:/app/database:ro
+      - operational-state:/app/runtime
+    restart: unless-stopped
+
+  backend-b:
+    build:
+      context: ./Code/backend
+    ports:
+      - "8001:8000"
+    environment:
+      PORT: "8000"
+      PLANNING_POOL_WORKERS: "2"
+      PLANNING_MAX_TASKS_PER_CHILD: "8"
+      DEBUG_PACKET_CAPTURE: "0"
+      UAV_PROFILE: "global"
+      UAV_ARTIFACT_DIR: "/app/database/skypath_data"
+      UAV_REGION_POOL_MAX_OPEN: "1"
+      OPERATIONAL_STORE_PATH: "/app/runtime/operational_state.db"
+      OPERATIONAL_INSTANCE_ID: "backend-b"
+    mem_limit: 5g
+    pids_limit: 64
+    volumes:
+      - ./Code/backend/database:/app/database:ro
+      - operational-state:/app/runtime
+    restart: unless-stopped
+
+volumes:
+  operational-state:

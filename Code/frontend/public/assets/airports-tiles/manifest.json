@@ -1,0 +1,76 @@
+{
+  "format": "suru-airport-pyramid-1",
+  "projection": "EPSG:4326",
+  "scheme": "tms",
+  "bounds": [
+    -180,
+    -90,
+    180,
+    90
+  ],
+  "source": "OurAirports airports.csv",
+  "sourceUrl": "https://ourairports.com/data/",
+  "license": "Public domain",
+  "recordCount": 71064,
+  "generatedAt": "2026-07-15T15:16:40.394Z",
+  "tileTemplate": "{z}/{x}/{y}.json",
+  "recordLayout": [
+    "id",
+    "ident",
+    "type",
+    "name",
+    "latitude",
+    "longitude",
+    "elevationFt",
+    "country",
+    "region",
+    "municipality",
+    "scheduledService",
+    "icao",
+    "iata"
+  ],
+  "levels": [
+    {
+      "zoom": 1,
+      "xTiles": 4,
+      "yTiles": 2,
+      "types": [
+        "large_airport"
+      ],
+      "populatedTiles": 8
+    },
+    {
+      "zoom": 2,
+      "xTiles": 8,
+      "yTiles": 4,
+      "types": [
+        "large_airport",
+        "medium_airport"
+      ],
+      "populatedTiles": 29
+    },
+    {
+      "zoom": 3,
+      "xTiles": 16,
+      "yTiles": 8,
+      "types": [
+        "large_airport",
+        "medium_airport",
+        "small_airport"
+      ],
+      "populatedTiles": 103
+    },
+    {
+      "zoom": 4,
+      "xTiles": 32,
+      "yTiles": 16,
+      "types": [
+        "large_airport",
+        "medium_airport",
+        "small_airport",
+        "heliport"
+      ],
+      "populatedTiles": 298
+    }
+  ]
+}
